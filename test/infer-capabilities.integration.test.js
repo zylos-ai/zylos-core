@@ -1,9 +1,11 @@
 // Run under a dedicated test user with isolated HOME, ZYLOS_DIR, PM2_HOME,
 // short TMPDIR and TZ=Asia/Singapore. Uses ephemeral loopback servers and a
 // fixture-owned provider registry. PM2, tmux and databases are not started.
+// Covers inference routing, provider boundaries, and runtime inference ledger writes.
 // Run for changes to infer-routes.js, infer-limiter.js, capability-provider.js, component quota
-// projection, or inference metadata in provider-info.js.
-// Skip for changes unrelated to these inference routing and provider boundaries.
+// projection, inference metadata in provider-info.js, infer-runtime.js,
+// model-call-usage.js, or runtime adapters' infer decode.
+// Skip for changes unrelated to these routing, provider, and accounting boundaries.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,6 +14,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { hostComponentGrants } from '../cli/lib/sandbox/host-component.js';
 import { readComponentProfile } from '../cli/lib/sandbox/profile.js';
+import { appendCallUsage } from '../cli/lib/model-call-usage.js';
+import { legacyRunDir, RUN_FILES } from '../cli/lib/session-group-paths.js';
 import { AuthGate } from '../skills/dashboard/src/lib/auth.js';
 import { attachComponent } from '../skills/dashboard/src/lib/component-context.js';
 import { createInferLimiter } from '../skills/dashboard/src/lib/infer-limiter.js';
@@ -50,6 +54,11 @@ async function fixture(t, { quotaNow, runtimeOptions, onAcquire, onReleaseLease 
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
   const runtimeInfer = runtimeOptions?.(root);
+  const ledger = path.join(legacyRunDir({ ZYLOS_DIR: root }), RUN_FILES.MODEL_CALLS);
+  function usageRows() {
+    if (!fs.existsSync(ledger)) return [];
+    return fs.readFileSync(ledger, 'utf8').trimEnd().split('\n').map(JSON.parse);
+  }
   let calls = 0;
   let infoReads = 0;
   let forwarded;
@@ -103,8 +112,9 @@ async function fixture(t, { quotaNow, runtimeOptions, onAcquire, onReleaseLease 
     },
   };
   const gate = new AuthGate({});
-  const auth = { resolveAuthContext: req => gate.resolveAuthContext(req) ??
-    { scope: req.headers['x-fixture-scope'], principalId: 'fixture-api-key' } };
+  const auth = { resolveAuthContext: req => gate.resolveAuthContext(req) ?? {
+    kind: 'api', scope: req.headers['x-fixture-scope'], principalId: 'api:fixture-api-key', credentialId: 'fixture-api-key',
+  } };
   const skillDir = path.join(root, '.claude/skills/consumer');
   const profileDir = path.join(root, 'sandbox/profiles/components');
   function declareQuota(requested) {
@@ -146,13 +156,29 @@ sandbox:
     headers: { 'x-fixture-scope': scope, ...(component && { 'x-fixture-component': component === true ? 'consumer' : component }) },
     signal: options.signal ?? AbortSignal.timeout(5_000),
   });
+  const infer = (body, { scope, signal, component } = {}) =>
+    request('/infer', { method: 'POST', body: JSON.stringify(body), signal }, scope, component);
   return {
     register, declareQuota, approveQuota, calls: () => calls, infoReads: () => infoReads, forwarded: () => forwarded,
     leaseCounts: () => [acquired, released],
     waitForRelease: () => new Promise(resolve => { onRelease = resolve; }),
     discover: (scope = 'infer.use') => request('', {}, scope),
-    infer: (body, { scope, signal, component } = {}) =>
-      request('/infer', { method: 'POST', body: JSON.stringify(body), signal }, scope, component),
+    infer,
+    async inferWithUsage(body, expected, options) {
+      const before = usageRows().length;
+      const response = await infer(body, options);
+      const rows = usageRows();
+      assert.equal(rows.length - before, expected ? 1 : 0);
+      if (expected) {
+        const { v, id, ts, runtime, caller, entries } = rows[before];
+        assert.equal(v, 1);
+        assert.equal(typeof id, 'string');
+        assert.ok(Number.isSafeInteger(ts));
+        assert.deepEqual({ runtime, caller, entries }, expected);
+        assert.ok(!JSON.stringify(rows[before]).includes('fixture-api-key'));
+      }
+      return response;
+    },
   };
 }
 
@@ -225,7 +251,7 @@ test('vision requests use the first provider and return measured latency and par
   await f.register('secondary');
   const request = { profile: 'vision', messages: images, response_format: 'json' };
   const before = Date.now();
-  const response = await f.infer(request);
+  const response = await f.inferWithUsage(request, null);
   assert.equal(response.status, 200);
   const { latency_ms, ...body } = await response.json();
   assert.ok(Number.isFinite(latency_ms) && latency_ms >= 0);
@@ -447,7 +473,10 @@ if (input.includes('Wait for cancellation')) {
   await f.register('other', undefined, [profiles[1]]);
   await expectError(await f.infer({ profile: 'text', model: selected.id }), 400, 'invalid_request');
   await expectError(await f.infer({ profile: 'text', effort: selected.efforts[0] }), 400, 'invalid_request');
-  const response = await f.infer({ ...request, response_format: 'json', max_tokens: 1 });
+  const expectedUsage = { runtime: 'claude', caller: 'infer', entries: [{
+    model: selected.id, usage: { input_tokens: 5, output_tokens: 3, cache_read_input_tokens: 2 },
+  }] };
+  const response = await f.inferWithUsage({ ...request, response_format: 'json', max_tokens: 1 }, expectedUsage);
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.backend, selected.id);
@@ -534,6 +563,7 @@ test('runtime discovery survives failed provider metadata and omits unavailable 
       effortsFor: () => [],
     },
     'runtime/run-model.js': { runModel: async () => '' },
+    'model-call-usage.js': { appendCallUsage },
   };
   const f = await fixture(t, { runtimeOptions: root => createRuntimeInfer({
     root, runtimeId: () => 'synthetic', readConfig: () => ({}),
@@ -592,7 +622,8 @@ if (argv.includes('mcp')) {
     mode: fs.statSync(argv[index + 1]).mode & 0o777,
   }] : []);
   fs.appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ argv, input, images, cwd: process.cwd() }) + '\\n');
-  const usage = {input_tokens: 12, output_tokens: 6};
+  const usage = {input_tokens: 12, output_tokens: 6, ...(${JSON.stringify(id)} === 'codex'
+    ? {cached_input_tokens: 8} : {thinking_tokens: 4, cache_read_tokens: 3})};
   if (${JSON.stringify(id)} === 'codex') {
     fs.writeFileSync(argv[argv.indexOf('--output-last-message') + 1], 'answer');
     if (input === 'Fail this turn') console.log(JSON.stringify({type: 'turn.failed'}));
@@ -619,29 +650,40 @@ if (argv.includes('mcp')) {
       await expectError(await f.infer({ ...request, effort: 'low' }), 400, 'invalid_request');
       assert.equal(fs.existsSync(capture), false);
     }
-    const checkAnswer = async messages => {
-      const response = await f.infer({ ...request, messages });
+    const expectedUsage = { runtime: id, caller: 'infer', entries: [{
+      model: model.id, usage: { input_tokens: 12, output_tokens: 6,
+        ...(isCodex ? { cached_input_tokens: 8 } : { thinking_tokens: 4, cache_read_tokens: 3 }) },
+    }] };
+    const checkAnswer = async response => {
       assert.equal(response.status, 200);
       const { text, backend, usage } = await response.json();
       assert.equal(text, 'answer');
       assert.equal(backend, model.id);
       assert.deepEqual(usage, { input_tokens: 12, output_tokens: 6 });
     };
-    await checkAnswer(request.messages);
+    await checkAnswer(await f.inferWithUsage(request, expectedUsage));
     const pictureBlocks = [
       { type: 'text', text: 'Literal [image 1]' },
       { type: 'image_base64', media_type: 'image/png', data: 'YQ==' },
       { type: 'image_base64', media_type: 'image/jpeg', data: 'Yg==' },
     ];
     if (isCodex) {
-      await checkAnswer([{ role: 'user', content: pictureBlocks }, { role: 'assistant', content: 'Seen' }]);
-      const failed = await f.infer({ ...request, messages: [{ role: 'user', content: 'Fail this turn' }] });
+      await checkAnswer(await f.infer({ ...request,
+        messages: [{ role: 'user', content: pictureBlocks }, { role: 'assistant', content: 'Seen' }],
+      }));
+      const failed = await f.inferWithUsage({ ...request, messages: [{ role: 'user', content: 'Fail this turn' }] }, null);
       assert.equal(failed.status, 502);
       const { error } = await failed.json();
       assert.equal(error.code, 'provider_error');
     }
+    if (isCodex) {
+      await expectError(await f.inferWithUsage({ ...request, response_format: 'json' }, expectedUsage), 502, 'output_not_json');
+      const componentUsage = { ...expectedUsage, caller: 'infer:fixture-client' };
+      assert.equal((await f.inferWithUsage(request, componentUsage, { component: 'fixture-client' })).status, 200);
+      assert.equal((await f.inferWithUsage(request, expectedUsage, { component: 'invalid component' })).status, 200);
+    }
     const launches = fs.readFileSync(capture, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    assert.equal(launches.length, isCodex ? 3 : 1);
+    assert.equal(launches.length, isCodex ? 6 : 1);
     for (const { cwd } of launches) {
       assert.match(path.basename(cwd), /^zylos-infer-/);
       assert.equal(fs.existsSync(cwd), false);
@@ -711,6 +753,7 @@ test('runtime admission protects caller quotas and holds slots through cooperati
       currentCatalog: () => ({}), modelsFor: () => [{ id: 'model' }], modelSelectionError: () => null, effortsFor: () => [],
     },
     'runtime/run-model.js': { runModel: async () => '' },
+    'model-call-usage.js': { appendCallUsage },
   };
   const f = await fixture(t, {
     quotaNow: () => 1000,

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { infer } from '../codex/infer.js';
+import { dream } from '../codex/dream.js';
 
 test('inference keeps terminal events and bounds the answer file', { timeout: 5000 }, async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-infer-'));
@@ -40,7 +41,16 @@ console.log(JSON.stringify([{name:'synthetic-mcp'}]));
   // https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/exec/src/exec_events.rs
   const complete = JSON.stringify({ type: 'turn.completed',
     usage: { input_tokens: 12, cached_input_tokens: 8, output_tokens: 6 } });
-  assert.deepEqual(prepared.decode(complete), { text: 'ok', usage: { input_tokens: 12, output_tokens: 6 } });
+  assert.deepEqual(prepared.decode(complete), {
+    text: 'ok', usage: { input_tokens: 12, output_tokens: 6 }, entries: dream.decodeUsage(complete, 'test'),
+  });
+  // Also exercise the checked-in CLI capture with its full JSONL event stream.
+  const captured = fs.readFileSync(new URL('./fixtures/codex-0.166.0-3cmds-stdout.jsonl', import.meta.url), 'utf8');
+  const capturedCompletion = captured.trimEnd().split('\n').at(-1);
+  assert.deepEqual(prepared.decode(captured), {
+    text: 'ok', usage: { input_tokens: 71903, output_tokens: 102 },
+    entries: dream.decodeUsage(capturedCompletion, 'test'),
+  });
   for (const type of ['turn.failed', 'error']) {
     assert.throws(() => prepared.decode(JSON.stringify({ type }) + '\n' + complete));
   }

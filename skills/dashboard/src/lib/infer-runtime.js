@@ -71,7 +71,7 @@ export function createRuntimeInfer({
       active++;
       return () => { active--; };
     },
-    async run(plan, fields, messages, { signal, deadline }) {
+    async run(plan, fields, messages, { signal, deadline, caller = 'infer' }) {
       const started = now();
       let cwd, tmpRoot;
       let code = 'provider_error';
@@ -86,7 +86,9 @@ export function createRuntimeInfer({
       try {
         expiration = AbortSignal.timeout(remaining());
         const budget = AbortSignal.any([signal, expiration]);
-        const { runModel } = await loadCore('runtime/run-model.js');
+        const [{ runModel }, { appendCallUsage }] = await Promise.all([
+          loadCore('runtime/run-model.js'), loadCore('model-call-usage.js'),
+        ]);
         if (!plan.vision && messages.some(({ parts }) => parts.some(part => part.type === 'image'))) {
           throw new ProviderError('invalid_request', 'Images are unsupported for this profile');
         }
@@ -101,7 +103,8 @@ export function createRuntimeInfer({
         const stdout = await runModel(plan.executable, prepared, {
           cwd, timeout: remaining(), signal: budget, outputLimit: 4 * 1024 * 1024, label: 'Runtime inference',
         });
-        const { text, usage } = prepared.decode(stdout, { cwd });
+        const { text, usage, entries } = prepared.decode(stdout, { cwd });
+        appendCallUsage({ runtimeId: plan.runtime.id, caller, entries, env: plan.env });
         remaining();
         code = 'ok';
         return { ok: true, text, backend: model, usage };

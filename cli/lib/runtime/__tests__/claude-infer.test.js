@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { infer } from '../claude/infer.js';
+import { dream } from '../claude/dream.js';
 
 test('streaming inference preserves image order and folds all model usage', () => {
   const text = { type: 'text', text: 'Literal [image 1]' };
@@ -18,10 +19,13 @@ test('streaming inference preserves image order and folds all model usage', () =
     { type: 'text', text: 'Assistant:' }, { type: 'text', text: 'Answer' },
   ]);
   const terminal = { type: 'result', subtype: 'success', is_error: false, result: 'done' };
-  assert.deepEqual(prepared.decode(JSON.stringify({ ...terminal, modelUsage: {
+  const result = JSON.stringify({ ...terminal, modelUsage: {
     first: { inputTokens: 2, outputTokens: 1, cacheCreationInputTokens: -1, cacheReadInputTokens: 3 },
     second: { inputTokens: 7, outputTokens: 4, cacheCreationInputTokens: 5 },
-  } })), { text: 'done', usage: { input_tokens: 17, output_tokens: 5 } });
+  } });
+  assert.deepEqual(prepared.decode(result), {
+    text: 'done', usage: { input_tokens: 17, output_tokens: 5 }, entries: dream.decodeUsage(result, 'test'),
+  });
   for (const input_tokens of [undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(() => prepared.decode(JSON.stringify({ ...terminal, usage: { input_tokens, output_tokens: 0 } })));
   }
