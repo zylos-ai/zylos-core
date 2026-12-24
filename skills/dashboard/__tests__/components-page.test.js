@@ -38,7 +38,8 @@ function pageDocument() {
     }
     return null;
   };
-  document.createElement = tag => Object.assign(makeElement(tag), { querySelector });
+  const lastChild = { get() { return this.childNodes.at(-1) ?? null; } };
+  document.createElement = tag => Object.defineProperty(Object.assign(makeElement(tag), { querySelector }), 'lastChild', lastChild);
   document.createDocumentFragment = () => document.createElement('#fragment');
   document.addEventListener = () => {};
   document.removeEventListener = () => {};
