@@ -7,6 +7,9 @@ import path from 'node:path';
 
 import { collectStatus } from '../../../cli/lib/status-view.js';
 import { encodeOrchestrator } from '../../../cli/lib/runtime/agy/orchestrator.js';
+import { groupRunDir } from '../../../cli/lib/session-group-paths.js';
+import { PANE_PROCESS_FILE, writePaneProcess } from '../../../cli/lib/runtime/pane-process.js';
+import { groupRuntimeInfo } from '../src/lib/group-model-state.js';
 import { RestartRequestStore } from '../../activity-monitor/scripts/restart-request-store.js';
 import { createGroupSnapshot } from '../src/lib/workbench/group-snapshot.js';
 import { createCoreCli } from '../src/lib/workbench/core-cli.js';
@@ -436,3 +439,96 @@ test('a group\'s stored message is read on request, for that exact group, redact
 
 // Private Store/Core fixtures only: run for working terminal-event queries or
 // reduction changes; skip unrelated UI changes. No live runtime/channel starts.
+
+test('launch defaults are retried after missing, stale, or invalid process records', async t => {
+  const f = fixture(t);
+  const group = 'telegram:g0';
+  const identity = f.live.get(group).identity;
+  const dir = groupRunDir(group, { ZYLOS_DIR: f.root });
+  const saved = { model: 'gemini-helium', effort: null };
+  const record = { runId: identity.runId, runtime: 'agy', panePid: 42, paneStart: '123', launchDefault: saved };
+  Object.assign(identity, { runtime: 'agy', launchConfig: { runtime: 'agy', mode: 'default' } });
+  const snapshot = async () => (await f.service.getSnapshot(undefined, { fresh: true })).rows.find(row => row.sessionGroup === group);
+  assert.equal((await snapshot()).launchDefault, null);
+  writePaneProcess(dir, { ...record, runId: 'older' });
+  assert.equal((await snapshot()).launchDefault, null);
+  writePaneProcess(dir, { ...record, runtime: 'claude' });
+  assert.equal((await snapshot()).launchDefault, null);
+  fs.writeFileSync(path.join(dir, PANE_PROCESS_FILE), '{');
+  assert.equal((await snapshot()).launchDefault, null);
+  writePaneProcess(dir, record);
+  assert.deepEqual((await snapshot()).launchDefault, saved);
+  fs.writeFileSync(path.join(dir, PANE_PROCESS_FILE), '{');
+  assert.deepEqual((await snapshot()).launchDefault, saved, 'a valid record for this run is cached');
+  identity.runId = 'replacement';
+  assert.equal((await snapshot()).launchDefault, null, 'a replacement cannot reuse the old cache');
+  writePaneProcess(dir, { ...record, runId: 'replacement' });
+  assert.deepEqual((await snapshot()).launchDefault, saved);
+
+  identity.runId = 'legacy';
+  writePaneProcess(dir, { ...record, runId: 'legacy', launchDefault: undefined });
+  assert.equal((await snapshot()).launchDefault, null);
+  // Replacing the fixture for the same run makes a second read observable.
+  writePaneProcess(dir, { ...record, runId: 'legacy' });
+  assert.equal((await snapshot()).launchDefault, null, 'a matching legacy record is cached without a default');
+});
+
+test('group detail projects default model state into the header and configuration card', async t => {
+  const { runtimeInfoText } = await import('../public/js/wb/detail.js');
+  const { configStatus } = await import('../public/js/wb/detail-overview.js');
+  const cases = [
+    { name: 'unchanged with fallback', observed: 'Gemini 4 Neon (High)', match: false, status: 'mismatch' },
+    { name: 'unchanged and applied', observed: 'Gemini Helium', match: true, status: 'applied' },
+    { name: 'unchanged without observation', match: null, status: 'unknown' },
+    { name: 'unset default without a comparison', unset: true, match: null, status: 'unknown' },
+    { name: 'changed and observation matches new default', changed: true, observed: 'Gemini Helium', match: false, status: 'pending', restart: true },
+    { name: 'effort changed and observation matches new default', effortChanged: true, observed: 'Gemini Helium', match: false, status: 'pending', restart: true },
+    { name: 'changed without observation', changed: true, match: false, status: 'pending', restart: true },
+    { name: 'legacy launch still uses observed state', legacy: true, observed: 'Gemini 4 Neon (High)', match: false, status: 'pending', restart: true },
+    { name: 'missing override list uses legacy state', overrideError: true, observed: 'Gemini 4 Neon (High)', match: false, status: 'pending', restart: true },
+    { name: 'desired runtime differs from running runtime', desiredRuntime: 'claude', observed: 'Gemini 4 Neon (High)', match: false, status: 'pending', restart: true },
+    { name: 'single Origin still detects fallback', single: true, observed: 'Gemini 4 Neon (High)', match: false, status: 'mismatch' },
+    { name: 'version restart remains independent of mismatch', update: true, observed: 'Gemini 4 Neon (High)', match: false, status: 'mismatch', restart: true },
+  ];
+  for (const scenario of cases) await t.test(scenario.name, async t => {
+    const f = fixture(t, { overrideError: scenario.overrideError, groupKeys: ['telegram:g0'] });
+    const group = scenario.single ? null : 'telegram:g0';
+    const id = group ?? 'origin';
+    const launchConfig = { runtime: 'agy', mode: 'default' };
+    const observation = f.live.get('telegram:g0');
+    Object.assign(observation.identity, { runtime: 'agy', launchConfig });
+    if (scenario.observed) {
+      observation.usage = { valid: true, value: { model: scenario.observed, version: '1.6.3' } };
+    }
+    if (scenario.single) {
+      f.setMode('single');
+      f.live.set(null, observation);
+    }
+    if (!scenario.overrideError) {
+      f.core.readOverrides = async () => ({ ok: true, data: {
+        baseline: { runtime: scenario.desiredRuntime ?? 'agy' }, runtime: [], model: [],
+      } });
+    }
+    fs.mkdirSync(path.join(f.root, '.zylos'));
+    fs.writeFileSync(path.join(f.root, '.zylos/config.json'), JSON.stringify(scenario.unset ? {} : { agy_session_model: 'gemini-helium' }));
+    if (!scenario.legacy) {
+      writePaneProcess(groupRunDir(id, { ZYLOS_DIR: f.root }), {
+        ...observation.identity, panePid: 42, paneStart: '123',
+        launchDefault: { model: scenario.unset ? null : scenario.changed ? 'gemini-4-neon' : 'gemini-helium',
+          effort: scenario.effortChanged ? 'high' : null },
+      });
+    }
+    const api = createGroupsApi({ workbench: f.service,
+      getRuntimeInfo: row => groupRuntimeInfo(row, { zylosDir: f.root,
+        runtimeVersionRecord: () => ({ installed: scenario.update ? '1.6.4' : '1.6.3', update: null }),
+      }) });
+    const detail = await api.detail(id);
+    assert.equal(detail.runtimeInfo.modelMatches, scenario.match);
+    assert.equal(detail.runtimeInfo.modelMismatch, scenario.status === 'mismatch');
+    assert.equal(detail.runtimeInfo.pendingRestart, scenario.restart === true);
+    assert.equal(runtimeInfoText(detail.runtimeInfo).includes('wb.detail.pendingRestart'), scenario.restart === true);
+    assert.equal(configStatus(detail), scenario.status);
+    const list = await api.list();
+    assert.equal(Object.hasOwn(list.items.find(item => item.id === id), 'launchDefault'), false);
+  });
+});

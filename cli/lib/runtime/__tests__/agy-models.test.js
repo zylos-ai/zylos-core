@@ -107,3 +107,14 @@ test('new and legacy status labels resolve to the same catalog IDs', () => {
   }
   assert.equal(observedModelId('Unknown Model (High)'), 'unknown-model-high');
 });
+
+test('default argv uses the supplied value and keeps direct-call disk reads', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-model-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  modelConfig.write(root, 'model', 'gemini-4-neon', { effort: 'low' });
+  const args = ctx => buildArgs({ mode: 'default' }, { root, env: {}, ...ctx });
+  const model = argv => argv.includes('--model') ? argv[argv.indexOf('--model') + 1] : null;
+  assert.equal(model(args()), 'gemini-4-neon-low');
+  assert.equal(model(args({ defaultModel: { model: null } })), null);
+  assert.equal(model(args({ defaultModel: { model: 'gemini-helium', effort: 'high' } })), 'gemini-helium-high');
+});

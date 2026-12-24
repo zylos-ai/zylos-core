@@ -24,16 +24,16 @@ const startingCommands = new Set(['sh','dash','bash','zsh','ksh','ash','fish','e
  * Without the record hooks cannot tell the pane process from a child runtime
  * and keep running (with a logged reason), so a failed write never fails the launch.
  */
-export function recordPaneProcess({runId,launchConfig,sessionGroup,root,panePid,readStart=readProcessStart,write=writePaneProcess}) {
+export function recordPaneProcess({runId,launchConfig,sessionGroup,root,panePid,launchDefault,readStart=readProcessStart,write=writePaneProcess}) {
   try {
     const paneStart = readStart(panePid);
     if (paneStart === null) return null;
-    return write(groupRunDir(sessionGroup ?? 'origin',{ZYLOS_DIR:root}),{runId,runtime:launchConfig?.runtime,panePid,paneStart});
+    return write(groupRunDir(sessionGroup ?? 'origin',{ZYLOS_DIR:root}),{runId,runtime:launchConfig?.runtime,panePid,paneStart,launchDefault});
   } catch { return null; }
 }
 
 /** Submit once and bound all confirmation and local cleanup before return. */
-export async function settleLaunch({tmuxName,runId,launchConfig,sessionGroup,root,script,tmux={},
+export async function settleLaunch({tmuxName,runId,launchConfig,sessionGroup,root,script,launchDefault,tmux={},
   startedAt = performance.now(), preflightMs = 0}) {
   const deadline = startedAt + LAUNCH_TIMEOUT_MS;
   const timing = { preflight_ms: preflightMs, new_session_ms: 0, executor_init_ms: 0, exec_confirm_ms: 0,
@@ -71,7 +71,7 @@ export async function settleLaunch({tmuxName,runId,launchConfig,sessionGroup,roo
       throw adapterError('LAUNCH_FAILED','Launch environment was not confirmed');
     }
     enterPhase('executor_init');
-    recordPaneProcess({runId,launchConfig,sessionGroup,root,panePid:Number(match[4])});
+    recordPaneProcess({runId,launchConfig,sessionGroup,root,panePid:Number(match[4]),launchDefault});
     connection = await openTmuxConnection({...tmux,timeoutMs:remaining()});
     connection.bindTarget(target);
     const command = argv => connection.command(argv,{timeoutMs:remaining()});
@@ -173,7 +173,12 @@ export async function launchSession({runtime,sessionGroup,runId,launchConfig,ses
     }
 
     const cleanEnv = launchEnvironment(root,env,{ runtimeEnv: impl.launch.env });
-    let args = impl.launch.buildArgs(effectiveConfig, {root, help, env: cleanEnv, command});
+    const context = { root, help, env: cleanEnv, command };
+    if (launchConfig.mode === 'default' && impl.launch.passesDefaultModel === true &&
+        typeof impl.launch.modelConfig?.read === 'function') {
+      context.defaultModel = impl.launch.modelConfig.read(root);
+    }
+    let args = impl.launch.buildArgs(effectiveConfig, context);
     const upgrade = discoverUpgradeContext(root);
     if (upgrade.blocked || (upgrade.active && !upgrade.controllerAlive && upgrade.prompt)) {
       // End variadic options before appending the positional prompt.
@@ -187,7 +192,7 @@ export async function launchSession({runtime,sessionGroup,runId,launchConfig,ses
     }
     remaining();
     const script = writeSessionLaunchScript({command,args,env:cleanEnv,root,multi:sessionGroup !== null});
-    return await settleLaunch({tmuxName,runId,launchConfig,sessionGroup,root,script,tmux:options.tmux,
+    return await settleLaunch({tmuxName,runId,launchConfig,sessionGroup,root,script,launchDefault:context.defaultModel,tmux:options.tmux,
       startedAt, preflightMs: performance.now() - startedAt });
   } catch (error) {
     failure = isTmuxDirectoryError(error) || ['NAME_CONFLICT','RUNTIME_NOT_INSTALLED','MODEL_CONFIG_REJECTED','LAUNCH_FAILED'].includes(error.code)

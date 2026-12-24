@@ -43,6 +43,8 @@ export const RUNTIME_CONTRACT = Object.freeze({
     checkAutonomous: 'optional',
     preAccept: 'optional',
     modelConfig: 'optional', // A config.json-backed adapter can declare its zylosConfigKey.
+    // The adapter passes the resolved default model to the runtime in argv.
+    passesDefaultModel: 'optional',
     validateOverride: 'optional',
   }) }),
   infer: Object.freeze({ required: false, members: Object.freeze({

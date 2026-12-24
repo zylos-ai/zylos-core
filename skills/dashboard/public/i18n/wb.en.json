@@ -1233,6 +1233,7 @@
   "wb.settings.longContextHint": "When one request exceeds the long-context threshold, the whole request uses long-context prices",
   "wb.settings.restartListIncomplete": "Some sessions could not be checked for an immediate restart.",
   "wb.settings.nextStartNote": "Changing a default model restarts running sessions that use it. Effort applies at the next start. Threshold changes apply to sessions using that model.",
+  "wb.settings.defaultNotOffered": "The current model catalog does not offer the saved default {config}. The runtime may use another model. Choose again.",
   "wb.settings.noFollowers": "No running group uses these right now",
   "wb.settings.pref.detail": "Technical details",
   "wb.settings.pref.detailNote": "Shows group keys, error codes, queues, context, token counts and the terminal observer, for troubleshooting. Also in the header.",

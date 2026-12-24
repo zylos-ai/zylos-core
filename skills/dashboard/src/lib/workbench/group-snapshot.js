@@ -18,6 +18,9 @@ const { resolveSessionHotTtl } = await defaultLoadCoreModule('session-hot-ttl.js
 const { rotationThresholdWarning } = await defaultLoadCoreModule('model-rotation-thresholds.js');
 import { readPool, poolPositions } from './pool-capacity.js';
 
+const { readPaneProcess } = await defaultLoadCoreModule('runtime/pane-process.js');
+const { groupRunDir } = await defaultLoadCoreModule('session-group-paths.js');
+
 const { runtimesWith, SUPPORTED_RUNTIMES } = await defaultLoadCoreModule('runtime/descriptors.js');
 const { loadRuntimeContexts } = await defaultLoadCoreModule('model-rotation-thresholds.js');
 const observationContexts = await loadRuntimeContexts();
@@ -83,6 +86,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
   readEvents = options => readSnapshotEvents(store, options) } = {}) {
   let cache = null, inflight = null, accountsCache = null;
   const activities = new Map();
+  let launchDefaults = new Map();
   let hotTtlMs = 1800000;
   async function namesOfTasks(items) {
     const ids = previewTaskIds(items);
@@ -225,10 +229,23 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
     const runtimeHealth = status?.runtimeHealth ?? {};
     const thresholdPolicy = await readThresholdPolicy(zylosDir);
     hotTtlMs = resolveSessionHotTtl(thresholdPolicy.config).seconds * 1000;
+    const currentLaunchDefaults = new Map();
     for (const row of rows) {
       const observation = captured.get(row.sessionGroup);
       row.createdAt = observation?.identity.createdAt ?? null;
       row.launchConfig = row.presence === 'starting' ? null : observation?.identity.launchConfig ?? null;
+      row.launchDefault = null;
+      const identity = observation?.identity;
+      if (row.presence === 'running' && row.launchConfig?.mode === 'default' && identity?.runId) {
+        const key = row.sessionGroup ?? 'origin';
+        const cached = launchDefaults.get(key);
+        const record = cached?.runId === identity.runId && cached.runtime === identity.runtime
+          ? cached : readPaneProcess(groupRunDir(key, { ZYLOS_DIR: zylosDir }));
+        if (record?.runId === identity.runId && record.runtime === identity.runtime) {
+          row.launchDefault = record.launchDefault ?? null;
+          currentLaunchDefaults.set(key, record);
+        }
+      }
       row.tools = observation?.status.valid && Array.isArray(observation.status.value.active_tool_details) ? observation.status.value.active_tool_details.map(tool => ({
         id: tool.id, name: tool.name, detail: sanitizer.sanitizeToolDetail(tool.name, tool.input), startedAt: tool.startedAt,
       })) : [];
@@ -276,6 +293,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
         row.rotationWarning = rotationThresholdWarning(row.rotationThreshold, facts?.contextWindow, context.compactionTriggerTokens(usage.value));
       }
     }
+    launchDefaults = currentLaunchDefaults;
     const positions = poolPositions(rows, occupancy);
     const owners = new Set((occupancy ?? []).map(slot => slot.sessionGroup));
     const requests = [];

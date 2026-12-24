@@ -112,6 +112,8 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
     }) };
     if (name === 'session-mode-status.js') return { readSessionModeStatus: async () => ({}) };
     if (name === 'session-pool-config.js') return { readPoolCapacity: () => ({ k: 4 }) };
+    if (name === 'runtime/pane-process.js') return { readPaneProcess: () => null };
+    if (name === 'session-group-paths.js') return { groupRunDir: () => root };
     if (name === 'session-hot-ttl.js') return { resolveSessionHotTtl: () => ({ seconds: 1800 }) };
     if (name === 'pm2.js') return { createPm2Helpers: () => ({}) };
     if (name === 'model-rotation-thresholds.js') return { readDefaultModels: () => ({}), loadRuntimeContexts: async () => ({}), readModelWindows: () => ({}), modelThreshold: () => 80, thresholdLimit: () => 100 };
