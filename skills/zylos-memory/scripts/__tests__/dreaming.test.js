@@ -442,6 +442,38 @@ test('weekly tidy reviews once, archives by refreshed status, then condenses eac
   assert.match(read('memory/reference/projects/still-active.md'), /Status:\*\* active/);
 });
 
+test('weekly tidy archives old decision pages marked archived', async t => {
+  const { root, read } = fixture(t);
+  const ref = name => `reference/decisions/${name}.md`;
+  const add = (name, status, date) => createPage(root, ref(name),
+    `# ${name}\n<!-- zylos:entry kind=decisions -->\n- **Status:** ${status}\n- **Updated:** ${date}\n- **Keys:** ${name}\n- **Scope:** ${name}\n\nbody\n`);
+  add('old-archived', 'archived', '2026-10-22');
+  add('replaced', 'active', '2026-10-13');
+  add('recent-archived', 'archived', '2026-10-24');
+  add('in-force', 'active', '2026-10-13');
+  rebuild(root);
+  const stats = { merged: 0, archived: 0, condensed: 0, condenseFailed: 0 };
+  const errors = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], stats,
+    call: async () => {
+      const file = path.join(root, 'memory', ref('replaced'));
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('** active', '** archived'));
+      return parseDreamResult('tidy', JSON.stringify({ ...tidy,
+        status_changes: [{ page: ref('replaced'), from: 'active', to: 'archived', why: 'Replaced' }] }));
+    },
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(stats.archived, 2);
+  const files = index => [...read(index).matchAll(/\| ([a-z-]+\.md) \|/g)].map(match => match[1]);
+  assert.deepEqual(files('memory/reference/decisions/INDEX.md'), ['in-force.md', 'recent-archived.md']);
+  assert.deepEqual(files('memory/reference/decisions/archive/INDEX.md'), ['old-archived.md', 'replaced.md']);
+});
+
+test('the tidy result accepts an archived status change', () => {
+  const change = { page: 'reference/decisions/old.md', from: 'active', to: 'archived', why: 'Replaced' };
+  const result = { ...tidy, status_changes: [change] };
+  assert.deepEqual(parseDreamResult('tidy', JSON.stringify(result)), result);
+});
+
 test('a body too long for one call is condensed from notes on parts cut at entry starts, again while the notes are too long', async t => {
   const { root, read } = fixture(t);
   const ref = 'reference/projects/huge.md';

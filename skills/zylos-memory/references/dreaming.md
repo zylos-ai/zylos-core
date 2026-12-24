@@ -64,10 +64,11 @@ includes the path to the saved material.
 Weekly tidy runs after a successful dream. Set the weekday with
 `zylos config set memory_tidy_weekday <0–6>` (default 0, Sunday). It checks for
 duplicate pages and reviews active pages unchanged for over 30 days. After
-that review, the script archives completed and abandoned pages over 30 days
-old. Then each page over 24 KiB is condensed to fit that limit; the original is
-saved in the archive and the page header is kept. A project page is rewritten
-as a short `## Current`, an overview of older results and the recent results; a
+that review, the script archives completed and abandoned project pages and
+archived decision pages over 30 days old. Then each page over 24 KiB is
+condensed to fit that limit; the original is saved in the archive and the page
+header is kept. A project page is rewritten as a short `## Current`, an
+overview of older results and the recent results; a
 decision page keeps its dated sections. Pages that could not be condensed are
 reported and tried again the next week. A page moved or shortened by a live
 session before its turn is left alone.

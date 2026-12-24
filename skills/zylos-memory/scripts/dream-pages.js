@@ -332,7 +332,7 @@ export async function tidyReference({ root, date, call, condense, repair, mutate
       }
     }
     for (const { kind, pages } of indexes(root)) for (const page of pages) {
-      if (!['completed', 'abandoned'].includes(page.Status) || !old(page, date)) continue;
+      if (!['completed', 'abandoned', 'archived'].includes(page.Status) || !old(page, date)) continue;
       const relative = `reference/${kind}/${page.file}`;
       if (!pagePath(relative)) continue;
       try {
