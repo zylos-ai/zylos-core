@@ -52,7 +52,6 @@ export const RUNTIME_CONTRACT = Object.freeze({
     prepare: 'required',
     vision: 'required',
     localSignIn: 'required',
-    modelEfforts: 'optional',
   }) }),
   dream: Object.freeze({ required: true, members: Object.freeze({
     // Preparation may be asynchronous and receives the invocation's abort signal.

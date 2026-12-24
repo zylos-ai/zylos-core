@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { classifyClaudeAuthStatus } from '../../auth-parsers.js';
 import { CLAUDE_CREDENTIAL_KEYS } from '../../config.js';
-import { UNSUPPORTED } from '../contract.js';
 import { dream } from './dream.js';
 import { foldInferenceUsage } from '../infer-output.js';
 
@@ -10,7 +9,6 @@ const execFileAsync = promisify(execFile);
 
 export const infer = Object.freeze({
   vision: true,
-  modelEfforts: UNSUPPORTED,
   async localSignIn({ executable, env, execute = execFileAsync }) {
     if (CLAUDE_CREDENTIAL_KEYS.some(key => env[key])) return 'signed_in';
     try {

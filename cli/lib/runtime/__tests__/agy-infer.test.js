@@ -44,6 +44,4 @@ test('local inference sign-in uses an API key or the credential files inference 
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, 'synthetic');
   assert.equal(await infer.localSignIn({ env }), 'signed_in');
-  assert.deepEqual(infer.modelEfforts('orchestrator-custom:provider/model', ['high']), []);
-  assert.deepEqual(infer.modelEfforts('gemini-helium', ['high']), ['high']);
 });

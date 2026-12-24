@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { classifyCodexLoginStatus } from '../../auth-parsers.js';
-import { UNSUPPORTED } from '../contract.js';
 import { dream } from './dream.js';
 import { foldInferenceUsage, renderInferenceMessages } from '../infer-output.js';
 
@@ -31,7 +30,6 @@ const execFileAsync = promisify(execFile);
 
 export const infer = Object.freeze({
   vision: true,
-  modelEfforts: UNSUPPORTED,
   async localSignIn({ executable, env, execute = execFileAsync }) {
     const home = env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
     try {

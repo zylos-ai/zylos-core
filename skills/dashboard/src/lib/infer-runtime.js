@@ -47,12 +47,11 @@ export function createRuntimeInfer({
 
   function modelMetadata(plan, entry) {
     const { runtime } = plan;
-    const { modelEfforts } = runtime.infer;
     return {
       id: `${runtime.id}/${entry.id}`,
       runtime: runtime.id,
       vision: plan.vision,
-      efforts: typeof modelEfforts === 'function' ? modelEfforts(entry.id, entry.efforts) : entry.efforts,
+      efforts: entry.efforts,
     };
   }
 
