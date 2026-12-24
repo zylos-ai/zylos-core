@@ -2,6 +2,7 @@ import { INFER_BODY_LIMIT } from '../../public/js/wb/dashboard-routes.js';
 import { hasPermission } from './api-key-scope.js';
 import { callProvider, ERRORS, PROVIDER_ERROR_CODES, ProviderError, providerInfo } from './capability-provider.js';
 import { loadCoreModule } from './core-modules.js';
+import { runtimeMessages } from './infer-runtime.js';
 import { readJsonBody, sendJson } from './http.js';
 
 const INFER_ERRORS = {
@@ -17,12 +18,13 @@ const MAX_TIMEOUT_MS = 60_000;
 const IMAGE_TYPES = ['image/jpeg', 'image/png'];
 const unlimited = { acquire: () => ({ release() {} }) };
 
-async function listProfiles(entries) {
-  if (!entries.length) throw new ProviderError('provider_not_configured');
+async function listProfiles(entries, runtimeInfer) {
+  const builtin = await runtimeInfer?.profile();
+  if (!builtin && !entries.length) throw new ProviderError('provider_not_configured');
   const lists = await Promise.allSettled(entries.map(async entry => (await providerInfo(entry)).infer.profiles));
-  if (lists.every(result => result.status === 'rejected')) throw new ProviderError('provider_unreachable');
+  if (!builtin && lists.every(result => result.status === 'rejected')) throw new ProviderError('provider_unreachable');
 
-  const seen = new Set();
+  const seen = new Set(builtin ? [builtin.profile.name] : []);
   const profiles = lists.flatMap((result, index) => {
     if (result.status === 'rejected') return [];
     const entry = entries[index];
@@ -35,12 +37,13 @@ async function listProfiles(entries) {
       return { entry, profile };
     });
   });
+  if (builtin) profiles.unshift(builtin);
   return { profiles, incomplete: lists.some(result => result.status === 'rejected') };
 }
 
-export async function discoverInfer(entries) {
+export async function discoverInfer(entries, runtimeInfer) {
   try {
-    const { profiles } = await listProfiles(entries);
+    const { profiles } = await listProfiles(entries, runtimeInfer);
     return { available: true, profiles: profiles.map(({ profile }) => profile) };
   } catch (error) {
     if (!(error instanceof ProviderError)) throw error;
@@ -95,13 +98,13 @@ function success(result, wantsJson, latencyMs) {
   return data;
 }
 
-export async function handleInferRoutes(req, res, url, { auth, root, limiter = unlimited }) {
+export async function handleInferRoutes(req, res, url, { auth, root, limiter = unlimited, runtimeInfer }) {
   if (req.method !== 'POST' || url.pathname !== '/api/capabilities/v1/infer') return false;
 
   const disconnected = new AbortController();
   const onClose = () => disconnected.abort();
   res.once('close', onClose);
-  let lease;
+  let lease, releaseSlot;
   try {
     const caller = auth.resolveAuthContext(req);
     if (!hasPermission(caller?.scope, 'infer.use')) throw new ProviderError('insufficient_scope');
@@ -110,25 +113,46 @@ export async function handleInferRoutes(req, res, url, { auth, root, limiter = u
     });
     const { fields, hasImages } = validate(body);
     const { providerEntries } = await loadCoreModule('provider-info.js');
-    const { profiles, incomplete } = await listProfiles(providerEntries(root).infer);
+    const { profiles, incomplete } = await listProfiles(providerEntries(root).infer, runtimeInfer);
     const target = profiles.find(({ profile }) => profile.name === fields.profile && profile.available !== false);
     if (!target) throw new ProviderError(incomplete ? 'provider_unreachable' : 'profile_not_found');
     if (hasImages && !target.profile.vision) invalid('image for this profile');
 
+    let messages;
+    if (target.plan) {
+      if (body.model === undefined) throw new ProviderError('invalid_request', 'model is required for this runtime profile');
+      const model = target.plan.models.find(({ id }) => id === body.model);
+      if (!model) invalid('model for this runtime profile');
+      if (model.efforts.length && body.effort === undefined) {
+        throw new ProviderError('invalid_request', 'effort is required for this runtime model');
+      }
+      if (model.efforts.length ? !model.efforts.includes(body.effort) : body.effort !== undefined) {
+        invalid('effort for this runtime model');
+      }
+      fields.model = model.id;
+      fields.effort = model.efforts.find(value => value === body.effort);
+      messages = runtimeMessages(fields);
+    } else if (body.model !== undefined || body.effort !== undefined) {
+      invalid('model or effort for this provider profile');
+    }
+
     if (disconnected.signal.aborted || res.destroyed) return true;
+    if (target.plan) releaseSlot = runtimeInfer.tryAcquire();
     lease = limiter.acquire(caller);
     const start = performance.now();
     const deadline_ms = Date.now() + fields.timeout_ms;
-    const result = await callProvider(target.entry, '/v1/infer', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...fields, deadline_ms }),
-      signal: disconnected.signal,
-    }, response => response.json(), {
-      timeoutMs: Math.max(0, deadline_ms - Date.now()),
-      errorCodes: INFER_PROVIDER_ERRORS,
-      errors: INFER_ERRORS,
-    });
+    const result = target.plan
+      ? await runtimeInfer.run(target.plan, fields, messages, { signal: disconnected.signal, deadline: deadline_ms })
+      : await callProvider(target.entry, '/v1/infer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...fields, deadline_ms }),
+        signal: disconnected.signal,
+      }, response => response.json(), {
+        timeoutMs: Math.max(0, deadline_ms - Date.now()),
+        errorCodes: INFER_PROVIDER_ERRORS,
+        errors: INFER_ERRORS,
+      });
     sendJson(res, 200, success(result, fields.response_format === 'json', Math.round(performance.now() - start)));
   } catch (error) {
     if (disconnected.signal.aborted || res.destroyed) return true;
@@ -138,7 +162,8 @@ export async function handleInferRoutes(req, res, url, { auth, root, limiter = u
     sendJson(res, status, { ok: false, error: { code, message: error instanceof ProviderError ? error.message : code, recoverable } });
   } finally {
     res.off('close', onClose);
-    lease?.release();
+    try { lease?.release(); }
+    finally { releaseSlot?.(); }
   }
   return true;
 }
