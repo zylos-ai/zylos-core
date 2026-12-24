@@ -4,7 +4,7 @@
 // Covers inference routing, provider boundaries, and runtime inference ledger writes.
 // Run for changes to infer-routes.js, infer-limiter.js, capability-provider.js, component quota
 // projection, inference metadata in provider-info.js, infer-runtime.js,
-// model-call-usage.js, or runtime adapters' infer decode.
+// model-call-usage.js, or runtime adapters' infer decode or localSignIn.
 // Skip for changes unrelated to these routing, provider, and accounting boundaries.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -239,7 +239,7 @@ test('an unreachable target does not fall back to another provider with the same
   assert.deepEqual(f.leaseCounts(), [0, 0]);
 });
 
-// Run when inference profile metadata validation or error mapping changes.
+// Run when external inference metadata validation or error mapping changes.
 test('inference rejects provider metadata with a non-boolean vision flag', async t => {
   const f = await fixture(t);
   await f.register('primary', undefined, [{ ...profiles[0], vision: 'yes' }]);
@@ -462,7 +462,7 @@ if (input.includes('Wait for cancellation')) {
     const { error } = await response.json();
     assert.equal(error.code, 'invalid_request');
   }
-  for (const patch of [{ model: '--unknown' }, { model: 'not a model' }, { model: 'unknown' }, { effort: 'unlisted' },
+  for (const patch of [{ effort: 'unlisted' },
     { messages: [{ role: 'tool', content: 'text' }] },
     { messages: [{ role: 'assistant', content: images[0].content }] }, { messages: [] }]) {
     await expectError(await f.infer({ ...request, ...patch }), 400, 'invalid_request');
@@ -548,16 +548,35 @@ if (input.includes('Wait for cancellation')) {
   assert.equal((await f.infer(request)).status, 200);
 });
 
-test('discovery keeps per-provider reasons when every provider is unavailable', async t => {
-  const f = await fixture(t);
+// Run when isolating discovery failures or projecting provider availability changes.
+test('discovery keeps per-provider reasons when Core module loading fails', async t => {
+  const f = await fixture(t, { runtimeOptions: root => createRuntimeInfer({
+    root,
+    loadCore() { throw new TypeError('synthetic module loading failure'); },
+    log() {},
+  }) });
   await f.register('model-provider', undefined, []);
   await f.register('unreachable', undefined, profiles, 503);
-  const { infer } = await (await f.discover()).json();
+  const unavailable = await f.discover();
+  assert.equal(unavailable.status, 200);
+  const { infer } = await unavailable.json();
   assert.deepEqual(infer, { available: false, reason: 'no_runtime_available', providers: [
     unavailableCore,
     { id: 'model-provider', available: false, reason: 'no_models', models: [] },
     { id: 'unreachable', available: false, reason: 'provider_unreachable' },
   ] });
+
+  await f.register('ready', undefined, [profiles[0]]);
+  const available = await f.discover('stt.use,tts.use,infer.use');
+  assert.equal(available.status, 200);
+  assert.deepEqual(await available.json(), {
+    stt: { available: false, reason: 'provider_not_configured', providers: [] },
+    tts: { available: false, reason: 'provider_not_configured', providers: [] },
+    infer: {
+      available: true,
+      providers: [...infer.providers, { id: 'ready', available: true, models: advertisedModels([profiles[0]]) }],
+    },
+  });
 });
 
 for (const id of ['codex', 'agy']) {
@@ -770,6 +789,7 @@ test('runtime admission protects caller quotas and holds slots through cooperati
   for (const run of [fourth, fifth]) assert.equal((await run.response).status, 200);
 });
 
+// Run when model selector validation or target-provider routing changes.
 test('model selection validates before inference and checks only the selected provider', async t => {
   const checks = [];
   const launches = [];

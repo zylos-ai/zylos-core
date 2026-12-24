@@ -60,7 +60,7 @@ console.log(JSON.stringify([{name:'synthetic-mcp'}]));
   assert.throws(() => prepared.decode(complete));
 });
 
-test('inference omits the reasoning effort override for models with no effort', async t => {
+test('inference omits the reasoning effort override for models with no effort', { timeout: 5000 }, async t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-no-effort-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const executable = path.join(cwd, 'fake-cli');

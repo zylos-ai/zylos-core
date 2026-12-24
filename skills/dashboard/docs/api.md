@@ -1730,7 +1730,7 @@ Optional fields include a string `system`, a `messages` array, positive integer
 Each message has a string `role` and `content` containing a string or an array
 of typed blocks. A text block has `type: "text"` and a string `text`. An image
 block has `type: "image_base64"`, `media_type: "image/jpeg"` or
-`"image/png"`, and a base64 `data` string. Use images with vision profiles.
+`"image/png"`, and a base64 `data` string. Use images with vision models.
 The optional integer `timeout_ms` defaults to 15000 and accepts 1 through
 60000 ms. This timeout covers the inference call itself. Provider metadata
 lookup precedes it and has a separate 5-second timeout. Successful metadata

@@ -29,6 +29,7 @@ export function createRuntimeInfer({
 }) {
   let active = 0;
   let warnedInvalidLimit = false;
+  let warnedDiscoveryUnavailable = false;
   const signInCache = new Map();
 
   async function sources() {
@@ -84,7 +85,16 @@ export function createRuntimeInfer({
 
   return {
     async discover() {
-      const source = await sources();
+      let source;
+      try {
+        source = await sources();
+      } catch (error) {
+        if (!warnedDiscoveryUnavailable) {
+          warnedDiscoveryUnavailable = true;
+          log('[infer] runtime discovery unavailable', error?.name ?? 'Error');
+        }
+        return { id: 'core', available: false, reason: 'no_runtime_available', runtimes: [], models: [] };
+      }
       const defaultId = defaultRuntimeId();
       const entries = await Promise.all(source.SUPPORTED_RUNTIMES.map(async id => {
         const state = { id, ...(id === defaultId && { default: true }) };
