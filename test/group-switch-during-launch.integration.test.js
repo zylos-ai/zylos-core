@@ -1,3 +1,11 @@
+// Covers the Router's launch reservation, the group configuration write and
+// restart decision, and Supervisor reclamation and group deletion admission.
+// Run when changing router activation or scheduling, C4 run records, group
+// config writes or observations, launcher identity, or Supervisor run endings
+// or deletion admission. Skip for unrelated presentation and documentation changes.
+// Run only in an isolated Runner with private HOME, ZYLOS_DIR, PM2_HOME, a short
+// TMPDIR, and a test database. The fixtures use an in-memory session scene.
+// Test teardown stops the Router and reaps the child processes.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
