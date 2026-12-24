@@ -941,8 +941,8 @@ export class SupervisorLifecycle {
     return false;
   }
 
-  async upgradeActivity(scene, from, until) {
-    try { return await this.lastActivity(scene, from, until); }
+  async upgradeActivity(scene, from) {
+    try { return await this.lastActivity(scene, from); }
     catch (cause) {
       this.d.reportError?.(cause, { phase: 'upgrade_activity' });
       return Infinity;
@@ -954,16 +954,17 @@ export class SupervisorLifecycle {
     const minIdle = hotTtlMs(context);
     if (modeOf(context) !== 'multi' || scene.sessionGroup === 'origin' ||
         preparation?.sessionGroup !== scene.sessionGroup || preparation.at - preparation.last < minIdle ||
-        !this.idle(scene) || scene.turnOpen === true || this.activeSubagents(scene, context) ||
-        scene.lastSubagentActivityAt >= preparation.at) return false;
+        !this.idle(scene) || scene.turnOpen === true || this.activeSubagents(scene, context)) return false;
+    // The upgrade may interrupt child work. Keep continuation for child
+    // activity during the check even though the TTL recheck ignores it.
+    if (scene.lastSubagentActivityAt >= preparation.at) return false;
     const ack = await this.d.db.getControlById(preparation.controlId);
     if (ack?.status !== 'done' || !Number.isSafeInteger(ack.updated_at) ||
         ack.updated_at < Math.floor(preparation.at / 1000) ||
         ack.updated_at > Math.floor(preparation.deadline / 1000)) return false;
-    // Ignore transcript activity from the check through its ACK. C4 messages,
-    // child activity and defer-reclaim still override the pre-check sample.
-    const last = await this.upgradeActivity(scene, preparation.at, ack.updated_at * 1000 + 999);
-    return last <= preparation.last && this.now() - preparation.last >= minIdle;
+    // The check turn includes the closing reply after ACK. Apply the TTL
+    // cutoff to transcript activity and still count C4 messages and deferrals.
+    return await this.upgradeActivity(scene, preparation.at) <= preparation.last;
   }
 
   manualBlocked(request, context) {

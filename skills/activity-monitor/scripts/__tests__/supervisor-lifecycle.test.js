@@ -417,9 +417,15 @@ test('upgrade restart sends a bound check first and fences only after it is answ
 const deferRequest = (extra = {}) => ({ sessionGroup: 'a', expectedRunId: 'run-a', reason: 'background command', ...extra });
 
 test('only an eligible run with a timely upgrade ACK and fresh idle confirmation can skip continuation', async t => {
+  const finishCheck = f => {
+    f.now += 3000;
+    f.scenes[0].lastActivityAt = f.now;
+    f.scenes[0].idleSince = f.now;
+    f.now += 3000;
+  };
   for (const [label, change, skips] of [
-    ['idle at the threshold, with transcript activity from the check', f => { f.scenes[0].lastActivityAt = f.now; }, true],
-    ['new inbound activity', f => { f.lastActivity = f.now; }, false],
+    ['idle at the threshold, with a closing reply after ACK', finishCheck, true],
+    ['inbound activity after ACK', f => { finishCheck(f); f.lastActivity = f.now; }, false],
     ['recently active at dispatch', () => {}, false],
     ['active subagent', f => { f.scenes[0].activeSubagents = [{ lastActivityAt: f.now }]; }, false],
     ['new child activity within the ACK window', f => { f.scenes[0].lastSubagentActivityAt = f.now; }, false],
