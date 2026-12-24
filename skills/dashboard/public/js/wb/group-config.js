@@ -70,7 +70,11 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     try {
       const value = await request('/api/instance/runtime-options?' + new URLSearchParams({ runtime, model }));
       if (!active() || state.meta !== cache || !value?.model_thresholds) return;
-      state.meta[runtime] = { ...state.meta[runtime], ...value, model_thresholds: { ...state.meta[runtime]?.model_thresholds, ...value.model_thresholds } };
+      // Take only the thresholds into a loaded catalog: the rest of this reply, the default model included,
+      // can predate a catalog reload.
+      const current = state.meta[runtime];
+      if (!current) return;
+      state.meta[runtime] = { ...current, model_thresholds: { ...current.model_thresholds, ...value.model_thresholds } };
       publish();
     } catch { /* Keep the threshold explicitly unknown until the editor is opened again. */ }
   }

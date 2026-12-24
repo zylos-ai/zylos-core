@@ -439,7 +439,7 @@ function liveEditor({ config, defaultRuntime = 'agy', meta = { agy: agyDefaults,
     if (pathname === '/api/instance/runtime-options') {
       const runtime = searchParams.get('runtime');
       metaReads.push(runtime);
-      return onMeta ? onMeta(runtime, metaReads.length) : structuredClone(meta[runtime]);
+      return onMeta ? onMeta(runtime, metaReads.length, searchParams) : structuredClone(meta[runtime]);
     }
     if (options.method === 'PUT') return onSave(JSON.parse(options.body));
     if (pathname === '/api/groups/dashboard%3Atest') return detail();
@@ -622,4 +622,39 @@ test('reopening the editor reads the catalog again and checks the current defaul
   await tick();
   assert.equal(g.controller.state.meta.agy.current_model, 'carbon');
   assert.deepEqual(g.checks, [['agy', 'carbon', 'high']]);
+});
+
+test('a late threshold reply cannot restore an old default while or after the catalog reloads', async () => {
+  // The catalog and the default check failed; the threshold read for the old default is still in flight.
+  // Retry reloads a catalog that names a new default; the threshold reply comes before or after it.
+  const newDefaults = { ...codexDefaults, current_model: 'gpt-new', current_effort: 'medium' };
+  for (const thresholdFirst of [true, false]) {
+    const threshold = deferred(), catalog = deferred();
+    const f = liveEditor({ config: savedConfig({ runtime: 'codex', pinned: true }), defaultRuntime: 'codex',
+      onMeta: (runtime, n, params) => params.has('model') ? threshold.promise
+        : n === 1 ? { ...structuredClone(codexDefaults), models: [], catalog_error: { code: 'command_failed' } } : catalog.promise,
+      onCheck: (_, n) => n === 1 ? checkResult(null, { code: 'command_failed' }) : checkResult(false) });
+    await tick();
+    assert.deepEqual(f.checks, [['codex', 'gpt-old', 'high']]);
+    assert.equal(f.metaReads.length, 2, 'the catalog and the old default threshold were read');
+    f.button('wb.catalog.retry').dispatch('click');
+    await tick();
+    const stale = { ...structuredClone(codexDefaults), model_thresholds: { 'gpt-old': 60 } };
+    if (thresholdFirst) {
+      threshold.resolve(stale);
+      await tick();
+      assert.equal(f.checks.length, 1, 'the threshold reply does not end the reload');
+      assert.equal(f.controller.state.meta.codex, undefined, 'the catalog still reads as loading');
+      catalog.resolve(structuredClone(newDefaults));
+    } else {
+      catalog.resolve(structuredClone(newDefaults));
+      await tick();
+      threshold.resolve(stale);
+    }
+    await tick();
+    const order = thresholdFirst ? 'threshold first' : 'catalog first';
+    assert.deepEqual(f.checks.slice(1), [['codex', 'gpt-new', 'medium']], order);
+    assert.equal(f.controller.state.meta.codex.current_model, 'gpt-new', order);
+    assert.ok(f.texts().includes('wb.config.defaultNotOffered: GPT New · medium'), order);
+  }
 });
