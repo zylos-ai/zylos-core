@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
-import { createStore } from '../../c4-v2-store.js';
-import { launcherProcess } from '../../../../../cli/lib/launcher-process.js';
+import { createStore } from '../../skills/comm-bridge/scripts/c4-v2-store.js';
+import { launcherProcess } from '../../cli/lib/launcher-process.js';
 
 const [filename, runId] = process.argv.slice(2);
 const database = new Database(filename, { timeout: 3000 });

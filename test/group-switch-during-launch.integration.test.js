@@ -3,11 +3,11 @@ import { test } from 'node:test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { routerFixture, deferred, flush } from './helpers/router-fixture.js';
-import { createConfigHandler } from '../c4-config-handler.js';
-import { SupervisorAdmission } from '../../../activity-monitor/scripts/supervisor-admission.js';
-import { SupervisorRunEndings } from '../../../activity-monitor/scripts/supervisor-run-endings.js';
-import { launcherProcess } from '../../../../cli/lib/launcher-process.js';
+import { routerFixture, deferred, flush } from '../skills/comm-bridge/scripts/__tests__/helpers/router-fixture.js';
+import { createConfigHandler } from '../skills/comm-bridge/scripts/c4-config-handler.js';
+import { SupervisorAdmission } from '../skills/activity-monitor/scripts/supervisor-admission.js';
+import { SupervisorRunEndings } from '../skills/activity-monitor/scripts/supervisor-run-endings.js';
+import { launcherProcess } from '../cli/lib/launcher-process.js';
 
 const group = 'telegram';
 const oldConfig = { runtime: 'claude', mode: 'default' };
@@ -50,10 +50,10 @@ async function pauseLaunch(f) {
 }
 
 for (const { name, mode, scope, continuation } of [
-  { name: '1 new message', mode: 'multi', scope: group },
-  { name: '1 continuation', mode: 'multi', scope: group, continuation: true },
-  { name: '2 native single Origin', mode: 'single', scope: origin },
-  { name: '2 multi Origin', mode: 'multi', scope: origin },
+  { name: 'new message', mode: 'multi', scope: group },
+  { name: 'continuation', mode: 'multi', scope: group, continuation: true },
+  { name: 'native single Origin', mode: 'single', scope: origin },
+  { name: 'multi Origin', mode: 'multi', scope: origin },
 ]) {
   test(name + ' rejects group switching after the last configuration read', { timeout: 5000 }, async t => {
     const f = routerFixture(t, { mode });
@@ -98,7 +98,7 @@ function deletion(f) {
   return () => admission.handle(deleteRequest());
 }
 
-test('10.4 deletion before tmux creation refuses admission and preserves the continuation reservation', { timeout: 5000 }, async t => {
+test('deletion before tmux creation refuses admission and preserves the continuation reservation', { timeout: 5000 }, async t => {
   const f = routerFixture(t);
   f.put(origin);
   prepareContinuation(f);
@@ -115,20 +115,20 @@ test('10.4 deletion before tmux creation refuses admission and preserves the con
   }
 });
 
-test('10.4 a deletion fence prevents taking a slot in the write transaction', async t => {
+test('a deletion fence prevents taking a slot in the write transaction', async t => {
   const f = routerFixture(t);
   assert.equal((await deletion(f)()).result, 'accepted');
   assert.deepEqual(f.db.takeSlot(group, { runId: 'competing', k: 1 }), { taken: false, reason: 'fenced' });
   assert.deepEqual(f.db.listSlotOccupancy(), []);
 });
 
-test('10.4 deletion admission still succeeds with no reservation', async t => {
+test('deletion admission still succeeds with no reservation', async t => {
   const f = routerFixture(t);
   assert.equal((await deletion(f)()).result, 'accepted');
   assert.equal(f.db.getDrainFence(group)?.reason, 'delete');
 });
 
-test('7, 10 and 10.4 Supervisor preserves a dead launcher during its grace period, then deletion can retry', { timeout: 5000 }, async t => {
+test('Supervisor preserves a dead launcher during its grace period, then deletion can retry', { timeout: 5000 }, async t => {
   const f = routerFixture(t);
   f.add(group);
   const change = commands(f, 'multi', group);
@@ -169,7 +169,7 @@ function reserve(f, scope, runId, launchConfig = oldConfig) {
   return f.db.takeSlot(scope, { k: 3, ...(newApi ? options : { runId }) });
 }
 
-test('4 READY observed before settlement is still starting', async t => {
+test('READY observed before settlement is still starting', async t => {
   const f = routerFixture(t);
   const scope = f.add(group).session_group ?? group;
   reserve(f, scope, 'starting');
@@ -180,7 +180,7 @@ test('4 READY observed before settlement is still starting', async t => {
   assert.deepEqual(restarts, []);
 });
 
-test('4 a run which settles after a not-ready observation remains outside that restart request', async t => {
+test('a run which settles after a not-ready observation remains outside that restart request', async t => {
   const f = routerFixture(t);
   f.add(group);
   reserve(f, group, 'starting');
@@ -193,7 +193,7 @@ test('4 a run which settles after a not-ready observation remains outside that r
   assert.deepEqual(restarts, []);
 });
 
-test('5 a ready confirmed run is restarted with exactly the observed identity', async t => {
+test('a ready confirmed run is restarted with exactly the observed identity', async t => {
   const f = routerFixture(t);
   f.add(group);
   reserve(f, group, 'ready');
@@ -206,7 +206,7 @@ test('5 a ready confirmed run is restarted with exactly the observed identity', 
   assert.deepEqual(restarts, [{ sessionGroup: group, runId: 'ready' }]);
 });
 
-test('6 a reservation that disappears before the write does not generate a restart', async t => {
+test('a reservation that disappears before the write does not generate a restart', async t => {
   const f = routerFixture(t);
   f.add(group);
   const { prior } = reserve(f, group, 'failed');
@@ -220,14 +220,14 @@ test('6 a reservation that disappears before the write does not generate a resta
   assert.deepEqual(restarts, []);
 });
 
-test('11 late adoption cannot replace another launcher’s reservation', t => {
+test('late adoption cannot replace another launcher’s reservation', t => {
   const f = routerFixture(t);
   assert.equal(reserve(f, group, 'current').taken, true);
   assert.deepEqual(f.db.adoptSlot(group, { runId: 'late' }), { adopted: false, reason: 'launching' });
   assert.equal(f.db.listSlotOccupancy()[0].runId, 'current');
 });
 
-test('14 late end or cleanup of an older slot leaves the current ordinary run', t => {
+test('late end or cleanup of an older slot leaves the current ordinary run', t => {
   const f = routerFixture(t);
   assert.equal(reserve(f, group, 'current').taken, true);
   f.db.recordRunEnd(group, { runId: 'old', reason: 'unexpected' });
@@ -235,7 +235,7 @@ test('14 late end or cleanup of an older slot leaves the current ordinary run', 
   assert.equal(f.db.listSlotOccupancy()[0].runId, 'current');
 });
 
-test('17 replacement already settled after observation requires fresh confirmation scope', async t => {
+test('replacement already settled after observation requires fresh confirmation scope', async t => {
   const f = routerFixture(t);
   f.add(group);
   let first = true;
@@ -256,7 +256,7 @@ test('17 replacement already settled after observation requires fresh confirmati
   assert.deepEqual(restarts, [{ sessionGroup: group, runId: 'replacement' }]);
 });
 
-test('17 an active launch provision allows a same-value pin', async t => {
+test('an active launch provision allows a same-value pin', async t => {
   const f = routerFixture(t);
   f.add(group);
   reserve(f, group, 'current');
@@ -266,7 +266,7 @@ test('17 an active launch provision allows a same-value pin', async t => {
   assert.deepEqual(restarts, []);
 });
 
-test('17a a settled run can need a restart even when the stored override is already effective', async t => {
+test('a settled run can need a restart even when the stored override is already effective', async t => {
   const f = routerFixture(t);
   f.add(group);
   f.db.setSessionRuntimeConfig({ sessionGroup: group, runtime: 'codex' });
@@ -288,7 +288,7 @@ test('17a a settled run can need a restart even when the stored override is alre
   assert.deepEqual(restarts, [{ sessionGroup: group, runId: 'same-value' }]);
 });
 
-test('18 stopped group runtime switching still updates the override without restarting', async t => {
+test('stopped group runtime switching still updates the override without restarting', async t => {
   const f = routerFixture(t);
   f.add(group);
   const { set, read, restarts } = commands(f, 'multi', group);
@@ -318,7 +318,7 @@ async function beginWithChangedConfig(f, scope) {
   return f.calls.filter(([type]) => type === 'launch').map(([, launch]) => launch);
 }
 
-test('3 and 9 Origin starts with the configuration committed after the first read', async t => {
+test('Origin starts with the configuration committed after the first read', async t => {
   const f = routerFixture(t, { mode: 'single' });
   afterFirstRead(f, origin, () => {
     assert.equal(f.db.setSessionRuntimeConfig({ sessionGroup: origin, runtime: 'codex' }).changed, true);
@@ -329,7 +329,7 @@ test('3 and 9 Origin starts with the configuration committed after the first rea
 });
 
 for (const scope of [group, origin]) {
-  test('12 new assertion: a replacement Router settles a ready ' + scope + ' run then Supervisor prunes it', async t => {
+  test('a replacement Router settles a ready ' + scope + ' run then Supervisor prunes it', async t => {
     const f = routerFixture(t);
     if (scope !== origin) f.put(origin);
     reserve(f, scope, 'ready');
@@ -347,7 +347,7 @@ for (const scope of [group, origin]) {
   });
 }
 
-test('13a a Router with an older observation does not start a second Origin', async t => {
+test('a Router with an older observation does not start a second Origin', async t => {
   const f = routerFixture(t);
   afterFirstRead(f, origin, () => {
     reserve(f, origin, 'first');
@@ -364,7 +364,7 @@ test('13a a Router with an older observation does not start a second Origin', as
   }
 });
 
-test('14 new assertion: late Origin end and prune preserve the replacement identity', t => {
+test('late Origin end and prune preserve the replacement identity', t => {
   const f = routerFixture(t);
   reserve(f, origin, 'new');
   f.db.recordRunEnd(origin, { runId: 'old', reason: 'unexpected' });
@@ -375,7 +375,7 @@ test('14 new assertion: late Origin end and prune preserve the replacement ident
 });
 
 for (const scope of [group, origin]) {
-  test('16 same-value pin makes the Router retry launch preparation for ' + scope, async t => {
+  test('same-value pin makes the Router retry launch preparation for ' + scope, async t => {
     const f = routerFixture(t);
     if (scope !== origin) { f.put(origin); f.add(group); }
     const getReads = afterFirstRead(f, scope, () => f.db.setSessionRuntimeConfig({ sessionGroup: scope, runtime: 'claude' }));
@@ -393,7 +393,7 @@ for (const scope of [group, origin]) {
 }
 
 for (const failure of ['NAME_CONFLICT', 'HOOK_REJECTED']) {
-  test('8 ' + failure + ' releases a launch which previously blocked switching', async t => {
+  test(failure + ' releases a launch which previously blocked switching', async t => {
     const f = routerFixture(t);
     f.put(origin);
     f.add(group);
@@ -417,7 +417,7 @@ for (const failure of ['NAME_CONFLICT', 'HOOK_REJECTED']) {
   });
 }
 
-test('15 Supervisor prunes an absent settled run while the same launcher still protects an unsettled run', async t => {
+test('Supervisor prunes an absent settled run while the same launcher still protects an unsettled run', async t => {
   const f = routerFixture(t);
   f.add(group);
   reserve(f, group, 'settled');
@@ -433,7 +433,7 @@ test('15 Supervisor prunes an absent settled run while the same launcher still p
   assert.deepEqual(absentGroup.restarts, []);
 });
 
-test('13 new assertion: only one of two Router processes can claim Origin', { timeout: 8000 }, async t => {
+test('only one of two Router processes can claim Origin', { timeout: 8000 }, async t => {
   const f = routerFixture(t, { databaseFile: true });
   if (typeof f.db.claimOriginRun !== 'function') return t.skip('The Origin reservation is introduced in this change');
   const worker = fileURLToPath(new URL('./helpers/origin-run-claim-worker.js', import.meta.url));
@@ -459,7 +459,7 @@ test('13 new assertion: only one of two Router processes can claim Origin', { ti
   assert.equal(f.db.listSessionRuns()[0]?.runId, outcomes.find(outcome => outcome.taken).runId);
 });
 
-test('8 prelaunch exception releases the reservation and allows a later launch', async t => {
+test('prelaunch exception releases the reservation and allows a later launch', async t => {
   const f = routerFixture(t);
   f.add(group);
   f.put(origin);
@@ -485,7 +485,7 @@ test('8 prelaunch exception releases the reservation and allows a later launch',
   assert.equal(f.scene.get(group)?.launchConfig.runtime, 'codex');
 });
 
-test('5 a group retries with new configuration when a switch commits before the slot is taken', async t => {
+test('a group retries with new configuration when a switch commits before the slot is taken', async t => {
   const f = routerFixture(t);
   f.put(origin);
   f.add(group);
@@ -496,7 +496,7 @@ test('5 a group retries with new configuration when a switch commits before the 
   assert.deepEqual(launches.map(launch => launch.launchConfig), [{ runtime: 'codex', mode: 'default' }]);
 });
 
-test('8 early Origin return releases the claim after blocking a concurrent switch', async t => {
+test('early Origin return releases the claim after blocking a concurrent switch', async t => {
   const f = routerFixture(t, { mode: 'single' });
   f.add('system');
   const change = commands(f, 'single', origin);

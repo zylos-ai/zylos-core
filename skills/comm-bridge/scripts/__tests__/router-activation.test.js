@@ -61,3 +61,29 @@ for (const ready of [false, true]) {
     assert.equal(router.state.activations.has('a'), ready);
   });
 }
+
+test('failed launcher identity defers activation without reserving a run', async t => {
+  for (const group of ['a', 'origin']) {
+    await t.test(group, async t => {
+      const { launcherProcess } = await import('../../../../cli/lib/launcher-process.js');
+      const f = routerFixture(t);
+      if (group === 'origin') f.add('system');
+      else { f.put('origin'); f.add(group); }
+      f.deps.readLauncherIdentity = () => null;
+
+      await f.create().initialize();
+      await f.rounds(2);
+      f.advance(5000);
+      await f.rounds(3);
+      assert.ok(f.events.some(event => event.event === 'launcher_identity_unavailable' && event.session_group === group));
+      assert.deepEqual(f.db.listSessionRuns(), []);
+      assert.deepEqual(calls(f, 'launch'), []);
+
+      f.deps.readLauncherIdentity = launcherProcess.identity;
+      await f.rounds(5);
+      assert.equal(calls(f, 'launch').length, 1);
+      assert.equal(calls(f, 'launch')[0][1].sessionGroup, group);
+      assert.equal(f.db.listSessionRuns()[0]?.phase, 'settled');
+    });
+  }
+});

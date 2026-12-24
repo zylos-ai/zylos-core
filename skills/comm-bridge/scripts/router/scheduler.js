@@ -256,13 +256,17 @@ export function createRouter(dependencies, configuration = {}) {
   }
   function adoptReadySlots() {
     if (!state.sceneObservable) return;
+    let launching;
     for (const group of state.listed) {
       const live = state.live.get(group);
       if (!live?.present || !live.ready || !live.runId) continue;
       const own = state.slots.get(group);
       try {
         if (group === 'origin' || (own?.state === 'running' && own.runId === live.runId)) {
-          deps.db.settleRun(group, live.runId);
+          launching ??= new Map(deps.db.listSessionRuns()
+            .filter(record => record.phase === 'launching')
+            .map(record => [record.sessionGroup, record.runId]));
+          if (launching.get(group) === live.runId) deps.db.settleRun(group, live.runId);
           continue;
         }
         if (state.mode !== 'multi') continue;

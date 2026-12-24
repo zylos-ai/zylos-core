@@ -37,6 +37,11 @@ export function createActivationManager(context) {
     const current = readLaunch(group);
     return original.runtimeSource === current.runtimeSource && sameLaunchConfig(original.launchConfig, current.launchConfig);
   };
+  function identifyLauncher(group) {
+    const identity = (deps.readLauncherIdentity ?? launcherProcess.identity)();
+    if (!identity) diagnostic('launcher_identity_unavailable', { session_group: group });
+    return identity;
+  }
   const requests = new Map();
   const uncertain = new Map();
   const uuid = deps.randomUUID ?? randomUUID;
@@ -124,8 +129,10 @@ export function createActivationManager(context) {
         if (before.present || deps.db.getDrainFence(group) !== null || deps.db.getDrainFence('*') !== null) {
           context.capacityWaits?.clear(group); return;
         }
+        const launcher = identifyLauncher(group);
+        if (!launcher) return;
         runId = uuid();
-        slot = deps.db.takeSlot(group, { runId, k: options.poolSize(), launcher: launcherProcess.identity(), ...launch });
+        slot = deps.db.takeSlot(group, { runId, k: options.poolSize(), launcher, ...launch });
         context.refreshSlots();
         if (!slot.taken) {
           if (slot.reason === 'fenced') context.deferOpportunity(group);
@@ -167,8 +174,10 @@ export function createActivationManager(context) {
         if (!current || current.id !== candidate.id) return;
         if (!deps.db.claimConversation(current.id)) return;
       } else {
+        const launcher = identifyLauncher(group);
+        if (!launcher) return;
         runId ??= uuid();
-        originClaim = deps.db.claimOriginRun({ runId, launcher: launcherProcess.identity(), ...launch });
+        originClaim = deps.db.claimOriginRun({ runId, launcher, ...launch });
         if (!originClaim.taken || !unchanged(group, launch)) return;
         const live = await deps.readLiveIdentity(group);
         state.live.set(group, live);
@@ -241,8 +250,10 @@ export function createActivationManager(context) {
       if (!current) return;
       opportunity = context.acquireOpportunity(group, { id: group, continuation: true });
       if (!opportunity) return;
+      const launcher = identifyLauncher(group);
+      if (!launcher) return;
       runId = uuid();
-      slot = deps.db.takeSlot(group, { runId, k: options.poolSize(), launcher: launcherProcess.identity(), ...launch });
+      slot = deps.db.takeSlot(group, { runId, k: options.poolSize(), launcher, ...launch });
       context.refreshSlots();
       if (!slot.taken) {
         if (slot.reason === 'fenced') context.deferOpportunity(group);
@@ -388,7 +399,10 @@ export function createActivationManager(context) {
       const live = converging || afterLaunch ? await deps.readLiveIdentity(group) : state.live.get(group);
       if (converging || afterLaunch) state.live.set(group, live);
       if (live?.present && live.runId === activation.runId && live.ready) {
-        deps.db.settleRun(group, activation.runId);
+        if (!activation.runSettled) {
+          deps.db.settleRun(group, activation.runId);
+          activation.runSettled = true;
+        }
         context.releaseLaunch(group);
         context.continuationRestarts.ready(group);
         return;
