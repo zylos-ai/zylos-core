@@ -14,6 +14,7 @@ const { UNSUPPORTED } = await loadCoreModule('runtime/contract.js');
 const { readSessionMode, readZylosConfigOrThrow } = await loadCoreModule('config.js');
 const { readRuntimeHealth, readAccountUsage } = await loadCoreModule('session-state-reader.js');
 const { zylosRoot } = await loadCoreModule('session-group-paths.js');
+const { refreshCatalog } = await loadCoreModule('model-catalog.js');
 const { readWorkspaceTimezone } = await loadCoreModule('env.js');
 const number = (value, fallback) => Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : fallback;
 const enabled = (value, fallback) => value === undefined ? fallback : value === true || value === 'true';
@@ -32,8 +33,8 @@ function runScript(script, timeoutMs, { args = [], signal, env } = {}) {
 export class SupervisorMachineTasks {
   constructor({zylosDir=zylosRoot(),readMode=readSessionMode,readConfig=readZylosConfigOrThrow,
     resolveTargetRuntime,readHealth=readRuntimeHealth,readUsage=readAccountUsage,now=Date.now,
-    enqueue=enqueueMachineControl,execute=runScript,log=()=>{}}={}) {
-    Object.assign(this,{zylosDir,readMode,readConfig,resolveTargetRuntime,readHealth,readUsage,now,enqueue,execute,log});
+    enqueue=enqueueMachineControl,execute=runScript,refresh=refreshCatalog,log=()=>{}}={}) {
+    Object.assign(this,{zylosDir,readMode,readConfig,resolveTargetRuntime,readHealth,readUsage,now,enqueue,execute,refresh,log});
     this.pending=new Map();this.monitors=new Map();this.stopped=false;
     this.dreamAbort = new AbortController();
   }
@@ -92,6 +93,11 @@ export class SupervisorMachineTasks {
       const output=String(await this.execute(fileURLToPath(new URL('../../zylos-memory/scripts/daily-commit.js',import.meta.url)),30000)??'').trim();
       if(output)this.log(`daily-memory-commit-state: ${output}`);
     },{recordFailure:true});
+    this.daily('model-catalog-refresh-state', 1, parts, async () => {
+      const { status, revision, reason } = await this.refresh({ zylosDir: this.zylosDir });
+      if (status === 'failed') throw new Error(`Model catalog refresh failed: ${reason}`);
+      this.log(`model-catalog-refresh-state: ${status} (revision ${revision})`);
+    }, { catchUp: true, recordFailure: true });
     if (!context.transition) {
       this.daily('daily-memory-dream-state', Number(config.memory_dream_hour ?? 2), parts, async () => {
         const output = await this.execute(fileURLToPath(new URL('../../zylos-memory/scripts/dream.js', import.meta.url)), undefined, {

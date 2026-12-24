@@ -64,6 +64,7 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `fleet.read` | `GET /api/fleet` |
 | `stt.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/stt/transcribe`, `POST /api/capabilities/v1/stt/stream-ticket`, `WS /api/capabilities/v1/stt/stream` |
 | `tts.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/tts/synthesize` |
+| `infer.use` | `GET /api/capabilities/v1`, `POST /api/capabilities/v1/infer` |
 
 Conversation and terminal permissions still need the remote access switch (`chat_allow_remote`): a custom key holding the permission gets 403 `remote_chat_disabled` while the switch is off, as an admin key does; a key without the permission gets `insufficient_scope` first, as a read key does. No custom key can use `/api/keys`, `PUT /api/settings/chat`, `/api/fleet/agents`, `/api/session-hosts`, `/api/sandbox`, deletion or deletion previews, or the `/fleet/:name/...` proxy (the proxy reaches the other machine with the key saved at registration, which may be admin). Fleet shows a remote machine registered with a custom key as read access.
 
@@ -241,15 +242,17 @@ Example: `GET /api/instance/resources?range=24h`.
 
 ### GET /api/instance/runtime-options
 
-**Access:** Read. **Parameters:** `runtime=claude|codex|agy` (defaults to the saved instance runtime), optional `model` to include its threshold metadata.
+**Access:** Read. **Parameters:** `runtime=claude|codex|agy` (defaults to the saved instance runtime), optional `model` to include its threshold metadata. Optional `check_model` and `check_effort` must be supplied together.
 
-Returns `runtime:string`, `current_model:string|null`, `current_effort:string|null`, `models:Array<{id:string,display_name?:string}>`, `efforts_by_model:Record<string,string[]>`, `catalog_strict:boolean|null`, `catalog_error:{code:string,message:string}|null`, `combined_model_effort:boolean`, `model_thresholds:Record<string,number>`, `model_threshold_max:Record<string,number>`, `new_session_threshold:number`, `session_hot_ttl:object`, `dream:object`, `zylos_version:string`, `runtime_cli:string`, and `cc_version:string|null`. The CLI version is null when unavailable. Threshold values and maxima are percentages. A true `catalog_strict` indicates a closed catalog. This field is null for runtimes without model overrides. The response reports configured defaults and available choices and omits the Origin observation fields `running_model` and `running_effort`.
+Returns `runtime:string`, `current_model:string|null`, `current_effort:string|null`, `models:ModelOption[]`, `efforts_by_model:Record<string,string[]>`, `catalog_strict:boolean|null`, `catalog_error:{code:string,message:string}|null`, `combined_model_effort:boolean`, `model_thresholds:Record<string,number>`, `model_threshold_max:Record<string,number>`, `new_session_threshold:number`, `session_hot_ttl:object`, `dream:object`, `zylos_version:string`, `runtime_cli:string`, and `cc_version:string|null`. The CLI version is null when unavailable. Threshold values and maxima are percentages. A true `catalog_strict` indicates that the selector uses its catalog and shows the current configured model. This field is null for runtimes without model overrides. The response reports configured defaults and available choices and omits the Origin observation fields `running_model` and `running_effort`.
+
+A `ModelOption` is `{id:string,display_name?:string,deprecated:boolean,requires_runtime_version:string|null}`. The version is set when the installed CLI is older than the catalog minimum. It is null when no upgrade requirement can be established. A new selection of a deprecated model or one requiring an upgrade returns `invalid_model`. An existing selection remains available for effort changes.
 
 When `combined_model_effort` is true, send a new model and its selected effort together. An empty array for a listed model means it has no independent effort, and a missing entry means its capabilities are unavailable. Antigravity returns the model catalog bundled with the installed Zylos version. Saving a model or effort still validates the selection against the instance's current CLI authentication mode. `GET /api/instance` and the corresponding stream projection expose `defaults[runtime].combined_model_effort:boolean` along with saved values without discovering the catalog.
 
 When the runtime supports a custom session model, the response includes `session_model:{id:string,label:string,effort:string,current:object|null}`. The `current` description is null for ordinary defaults. A saved custom default reports `{id:string,label:string,selections:string[],labels:Array<string|null>}`, with variant IDs and display labels in role order. Empty IDs and null labels indicate role defaults. `current_model` holds the encoded string for a custom default, and `current_effort` is null. The standard response omits `session_model` when the runtime has no custom editor. The label is a Dashboard translation key. Use `session_model_choices=1` when opening the custom model editor. That request returns only `{session_model}` and checks the runtime account. Its `roles` field lists ordered `{label,models}` entries, where each model has `id`, `label`, and `variants:Array<{id,label,effort}>`. A null `roles` means the account lacks customization. A failed probe returns `session_model.error:"catalog_unavailable"`. A runtime without a custom editor returns `session_model:null` for this request.
 
-`dream` is `{model:string|null,effort:string|null,default_model:string,default_effort:string|null,efforts:string[]}` for this runtime's nightly dreaming calls: `model` and `effort` are the values saved for this runtime (`memory_dream_model` / `memory_dream_effort` in the instance configuration, also written by `zylos config set`), null meaning the runtime's default is used; `default_model` and `default_effort` are those defaults; `efforts` lists the effort values the runtime accepts. A runtime whose model name carries the effort (Antigravity) has `default_effort:null` and empty `efforts`.
+`dream` contains `model:string|null`, `effort:string|null`, `default_model:string`, `default_effort:string|null`, and `efforts:string[]`. Null model or effort indicates that the default applies. The effort list and its default apply to the effective model. The response reports the saved effort so the Dashboard can identify an unavailable selection. A model without separate efforts has `default_effort:null` and empty `efforts`. Where a runtime accepts legacy model IDs that carry an effort, `model` and `effort` report the model and effort such an ID names, and saving either value stores them as that pair.
 
 `notice_language` is `{language:string|null, options:Array<{code:string,label:string}>}`. It reports the same instance-wide setting for every runtime. A null value uses legacy notice wording. The options pair each supported code with its native name.
 
@@ -257,9 +260,11 @@ When the runtime supports a custom session model, the response includes `session
 
 `session_model.threshold_model_display_name` is the optional display name for that preset from the runtime adapter's model catalog. The Dashboard uses it in the shared-threshold note and save confirmation. Requests still use the model ID.
 
-**Errors:** 400 `INVALID_RUNTIME`; common read errors.
+When both check parameters are supplied, the response is solely `{model_check:{available:boolean|null,catalog_error?:{code:string,message:string}}}`. The read-only check uses the account's live catalog independently of the standard options metadata. `available:true` indicates that the model and effort are offered, `false` indicates a missing model or invalid effort, and `null` indicates that live checking is unsupported or the catalog could not be read. Read failures include `catalog_error`. For a model with an empty effort list, supply `not_applicable`. A custom model checks each nonempty variant against the corresponding role's live choices and requires the editor's effort value. A runtime account that does not support custom models returns `available:false`.
 
-Example: `GET /api/instance/runtime-options?runtime=codex`.
+**Errors:** 400 `INVALID_RUNTIME` or `invalid_model_check` (only one check parameter supplied), and common read errors.
+
+Example: `GET /api/instance/runtime-options?runtime=codex`. Live check example: `GET /api/instance/runtime-options?runtime=agy&check_model=gemini-4-neon&check_effort=high`.
 
 ### PUT /api/instance/defaults
 
@@ -418,6 +423,8 @@ Offline rows include `id`, `displayName`, `channel`, `lastActivityAt`, `flags`, 
 
 In single-session mode, Origin receives messages from every channel group. Its pending queue count and oldest timestamp aggregate all C4 delivery queues, and its latest received-message preview is selected across those groups. The Origin row's `queued` flag, the queued-row count in `counts.running.flags.queued`, `currentAction.message`/`receivedAt`, and detail `queue`/`preview` use these same collected observations. Detail `raw` is read from the same source group as the selected preview. The queued-row count counts Origin once when its pending message count is positive. Multi-session mode keeps each group's own queue and received-message scope.
 
+`GET /api/groups` and `GET /api/groups/:id` use the optional `X-Zylos-Locale` header for quote counts in message previews. `en` selects English and all other values, including an omitted header, select Chinese.
+
 | Primary state | Meaning |
 |---|---|
 | `working` | Running group whose conversation activity header reads `working.on` as true because the main Agent, a child Agent or a command is working |
@@ -492,7 +499,7 @@ Example: `GET /api/groups/activity?range=6h&ids=origin,telegram%3Aexample`.
 
 **Access:** Read. **Parameters:** encoded group ID; optional `include=raw,config`. Omit the parameter to request neither part. Either name can be selected independently, once. The Origin Operations Interface retains its default of both parts and accepts an empty `include=` to omit them.
 
-Returns the complete group observation, including the applicable list fields plus `sessionGroup:string|null`, `name:object|null`, `side:"running"|"offline"`, `presence:string`, `live:object|null`, `fence:object|null`, `working:object|null`, `queue:object|null`, `wait:object|null`, `target:object|null`, `launchConfig:object|null`, `createdAt:string|null`, `c4:object|null`, `tools:array`, and other source observations. `readAt:string` is the snapshot’s ISO observation timestamp. `runtimeInfo` is the group-specific object `{runtime:string|null,model:string|null,effort:string|null,runningVersion:string|null,installedVersion:string|null,update:string|null,pendingRestart:boolean}`. Its runtime/model/effort and running version are observed group values; unavailable strings remain null. `installedVersion` is the installed version for that runtime; `update` is an available newer version string or null, using the same version comparison as `versions[runtime]`. `pendingRestart` is true only on the running side when known evidence identifies a newer installed CLI or a desired runtime/model/effort that differs from the current observation. False does not establish that unknown values match. This group-specific object does not appear in `/api/instance`.
+Returns the complete group observation, including the applicable list fields plus `sessionGroup:string|null`, `name:object|null`, `side:"running"|"offline"`, `presence:string`, `live:object|null`, `fence:object|null`, `working:object|null`, `queue:object|null`, `wait:object|null`, `target:object|null`, `launchConfig:object|null`, `createdAt:string|null`, `c4:object|null`, `tools:array`, and other source observations. `readAt:string` is the snapshot’s ISO observation timestamp. `runtimeInfo` is the group-specific object `{runtime:string|null,model:string|null,effort:string|null,runningVersion:string|null,installedVersion:string|null,update:string|null,pendingRestart:boolean,modelMismatch:boolean}`. Its runtime/model/effort and running version are observed group values; unavailable strings remain null. `installedVersion` is the installed version for that runtime; `update` is an available newer version string or null, using the same version comparison as `versions[runtime]`. `pendingRestart` is true only on the running side when known evidence identifies a newer installed CLI or a desired runtime/model/effort that differs from the current observation. When `modelMismatch` is true, a running session was launched with the same explicit runtime/model/effort override that is currently saved, but the adapter confirms that the observed model or effort differs. This discrepancy is excluded from `pendingRestart`. Independent restart reasons still apply. False does not establish that unknown values match. This group-specific object does not appear in `/api/instance`.
 
 Detail also includes `currentAction:{tool:string|null,message:string|null,receivedAt:string|null}` using the same bounded, sanitized projection as a running list row. Optional `include` extras do not change this field.
 
@@ -1220,6 +1227,8 @@ On the Mine tab, admin credentials also receive `summary: {latest,unread_convers
 
 `GET /api/conversations`, `GET /api/conversations/:id/messages`, `GET /api/conversations/:id/status`, and `GET /api/conversations/:id/activity` read the optional `X-Zylos-Locale` request header. The exact value `en` selects English. An omitted header or any other value selects Chinese (`zh`). The locale controls server-generated preview text in list and message responses, including attachment labels and quoted-message previews. List searches also match unnamed conversations against the localized fallback title. Preview text for external inbound messages uses the extracted message body in conversation, message and quote previews. A wrapper with no readable body can yield an empty preview or an attachment label.
 
+Messages with an attached [quotes block](../../comm-bridge/references/c4-receive.md#quotes-in-a-channel-message) show localized quote labels in the timeline. Previews show the sender's text and use a localized quote count when the body is empty or contains only mentions.
+
 The list follows the [Dashboard List API Standard](list-api-standard.md). It returns the newest received message time as the row's ISO 8601 `stamp`, with the conversation ID as a unique ascending tie-breaker. If a conversation has never received a message, its first visible message sets the time. The latest eligible message supplies `preview`, `previewDirection` and `previewChannel` under rule 6.4. The string `previewChannel` is the message's original channel, which can differ from the conversation's `channel` when the message was hosted into the group. If no message qualifies, `preview` is empty and both fields are null. Received internal relays and tasks can set the sort time. Drafts in `mine` retain their own time and omit both preview metadata fields. Legacy history with an empty session group stays accessible by its `l:` message route but is omitted from the collection.
 
 An external session group with only internal relays in its visible history appears in the collection and can be opened by its group conversation ID. The latest relay by C4 ID supplies the row's `stamp`, `preview`, `previewDirection` and `previewChannel` (`internal`). The message page uses the usual internal relay display, and a new relay can invalidate the external list.
@@ -1466,8 +1475,8 @@ capability. Host components may request these automatic permissions in
 
 ### GET /api/capabilities/v1
 
-Requires either speech permission. Returns one entry per allowed capability
-with its default provider metadata; unavailable capabilities are reported
+Requires any capability permission. Returns one entry per allowed capability
+with its provider metadata; unavailable capabilities are reported
 individually. Available entries contain `stream`: STT has `native`, `interim`
 and `endpointing`; TTS has `native`. Core emulates streaming on batch providers.
 
@@ -1600,3 +1609,68 @@ For `stream:true` the synthesis response uses these SSE events.
 Batch-only providers are called per sentence. Core removes WAV framing and
 checks that PCM rates and channel counts remain consistent. Failures after
 response headers have been written are reported through the SSE error event.
+
+## Inference capability (v1)
+
+Use `POST /api/capabilities/v1/infer` with `infer.use`. Host components request
+this automatic permission in `SKILL.md` and call `~/zylos/sock/dashboard.sock`
+with `X-Zylos-Component: <component-name>`. Sandboxed components use
+`/zylos/sock/dashboard.sock` through the gateway with the same permission.
+Local sessions and admin keys can also call the route. Cookie-authenticated
+POST requests require the same origin.
+
+`GET /api/capabilities/v1` includes `infer` for callers with `infer.use`.
+
+```json
+{"infer":{"available":true,"profiles":[{"name":"fast-vision","vision":true,"latency":"fast","provider":"local-models"}]}}
+```
+
+Profiles are ordered by provider registration. A repeated name is routed to
+the first provider listing it. Later entries include `"available":false`
+and `"reason":"name_conflict"`. If the first provider is temporarily
+unreachable, the next reachable provider listing the same name handles the
+request. With no provider installed, `infer` is
+`{"available":false,"reason":"provider_not_configured"}`. If no registered
+provider's metadata can be read, the reason is `provider_unreachable`.
+
+Send a JSON object up to 8 MiB. The required `profile` is the profile name.
+Optional fields include a string `system`, a `messages` array, positive integer
+`max_tokens`, and `response_format` with value `"text"` or `"json"`.
+Each message has a string `role` and `content` containing a string or an array
+of typed blocks. A text block has `type: "text"` and a string `text`. An image
+block has `type: "image_base64"`, `media_type: "image/jpeg"` or
+`"image/png"`, and a base64 `data` string. Use images with vision profiles.
+The optional integer `timeout_ms` defaults to 15000 and accepts 1 through
+60000 ms. This timeout covers the inference call itself. Provider metadata
+lookup precedes it and has a separate 5-second timeout. Successful metadata
+reads are cached for 60 seconds.
+
+```json
+{"profile":"fast-vision","messages":[{"role":"user","content":[{"type":"text","text":"Summarize this."}]}]}
+```
+
+A successful response has HTTP 200 and this shape.
+
+```json
+{"ok":true,"text":"Summary","backend":"local-model","latency_ms":40,"usage":{"input_tokens":8,"output_tokens":1}}
+```
+
+Core measures `latency_ms` and adds `json` by parsing `text` when the request
+asks for `"json"`. Failures use the Dashboard error envelope. Malformed input
+and oversized bodies return 400 `invalid_request` and 413 `input_too_long`
+when handled by Dashboard. Permission failures use the existing access-check
+error format. A missing profile returns 404 `profile_not_found` when all
+registered providers report their metadata successfully. If any metadata read
+fails and no matching profile is found, Core returns the retryable 502
+`provider_unreachable`. Invalid JSON output returns 502 `output_not_json`,
+and an expired inference returns 504 `provider_timeout`.
+Other provider errors follow the speech error mapping. A 429 `rate_limited`
+response includes `Retry-After`.
+
+The provider protocol uses `GET /v1/info` with protocol 1 and
+`infer: {batch:true, profiles:[{name, vision, latency}]}`. Each profile
+uses a boolean `vision` and latency `"fast"`, `"standard"`, or `"slow"`.
+Core sends the validated request and an absolute Unix millisecond
+`deadline_ms` to `POST /v1/infer`. The provider response uses the success
+shape above without Core's `latency_ms`. An unknown provider error is
+reported as `provider_error`.

@@ -76,13 +76,17 @@ function machine(t, day) {
     resolveTargetRuntime: () => { throw new Error('nothing else is due'); },
     readHealth: () => { throw new Error('nothing else is due'); },
     now: () => new Date(2026, 10, clock.day, 3, 5).getTime(),
+    refresh: async () => ({ status: 'unchanged', revision: 1 }),
     enqueue: async () => { throw new Error('no control may be enqueued'); },
     log: line => logs.push(String(line)),
   });
   t.after(() => tasks.stop());
   return {
     clock, logs, tasks,
-    round: async () => { await tasks.tick({}); await Promise.all([...tasks.pending.values()]); },
+    round: async () => {
+      await tasks.tick({});
+      await Promise.all([...tasks.pending.values()]);
+    },
     attempts: () => logs.filter(line => line.startsWith(`${KEY}: `)).length,
     state: () => tasks.state(KEY),
   };

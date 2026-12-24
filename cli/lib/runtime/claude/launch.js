@@ -30,7 +30,10 @@ export const overrideHelpFlags = Object.freeze(['--model', '--effort']);
 export function buildArgs(config, { bypassPermissions = true }) {
   const args = ['--disallowedTools=AskUserQuestion,EnterPlanMode,ExitPlanMode,Artifact,ReportFindings,Workflow'];
   if (bypassPermissions) args.push('--dangerously-skip-permissions');
-  if (config.mode === 'override') args.push('--model', config.model, '--effort', config.effort);
+  if (config.mode === 'override') {
+    args.push('--model', config.model);
+    if (config.effort !== null) args.push('--effort', config.effort);
+  }
   return args;
 }
 

@@ -3,16 +3,23 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agyConfigurationPaths, agyCredentialPaths, providerSettings } from './hooks.js';
 import { copyPrivateFile } from '../../private-file.js';
-import { UNSUPPORTED } from '../contract.js';
+import { modelEntry } from '../../model-catalog.js';
+import { modelId, splitModel } from './models.js';
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const toolGuard = fileURLToPath(new URL('./dream-tool-guard.js', import.meta.url));
 const toolEvidence = cwd => path.join(cwd, 'dream-tool-access.jsonl');
 
 export const dream = Object.freeze({
-  // The effort level is part of the Antigravity model ID.
-  defaultModel: 'gemini-helium-medium',
-  defaultEffort: UNSUPPORTED,
+  defaultModel: 'gemini-helium',
+  defaultEffort: 'medium',
+  fallbackEfforts: Object.freeze([]),
+  normalizeModel(id, catalog) {
+    const { model, effort } = splitModel(id);
+    // Preserve opaque custom IDs, including IDs that happen to end with an effort suffix.
+    if (effort && modelEntry('agy', model, catalog)?.efforts.includes(effort)) return { model, effort };
+    return { model: id, effort: null };
+  },
   decodeOutput(stdout) {
     // A single input turn produces one terminal result after the step updates.
     const output = stdout.trimEnd();
@@ -49,7 +56,7 @@ export const dream = Object.freeze({
       ...(memoryDenied && !memoryAllowed && toolCalls === 0 ? { allMemoryToolsDenied: true } : {}),
     };
   },
-  prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model }) {
+  prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort }) {
     const home = path.join(fs.realpathSync(cwd), 'home');
     const config = agyConfigurationPaths(home);
     function write(file, value) {
@@ -79,7 +86,7 @@ export const dream = Object.freeze({
       timeout: 30,
     }] }] } });
     write(config.mcp, { mcpServers: tools ? { dream: { command: process.execPath, args: [server], env: serverEnv } } : {} });
-    const args = ['--settings', JSON.stringify(settings), '--model', model,
+    const args = ['--settings', JSON.stringify(settings), '--model', modelId(model, effort),
       '--disable-slash-commands', '--sandbox', '--output-format', 'stream-json'];
     if (schema) {
       const file = path.join(cwd, 'output-schema.json');

@@ -37,6 +37,15 @@ async function fetchInfo(declaration) {
       !info.tts.output_formats.includes('wav') || !Array.isArray(info.tts.voices) ||
       !info.tts.voices.every(voice => typeof voice?.id === 'string' && strings(voice.languages)) ||
       !positive(info.tts.max_chars))) throw new Error('Invalid TTS info');
+  if (declaration.capabilities.includes('infer')) {
+    const { profiles } = info.infer;
+    if (!Array.isArray(profiles) || profiles.some(profile =>
+      typeof profile?.name !== 'string' || !profile.name.trim() ||
+      typeof profile.vision !== 'boolean' || !['fast', 'standard', 'slow'].includes(profile.latency)) ||
+      new Set(profiles.map(profile => profile.name)).size !== profiles.length) {
+      throw new Error('Invalid inference info');
+    }
+  }
   return info;
 }
 

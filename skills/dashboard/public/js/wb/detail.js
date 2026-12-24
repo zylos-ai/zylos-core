@@ -147,6 +147,10 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
   async function request(path, options = {}) {
     const gen = generation;
     if (!active(gen)) { invalidateOwner(); throw Object.assign(new Error('view_changed'), { name: 'AbortError' }); }
+    if (/^\/api\/groups\/[^/?]+(?:\?|$)/.test(path)) {
+      const locale = document.documentElement?.lang?.startsWith('en') ? 'en' : 'zh';
+      options = { ...options, headers: { ...options.headers, 'X-Zylos-Locale': locale } };
+    }
     const value = await fetchJson(fetch, path, { ...options, signal: options.signal ?? controller.signal });
     if (!active(gen)) { invalidateOwner(); throw Object.assign(new Error('view_changed'), { name: 'AbortError' }); }
     return value;
@@ -257,7 +261,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
         onTimeline: () => { void selectTab('timeline'); }, onMemory: () => onMemory(row.sessionGroup), onObserve: observe,
         onRaw: open => { void openRaw(row, open); },
         onConfig: async () => {
-          if (state.configOpen) { state.configOpen = false; config.closeCustom(); draw(); return; }
+          if (state.configOpen) { state.configOpen = false; config.closeEditor(); draw(); return; }
           state.configOpen = true; draw();
           try {
             await config.load();

@@ -1,3 +1,4 @@
+import { effectiveEffort, effortsFor, modelEntry, modelSelectionError } from '../model-catalog.js';
 import { UNSUPPORTED } from './contract.js';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ export function runtimeExecutable(runtime, env = process.env) {
   }
   throw adapterError('RUNTIME_NOT_INSTALLED');
 }
-export function validateLaunchConfig(runtime, config, help = '') {
+function validateConfigShape(runtime, config, help) {
   if (!config || config.runtime !== runtime.id || !['default','override'].includes(config.mode)) throw adapterError('MODEL_CONFIG_REJECTED');
   const keys = config.mode === 'default' ? ['runtime','mode'] : ['runtime','mode','model','effort'];
   if (Object.keys(config).some(k => !keys.includes(k))) throw adapterError('MODEL_CONFIG_REJECTED');
@@ -26,13 +27,35 @@ export function validateLaunchConfig(runtime, config, help = '') {
     const { efforts, overrideHelpFlags } = runtime.launch;
     if (efforts === UNSUPPORTED) throw adapterError('MODEL_CONFIG_REJECTED');
     if (![config.model, config.effort].every(v => typeof v === 'string' && v.trim() && !v.includes('\0'))) throw adapterError('MODEL_CONFIG_REJECTED');
-    if (!efforts.includes(config.effort) || overrideHelpFlags.some(flag => {
+    if (overrideHelpFlags.some(flag => {
       const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return !new RegExp(`(?:^|\\s)${escaped}(?:\\s|[,=])`, 'm').test(help);
     })) throw adapterError('MODEL_CONFIG_REJECTED');
   }
+}
+
+export function validateLaunchConfig(runtime, config, help = '', {
+  currentModel, installedVersion, catalog,
+} = {}) {
+  validateConfigShape(runtime, config, help);
+  if (config.mode === 'override') {
+    const entry = modelEntry(runtime.id, config.model, catalog);
+    const error = modelSelectionError(entry, installedVersion, currentModel);
+    if (error) throw adapterError('MODEL_CONFIG_REJECTED', error);
+    const allowed = effortsFor(runtime.id, config.model, runtime.launch.efforts, catalog);
+    if (!allowed.includes(config.effort)) throw adapterError('MODEL_CONFIG_REJECTED');
+  }
   return true;
 }
+
+export function effectiveLaunchConfig(runtime, config, help, catalog) {
+  validateConfigShape(runtime, config, help);
+  if (config.mode === 'default') return config;
+  const effort = effectiveEffort(runtime.id, config.model, config.effort,
+    runtime.dream.defaultEffort, runtime.launch.efforts, catalog);
+  return { ...config, effort };
+}
+
 /**
  * Read <root>/.env with the shared dotenv grammar, including exports, comments
  * and colon assignments. Later assignments win. Empty when absent.

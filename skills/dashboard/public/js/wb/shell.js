@@ -53,7 +53,9 @@ export function mountWorkbench({ document = globalThis.document, window = global
   } catch {}
   const readFresh = async (path, { signal } = {}) => {
     const captured = identity();
-    const response = await fetch(endpoint(path), { signal });
+    const headers = /^\/api\/groups(?:[/?]|$)/.test(path)
+      ? { 'X-Zylos-Locale': document.documentElement?.lang?.startsWith('en') ? 'en' : 'zh' } : undefined;
+    const response = await fetch(endpoint(path), { signal, ...(headers && { headers }) });
     if (captured !== identity() || stopped) {
       if (!stopped) resetOwner();
       throw Error('view_changed');

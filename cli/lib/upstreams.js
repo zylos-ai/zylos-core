@@ -189,7 +189,7 @@ function readCache(selection) {
   } catch { return null; }
 }
 function fresh(cache, now, ttlMs) { return cache && cache.checkedAt <= now && now - cache.checkedAt < ttlMs; }
-function atomicJson(file, data) {
+export function atomicJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
@@ -216,31 +216,31 @@ function publishLock(file, owner) {
     fs.linkSync(tmp, file);
   } finally { try { fs.unlinkSync(tmp); } catch {} }
 }
-async function lockCache(selection, timeoutMs) {
-  fs.mkdirSync(selection.files.dir, { recursive: true, mode: 0o700 });
+export async function lockCache(files, timeoutMs) {
+  fs.mkdirSync(files.dir, { recursive: true, mode: 0o700 });
   const started = Date.now(), owner = { pid: process.pid, nonce: randomUUID() };
   while (true) {
     try {
-      publishLock(selection.files.lock, owner);
-      return () => { try { unlinkOwner(selection.files.lock, owner.nonce); } catch {} };
+      publishLock(files.lock, owner);
+      return () => { try { unlinkOwner(files.lock, owner.nonce); } catch {} };
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
       // Recovery is serialized, and both files contain complete owner metadata.
-      const { recovery } = selection.files;
+      const { recovery } = files;
       const heldRecovery = lockOwner(recovery);
       if (isDead(heldRecovery)) { try { unlinkOwner(recovery, heldRecovery.nonce); } catch {} }
       let acquired = false;
       try {
         publishLock(recovery, owner);
         acquired = true;
-        const held = lockOwner(selection.files.lock);
-        if (isDead(held)) { unlinkOwner(selection.files.lock, held.nonce); continue; }
+        const held = lockOwner(files.lock);
+        if (isDead(held)) { unlinkOwner(files.lock, held.nonce); continue; }
       } catch {} finally {
         if (acquired) { try { unlinkOwner(recovery, owner.nonce); } catch {} }
       }
       if (Date.now() - started >= timeoutMs) {
         throw Object.assign(new Error('Timed out waiting for upstream refresh lock'), {
-          code: 'UPSTREAM_LOCK_TIMEOUT', lockPath: selection.files.lock,
+          code: 'UPSTREAM_LOCK_TIMEOUT', lockPath: files.lock,
         });
       }
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -251,14 +251,14 @@ function profileConnectionError() {
   // Never attach curl stderr or spawn errors: they may contain URLs or proxy credentials.
   return Object.assign(new Error('Profile connection failed'), { code: 'UPSTREAM_PROFILE_CONNECTION' });
 }
-function curlProfileRequest(target, etag, selection, deadline) {
+export function curlJsonRequest(target, etag, { allowHttp = false, deadline }) {
   return new Promise((resolve, reject) => {
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) { reject(profileConnectionError()); return; }
     // -q must be first: local curlrc must not add credentials, redirects or output files.
     // CONNECT headers are suppressed so a proxy's 200 is not mistaken for the origin.
     const args = ['-q', '--silent', '--globoff', '--include', '--suppress-connect-headers',
-      '--proto', selection.allowHttp ? '=https,http' : '=https',
+      '--proto', allowHttp ? '=https,http' : '=https',
       '--max-time', String(remainingMs / 1000)];
     if (etag) args.push('--header', `If-None-Match: ${etag}`);
     args.push('--url', target);
@@ -327,7 +327,7 @@ async function fetchProfile(url, cache, selection, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   let target = url;
   for (let hop = 0; hop <= 5; hop++) {
-    const response = await curlProfileRequest(target, cache?.etag, selection, deadline);
+    const response = await curlJsonRequest(target, cache?.etag, { allowHttp: selection.allowHttp, deadline });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location');
       if (!location) throw new Error('Profile redirect has no location');
@@ -378,7 +378,7 @@ export async function prepareUpstreams(options = {}) {
   } else if (!options.readOnly && (options.force || !fresh(cache, now, ttlMs))) {
     let unlock;
     try {
-      unlock = await lockCache(selection, timeoutMs + 1000);
+      unlock = await lockCache(selection.files, timeoutMs + 1000);
       // An older waiter must not overwrite a newer source selection/cache generation.
       let currentSaved;
       try { currentSaved = readJson(selection.files.settings, true); }
