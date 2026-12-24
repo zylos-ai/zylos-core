@@ -112,9 +112,6 @@ export function projectedEnvironment(root, profile, { staging, hook }) {
     }
     dotenv += line;
   }
-  if (!matchesDotenv(dotenv, env)) {
-    throw fail('INVALID_SANDBOX_ENV', 'Cannot serialize sandbox environment');
-  }
   return { json: JSON.stringify(env), dotenv };
 }
 
