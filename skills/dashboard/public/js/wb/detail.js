@@ -51,6 +51,16 @@ export function groupStopPending(row, now = Date.now(), pending = pendingStops) 
   return hasRunningTarget(row) && row.live.runId === entry.runId;
 }
 
+// The accepted-stop line belongs to the run the supervisor accepted, which can differ from the submitted run when the
+// group switched between the reread and the post. It stays while that stop is waiting, including while the page still
+// shows the submitted run it has not yet seen replaced, and goes when the wait ends or the group shows the run is over.
+export function groupStopLineCurrent(row, line, now = Date.now(), pending = pendingStops) {
+  const entry = line && row?.sessionGroup ? pending.get(row.sessionGroup) : null;
+  if (!entry || entry.runId !== line.runId) return false;
+  if (now - entry.at < STOP_WAIT_MS && hasRunningTarget(row) && row.live.runId === line.submittedRun) return true;
+  return groupStopPending(row, now, pending);
+}
+
 export function groupActionButtons(row, writable = true, { stopPending = false } = {}) {
   const running = hasRunningTarget(row);
   const origin = row.sessionGroup == null || row.sessionGroup === 'origin';
@@ -166,7 +176,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
   isVisible = () => document.visibilityState !== 'hidden', now = Date.now } = {}) {
   const state = { row: null, detailKnown: false, snapshot: null, historical: false, tab: 'overview', recent: [], backlog: null,
     totalEvents: 0, totalRuns: 0, unattributed: 0, currentEvents: [], error: null, lastSuccess: null, level: null,
-    usage: null, configOpen: false, nameOpen: false, nameDraft: '', actionResult: '', actionResultStop: false, actionBusy: false };
+    usage: null, configOpen: false, nameOpen: false, nameDraft: '', actionResult: '', actionResultStop: null, actionBusy: false };
   let generation = 0, controller = null, owner = null, config = null, stopped = false, refreshTask = null;
   let renderedLevel = null, configRevision = 0, configRead = 0, rowRead = 0;
   let recheckError = null;
@@ -345,7 +355,9 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
     header.append(meta, tabs);
     if (state.error) header.append(element(document, 'p', t('wb.readFailed') + ' · ' + state.error, 'wb-detail-error'));
     // An accepted stop's result belongs to its waiting state and goes with it when the run is replaced or the wait ends.
-    if (state.actionResultStop && !stopPending) { state.actionResult = ''; state.actionResultStop = false; }
+    if (state.actionResultStop && !groupStopLineCurrent(row, state.actionResultStop, now())) {
+      state.actionResult = ''; state.actionResultStop = null;
+    }
     if (state.actionResult) header.append(element(document, 'p', state.actionResult, 'wb-action-result'));
     else if (stopPending) header.append(element(document, 'p', t('wb.actions.stopPending'), 'wb-action-result'));
     const level = getLevel();
@@ -384,7 +396,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
       title: t(title), body: t(body), ok: t(ok), cancel: t('wb.cancel'), danger,
     });
   }
-  async function submitAction(action, row) {
+  async function submitAction(action, row, accepted = {}) {
     // Stop takes no target: the supervisor stops the group's current run and returns its runId.
     const stop = action === 'stop', text = stop ? groupStopText : groupActionText;
     try {
@@ -393,7 +405,8 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
         body: JSON.stringify(stop ? {} : { sessionGroup: row.sessionGroup, runId: row.live?.runId, sessionId: row.live?.sessionId ?? null }),
       });
       if (stop && value?.ok === true && ['accepted', 'already_accepted'].includes(value.result)) {
-        rememberGroupStop(row.sessionGroup, value.runId ?? row.live?.runId, now());
+        accepted.runId = value.runId ?? row.live?.runId;
+        rememberGroupStop(row.sessionGroup, accepted.runId, now());
       }
       return text(value, t);
     } catch (error) {
@@ -466,12 +479,12 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
       !await confirmRestart({ title: 'wb.actions.stopTitle', body: 'wb.actions.stopConfirm', ok: 'wb.actions.stop', danger: false })) return;
     if (!active(gen)) return;
     let row = state.row;
-    state.actionBusy = true; state.actionResultStop = false; draw();
+    state.actionBusy = true; state.actionResultStop = null; draw();
     try {
       if (action === 'stop') {
         // Stop carries no run target, so reread the group before sending: a run replaced while the dialog was open,
         // including one the page has not polled yet, must not be stopped instead.
-        row = await currentRow();
+        row = await currentRow(clickedRun);
         if (!active(gen)) return;
         if (!row) { state.actionResult = t('wb.actions.notSubmitted') + ' · ' + t('wb.readFailed'); return; }
         if (!hasRunningTarget(row) || row.live.runId !== clickedRun) {
@@ -479,19 +492,22 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
           return;
         }
       }
-      const result = await submitAction(action, row);
+      const accepted = {};
+      const result = await submitAction(action, row, accepted);
       if (active(gen) && result != null) {
         state.actionResult = result;
-        state.actionResultStop = action === 'stop' && groupStopPending(row, now());
+        state.actionResultStop = accepted.runId ? { runId: accepted.runId, submittedRun: row.live?.runId } : null;
       }
     } finally { if (active(gen)) { state.actionBusy = false; draw(); } }
   }
-  // The group's canonical detail, adopted as the current row; null when it cannot be read.
-  async function currentRow() {
+  // The group's canonical detail, adopted as the current row; null when it cannot be read. If the page has meanwhile
+  // seen the run change from expectedRun (a refresh answered first), that newer observation wins over this read.
+  async function currentRow(expectedRun) {
     const read = ++rowRead, key = state.row.sessionGroup ?? 'origin';
     try {
       const row = await request(groupDetailPath(key));
       if (!row?.state?.kind || (row.id ?? row.sessionGroup ?? 'origin') !== key) return null;
+      if (state.row.live?.runId !== expectedRun) return state.row;
       if (read === rowRead) {
         if (state.row.live?.runId !== row.live?.runId) {
           resetSubagents();
@@ -645,7 +661,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
     state.row = null; state.detailKnown = false; state.tab = 'overview'; state.recent = []; state.currentEvents = [];
     state.totalEvents = state.totalRuns = state.unattributed = 0; state.usage = null; state.backlog = null; state.error = null; state.level = null;
     state.configOpen = state.nameOpen = false;
-    state.actionResult = ''; state.actionResultStop = false; state.actionBusy = false;
+    state.actionResult = ''; state.actionResultStop = null; state.actionBusy = false;
     if (!configView) { root.hidden = true; root.replaceChildren(); onClose(); }
   }
   // Esc first leaves the inline name editor, then closes the drawer. Returns whether it acted.

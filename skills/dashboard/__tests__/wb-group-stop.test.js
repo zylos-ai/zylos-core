@@ -65,7 +65,7 @@ test('stop results read as stop results; failures keep the shared wording', () =
 });
 
 // The detail panel on the fixture DOM: stop posts an empty body, then waits until the run changes.
-function panel({ group, stopReply, answer = true, clock = Date.now, failDetail = () => false }) {
+function panel({ group, stopReply, answer = true, clock = Date.now, failDetail = () => false, holdDetail = () => null }) {
   const document = createDocument();
   const root = document.createElement('div');
   const posts = [];
@@ -79,7 +79,12 @@ function panel({ group, stopReply, answer = true, clock = Date.now, failDetail =
     else if (path.includes('/backlog')) value = { items: [] };
     else if (path.includes('/usage')) value = {};
     else if (failDetail()) return { ok: false, status: 503, json: async () => ({ error: { code: 'unavailable', message: 'unavailable' } }) };
-    else value = { ...row, id: row.sessionGroup };
+    else {
+      value = { ...row, id: row.sessionGroup };
+      // A held read answers later with the server state from when it was sent.
+      const gate = holdDetail();
+      if (gate) { await gate; return { ok: true, json: async () => value }; }
+    }
     return { ok: true, json: async () => value };
   };
   const detail = createGroupDetail({ root, document, fetch, isVisible: () => true, now: clock,
@@ -155,6 +160,49 @@ test('cancelling the dialog posts nothing; a run replaced or ended while it was 
   await unread.detail.act('stop');
   assert.deepEqual(unread.posts, []);
   assert.deepEqual(unread.notes(), ['wb.actions.notSubmitted · wb.readFailed']);
+});
+
+test('a confirmation reread that answers after a refresh already showed the next run does not stop that run', async () => {
+  let hold = false, release, held = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  const view = panel({ group: 'telegram:panel-late-read', stopReply: () => assert.fail('no stop is posted'),
+    answer: () => { hold = true; return true; },
+    holdDetail: () => { if (!hold) return null; hold = false; held = true; return gate; } });
+  await view.detail.open(view.row);
+  const acting = view.detail.act('stop');
+  await tick();
+  assert.equal(held, true, 'the confirmation reread is in flight');
+  // The server replaces the run; the page's normal refresh sees it first.
+  view.setRow(running('telegram:panel-late-read', 'run-2'));
+  await view.detail.refresh();
+  assert.equal(view.detail.state.row.live.runId, 'run-2');
+  release();
+  await acting;
+  assert.deepEqual(view.posts, []);
+  assert.equal(view.detail.state.row.live.runId, 'run-2', 'the late read for run-1 does not replace the newer row');
+  assert.deepEqual(view.notes(), ['wb.actions.staleTarget']);
+});
+
+test('when the group switches between the reread and the post, the accepted line follows the accepted run', async () => {
+  let time = 2_000_000;
+  const view = panel({ group: 'telegram:panel-switch', clock: () => time, stopReply: () => {
+    view.setRow(running('telegram:panel-switch', 'run-2'));
+    return { ok: true, submission: 'accepted', result: 'accepted', runId: 'run-2', requestId: 'r1' };
+  } });
+  await view.detail.open(view.row);
+  await view.detail.act('stop');
+  assert.equal(view.posts.length, 1);
+  assert.deepEqual(view.notes(), ['wb.actions.stopAccepted'], 'kept while the page still shows the submitted run');
+  await view.detail.updateSnapshot({ rows: [view.row] });
+  await tick();
+  assert.equal(view.detail.state.row.live.runId, 'run-2');
+  assert.equal(view.stopButton().disabled, true, 'the accepted run is waiting to stop');
+  assert.deepEqual(view.notes(), ['wb.actions.stopAccepted']);
+  time += STOP_WAIT_MS;
+  await view.detail.updateSnapshot({ rows: [view.row] });
+  await tick();
+  assert.equal(view.stopButton().disabled, false);
+  assert.deepEqual(view.notes(), [], 'the line goes when the wait ends');
 });
 
 test('the accepted line goes with the waiting state in the open panel: on run replacement and when the wait ends', async () => {
