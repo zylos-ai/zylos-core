@@ -1,5 +1,6 @@
 import { runtimeLauncherWrapsNative } from '../descriptors.js';
 import { dream } from './dream.js';
+import { infer } from './infer.js';
 import { health } from './health.js';
 import { auth } from './auth.js';
 import { context } from './context.js';
@@ -47,6 +48,7 @@ export default Object.freeze({
   }),
   auth,
   dream,
+  infer,
   health,
   launch: Object.freeze({ modelConfig, validateOverride: UNSUPPORTED, prepare, preAccept, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags, checkAutonomous }),
   instructions,
