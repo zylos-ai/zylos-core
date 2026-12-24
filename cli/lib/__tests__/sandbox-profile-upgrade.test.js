@@ -8,8 +8,13 @@ import { previewComponentProfile, readComponentProfile, validateComponentProfile
 import * as configLock from '../config-lock.js';
 
 let failProfileWrite;
+let beforeProfileAdmission;
 mock.module('../config-lock.js', { namedExports: {
   ...configLock,
+  detectConfigLockCapability: () => {
+    beforeProfileAdmission?.();
+    return configLock.detectConfigLockCapability();
+  },
   updateConfigWithLock: (request, options) => {
     if (failProfileWrite && request.configFile === failProfileWrite.file) {
       failProfileWrite.check();
@@ -22,6 +27,34 @@ const { updateSandboxProfile } = await import('../sandbox/profile-control.js');
 import { repairComponentProfiles } from '../sandbox/profile-upgrade.js';
 import { dashboardRequestDecision } from '../sandbox/dashboard-policy.js';
 import { allows } from '../sandbox/policy.js';
+
+for (const coreUpgradeAlreadyActive of [true, false]) {
+  const timing = coreUpgradeAlreadyActive ? 'before profile admission' : 'after the first admission check';
+  test('profile update refuses a Core upgrade that starts ' + timing, { skip: process.platform !== 'linux' }, async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-admission-'));
+    t.after(() => {
+      beforeProfileAdmission = undefined;
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    const file = path.join(root, 'sandbox/profiles/components/example.json');
+    const marker = path.join(root, '.zylos/upgrade/active.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(defaultProfile('example')), { mode: 0o600 });
+    const before = fs.readFileSync(file);
+    const startCoreUpgrade = () => fs.writeFileSync(marker, '{}');
+    if (coreUpgradeAlreadyActive) startCoreUpgrade();
+    else beforeProfileAdmission = startCoreUpgrade;
+
+    await assert.rejects(updateSandboxProfile(root, 'example', { autoUpgrade: true }, {
+      needed: async () => false,
+      health: async () => ({ status: 503 }),
+    }), { code: 'core_upgrade_in_progress', status: 409 });
+    assert.deepEqual(fs.readFileSync(file), before);
+    const lock = path.join(root, 'sandbox/admission/example.lock');
+    assert.equal(fs.existsSync(lock), !coreUpgradeAlreadyActive);
+  });
+}
 
 test('Core and Dashboard enforce the same profile schema', () => {
   const valid = defaultProfile('example');

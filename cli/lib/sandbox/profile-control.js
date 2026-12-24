@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { assertComponentAdmission, withComponentAdmission } from './admission.js';
 import { detectConfigLockCapability, updateConfigWithLock } from '../config-lock.js';
+import { assertNoCoreUpgrade } from '../upgrade-admission.js';
 import { previewComponentProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { componentProfilePath, loadPolicy } from './policy.js';
 import { reloadSandboxGateway } from './gateway-client.js';
@@ -156,6 +157,7 @@ export async function updateSandboxProfile(root, name, changes, {
 } = {}) {
   validateSandboxName(name);
   assertComponentAdmission(root, name);
+  assertNoCoreUpgrade(root);
   const file = componentProfilePath(root, name);
   for (const dir of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
     await ensurePrivateDirectory(path.join(root, dir));
@@ -164,6 +166,7 @@ export async function updateSandboxProfile(root, name, changes, {
   if (!capability) throw new Error('Sandbox profile write lock is unavailable');
   withComponentAdmission(root, name, () => {
     assertComponentAdmission(root, name);
+    assertNoCoreUpgrade(root);
     let existing;
     let defaults;
     try { existing = readComponentProfile(root, name); }
