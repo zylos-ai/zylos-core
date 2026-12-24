@@ -386,7 +386,7 @@ test('a TTL-exempt group is still chosen by memory pressure and capacity evictio
   assert.equal(f.fences.get('a')?.reason, 'release');
 });
 
-// An upgrade restart asks each due run to check waiting work first, waits at most 60 seconds, and always restarts.
+// An upgrade restart asks each due run to check waiting work first and waits at most 60 seconds for the ACK.
 // Run for upgrade restart or check-control changes; unrelated Sync or eviction changes may skip.
 function upgradeFixture(groups = ['a']) {
   const f = fixture();
@@ -415,6 +415,63 @@ test('upgrade restart sends a bound check first and fences only after it is answ
 });
 
 const deferRequest = (extra = {}) => ({ sessionGroup: 'a', expectedRunId: 'run-a', reason: 'background command', ...extra });
+
+test('only an eligible run with a timely upgrade ACK and fresh idle confirmation can skip continuation', async t => {
+  for (const [label, change, skips] of [
+    ['idle at the threshold, with transcript activity from the check', f => { f.scenes[0].lastActivityAt = f.now; }, true],
+    ['new inbound activity', f => { f.lastActivity = f.now; }, false],
+    ['recently active at dispatch', () => {}, false],
+    ['active subagent', f => { f.scenes[0].activeSubagents = [{ lastActivityAt: f.now }]; }, false],
+    ['new child activity within the ACK window', f => { f.scenes[0].lastSubagentActivityAt = f.now; }, false],
+    ['failed control', f => { f.controls[0].status = 'failed'; }, false],
+    ['timed-out control', f => { f.now += 60000; f.controls[0].status = 'timeout'; }, false],
+    ['late ACK', f => { f.controls[0].updated_at += 61; f.now += 61000; }, false],
+    ['missing binding', () => {}, false],
+    ['Origin', () => {}, false],
+  ]) {
+    await t.test(label, async () => {
+      const group = label === 'Origin' ? 'origin' : 'a';
+      const f = upgradeFixture([group]);
+      f.context.configuration.hotTtlSeconds = 600;
+      f.lastActivity = f.now - (label === 'recently active at dispatch' ? 599999 : 600000);
+      if (label === 'missing binding') f.deps.bindTarget = () => null;
+      await f.lifecycle.advanceRestarts(f.context);
+      f.now += 5000;
+      if (f.controls.length) Object.assign(f.controls[0], { status: 'done', updated_at: f.now / 1000 });
+      change(f);
+      await f.lifecycle.advanceRestarts(f.context);
+      assert.equal(await f.lifecycle.advanceReclaim(f.fences.get(group), f.context), 'done');
+      assert.deepEqual(f.stops, [`run-${group}`]);
+      assert.equal(f.endings[0].skipContinuation ?? false, skips);
+    });
+  }
+});
+
+test('upgrade defer-reclaim registers work during the same run check without delaying the stop', async () => {
+  const f = upgradeFixture();
+  await f.lifecycle.advanceRestarts(f.context);
+  f.now += 5000;
+  const [control] = f.controls;
+  assert.deepEqual(await f.lifecycle.deferReclaim(deferRequest(), f.context),
+    { ok: false, result: 'rejected', reason: 'restart_pending' });
+  control.status = 'running';
+  assert.equal((await f.lifecycle.deferReclaim(deferRequest({ expectedRunId: 'replacement' }), f.context)).ok, false);
+  assert.deepEqual(await f.lifecycle.deferReclaim(deferRequest(), f.context), { ok: true, result: 'accepted' });
+  Object.assign(control, { status: 'done', updated_at: f.now / 1000 });
+  await f.lifecycle.advanceRestarts(f.context);
+  assert.equal(await f.lifecycle.advanceReclaim(f.fences.get('a'), f.context), 'done');
+  assert.deepEqual(f.stops, ['run-a']);
+  assert.equal(f.endings[0].skipContinuation ?? false, false);
+});
+
+test('upgrade fence recovered after stop records a normal continuation without the original sample', async () => {
+  const f = upgradeFixture();
+  const fence = f.fence('upgrade');
+  f.scenes = [];
+  const restarted = new SupervisorLifecycle(f.deps, { now: () => f.now });
+  assert.equal(await restarted.advanceReclaim(fence, f.context), 'done');
+  assert.deepEqual(f.endings, [{ sessionGroup: 'a', runId: 'run-a', reason: 'upgrade', clearFence: true }]);
+});
 
 test('accepted deferral immediately cancels TTL preparation and starts the entire idle interval again', async () => {
   const f = fixture();

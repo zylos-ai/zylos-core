@@ -113,6 +113,12 @@ group deletion, or an expired held slot). TTL reclaim and memory-pressure
 reclaim still apply to exempt groups. When every running group is exempt,
 waiting groups stay queued with the usual capacity notice.
 
+During a whole upgrade restart, groups that have been idle for the hot TTL
+can wait for their next message after the upgrade check succeeds. Origin,
+groups with queued messages or active subagents, and groups with either
+exemption are queued to resume. The upgrade ending carries the exemption across
+the restart even if the slot's hold expires first.
+
 A group started with `zylos group start --ttl-exempt` is skipped by idle TTL
 reclaim, so it stays warm however long it is idle. Use it for a session that
 must answer without a cold start, and mark only that session. Only automatic
@@ -124,10 +130,8 @@ CLI output confirms it.
 The mark lives on the group's occupancy row, with the same lifetime as the
 eviction exemption:
 
-- **Kept** across restarts that relaunch the group into its held slot: a
-  container restart, a crash or an upgrade restart. The ended run's
-  slot is held for 120 seconds, and the continuation that takes it over keeps
-  the mark.
+- **Kept** across an upgrade restart and across other restarts that relaunch
+  the group into its held slot. The ended run's slot is held for 120 seconds.
 - **Lost** when the slot is released or cleared: memory-pressure reclaim,
   capacity eviction (unless also `--evict-exempt`), voluntary release,
   `zylos group delete`, `zylos group ttl-exempt clear`, or a held slot that
