@@ -423,10 +423,12 @@ test('only an eligible run with a timely upgrade ACK and fresh idle confirmation
     f.scenes[0].idleSince = f.now;
     f.now += 3000;
   };
-  for (const [label, change, skips] of [
+  for (const [label, change, skips, idleSeconds] of [
     ['idle at the threshold, with a closing reply after ACK', finishCheck, true],
     ['inbound activity after ACK', f => { finishCheck(f); f.lastActivity = f.now; }, false],
     ['recently active at dispatch', () => {}, false],
+    ['400 seconds idle with a 300-second eviction threshold', finishCheck, true, 400],
+    ['299 seconds idle with a 300-second eviction threshold', finishCheck, false, 299],
     ['active subagent', f => { f.scenes[0].activeSubagents = [{ lastActivityAt: f.now }]; }, false],
     ['new child activity within the ACK window', f => { f.scenes[0].lastSubagentActivityAt = f.now; }, false],
     ['failed control', f => { f.controls[0].status = 'failed'; }, false],
@@ -438,8 +440,10 @@ test('only an eligible run with a timely upgrade ACK and fresh idle confirmation
     await t.test(label, async () => {
       const group = label === 'Origin' ? 'origin' : 'a';
       const f = upgradeFixture([group]);
-      f.context.configuration.hotTtlSeconds = 600;
-      f.lastActivity = f.now - (label === 'recently active at dispatch' ? 599999 : 600000);
+      f.context.configuration.hotTtlSeconds = 3300;
+      f.context.configuration.evictMinIdleSeconds = idleSeconds === undefined ? 600 : 300;
+      const idleMs = label === 'recently active at dispatch' ? 599999 : (idleSeconds ?? 600) * 1000;
+      f.lastActivity = f.now - idleMs;
       if (label === 'missing binding') f.deps.bindTarget = () => null;
       await f.lifecycle.advanceRestarts(f.context);
       f.now += 5000;

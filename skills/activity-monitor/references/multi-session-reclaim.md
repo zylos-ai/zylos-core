@@ -113,9 +113,10 @@ group deletion, or an expired held slot). TTL reclaim and memory-pressure
 reclaim still apply to exempt groups. When every running group is exempt,
 waiting groups stay queued with the usual capacity notice.
 
-During a whole upgrade restart, groups that have been idle for the hot TTL
-can wait for their next message after the upgrade check succeeds. Origin,
-groups with queued messages or active subagents, and groups with either
+During a whole upgrade restart, groups that have been idle for at least the
+capacity-eviction minimum idle time (`session_evict_min_idle_seconds`, 5 minutes
+by default) can wait for their next message after the upgrade check succeeds.
+Origin, groups with queued messages or active subagents, and groups with either
 exemption are queued to resume. The upgrade ending carries the exemption across
 the restart even if the slot's hold expires first.
 

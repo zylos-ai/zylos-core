@@ -36,6 +36,14 @@ test('whole restart preserves either resident mark after the held slot expires',
   }
 });
 
+test('recordRunEnd rejects skipContinuation for Origin and non-upgrade endings', t => {
+  const { store } = fixture(t);
+  for (const [group, reason] of [['origin', 'upgrade'], ['test:a', 'auth']]) {
+    assert.throws(() => store.recordRunEnd(group, { runId: 'first', reason, skipContinuation: true }),
+      { code: 'INVALID_ARGS' });
+  }
+});
+
 test('slot creation uses the transaction clock and blocks an existing running identity', t => {
   let db, samples = 0;
   const f = fixture(t, { now: () => { assert.equal(db.inTransaction, true); samples++; return start * 1000 + 999; } });

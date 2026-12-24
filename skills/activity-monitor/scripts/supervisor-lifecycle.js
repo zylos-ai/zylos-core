@@ -951,7 +951,7 @@ export class SupervisorLifecycle {
 
   async canSkipUpgradeContinuation(scene, context) {
     const preparation = this.upgradePreparation.get(scene.runId);
-    const minIdle = hotTtlMs(context);
+    const minIdle = (context.configuration.evictMinIdleSeconds ?? 300) * 1000;
     if (modeOf(context) !== 'multi' || scene.sessionGroup === 'origin' ||
         preparation?.sessionGroup !== scene.sessionGroup || preparation.at - preparation.last < minIdle ||
         !this.idle(scene) || scene.turnOpen === true || this.activeSubagents(scene, context)) return false;

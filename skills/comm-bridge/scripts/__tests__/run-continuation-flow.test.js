@@ -55,7 +55,7 @@ test('whole restart releases idle slots and delivers inbound work on either side
         },
         prompts: { UPGRADE_RESTART_CHECK_PROMPT: 'upgrade check' },
       }, { now: f.now });
-      const context = () => ({ configuration: { mode: 'multi', hotTtlSeconds: 600 },
+      const context = () => ({ configuration: { mode: 'multi', evictMinIdleSeconds: 600 },
         transition: null, fences: f.db.listDrainFences(), restartRequests: requests,
         scenes: [...f.scene.values()] });
       await lifecycle.advanceRestarts(context());
