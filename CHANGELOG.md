@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.3.0-beta.1] - 2026-12-25
 
 First beta of 1.3.0, on top of 1.2.2. Inference now selects a provider and a
-model instead of a profile, and Core can run it on any installed runtime that
-supports inference, not only the default one. This changes the inference API
+model instead of a profile, and Core can run it on every installed runtime that
+supports inference and is not confirmed signed out, not only the default one. This changes the inference API
 and withdraws the profile-based inference API of 1.2.2. The project changes
 this API in a minor version because it shipped only in 1.2.2. Graceful group
 stops survive new work, whole restarts can leave eligible idle session groups
@@ -44,8 +44,9 @@ splits the usage page's Other cost by caller.
   as `profile` to the provider's `POST /v1/infer`, as in 1.2.2.
 - **Inference on every available runtime (#2310).** In 1.2.2 the built-in
   `runtime` profile used only the default runtime. Now the `core` provider
-  lists the models of every installed runtime that supports inference, unless
-  a local check confirms that the runtime is signed out (an inconclusive check
+  lists the selectable catalog models (not deprecated and supported by the
+  installed CLI) of every installed runtime that supports inference, unless a
+  local check confirms that the runtime is signed out (an inconclusive check
   keeps its models listed). A caller holding `infer.use` can select any of
   them, and each request runs on the owner's account for that runtime.
   Per-caller quotas still apply, and the instance-wide limit
@@ -54,8 +55,8 @@ splits the usage page's Other cost by caller.
   restart (a Core upgrade or `restart-claude`) does not relaunch a non-Origin
   session group when all of these hold: it had been idle for at least
   `session_evict_min_idle_seconds` (5 minutes by default) before the upgrade
-  check, it acknowledged the check in time, and no new activity arrived before
-  it stopped. It starts again on its next message. Origin, groups with queued
+  check, it acknowledged the check in time, and it was still idle, with no
+  unfinished turn or new activity, when it stopped. It starts again on its next message. Origin, groups with queued
   messages or active subagents, and groups marked `--evict-exempt` or
   `--ttl-exempt` are relaunched as before.
 - **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
@@ -66,7 +67,8 @@ splits the usage page's Other cost by caller.
 - The usage page's "Including Other $X" line folds open to the cost of each
   caller in the selected period: each component's inference, memory dreaming,
   conversation naming, inference without a component name, any other named
-  caller, and unlabeled usage. The items add up to the Other total (#2289).
+  caller, and unlabeled usage. The line folds open only when there is at least
+  one item, and the items add up to the Other total (#2289).
 - The group configuration editor warns when the group follows its runtime's
   default model and the live catalog no longer offers it, and points to AI
   settings. The model warnings in the editor and on the AI settings page are
