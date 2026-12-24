@@ -74,6 +74,13 @@ export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(
   return spawn(process.execPath, [runner, options], { detached: true, stdio });
 }
 
+function matchesDotenv(content, expected) {
+  const parsed = parseDotenv(content);
+  const entries = Object.entries(expected);
+  return Object.keys(parsed).length === entries.length
+    && entries.every(([key, value]) => Object.hasOwn(parsed, key) && parsed[key] === value);
+}
+
 export function projectedEnvironment(root, profile, { staging, hook }) {
   const env = Object.create(null);
   if (!staging && !hook && profile.env.allowNames.length) {
@@ -92,13 +99,22 @@ export function projectedEnvironment(root, profile, { staging, hook }) {
   });
   env.NODE_USE_ENV_PROXY = '1';
   env.NO_PROXY = env.no_proxy = 'localhost,127.0.0.1';
-  const dotenv = Object.entries(env).map(([key, value]) => {
-    for (const quote of ['', "'", '"', '\x60']) {
-      const line = key + '=' + quote + value + quote;
-      if (parseDotenv(line)[key] === value) return line;
+  const expected = Object.create(null);
+  let dotenv = '';
+  for (const [key, value] of Object.entries(env)) {
+    expected[key] = value;
+    // A later assignment can change how dotenv parses the preceding lines.
+    const line = ['', "'", '"', '`']
+      .map(quote => `${key}=${quote}${value}${quote}\n`)
+      .find(candidate => matchesDotenv(dotenv + candidate, expected));
+    if (line === undefined) {
+      throw fail('INVALID_SANDBOX_ENV', 'Cannot serialize sandbox environment variable ' + key);
     }
-    throw fail('INVALID_SANDBOX_ENV', 'Cannot serialize sandbox environment variable ' + key);
-  }).join('\n') + '\n';
+    dotenv += line;
+  }
+  if (!matchesDotenv(dotenv, env)) {
+    throw fail('INVALID_SANDBOX_ENV', 'Cannot serialize sandbox environment');
+  }
   return { json: JSON.stringify(env), dotenv };
 }
 

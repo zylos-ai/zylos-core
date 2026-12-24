@@ -3,6 +3,7 @@ import { after, before, describe, it, mock } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parse as parseDotenv } from 'dotenv';
 import { parse } from 'smol-toml';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-runtime-setup-test-'));
@@ -20,6 +21,7 @@ fs.mkdirSync(fakeZylosDir, { recursive: true });
 
 const { renderCodexProjectConfig, renderCodexGlobalConfig, writeCodexProjectConfig } = await import('../runtime/codex/hooks.js');
 const { parseClaudeAuthStatus, parseCodexLoginStatus } = await import('../auth-parsers.js');
+const { upsertEnvValue } = await import('../runtime-setup.js');
 
 before(() => {
   fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
@@ -33,6 +35,24 @@ after(() => {
   else process.env.ZYLOS_DIR = originalZylosDir;
 
   fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+describe('upsertEnvValue', () => {
+  for (const value of ['pa$$w0rd', 'a$&b', 'x$`y', "x$'y"]) {
+    it(`preserves the literal replacement value ${value}`, () => {
+      const content = 'BEFORE=left\nKEY=old\nAFTER=right\n';
+      const updated = upsertEnvValue(content, 'KEY', value);
+      assert.deepEqual(parseDotenv(updated), { BEFORE: 'left', KEY: value, AFTER: 'right' });
+      assert.equal(updated, `BEFORE=left\nKEY=${value}\nAFTER=right\n`);
+    });
+  }
+
+  it('updates every assignment of a duplicate key', () => {
+    const content = 'KEY=first\nOTHER=keep\nKEY=last\n';
+    const updated = upsertEnvValue(content, 'KEY', 'new');
+    assert.deepEqual(parseDotenv(updated), { KEY: 'new', OTHER: 'keep' });
+    assert.equal(updated, 'KEY=new\nOTHER=keep\nKEY=new\n');
+  });
 });
 
 describe('renderCodexProjectConfig', () => {

@@ -9,8 +9,9 @@ import { checkPrivateFile } from './private-file.js';
 
 export function upsertEnvValue(content, key, value, comment = null) {
   const line = `${key}=${value}`;
-  if (content.match(new RegExp(`^${key}=.*$`, 'm'))) {
-    return content.replace(new RegExp(`^${key}=.*$`, 'm'), line);
+  const assignment = new RegExp(`^${key}=.*$`, 'gm');
+  if (content.search(assignment) !== -1) {
+    return content.replace(assignment, () => line);
   }
   const prefix = comment ? `\n\n# ${comment}\n` : '\n';
   return content.trimEnd() + `${prefix}${line}\n`;
