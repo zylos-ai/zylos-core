@@ -1687,6 +1687,12 @@ where N is a positive safe integer, or restore the default with
 roughly one CLI process's memory. A full instance returns 429 with
 `Retry-After: 1` before charging the caller's rolling limit.
 
+Runtime inference usage counts toward **Other** in Dashboard once the CLI
+exits successfully and the runtime decodes valid usage. It still counts if the
+request subsequently times out, disconnects, or returns `output_not_json`.
+CLI failures, timeouts or cancellations during execution, and decoding
+failures can leave Dashboard totals lower than actual usage.
+
 The CLI receives the base environment and the runtime adapter's declared
 variables. Deployments that supply credentials only through session
 environment additions may receive `provider_error`. Runtime inference

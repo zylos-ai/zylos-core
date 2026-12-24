@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { appendCallUsage } from '../../../../../cli/lib/model-call-usage.js';
+import { legacyRunDir, RUN_FILES } from '../../../../../cli/lib/session-group-paths.js';
 import { createRuntimeInfer, runtimeMessages } from '../infer-runtime.js';
 
-const makeRuntime = options => createRuntimeInfer({
+const makeRuntime = ({ loadCore, ...options }) => createRuntimeInfer({
   log() {},
   ...options,
+  loadCore: file => file === 'model-call-usage.js' ? { appendCallUsage } : loadCore(file),
 });
 
 test('instance admission applies live limits and reports invalid configuration once', () => {
@@ -162,4 +167,75 @@ test('runtime waits for subprocess exit on deadline and caller cancellation', { 
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     assert.equal(fs.existsSync(cwd), false);
   }
+});
+
+function usageFixture(t, decode) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'infer-usage-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { ZYLOS_DIR: root };
+  const directory = legacyRunDir(env);
+  const file = path.join(directory, RUN_FILES.MODEL_CALLS);
+  const records = () => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(JSON.parse) : [];
+  const controller = new AbortController();
+  const deadline = 2000;
+  const caller = 'infer:fixture';
+  let now = 1000;
+  const usage = { input_tokens: 5, output_tokens: 2 };
+  const entries = [{ model: 'fixture', usage: { ...usage, cached_input_tokens: 3 } }];
+  const result = { ok: true, text: 'answer', backend: 'fixture', usage };
+  const runtime = makeRuntime({
+    now: () => now,
+    loadCore: async () => ({ runModel: async () => result.text }),
+  });
+  const plan = { env, runtime: { id: 'synthetic', infer: {
+    prepare: () => ({
+      decode(text) {
+        decode?.({ expire: () => { now = deadline; }, controller });
+        return { text, usage, entries };
+      },
+    }),
+  } } };
+  const run = () => runtime.run(plan, { model: result.backend }, [], { signal: controller.signal, deadline, caller });
+  return { directory, records, run, entries, result, caller };
+}
+
+test('successful decode appends one model call and preserves the inference result', async t => {
+  const f = usageFixture(t);
+  const before = f.records().length;
+  assert.deepEqual(await f.run(), f.result);
+  const records = f.records();
+  assert.equal(records.length - before, 1);
+  const { runtime, caller, entries } = records[before];
+  assert.deepEqual({ runtime, caller, entries }, { runtime: 'synthetic', caller: f.caller, entries: f.entries });
+});
+
+test('failed decode appends no model call', async t => {
+  const f = usageFixture(t, () => { throw new Error('Malformed runtime output'); });
+  const before = f.records().length;
+  await assert.rejects(f.run(), { code: 'provider_error' });
+  assert.equal(f.records().length - before, 0);
+});
+
+test('a deadline reached during decode still records the completed model call', async t => {
+  const f = usageFixture(t, ({ expire }) => expire());
+  const before = f.records().length;
+  await assert.rejects(f.run(), { code: 'provider_timeout' });
+  assert.equal(f.records().length - before, 1);
+});
+
+test('a disconnect during decode still records the completed model call', async t => {
+  const f = usageFixture(t, ({ controller }) => controller.abort());
+  const before = f.records().length;
+  await assert.rejects(f.run(), { name: 'AbortError' });
+  assert.equal(f.records().length - before, 1);
+});
+
+test('a failed usage append emits a fixed diagnostic and preserves the inference result', async t => {
+  const f = usageFixture(t);
+  const before = f.records().length;
+  fs.writeFileSync(f.directory, 'fixture blocks the usage directory');
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  assert.deepEqual(await f.run(), f.result);
+  assert.equal(f.records().length - before, 0);
+  assert.deepEqual(stderr.mock.calls.map(call => call.arguments), [['Model call usage unavailable\n']]);
 });

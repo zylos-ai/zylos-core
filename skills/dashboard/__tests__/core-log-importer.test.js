@@ -296,3 +296,61 @@ test('model call metrics preserve Other attribution and commit all entries with 
   assert.equal(JSON.parse(points().at(-1).dimensions).cost, undefined);
   assert.ok(f.rows().length > cursors.length);
 });
+
+test('runtime inference usage contributes to instance and Other totals', async t => {
+  const { appendCallUsage } = await import('../../../cli/lib/model-call-usage.js');
+  const { legacyRunDir } = await import('../../../cli/lib/session-group-paths.js');
+  const { createRuntimeInfer } = await import('../src/lib/infer-runtime.js');
+  const { costRows, usageTokenRows } = await import('../src/lib/workbench/cost-query.js');
+  const config = { runtimeModelPrices: { codex: { fixture: { input: 2, output: 10, cacheRead: 1, cacheCreation: 3 } } } };
+  const f = fixture(t, { config });
+  const env = { ZYLOS_DIR: f.root };
+  const file = path.join(legacyRunDir(env), RUN_FILES.MODEL_CALLS);
+  const rows = () => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trimEnd().split('\n') : [];
+  const usage = { input_tokens: 100, output_tokens: 5 };
+  const runtimeInfer = createRuntimeInfer({
+    loadCore: name => ({
+      'runtime/run-model.js': { runModel: async () => 'answer' },
+      'model-call-usage.js': { appendCallUsage },
+    })[name],
+    log() {},
+  });
+  const plan = { env, runtime: { id: 'codex', infer: {
+    prepare: () => ({ decode: text => ({
+      text, usage, entries: [{ model: 'fixture', usage: { ...usage, cached_input_tokens: 20 } }],
+    }) }),
+  } } };
+  const bounds = { since: '1970-01-01T00:00:00Z', until: '2099-01-01T00:00:00Z', bucket: 'total' };
+  const totals = scope => {
+    const query = { ...bounds, ...scope };
+    const [tokens] = usageTokenRows(f.store, query);
+    return {
+      input: tokens?.inputTokens ?? 0,
+      output: tokens?.outputTokens ?? 0,
+      cost: costRows(f.store, query)[0]?.value ?? 0,
+    };
+  };
+  const scopes = [{}, { other: true }, { group: 'origin' }, { group: 'another' }];
+  const before = scopes.map(totals);
+  const beforeCount = rows().length;
+  const caller = 'infer:fixture-client';
+  assert.deepEqual(await runtimeInfer.run(plan, { model: 'fixture' }, [], {
+    signal: new AbortController().signal, deadline: Date.now() + 10000, caller,
+  }), { ok: true, text: 'answer', backend: 'fixture', usage });
+  assert.equal(rows().length - beforeCount, 1);
+  const source = (await f.importer.discover()).find(source => source.stream === 'model-calls');
+  assert.deepEqual(source, { stream: 'model-calls', file });
+  await f.importer.importStream(source);
+  const point = f.store.db.prepare("SELECT * FROM metric_points WHERE source = 'model_call'").get();
+  assert.equal(point.metric_name, 'usage_event');
+  assert.equal(JSON.parse(point.dimensions).caller, caller);
+  const cost = (80 * 2 + 20 * 1 + 5 * 10) / 1e6;
+  for (const [index, scope] of scopes.entries()) {
+    const after = totals(scope);
+    assert.deepEqual({
+      input: after.input - before[index].input,
+      output: after.output - before[index].output,
+      cost: after.cost - before[index].cost,
+    }, 'group' in scope ? { input: 0, output: 0, cost: 0 } : { input: 100, output: 5, cost });
+  }
+});

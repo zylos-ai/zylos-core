@@ -15,7 +15,8 @@ export const infer = Object.freeze({
       decode(stdout) {
         const result = JSON.parse(stdout.trimEnd().split('\n').at(-1))?.result;
         if (typeof result?.response !== 'string') throw new Error('Invalid inference output');
-        return { text: result.response, usage: foldInferenceUsage(dream.decodeUsage(stdout, model)) };
+        const entries = dream.decodeUsage(stdout, model);
+        return { text: result.response, usage: foldInferenceUsage(entries), entries };
       },
     };
   },

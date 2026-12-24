@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { infer } from '../agy/infer.js';
+import { dream } from '../agy/dream.js';
 
 test('text inference reuses the isolated invocation and rejects images', t => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-infer-'));
@@ -15,10 +16,11 @@ test('text inference reuses the isolated invocation and rejects images', t => {
   assert.equal(infer.vision, false);
   assert.equal(JSON.parse(prepared.stdin).message.content, 'User: Question\n\nAssistant: Answer');
   assert.notEqual(prepared.env.HOME, os.homedir());
-  const terminal = { event: 'result', result: { status: 'SUCCESS', response: 'Answer',
-    usage: { input_tokens: 12, output_tokens: 4 } } };
-  assert.deepEqual(prepared.decode(JSON.stringify(terminal)), {
-    text: 'Answer', usage: { input_tokens: 12, output_tokens: 4 },
+  const stdout = fs.readFileSync(new URL('./fixtures/agy-dream-stream-success.ndjson', import.meta.url), 'utf8');
+  assert.deepEqual(prepared.decode(stdout), {
+    text: '{"codeword":"PELICAN-77","steps":["1499"]}\n',
+    usage: { input_tokens: 49428, output_tokens: 281 },
+    entries: dream.decodeUsage(stdout, 'test'),
   });
   assert.throws(() => infer.prepare({ ...input, messages: [{ role: 'user', parts: [{ type: 'image' }] }] }));
 });

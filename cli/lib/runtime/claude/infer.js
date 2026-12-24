@@ -32,9 +32,9 @@ export const infer = Object.freeze({
         if (event?.subtype !== 'success' || event.is_error !== false || typeof event.result !== 'string') {
           throw new Error('Invalid inference result');
         }
-        const usage = foldInferenceUsage(dream.decodeUsage(terminal.line, model),
-          ['cache_creation_input_tokens', 'cache_read_input_tokens']);
-        return { text: event.result, usage };
+        const entries = dream.decodeUsage(terminal.line, model);
+        const usage = foldInferenceUsage(entries, ['cache_creation_input_tokens', 'cache_read_input_tokens']);
+        return { text: event.result, usage, entries };
       },
     };
   },

@@ -50,7 +50,9 @@ export const infer = Object.freeze({
           if (event.type === 'turn.completed') completed = line;
         }
         if (!completed) throw new Error('Missing inference completion');
-        return { text: readAnswer(answer), usage: foldInferenceUsage(dream.decodeUsage(completed, model)) };
+        const text = readAnswer(answer);
+        const entries = dream.decodeUsage(completed, model);
+        return { text, usage: foldInferenceUsage(entries), entries };
       },
     };
   },

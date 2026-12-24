@@ -141,8 +141,14 @@ export async function handleInferRoutes(req, res, url, { auth, root, limiter = u
     lease = limiter.acquire(caller);
     const start = performance.now();
     const deadline_ms = Date.now() + fields.timeout_ms;
+    const component = caller.component;
+    // Use the same identifier grammar as the model call importer.
+    const usageCaller = typeof component === 'string' && /^[A-Za-z0-9_.:-]+$/.test(component)
+      ? `infer:${component}` : 'infer';
     const result = target.plan
-      ? await runtimeInfer.run(target.plan, fields, messages, { signal: disconnected.signal, deadline: deadline_ms })
+      ? await runtimeInfer.run(target.plan, fields, messages, {
+        signal: disconnected.signal, deadline: deadline_ms, caller: usageCaller,
+      })
       : await callProvider(target.entry, '/v1/infer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
