@@ -38,6 +38,61 @@ function fixture(t) {
   return { root, cli, run, read, save, file, access, dir, skill };
 }
 
+for (const args of [
+  ['sandbox', 'enable', 'example'],
+  ['sandbox', 'disable', 'example'],
+  ['sandbox', 'auto-upgrade', 'example', 'on'],
+  ['sandbox', 'auto-upgrade', 'example', 'off'],
+  ['sandbox', 'grant', '0000000000000001'],
+  ['component', 'access', 'example', 'grant', 'memory.list'],
+  ['component', 'access', 'example', 'revoke', 'instance.read'],
+]) {
+  test('CLI refuses ' + args.join(' ') + ' while Core is upgrading', linux, t => {
+    const { root, cli, save, file, dir, skill } = fixture(t);
+    const command = args[1];
+    save({ enabled: command === 'enable' || command === 'disable', autoUpgrade: args.at(-1) === 'off' });
+    if (command === 'grant') {
+      const entry = {
+        id: args[2], source: 'component:example', action: 'network.connect', target: 'api.example.org',
+        reasonCode: 'PERMISSION_DENIED', grantable: true, lastSeen: new Date().toISOString(),
+      };
+      fs.writeFileSync(path.join(root, 'sandbox/denied.json'), JSON.stringify({ schemaVersion: 1, entries: [entry] }));
+    }
+
+    // Keep CLI subprocesses isolated even if a guard is removed.
+    fs.writeFileSync(path.join(dir, 'SKILL.md'), skill.replace('sandbox:', [
+      'lifecycle:', '  service:', '    entry: service.js', 'sandbox:',
+    ].join('\n')));
+    const pm2 = path.join(root, 'bin/pm2');
+    const pm2Log = path.join(root, 'pm2-calls');
+    fs.writeFileSync(pm2, [
+      '#!/bin/sh',
+      'printf "%s\\n" "$*" >> "$(dirname "$0")/../pm2-calls"',
+      `if [ "$1" = jlist ]; then echo '[{"name":"zylos-example","pm2_env":{"status":"online"}}]'; fi`,
+      'if [ "$1" = startOrRestart ]; then exit 1; fi',
+      '',
+    ].join('\n'), { mode: 0o700 });
+    fs.writeFileSync(path.join(root, '.zylos/config.json'), JSON.stringify({ tool_path_pm2: pm2 }));
+    fs.mkdirSync(path.join(root, 'pm2'));
+    fs.writeFileSync(path.join(root, 'pm2/ecosystem.config.cjs'), '');
+    const marker = path.join(root, '.zylos/upgrade/active.json');
+    fs.mkdirSync(path.dirname(marker));
+    fs.writeFileSync(marker, '{}');
+    const before = fs.readFileSync(file);
+
+    const result = cli(...args);
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1);
+    assert.deepEqual(fs.readFileSync(file), before);
+    if (command === 'enable') {
+      assert.equal(JSON.parse(result.stdout).error, 'core_upgrade_in_progress');
+    } else {
+      assert.match(result.stderr, /Core upgrade is in progress/);
+    }
+    if (command === 'disable') assert.equal(fs.existsSync(pm2Log), false);
+  });
+}
+
 test('component access CLI grants across channels, limits a grant, then revokes all saved grants', linux, t => {
   const { cli, read, file } = fixture(t);
   function invoke(...args) {
