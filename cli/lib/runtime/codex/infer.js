@@ -1,5 +1,9 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { classifyCodexLoginStatus } from '../../auth-parsers.js';
 import { dream } from './dream.js';
 import { foldInferenceUsage, renderInferenceMessages } from '../infer-output.js';
 
@@ -22,8 +26,33 @@ function readAnswer(file) {
   }
 }
 
+const execFileAsync = promisify(execFile);
+
 export const infer = Object.freeze({
   vision: true,
+  async localSignIn({ executable, env, execute = execFileAsync }) {
+    const home = env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
+    try {
+      const auth = JSON.parse(await fs.promises.readFile(path.join(home, 'auth.json'), 'utf8'));
+      if (auth?.auth_mode === 'apikey') {
+        return auth.OPENAI_API_KEY || auth.apiKey ? 'signed_in' : 'signed_out';
+      }
+    } catch { /* The CLI can also use a system credential store. */ }
+    try {
+      const { stdout, stderr } = await execute(executable, ['login', 'status'], {
+        env, encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024,
+      });
+      const status = classifyCodexLoginStatus([stdout, stderr].join('\n'));
+      if (status === 'success') return 'signed_in';
+      if (status === 'failure') return 'signed_out';
+    } catch (error) {
+      if (typeof error.code === 'number' &&
+          classifyCodexLoginStatus([error.stdout, error.stderr].join('\n')) === 'failure') {
+        return 'signed_out';
+      }
+    }
+    return 'unknown';
+  },
   async prepare({ system, messages, cwd, env, model, effort, signal }) {
     const { args, env: childEnv, stdin, answer } = await dream.prepare({
       instructions: system ?? '', input: renderInferenceMessages(messages), tools: false,

@@ -59,3 +59,38 @@ console.log(JSON.stringify([{name:'synthetic-mcp'}]));
   fs.truncateSync(answer, 4 * 1024 * 1024 + 1);
   assert.throws(() => prepared.decode(complete));
 });
+
+test('inference omits the reasoning effort override for models with no effort', { timeout: 5000 }, async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-no-effort-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const executable = path.join(cwd, 'fake-cli');
+  fs.writeFileSync(executable, '#!' + process.execPath + '\nconsole.log("[]");\n', { mode: 0o700 });
+  const prepared = await infer.prepare({
+    cwd, env: { ...process.env, CODEX_BIN: executable }, model: 'test', messages: [],
+  });
+  assert.equal(prepared.args.some(arg => arg.startsWith('model_reasoning_effort=')), false);
+});
+
+test('local inference sign-in reads the effective Codex home and checks CLI status asynchronously', async t => {
+  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-infer-auth-'));
+  t.after(() => fs.rmSync(codexHome, { recursive: true, force: true }));
+  const authFile = path.join(codexHome, 'auth.json');
+  const env = { CODEX_HOME: codexHome };
+  const options = { executable: '/fixture/codex', env };
+  fs.writeFileSync(authFile, JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'synthetic' }));
+  const status = (stderr, error) => infer.localSignIn({
+    ...options,
+    async execute(executable, args, config) {
+      assert.equal(executable, options.executable);
+      assert.deepEqual(args, ['login', 'status']);
+      assert.equal(config.env, env);
+      if (error) throw Object.assign(new Error('mock probe'), { ...error, stderr });
+      return { stderr };
+    },
+  });
+  assert.equal(await status(''), 'signed_in');
+  fs.writeFileSync(authFile, JSON.stringify({ auth_mode: 'chatgpt' }));
+  assert.equal(await status('Logged in using ChatGPT'), 'signed_in');
+  assert.equal(await status('Not logged in', { code: 1 }), 'signed_out');
+  assert.equal(await status('Not logged in', { code: null, signal: 'SIGKILL' }), 'unknown');
+});

@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conversation naming, inference without a component name, and unlabeled
   usage. The items add up to the Other total (#2289).
 
+### Changed
+
+- **Breaking:** Inference discovery now returns `infer.providers`. Select
+  inference with `provider` and `model`. Core model IDs use
+  `<runtime>/<model ID>` to select any available runtime. Requests containing
+  `profile` return 400, and an unknown provider or model returns 404
+  `model_not_found`. Upgrade callers, including Desk v0.4.2, alongside Core.
+  An `infer.use` grant permits selection of all available runtime accounts.
+
 ### Fixed
 
 - Graceful group stops from the CLI and Dashboard survive work delivered before

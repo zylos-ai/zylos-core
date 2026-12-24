@@ -1665,19 +1665,43 @@ with `X-Zylos-Component: <component-name>`. Sandboxed components use
 Local sessions and admin keys can also call the route. Cookie-authenticated
 POST requests require the same origin.
 
-Core lists a built-in `runtime` profile when the default runtime supports
-inference and its executable is available. The entry has `provider: "core"`,
-`vision`, `runtime`, and `models: [{id, efforts}]`. Discovery filters out
-deprecated models and models requiring a newer installed CLI. The built-in
-entry has precedence over an external profile with the same name. It remains
-available when there are no external providers or all their info requests fail.
+Discovery at `GET /api/capabilities/v1` includes `infer.providers` for callers
+with `infer.use`. The built-in provider `core` comes first. Its `runtimes`
+list reports each runtime's `available` status, with `default: true` on the
+instance default and a `reason` of `runtime_unavailable` or `not_signed_in`
+when unavailable. Its `models` list excludes unavailable runtimes, deprecated
+models, and models requiring a newer installed CLI. Each Core model uses
+`<runtime>/<model ID>` and carries `runtime`, `vision` (the runtime adapter's
+declaration), and `efforts` (the supported values).
 
-A runtime request must supply a model ID from discovery. Supply a listed
-`effort` when the chosen model has efforts and omit it when its list is empty.
-External provider requests reject these fields. Runtime requests ignore
-`max_tokens` and use the selected model ID as `backend`. For JSON output,
-ask explicitly for a JSON object in the prompt. Runtime CLI startup can take
-several seconds, so consider `timeout_ms` of at least 30000.
+External providers follow in registration order and use the component name as
+their ID. Their model IDs are the exact profile names in their provider
+metadata, and their `efforts` arrays are empty. Each selectable model belongs
+to one provider. Core reserves the provider ID `core`.
+
+A provider is `available` when it has a selectable model. Core reports
+`no_runtime_available` when all runtimes are unavailable or `no_models` when
+its available runtimes offer no selectable models. An external provider can
+report `provider_unreachable` or `no_models`. The top-level `infer.available`
+is true when any provider is available. Otherwise its `reason` is
+`provider_not_configured` without external providers, or the first provider's
+reason when external providers are registered.
+
+Core checks local sign-in state without a model call, using the runtime's
+inference environment. Confirmed sign-out hides that runtime's models.
+An inconclusive check leaves them selectable. Status commands have a
+five-second timeout. Results are cached for 60 seconds. Credentials can
+expire between discovery and inference.
+
+Select a model with `provider` and `model`. Supply one listed `effort` when
+the selected model has efforts and omit it when the list is empty. Runtime
+requests ignore `max_tokens` and return the raw model ID as `backend`. For
+JSON output, ask explicitly for a JSON object in the prompt. Runtime CLI
+startup can take several seconds, so consider `timeout_ms` of at least 30000.
+
+The `providers` array replaces the `profiles` discovery field from v1.2.2.
+Requests containing `profile` return 400. Update consumers such as Desk v0.4.2
+to use the new API when upgrading Core.
 
 Runtime inference uses the owner's runtime account and retains per-caller
 quotas. The instance-wide concurrency limit defaults to two and applies only
@@ -1700,34 +1724,20 @@ disables tools and MCP and starts in an empty temporary directory. It runs
 without Core OS sandboxing, so a CLI that bypasses its tool restrictions can
 access files available to the owner.
 
-`GET /api/capabilities/v1` includes `infer` for callers with `infer.use`.
-
-```json
-{"infer":{"available":true,"profiles":[{"name":"fast-vision","vision":true,"provider":"local-models"}]}}
-```
-
-The built-in profile appears first, followed by profiles in provider registration order. A repeated name is routed to
-the first provider listing it. Later entries include `"available":false`
-and `"reason":"name_conflict"`. If the first provider is temporarily
-unreachable, the next reachable provider listing the same name handles the
-request. Without a built-in profile or a registered provider, `infer` is
-`{"available":false,"reason":"provider_not_configured"}`. Without a built-in profile, when all registered
-providers' metadata reads fail, the reason is `provider_unreachable`.
-
-Send a JSON object up to 8 MiB. The required `profile` is the profile name.
+Send a JSON object up to 8 MiB with the provider ID and model ID.
 Optional fields include a string `system`, a `messages` array, positive integer
 `max_tokens`, and `response_format` with value `"text"` or `"json"`.
 Each message has a string `role` and `content` containing a string or an array
 of typed blocks. A text block has `type: "text"` and a string `text`. An image
 block has `type: "image_base64"`, `media_type: "image/jpeg"` or
-`"image/png"`, and a base64 `data` string. Use images with vision profiles.
+`"image/png"`, and a base64 `data` string. Use images with vision models.
 The optional integer `timeout_ms` defaults to 15000 and accepts 1 through
 60000 ms. This timeout covers the inference call itself. Provider metadata
 lookup precedes it and has a separate 5-second timeout. Successful metadata
 reads are cached for 60 seconds.
 
 ```json
-{"profile":"fast-vision","messages":[{"role":"user","content":[{"type":"text","text":"Summarize this."}]}]}
+{"provider":"model-provider","model":"fast-vision","messages":[{"role":"user","content":"Summarize this."}]}
 ```
 
 A successful response has HTTP 200 and this shape.
@@ -1740,10 +1750,13 @@ Core measures `latency_ms` and adds `json` by parsing `text` when the request
 asks for `"json"`. Failures use the Dashboard error envelope. Malformed input
 and oversized bodies return 400 `invalid_request` and 413 `input_too_long`
 when handled by Dashboard. Permission failures use the existing access-check
-error format. A missing profile returns 404 `profile_not_found` when all
-registered providers report their metadata successfully. If any metadata read
-fails and no matching profile is found, Core returns the retryable 502
-`provider_unreachable`. Invalid JSON output returns 502 `output_not_json`,
+error format. An unknown provider, runtime or model returns 404
+`model_not_found` with `recoverable:false`. A known Core model returns 503
+`provider_not_configured` when its runtime is unavailable or 502
+`provider_auth_failed` when the local check confirms sign-out. Unreadable
+metadata from the selected external provider returns 502
+`provider_unreachable`. CLI execution failures return `provider_error`.
+Invalid JSON output returns 502 `output_not_json`,
 and an expired inference returns 504 `provider_timeout`.
 Other provider errors follow the speech error mapping.
 
@@ -1774,7 +1787,7 @@ requested values.
 The provider protocol uses `GET /v1/info` with protocol 1 and
 `infer: {batch:true, profiles:[{name, vision}]}`. Each profile
 uses a boolean `vision`. Other profile fields are ignored.
-Core sends the validated request and an absolute Unix millisecond
-`deadline_ms` to `POST /v1/infer`. The provider response uses the success
+Core sends the selected model ID as `profile` with the validated request
+and an absolute Unix millisecond `deadline_ms` to `POST /v1/infer`. The provider response uses the success
 shape above without Core's `latency_ms`. An unknown provider error is
 reported as `provider_error`.
