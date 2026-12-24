@@ -7,12 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0-beta.1] - 2026-12-25
+
+First beta of 1.3.0, on top of 1.2.2. Inference now selects a provider and a
+model instead of a profile and can run on any signed-in runtime, not only the
+default one; this changes the inference API and replaces the profile-based
+inference API of 1.2.2. Graceful group stops survive new work, whole
+restarts leave idle session groups stopped until their next message, rerunning
+a runtime switch repairs sessions still on the old runtime, and `.env` writes
+keep values that contain `$`. Dashboard warns in the group editor when the
+default model is not offered and splits the usage page's Other cost by caller.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.3.0-beta.1` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Breaking: inference API (#2310).** Discovery returns `infer.providers`
+  instead of `infer.profiles`, and a request selects `provider` and `model`.
+  Requests that contain `profile` return 400; an unknown provider or model
+  returns 404 `model_not_found`. Upgrade every caller together with Core,
+  including Desk v0.4.2, which still sends `profile`. Provider components need
+  no change: Core still calls them with the provider protocol of 1.2.2 and
+  sends the selected model ID as `profile`. The profile-based inference API
+  of 1.2.2 is withdrawn: do not build new callers on it.
+- **Inference can use every signed-in runtime (#2310).** In 1.2.2 the built-in
+  `runtime` profile used only the default runtime. Now the `core` provider
+  lists the models of every runtime whose CLI is installed and is not confirmed
+  signed out, as `<runtime>/<model ID>`. A caller holding `infer.use` can select
+  any of them, and each request runs on the owner's account for that runtime.
+  The instance-wide limit `infer_runtime_concurrency` (default 2) is shared by
+  all runtimes.
+- **Whole restarts and idle groups (#2286).** During a whole restart (for
+  example a Core upgrade or `restart-claude`), a non-Origin session group that
+  has been idle for at least `session_evict_min_idle_seconds` (5 minutes by
+  default) and acknowledges the upgrade check is not relaunched. It starts
+  again on its next message. Origin, groups with queued messages or active
+  subagents, and groups marked `--evict-exempt` or `--ttl-exempt` are
+  relaunched as before.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
 ### Added
 
 - The usage page's "Including Other $X" line folds open to the cost of each
   caller in the selected period: each component's inference, memory dreaming,
   conversation naming, inference without a component name, and unlabeled
   usage. The items add up to the Other total (#2289).
+- The group configuration editor warns when the group follows its runtime's
+  default model and the live catalog no longer offers it, and points to AI
+  settings. The model warnings in the editor and on the AI settings page are
+  reworded to match (#2288).
 
 ### Changed
 
@@ -22,11 +66,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `profile` return 400, and an unknown provider or model returns 404
   `model_not_found`. Upgrade callers, including Desk v0.4.2, alongside Core.
   An `infer.use` grant permits selection of all available runtime accounts.
+  Discovery reports each runtime's availability; Core checks sign-in state
+  without a model call and hides the models of a runtime that is confirmed
+  signed out (#2310).
+- Whole restarts no longer relaunch idle session groups; they start again on
+  their next message (#2286).
 
 ### Fixed
 
 - Graceful group stops from the CLI and Dashboard survive work delivered before
-  the release fence, including the message that started the group's first turn.
+  the release fence, including the message that started the group's first turn
+  (#2189).
+- Rerunning `zylos runtime <current runtime>` restarts ready sessions that
+  follow the default runtime but are still running another one, after the same
+  confirmation as a switch (#2238).
+- Writing a value that contains `$` to `.env` keeps it literal, and all
+  duplicate assignments of the key are updated. The sandbox environment file
+  for components keeps every value when neighbouring lines interact (#2280).
 
 ## [1.2.2] - 2026-12-24
 
