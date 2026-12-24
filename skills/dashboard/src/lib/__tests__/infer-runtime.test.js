@@ -233,12 +233,22 @@ test('a disconnect during decode still records the completed model call', async 
   assert.equal(f.records().length - before, 1);
 });
 
-test('a failed usage append emits a fixed diagnostic and preserves the inference result', async t => {
+test('a failed usage append emits a diagnostic without private details and preserves the inference result', async t => {
   const f = usageFixture(t);
   const before = f.records().length;
   fs.writeFileSync(f.directory, 'fixture blocks the usage directory');
+  let underlyingError;
+  assert.throws(() => fs.mkdirSync(f.directory, { recursive: true }), error => {
+    underlyingError = error;
+    return true;
+  });
   const stderr = t.mock.method(process.stderr, 'write', () => true);
   assert.deepEqual(await f.run(), f.result);
   assert.equal(f.records().length - before, 0);
-  assert.deepEqual(stderr.mock.calls.map(call => call.arguments), [['Model call usage unavailable\n']]);
+  assert.equal(stderr.mock.callCount(), 1);
+  const diagnostic = String(stderr.mock.calls[0].arguments[0]);
+  assert.ok(diagnostic.trim());
+  for (const detail of [underlyingError.code, underlyingError.message, f.directory, f.result.text, f.result.backend]) {
+    assert.equal(diagnostic.includes(detail), false);
+  }
 });

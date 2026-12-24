@@ -1,9 +1,11 @@
 // Run under a dedicated test user with isolated HOME, ZYLOS_DIR, PM2_HOME,
 // short TMPDIR and TZ=Asia/Singapore. Uses ephemeral loopback servers and a
 // fixture-owned provider registry. PM2, tmux and databases are not started.
+// Covers inference routing, provider boundaries, and runtime inference ledger writes.
 // Run for changes to infer-routes.js, infer-limiter.js, capability-provider.js, component quota
-// projection, or inference metadata in provider-info.js.
-// Skip for changes unrelated to these inference routing and provider boundaries.
+// projection, inference metadata in provider-info.js, infer-runtime.js,
+// model-call-usage.js, or runtime adapters' infer decode.
+// Skip for changes unrelated to these routing, provider, and accounting boundaries.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -505,7 +507,7 @@ if (input.includes('Wait for cancellation')) {
   fs.writeFileSync(path.join(root, '.env'),
     'ANTHROPIC_API_KEY=synthetic\nZZ_DOTENV_SECRET=synthetic\nZYLOS_TMUX_ENV=ZZ_DOTENV_SECRET\n');
   selectedRuntime = 'claude';
-  const plain = await f.inferWithUsage({ ...request, messages: [{ role: 'user', content: 'Hello' }] }, expectedUsage);
+  const plain = await f.infer({ ...request, messages: [{ role: 'user', content: 'Hello' }] });
   assert.equal(plain.status, 200);
   assert.equal((await plain.json()).text, '{"ok":true}');
   const defaultLaunch = JSON.parse(fs.readFileSync(capture, 'utf8'));
@@ -539,7 +541,7 @@ if (input.includes('Wait for cancellation')) {
     await released;
   }
   selectedRuntime = 'claude';
-  assert.equal((await f.inferWithUsage(request, expectedUsage)).status, 200);
+  assert.equal((await f.infer(request)).status, 200);
 });
 
 test('runtime discovery survives failed provider metadata and omits unavailable adapters', async t => {
@@ -652,22 +654,23 @@ if (argv.includes('mcp')) {
       model: model.id, usage: { input_tokens: 12, output_tokens: 6,
         ...(isCodex ? { cached_input_tokens: 8 } : { thinking_tokens: 4, cache_read_tokens: 3 }) },
     }] };
-    const checkAnswer = async messages => {
-      const response = await f.inferWithUsage({ ...request, messages }, expectedUsage);
+    const checkAnswer = async response => {
       assert.equal(response.status, 200);
       const { text, backend, usage } = await response.json();
       assert.equal(text, 'answer');
       assert.equal(backend, model.id);
       assert.deepEqual(usage, { input_tokens: 12, output_tokens: 6 });
     };
-    await checkAnswer(request.messages);
+    await checkAnswer(await f.inferWithUsage(request, expectedUsage));
     const pictureBlocks = [
       { type: 'text', text: 'Literal [image 1]' },
       { type: 'image_base64', media_type: 'image/png', data: 'YQ==' },
       { type: 'image_base64', media_type: 'image/jpeg', data: 'Yg==' },
     ];
     if (isCodex) {
-      await checkAnswer([{ role: 'user', content: pictureBlocks }, { role: 'assistant', content: 'Seen' }]);
+      await checkAnswer(await f.infer({ ...request,
+        messages: [{ role: 'user', content: pictureBlocks }, { role: 'assistant', content: 'Seen' }],
+      }));
       const failed = await f.inferWithUsage({ ...request, messages: [{ role: 'user', content: 'Fail this turn' }] }, null);
       assert.equal(failed.status, 502);
       const { error } = await failed.json();

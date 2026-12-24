@@ -14,10 +14,12 @@ export const promptPlacement = 'kick';
 export const efforts = Object.freeze([...variantEfforts, noEffort]);
 export const overrideHelpFlags = Object.freeze(['--model']);
 
-export function buildArgs(config, { root, env: sessionEnv, command, bypassPermissions = true }) {
+export function buildArgs(config, ctx) {
+  const { root, env: sessionEnv, command, bypassPermissions = true } = ctx;
   const args = [];
   if (bypassPermissions) args.push('--dangerously-skip-permissions');
-  const selected = config?.mode === 'override' ? config : modelConfig.read(root);
+  const selected = config?.mode === 'override' ? config
+    : Object.hasOwn(ctx, 'defaultModel') ? ctx.defaultModel : modelConfig.read(root);
   const choices = decodeOrchestrator(selected.model);
   const model = choices ? orchestratorPreset : selected.model && modelId(selected.model, selected.effort);
   const queryEnv = command ? { ...sessionEnv, AGY_BIN: command } : sessionEnv;

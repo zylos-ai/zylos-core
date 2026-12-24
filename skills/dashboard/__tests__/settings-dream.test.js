@@ -57,7 +57,7 @@ const loaded = { runtime: 'agy', current_model: 'gemini-helium', current_effort:
 
 function renderAgy(saved = agyDream()) {
   const document = selectDocument(), root = document.createElement('div'), catalog = deferred();
-  const read = async url => url.startsWith('/api/instance/runtime-options?') ? catalog.promise : null;
+  const read = async url => url === '/api/instance/runtime-options?runtime=agy' ? catalog.promise : null;
   renderDefaults(root, { document, read, metadata: { agy: { ...pending } },
     instance: { default_runtime: 'agy', defaults: { agy: { dream: saved } } } });
   return { root, catalog };
@@ -85,7 +85,7 @@ test('the dream model list follows a catalog that arrives after the card is draw
 test('a catalog that cannot load is shown on the dream card, with a retry that reloads it', async () => {
   const document = selectDocument(), root = document.createElement('div'), attempts = [deferred(), deferred()];
   let reads = 0;
-  const read = async url => url.startsWith('/api/instance/runtime-options?') ? attempts[reads++].promise : null;
+  const read = async url => url === '/api/instance/runtime-options?runtime=agy' ? attempts[reads++].promise : null;
   renderDefaults(root, { document, read, metadata: { agy: { ...pending } },
     instance: { default_runtime: 'agy', defaults: { agy: { dream: agyDream() } } } });
   const note = () => byId(root, 'settings-dream-catalog'), retry = () => byId(root, 'settings-dream-catalog-retry');

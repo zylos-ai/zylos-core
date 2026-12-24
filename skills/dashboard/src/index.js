@@ -130,10 +130,9 @@ import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
 import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-requests.js';
 import { notifySettingsRequest } from './lib/settings-request-notice.js';
-import { handleAction, instanceDefaults, modelObservationMatch } from './lib/actions.js';
+import { handleAction } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
-import { groupRestartState } from './lib/group-model-state.js';
-import { isNewerVersion } from './lib/version-utils.js';
+import { groupRuntimeInfo } from './lib/group-model-state.js';
 import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runtimeDefaults, handleRuntimeOptions } from './lib/runtime-api.js';
 
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimeInstallPolicy, runtimesWith } = await loadCoreModule('runtime/index.js');
@@ -478,27 +477,8 @@ function runtimeVersionRecord(runtime) {
     installed: installedVersions(), latest: versionChecker.getLatest(), unsupported: versionChecker.unsupportedIds(),
   });
 }
-function groupRuntimeInfo(row) {
-  const runtime = row.runtime ?? row.target?.runtime ?? null;
-  const versions = runtimeVersionRecord(runtime);
-  const runningVersion = row.runningVersion ?? null;
-  const desired = row.desired ? row.desired.mode === 'override' ? row.desired : 'default' : row.target?.model;
-  const { model: defaultModel, effort: defaultEffort } = instanceDefaults(runtime, config.zylosDir);
-  const model = row.model ?? null, effort = row.effort ?? null;
-  const desiredModel = typeof desired === 'object' && desired ? desired.model : defaultModel;
-  const desiredEffort = typeof desired === 'object' && desired ? desired.effort : defaultEffort;
-  const modelMatches = modelObservationMatch(runtime, row.modelObserved ? { model, effort } : null,
-    { model: desiredModel, effort: desiredEffort });
-  const modelChanged = modelMatches === undefined
-    ? (model && desiredModel && model !== desiredModel) || (effort && desiredEffort && effort !== desiredEffort)
-    : modelMatches === false;
-  return { runtime, model, effort, runningVersion, installedVersion: versions.installed, update: versions.update,
-    ...(modelMatches !== undefined && { modelMatches }),
-    ...groupRestartState(row, modelMatches, modelChanged,
-      (runningVersion && versions.installed && isNewerVersion(versions.installed, runningVersion)) ||
-      (row.desired?.runtime && runtime !== row.desired.runtime)) };
-}
-const groupsApi = createGroupsApi({ workbench, groupConfig, getRuntimeInfo: groupRuntimeInfo });
+const groupsApi = createGroupsApi({ workbench, groupConfig,
+  getRuntimeInfo: row => groupRuntimeInfo(row, { zylosDir: config.zylosDir, runtimeVersionRecord }) });
 const scheduleReader = createScheduleRead({ zylosDir: config.zylosDir, scheduleTz, displayNames,
   getSnapshot: () => workbench.getSnapshot(),
   readPreviews: options => workbenchReads.report('schedulePreviews', options) });
