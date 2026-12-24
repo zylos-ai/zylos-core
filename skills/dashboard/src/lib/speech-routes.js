@@ -69,14 +69,14 @@ async function describeProvider(entry, cap) {
   }
 }
 
-async function discover(entries, scope) {
+async function discover(entries, scope, runtimeInfer) {
   const speech = ['stt', 'tts'].filter(cap => hasPermission(scope, cap + '.use')).map(async cap => {
     const descriptions = await Promise.all(entries[cap].map(entry => describeProvider(entry, cap)));
     const defaultProvider = descriptions[0] ?? { available: false, reason: 'provider_not_configured' };
     const providers = descriptions.map((description, index) => ({ ...description, default: index === 0 }));
     return [cap, { ...defaultProvider, providers }];
   });
-  const infer = hasPermission(scope, 'infer.use') ? [discoverInfer(entries.infer).then(info => ['infer', info])] : [];
+  const infer = hasPermission(scope, 'infer.use') ? [discoverInfer(entries.infer, runtimeInfer).then(info => ['infer', info])] : [];
   return Object.fromEntries(await Promise.all([...speech, ...infer]));
 }
 
@@ -202,7 +202,7 @@ async function synthesize(req, res, entries) {
   res.end(result.data);
 }
 
-export async function handleSpeechRoutes(req, res, url, { auth, root }) {
+export async function handleSpeechRoutes(req, res, url, { auth, root, runtimeInfer }) {
   const { pathname } = url;
   const discovery = req.method === 'GET' && pathname === '/api/capabilities/v1';
   const stt = req.method === 'POST' && pathname === '/api/capabilities/v1/stt/transcribe';
@@ -215,7 +215,7 @@ export async function handleSpeechRoutes(req, res, url, { auth, root }) {
   }
   try {
     const entries = (await loadCoreModule('provider-info.js')).providerEntries(root);
-    if (discovery) sendJson(res, 200, await discover(entries, scope));
+    if (discovery) sendJson(res, 200, await discover(entries, scope, runtimeInfer));
     else if (stt) await transcribe(req, res, url, entries, root);
     else await synthesize(req, res, entries);
   } catch (error) {

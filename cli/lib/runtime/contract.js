@@ -47,6 +47,11 @@ export const RUNTIME_CONTRACT = Object.freeze({
     passesDefaultModel: 'optional',
     validateOverride: 'optional',
   }) }),
+  infer: Object.freeze({ required: false, members: Object.freeze({
+    // Prepare must settle after any subprocess it starts has exited, including on abort.
+    prepare: 'required',
+    vision: 'required',
+  }) }),
   dream: Object.freeze({ required: true, members: Object.freeze({
     // Preparation may be asynchronous and receives the invocation's abort signal.
     prepare: 'required',

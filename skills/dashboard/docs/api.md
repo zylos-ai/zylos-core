@@ -1663,19 +1663,48 @@ with `X-Zylos-Component: <component-name>`. Sandboxed components use
 Local sessions and admin keys can also call the route. Cookie-authenticated
 POST requests require the same origin.
 
+Core lists a built-in `runtime` profile when the default runtime supports
+inference and its executable is available. The entry has `provider: "core"`,
+`vision`, `runtime`, and `models: [{id, efforts}]`. Discovery filters out
+deprecated models and models requiring a newer installed CLI. The built-in
+entry has precedence over an external profile with the same name. It remains
+available when there are no external providers or all their info requests fail.
+
+A runtime request must supply a model ID from discovery. Supply a listed
+`effort` when the chosen model has efforts and omit it when its list is empty.
+External provider requests reject these fields. Runtime requests ignore
+`max_tokens` and use the selected model ID as `backend`. For JSON output,
+ask explicitly for a JSON object in the prompt. Runtime CLI startup can take
+several seconds, so consider `timeout_ms` of at least 30000.
+
+Runtime inference uses the owner's runtime account and retains per-caller
+quotas. The instance-wide concurrency limit defaults to two and applies only
+to runtime inference. Set it with `zylos config set infer_runtime_concurrency N`,
+where N is a positive safe integer, or restore the default with
+`zylos config unset infer_runtime_concurrency`. Each concurrent call uses
+roughly one CLI process's memory. A full instance returns 429 with
+`Retry-After: 1` before charging the caller's rolling limit.
+
+The CLI receives the base environment and the runtime adapter's declared
+variables. Deployments that supply credentials only through session
+environment additions may receive `provider_error`. Runtime inference
+disables tools and MCP and starts in an empty temporary directory. It runs
+without Core OS sandboxing, so a CLI that bypasses its tool restrictions can
+access files available to the owner.
+
 `GET /api/capabilities/v1` includes `infer` for callers with `infer.use`.
 
 ```json
-{"infer":{"available":true,"profiles":[{"name":"fast-vision","vision":true,"latency":"fast","provider":"local-models"}]}}
+{"infer":{"available":true,"profiles":[{"name":"fast-vision","vision":true,"provider":"local-models"}]}}
 ```
 
-Profiles are ordered by provider registration. A repeated name is routed to
+The built-in profile appears first, followed by profiles in provider registration order. A repeated name is routed to
 the first provider listing it. Later entries include `"available":false`
 and `"reason":"name_conflict"`. If the first provider is temporarily
 unreachable, the next reachable provider listing the same name handles the
-request. With no provider installed, `infer` is
-`{"available":false,"reason":"provider_not_configured"}`. If no registered
-provider's metadata can be read, the reason is `provider_unreachable`.
+request. Without a built-in profile or a registered provider, `infer` is
+`{"available":false,"reason":"provider_not_configured"}`. Without a built-in profile, when all registered
+providers' metadata reads fail, the reason is `provider_unreachable`.
 
 Send a JSON object up to 8 MiB. The required `profile` is the profile name.
 Optional fields include a string `system`, a `messages` array, positive integer
@@ -1735,8 +1764,8 @@ default or use `zylos component access <name> show` to see the effective and
 requested values.
 
 The provider protocol uses `GET /v1/info` with protocol 1 and
-`infer: {batch:true, profiles:[{name, vision, latency}]}`. Each profile
-uses a boolean `vision` and latency `"fast"`, `"standard"`, or `"slow"`.
+`infer: {batch:true, profiles:[{name, vision}]}`. Each profile
+uses a boolean `vision`. Other profile fields are ignored.
 Core sends the validated request and an absolute Unix millisecond
 `deadline_ms` to `POST /v1/infer`. The provider response uses the success
 shape above without Core's `latency_ms`. An unknown provider error is

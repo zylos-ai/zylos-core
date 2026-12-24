@@ -41,7 +41,7 @@ async function fetchInfo(declaration) {
     const { profiles } = info.infer;
     if (!Array.isArray(profiles) || profiles.some(profile =>
       typeof profile?.name !== 'string' || !profile.name.trim() ||
-      typeof profile.vision !== 'boolean' || !['fast', 'standard', 'slow'].includes(profile.latency)) ||
+      typeof profile.vision !== 'boolean') ||
       new Set(profiles.map(profile => profile.name)).size !== profiles.length) {
       throw new Error('Invalid inference info');
     }

@@ -7,6 +7,7 @@ import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, re
  *   zylos config                  Show all config
  *   zylos config get <key>        Get a config value
  *   zylos config set <key> <val>  Set a config value
+ *   zylos config set infer_runtime_concurrency <N>  Set the instance-wide inference concurrency limit
  *   zylos config unset language  Restore legacy system notification wording
  *   zylos config unset alert_target  Remove the alert target (alerts go to the Origin conversation)
  *   zylos config unset memory_dream_model|memory_dream_effort  Restore the current runtime's dream default
@@ -173,6 +174,9 @@ async function setConfig(key, value) {
   if (key === 'memory_dream_skip_owner_approval' && !['true', 'false'].includes(value)) {
     throw Object.assign(new Error(`${key} must be true or false`), { code: 'CONFIG_VALUE_INVALID' });
   }
+  if (key === 'infer_runtime_concurrency' && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1)) {
+    throw Object.assign(new Error(`${key} must be a positive integer`), { code: 'CONFIG_VALUE_INVALID' });
+  }
   // Validate allowed values
   if (ALLOWED_VALUES[key] && !ALLOWED_VALUES[key].includes(value)) {
     console.error(red(`Invalid value for "${bold(key)}": ${value}`));
@@ -180,7 +184,10 @@ async function setConfig(key, value) {
     process.exit(1);
   }
 
-  const result = updateZylosConfigLocked({ set: { [key]: key === 'memory_dream_skip_owner_approval' ? value === 'true' : value } });
+  let stored = value;
+  if (key === 'memory_dream_skip_owner_approval') stored = value === 'true';
+  if (key === 'infer_runtime_concurrency') stored = Number(value);
+  const result = updateZylosConfigLocked({ set: { [key]: stored } });
   const oldValue = result.previous[key];
   console.log(`${bold(key)} = ${cyan(value)}${oldValue !== undefined ? ` ${dim(`(was: ${oldValue})`)}` : ''}`);
 
@@ -211,7 +218,7 @@ async function writeDreamSetting(key, value) {
 }
 
 /** Keys `zylos config unset` may remove; removing others would change how the instance runs. */
-const UNSETTABLE = new Set(['alert_target', 'language', 'memory_dream_skip_owner_approval', ...Object.values(DREAM_SETTING_KEYS), ...toolKeys]);
+const UNSETTABLE = new Set(['alert_target', 'language', 'memory_dream_skip_owner_approval', 'infer_runtime_concurrency', ...Object.values(DREAM_SETTING_KEYS), ...toolKeys]);
 
 async function unsetConfig(key) {
   if (Object.hasOwn(DREAM_KIND, key)) return writeDreamSetting(key, null);

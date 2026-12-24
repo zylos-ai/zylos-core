@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { infer } from '../agy/infer.js';
+
+test('text inference reuses the isolated invocation and rejects images', t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-infer-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const input = { system: 'Instructions', cwd, env: { GEMINI_API_KEY: 'synthetic' }, model: 'test' };
+  const user = { role: 'user', parts: [{ type: 'text', text: 'Question' }] };
+  const prepared = infer.prepare({ ...input, messages: [user,
+    { role: 'assistant', parts: [{ type: 'text', text: 'Answer' }] }] });
+  assert.equal(infer.vision, false);
+  assert.equal(JSON.parse(prepared.stdin).message.content, 'User: Question\n\nAssistant: Answer');
+  assert.notEqual(prepared.env.HOME, os.homedir());
+  const terminal = { event: 'result', result: { status: 'SUCCESS', response: 'Answer',
+    usage: { input_tokens: 12, output_tokens: 4 } } };
+  assert.deepEqual(prepared.decode(JSON.stringify(terminal)), {
+    text: 'Answer', usage: { input_tokens: 12, output_tokens: 4 },
+  });
+  assert.throws(() => infer.prepare({ ...input, messages: [{ role: 'user', parts: [{ type: 'image' }] }] }));
+});
+
+test('inference rejects a successful terminal event without a string response', t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-infer-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const prepared = infer.prepare({ messages: [], cwd, env: { GEMINI_API_KEY: 'synthetic' }, model: 'test' });
+  const terminal = { event: 'result', result: { status: 'SUCCESS',
+    usage: { input_tokens: 12, output_tokens: 4 } } };
+  assert.throws(() => prepared.decode(JSON.stringify(terminal)), /Invalid inference output/);
+});
