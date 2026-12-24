@@ -94,7 +94,27 @@ Replace `<name>` with the component name. Use the first example to send a JSON o
 
 ### Step 6: Start Service and Guide User
 
-1. If component has `skill.service`, start it: `pm2 start ecosystem.config.cjs` (or entry point) and verify health
+1. **Start the service.** If the install JSON has `skill.service`, get the service name from `skill.service.name` or the `service.name` field in `zylos info <name> --json`. Use `mode` from `zylos component setup <name> --json` or the `Installation` line from `zylos list` to check the installation mode.
+
+   List the generated Core apps before starting a service.
+
+   ```bash
+   node -e '
+     const { homedir } = require("node:os");
+     const { apps } = require(homedir() + "/zylos/pm2/ecosystem.config.cjs");
+     for (const app of apps) {
+       console.log(app.name + "\t" + (app.env?.ZYLOS_COMPONENT ?? ""));
+     }
+   '
+   ```
+
+   The columns are the PM2 app name and the Host component name. The second column is empty for Sandbox apps.
+
+   - **Sandbox component.** Find the service name in the first column. If it is missing, stop and report the error. If a PM2 process with that name already exists, run `pm2 delete <service>` before starting it from Core's ecosystem with `pm2 start ~/zylos/pm2/ecosystem.config.cjs --only <service>`. A Sandbox component's own ecosystem and entry script run it on the host, so always use the Core entry.
+   - **Host component.** For every row whose second column matches the component name, use its first column as the service name and start that app from Core's ecosystem in the same way. Otherwise, use the component's own `ecosystem.config.cjs` or its declared entry script if it has no ecosystem file.
+   - After starting, use `pm2 list` to confirm that each expected service name appears and is `online`, then verify service health. Report an error if a service is missing or fails to come online.
+
+   These rules also apply when Next Steps or the component's own documentation tells you to start the service. Once the service is running from Core's entry, use `pm2 restart <service>` to restart it.
 2. If `skill.nextSteps` exists, execute it — see [Next Steps Handling](#next-steps-handling) below
 3. Confirm successful installation
 
@@ -109,7 +129,7 @@ After the approved install succeeds, the JSON `skill` field tells you what to do
 1. **Bin PATH**: If `skill.bin` exists, prefix all subsequent commands with `export PATH="$HOME/zylos/bin:$PATH" && `.
 2. **Config**: If `awaitingConfiguration` is true, collect the values listed in `skill.config.required`.
 3. **Setup**: If `setupRequired` is true, run the command from `next` once with `--json`. Use the [Step 5 examples](#step-5-complete-component-setup) for JSON on standard input or empty input from `/dev/null`. Report any failure from either hook. For staged installs where Core already ran setup, use the hook results included in `skill`.
-4. **Service**: If `skill.service` exists, start it and verify.
+4. **Service**: follow [Step 6](#step-6-start-service-and-guide-user).
 5. **Next Steps**: If `skill.nextSteps` exists, execute it — see [Next Steps Handling](#next-steps-handling) below.
 6. **SKILL.md**: If the component's SKILL.md has additional setup documentation beyond the frontmatter, read and follow it for any remaining configuration steps.
 
