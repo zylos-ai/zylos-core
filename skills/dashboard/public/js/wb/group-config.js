@@ -57,7 +57,8 @@ export function validConfigChange(change) {
 export function createGroupConfig({ key, request, onChange = () => {}, t = key => key, active = () => true }) {
   const state = { value: null, runtimeInfo: null, modelCheck: null, result: '', restartResult: '', error: null, busy: false, meta: {} };
   const publish = () => { if (active()) onChange(state); };
-  const thresholdRequests = new Set();
+  // Catalog metadata is cached per editor opening: the default model can change on the AI settings page meanwhile.
+  let thresholdRequests = new Set();
   let confirming = false;
   async function loadThreshold(runtime, model) {
     if (!model || !SUPPORTED_RUNTIMES.includes(runtime) || state.meta[runtime]?.combined_model_effort ||
@@ -65,10 +66,15 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     const id = runtime + ':' + model;
     if (thresholdRequests.has(id)) return;
     thresholdRequests.add(id);
+    const cache = state.meta;
     try {
       const value = await request('/api/instance/runtime-options?' + new URLSearchParams({ runtime, model }));
-      if (!active() || !value?.model_thresholds) return;
-      state.meta[runtime] = { ...state.meta[runtime], ...value, model_thresholds: { ...state.meta[runtime]?.model_thresholds, ...value.model_thresholds } };
+      if (!active() || state.meta !== cache || !value?.model_thresholds) return;
+      // Take only the thresholds into a loaded catalog: the rest of this reply, the default model included,
+      // can predate a catalog reload.
+      const current = state.meta[runtime];
+      if (!current) return;
+      state.meta[runtime] = { ...current, model_thresholds: { ...current.model_thresholds, ...value.model_thresholds } };
       publish();
     } catch { /* Keep the threshold explicitly unknown until the editor is opened again. */ }
   }
@@ -76,10 +82,11 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
   async function loadMeta(runtime, { retry = false } = {}) {
     if (!SUPPORTED_RUNTIMES.includes(runtime) || (runtime in state.meta && !retry)) return state.meta[runtime];
     state.meta[runtime] = undefined;
+    const cache = state.meta;
     let value = null;
     try { value = await request('/api/instance/runtime-options?runtime=' + runtime); }
     catch { value = { models: [], catalog_error: { code: 'command_failed' } }; }
-    if (!active()) return null;
+    if (!active() || state.meta !== cache) return null;
     state.meta[runtime] = Array.isArray(value?.models) ? value : null;
     publish();
     return state.meta[runtime];
@@ -144,8 +151,8 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
   return {
     key, state, load, loadMeta, loadThreshold, loadCustom, checkModel, redraw: publish,
     closeCustom() { state.custom = null; },
-    // Closing the editor also forgets the saved-model check; field edits only close the custom roles.
-    closeEditor() { state.custom = null; state.modelCheck = null; },
+    // Closing the editor also forgets the saved-model check and the catalog; field edits only close the custom roles.
+    closeEditor() { state.custom = null; state.modelCheck = null; state.meta = {}; thresholdRequests = new Set(); },
     async save(changes, { confirm } = {}) {
       if (!active() || confirming || state.busy || !changes.length) return;
       if (!changes.every(validConfigChange)) {
@@ -404,9 +411,19 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   };
   setEffort(followGlobal ? defaultEffort : (draft.effort ?? baselineEffort));
   if (ready && supportsModelOverride) void controller.loadMeta(target);
-  const checkId = JSON.stringify([target, start?.stored, start?.effort]);
-  void controller.checkModel(target, ready && supportsModelOverride ? start?.stored : null, start?.effort);
-  const check = state.modelCheck?.id === checkId ? state.modelCheck : null;
+  // With no saved override model, the saved configuration runs the default model of its saved runtime.
+  // Check that default with the values the AI settings page checks. Draft edits do not change it.
+  // The override list alone cannot confirm the default: it can be readable while the group's model read failed.
+  const followsDefaultModel = ready && supportsModelOverride && start != null && !start.stored &&
+    state.value?.model?.ok === true && target === (savedRuntimeOverride ?? resolved);
+  const savedDefault = followsDefaultModel && typeof meta?.current_model === 'string' && meta.current_model
+    ? { model: meta.current_model, effort: meta.current_effort ?? NO_MODEL_EFFORT } : null;
+  const checked = ready && supportsModelOverride && start?.stored ? { model: start.stored, effort: start.effort } : savedDefault;
+  const checkId = checked && JSON.stringify([target, checked.model, checked.effort]);
+  // While the catalog loads the default is unknown: it is checked once the catalog arrives.
+  void controller.checkModel(target, checked?.model, checked?.effort);
+  const check = checkId && state.modelCheck?.id === checkId ? state.modelCheck : null;
+  const recheck = () => void controller.checkModel(target, checked.model, checked.effort, { retry: true });
 
   const threshold = element(document, 'p', '', 'wb-note wb-cfg-threshold');
   threshold.setAttribute('aria-live', 'polite');
@@ -558,9 +575,11 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     retry.type = 'button';
     retry.addEventListener('click', () => {
       retry.disabled = true;
+      // The saved-model check's own Retry is hidden behind this one. A default is checked once the catalog
+      // has reloaded, since the reloaded catalog can name another default.
+      if (check?.catalog_error && checked === savedDefault) void controller.checkModel(target, null);
       void controller.loadMeta(target, { retry: true });
-      // The saved-model check's own Retry is hidden behind this one.
-      if (check?.catalog_error) void controller.checkModel(target, start.stored, start.effort, { retry: true });
+      if (check?.catalog_error && checked !== savedDefault) recheck();
     });
     const note = element(document, 'div', undefined, 'wb-action-row');
     note.append(element(document, 'span', catalogMessage(meta.catalog_error, t), 'wb-note'), retry);
@@ -568,7 +587,13 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   }
   const observed = state.runtimeInfo?.runtime === target ? mismatchText(state.runtimeInfo, t) : null;
   if (supportsModelOverride && observed) form.append(element(document, 'p', observed, 'wb-note wb-txt-warn'));
-  if (check?.available === false) {
+  if (check?.available === false && checked === savedDefault) {
+    // Named as on the AI settings page, which is where the default is changed.
+    const listed = meta.models?.find(item => item.id === savedDefault.model);
+    const config = editor?.current ? t(editor.label)
+      : [listed?.display_name ?? savedDefault.model, visibleEffort(meta.current_effort)].filter(Boolean).join(' · ');
+    form.append(element(document, 'p', t('wb.config.defaultNotOffered', { config }), 'wb-note wb-txt-warn'));
+  } else if (check?.available === false) {
     const listed = meta?.models?.find(item => item.id === start.model);
     const config = start.custom ? (start.custom.id === editor?.id ? t(editor.label) : start.model)
       : [listed?.display_name ?? start.model, visibleEffort(start.effort)].filter(Boolean).join(' · ');
@@ -578,7 +603,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     retry.type = 'button';
     retry.addEventListener('click', () => {
       retry.disabled = true;
-      void controller.checkModel(target, start.stored, start.effort, { retry: true });
+      recheck();
     });
     const note = element(document, 'div', undefined, 'wb-action-row');
     note.append(element(document, 'span', catalogMessage(check.catalog_error, t), 'wb-note'), retry);
