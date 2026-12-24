@@ -119,7 +119,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     resolveCoreDirectory: () => `${root}/no-core`,
     loadCoreModule: async name => {
       if (name === 'zone1970.js') return { readZone1970Table: () => null };
-      if (['event-log.js', 'public-address.js', 'sandbox/profile.js'].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
+      if (['event-log.js', 'public-address.js', 'sandbox/profile.js', 'upgrade-block.js'].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
       if ([
         'runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js',
         'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js',

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createActionFeedback } from '../public/js/action-result.js';
+import { createActionFeedback, upgradeErrorMessage } from '../public/js/action-result.js';
 
 function control() {
   const attributes = new Map();
@@ -90,4 +90,13 @@ test('a follow-up confirmation keeps the first result readable until the combine
   assert.equal(operation.resume(), false);
   t.mock.timers.tick(5000);
   assert.equal(status.textContent, '');
+});
+
+test('Core upgrade messages use structured fields and preserve component upgrade errors', () => {
+  const t = (key, params) => params ? `${key} ${params.count}` : key;
+  const code = 'UPGRADE_IN_PROGRESS';
+  assert.equal(upgradeErrorMessage({ code, phase: 'restart', waiting: 3, message: 'opaque' }, t), 'result.upgrade_waiting 3');
+  assert.equal(upgradeErrorMessage({ code, phase: 'install' }, t), 'result.upgrade_installing');
+  assert.equal(upgradeErrorMessage({ code, persisted: ['runtime'] }, t), 'result.upgrade_saved');
+  assert.equal(upgradeErrorMessage({ code, message: 'Component upgrade pending' }, t), 'Component upgrade pending');
 });

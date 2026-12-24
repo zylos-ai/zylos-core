@@ -37,7 +37,7 @@ import { setAssetRoot, getLocale, initI18n, t, renderI18n } from './i18n.js';
 import { FLEET_PAGE_SIZE, fleetIconAction, fleetSelfFromSnapshot, handleFleetClick, renderFleetPage } from './agent-fleet.js';
 import { createFleetSounds } from './fleet-sounds.js';
 import { refreshDashboardState } from './state-refresh.js';
-import { formatActionResult, actionFailureMessage, createActionFeedback } from './action-result.js';
+import { formatActionResult, actionFailureMessage, createActionFeedback, upgradeErrorMessage } from './action-result.js';
 import { copyText, fallbackName, runtimeName } from './wb/plain-text.js';
 import { countLabel } from './count-label.js';
 import { avatarNode, createAvatarStore } from './wb/machine-avatar.js';
@@ -458,7 +458,7 @@ async function requestAgentJson(path, options = {}) {
   if (!r.ok) {
     let payload = {};
     try { payload = await r.json(); } catch { /* ignore non-json errors */ }
-    const err = new Error(payload.error?.message || `${path} ${r.status}`);
+    const err = new Error(upgradeErrorMessage(payload.error, t) || `${path} ${r.status}`);
     err.status = r.status;
     err.code = payload.error?.code || null;
     err.current = payload.current || null;
