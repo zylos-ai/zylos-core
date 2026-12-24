@@ -6,6 +6,7 @@ const sameStart = 'Thu Dec 24 11:00:00 2026';
 const differentStart = 'Thu Dec 24 11:00:01 2026';
 const identity = { bootId: '123.456', pid: 1234, startedAt: sameStart };
 const cases = [
+  { name: 'a different boot identifies a dead launcher without probing its PID', bootId: '122.456', status: 'dead', probesPid: false, readsStart: false },
   { name: 'ESRCH proves the PID is absent', killCode: 'ESRCH', status: 'dead', readsStart: false },
   { name: 'EPERM still compares the start time', killCode: 'EPERM', output: differentStart, status: 'dead' },
   { name: 'matching start time identifies the live launcher', output: sameStart, status: 'alive' },
@@ -14,7 +15,7 @@ const cases = [
   { name: 'malformed start time leaves identity unknown', output: 'unexpected output', status: 'unknown' },
 ];
 
-for (const { name, killCode, output, status, psError, readsStart = true } of cases) {
+for (const { name, killCode, output, status, psError, bootId = identity.bootId, probesPid = true, readsStart = true } of cases) {
   test('macOS launcher process: ' + name, () => {
     let probes = 0;
     let reads = 0;
@@ -36,8 +37,8 @@ for (const { name, killCode, output, status, psError, readsStart = true } of cas
         return output + '\n';
       },
     });
-    assert.equal(reader.status(identity), status);
-    assert.equal(probes, 1);
+    assert.equal(reader.status({ ...identity, bootId }), status);
+    assert.equal(probes, Number(probesPid));
     assert.equal(reads, Number(readsStart));
     if (status === 'alive') assert.deepEqual(reader.identity(identity.pid), identity);
   });

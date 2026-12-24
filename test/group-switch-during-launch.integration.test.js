@@ -522,3 +522,38 @@ test('early Origin return releases the claim after blocking a concurrent switch'
   await f.rounds(5);
   assert.equal(f.scene.get(origin)?.launchConfig.runtime, 'codex');
 });
+
+test('a confirmed READY run replaced before the write requires a fresh restart target', async t => {
+  const f = routerFixture(t);
+  f.add(group);
+  const { prior } = reserve(f, group, 'observed');
+  f.db.settleRun?.(group, 'observed');
+  const observed = f.put(group, { runId: 'observed' });
+  let replace = true;
+  const { set, read, restarts } = commands(f, 'multi', group, () => {
+    if (!replace) return f.scene.get(group);
+    replace = false;
+    assert.equal(f.db.releaseSlot(group, { runId: 'observed', prior }).released, true);
+    assert.equal(reserve(f, group, 'replacement').taken, true);
+    f.db.settleRun?.(group, 'replacement');
+    f.put(group, { runId: 'replacement' });
+    return observed;
+  });
+
+  await assert.rejects(set(), { code: 'SESSION_STARTING', reason: 'scope_changed' });
+  assert.deepEqual(read(), { mode: 'inherit' });
+  assert.deepEqual(restarts, []);
+  assert.equal((await set()).data.changed, true);
+  assert.deepEqual(restarts, [{ sessionGroup: group, runId: 'replacement' }]);
+});
+
+test('a Router waits for the Origin reservation owner before any session is visible', async t => {
+  const f = routerFixture(t, { mode: 'single' });
+  const claim = reserve(f, origin, 'other-router');
+  if (claim) assert.equal(claim.taken, true);
+  assert.equal((await f.deps.readLiveIdentity(origin)).present, false);
+
+  const launches = await beginWithChangedConfig(f, origin);
+  assert.deepEqual(launches, [], 'only the reservation owner can start Origin');
+  assert.equal(f.db.listSessionRuns().find(run => run.sessionGroup === origin)?.runId, 'other-router');
+});

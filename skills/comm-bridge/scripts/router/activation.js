@@ -135,7 +135,6 @@ export function createActivationManager(context) {
         slot = deps.db.takeSlot(group, { runId, k: options.poolSize(), launcher, ...launch });
         context.refreshSlots();
         if (!slot.taken) {
-          if (slot.reason === 'fenced') context.deferOpportunity(group);
           if (slot.reason === 'full') context.capacityWaits?.wait(group, candidate, launchConfig);
           return;
         }
@@ -256,7 +255,6 @@ export function createActivationManager(context) {
       slot = deps.db.takeSlot(group, { runId, k: options.poolSize(), launcher, ...launch });
       context.refreshSlots();
       if (!slot.taken) {
-        if (slot.reason === 'fenced') context.deferOpportunity(group);
         if (slot.reason === 'full') context.capacityWaits?.wait(group, null, launchConfig);
         return;
       }
