@@ -52,11 +52,13 @@ splits the usage page's Other cost by caller.
   Per-caller quotas still apply, and the instance-wide limit
   `infer_runtime_concurrency` (default 2) is shared by all runtimes.
 - **Whole restarts and idle groups (#2286).** In multi-session mode, a whole
-  restart (a Core upgrade or `restart-claude`) does not relaunch a non-Origin
-  session group when all of these hold: it had been idle for at least
-  `session_evict_min_idle_seconds` (5 minutes by default) before the upgrade
-  check, it acknowledged the check in time, and it was still idle, with no
-  unfinished turn or new activity, when it stopped. It starts again on its next message. Origin, groups with queued
+  restart for an upgrade (a Core upgrade, a runtime CLI upgrade through
+  `upgrade-claude`, `restart-claude`, or a runtime hook change that needs new
+  sessions) does not relaunch a non-Origin session group when all of these
+  hold: it had been idle for at least `session_evict_min_idle_seconds`
+  (5 minutes by default) before the upgrade check, it acknowledged the check in
+  time, and it was still idle, with no unfinished turn or new activity, when it
+  stopped. It starts again on its next message. Origin, groups with queued
   messages or active subagents, and groups marked `--evict-exempt` or
   `--ttl-exempt` are relaunched as before.
 - **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
