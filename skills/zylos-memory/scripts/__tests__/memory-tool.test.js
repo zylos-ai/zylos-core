@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createMemoryEditor, EDIT_MEMORY_TOOL } from '../memory-mcp-server.js';
 import { dreamLock } from '../dream-lock.js';
+import { DREAM_READ_TOOLS, readDreamTool } from '../dream-read-tools.js';
 
 for (const key of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) {
   assert.ok(process.env[key]);
@@ -123,4 +124,53 @@ test('local: legacy paths are read-only for create and edit before path permissi
   const unbound = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: f.dir });
   assert.equal((await unbound(create('reference/projects.md'))).code, 'TOKEN_MISMATCH');
   assert.equal((await f.editor(create('reference/projects/../projects.md'))).code, 'LEGACY_READ_ONLY');
+});
+
+function memoryFiles(files) {
+  const dir = fs.mkdtempSync(path.join(root, 'read-'));
+  for (const [name, lines] of Object.entries(files)) {
+    const target = path.join(dir, 'memory', name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, lines.join('\n'));
+  }
+  return dir;
+}
+const matches = count => Array.from({ length: count }, (_, i) => `atlas ${i + 1}`);
+const decisions = (files, lines) => Object.fromEntries(Array.from({ length: files }, (_, i) =>
+  [`reference/decisions/d${String(i + 1).padStart(3, '0')}.md`, matches(lines)]));
+
+test('a cut grep_memory result says so and still names every matching file', () => {
+  const dir = memoryFiles({ ...decisions(10, 12), 'reference/projects/atlas-rollout.md': ['# Rollout', 'Atlas owner'],
+    'reference/projects/other.md': ['unrelated'] });
+  const lines = readDreamTool(dir, 'grep_memory', { query: 'atlas', path: 'reference' }).split('\n');
+  assert.deepEqual(lines.slice(0, 12), [
+    '[121 matches in 11 files; matches per file:]',
+    ...Array.from({ length: 10 }, (_, i) => `reference/decisions/d${String(i + 1).padStart(3, '0')}.md (12)`),
+    'reference/projects/atlas-rollout.md (1)',
+  ]);
+  assert.equal(lines.filter(line => /\.md:\d+: /.test(line)).length, 100);
+  assert.equal(lines.at(-1), '[stopped at 100 matches; narrow the query or path]');
+});
+
+test('grep_memory and glob_memory results within the limit carry no notice', () => {
+  const dir = memoryFiles(decisions(100, 1));
+  const grep = readDreamTool(dir, 'grep_memory', { query: 'atlas' }).split('\n');
+  assert.equal(grep.length, 100);
+  assert.equal(grep[0], 'reference/decisions/d001.md:1: atlas 1');
+  const glob = readDreamTool(dir, 'glob_memory', { pattern: 'reference/**/*.md' }).split('\n');
+  assert.equal(glob.length, 100);
+  assert.equal(glob.at(-1), 'reference/decisions/d100.md');
+  assert.equal(readDreamTool(dir, 'grep_memory', { query: 'missing' }), '');
+});
+
+test('a cut glob_memory result says so', () => {
+  const lines = readDreamTool(memoryFiles(decisions(101, 1)), 'glob_memory', { pattern: 'reference/**/*.md' }).split('\n');
+  assert.equal(lines.length, 101);
+  assert.equal(lines.at(-1), '[stopped at 100 files; narrow the pattern]');
+});
+
+test('the memory search tools state their limit', () => {
+  for (const name of ['grep_memory', 'glob_memory']) {
+    assert.match(DREAM_READ_TOOLS.find(tool => tool.name === name).description, /\b100\b/);
+  }
 });
