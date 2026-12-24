@@ -12,7 +12,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { STOP_WAIT_MS, createGroupDetail, groupActionButtons, groupStopPending, groupStopText, rememberGroupStop } =
+const { STOP_WAIT_MS, createGroupDetail, groupActionButtons, groupStopLineCurrent, groupStopPending, groupStopText, rememberGroupStop } =
   await import('../public/js/wb/detail.js');
 
 const running = (sessionGroup, runId = 'run-1', extra = {}) => ({
@@ -52,6 +52,19 @@ test('a remembered stop is pending only for the same running run and within the 
 
   assert.equal(groupStopPending(running('telegram:1'), 1000 + STOP_WAIT_MS, pending), false, 'the mark expires after the wait');
   assert.equal(pending.has('telegram:1'), false);
+});
+
+test('the accepted line belongs to the accepted run, tolerates a row that still shows the submitted run, and expires', () => {
+  const pending = new Map();
+  rememberGroupStop('telegram:1', 'run-2', 1000, pending);
+  const line = { runId: 'run-2', submittedRun: 'run-1' };
+  assert.equal(groupStopLineCurrent(running('telegram:1', 'run-1'), line, 1000 + STOP_WAIT_MS - 1, pending), true, 'the page has not seen the switch yet');
+  assert.equal(groupStopLineCurrent(running('telegram:1', 'run-2'), line, 2000, pending), true);
+  assert.equal(groupStopLineCurrent(running('telegram:1', 'run-3'), line, 2000, pending), false, 'a later run ends it');
+  assert.equal(groupStopLineCurrent({ ...running('telegram:1', 'run-2'), presence: 'not_running' }, line, 2000, pending), false);
+  assert.equal(groupStopLineCurrent(running('telegram:1', 'run-2'), { runId: 'run-9', submittedRun: 'run-9' }, 2000, pending), false,
+    'a line for another stop is not current');
+  assert.equal(groupStopLineCurrent(running('telegram:1', 'run-1'), line, 1000 + STOP_WAIT_MS, pending), false, 'it expires with the wait');
 });
 
 test('stop results read as stop results; failures keep the shared wording', () => {
