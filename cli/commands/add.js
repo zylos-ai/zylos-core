@@ -49,6 +49,7 @@ import { applyCaddyRoutes, checkCaddyRouteMarkers } from '../lib/caddy.js';
 import { promptYesNo, prompt, promptSecret } from '../lib/prompts.js';
 import { hasConfigureHook } from '../lib/configure-hook.js';
 import { runComponentSetup } from '../lib/component-setup.js';
+import { readEnvFile } from '../lib/env.js';
 import { registerService } from '../lib/service.js';
 import { syncSessionShards } from '../lib/sync-session-shards.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
@@ -954,6 +955,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   const collectedEntries = {};
   if (Array.isArray(requiredConfig) && requiredConfig.length > 0) {
     console.log(`\n${heading('Configuration:')}`);
+    const existing = configureHook ? null : readEnvFile();
 
     for (const item of requiredConfig) {
       const name = typeof item === 'string' ? item : item.name;
@@ -961,11 +963,12 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       const sensitive = typeof item === 'string' ? false : item.sensitive === true;
 
       const hint = desc ? ` (${desc})` : '';
+      const keep = existing?.has(name) ? ' [set; leave empty to keep]' : '';
       let value;
       if (sensitive) {
-        value = await promptSecret(`  ${name}${hint}: `);
+        value = await promptSecret(`  ${name}${hint}${keep}: `);
       } else {
-        value = await prompt(`  ${name}${hint}: `);
+        value = await prompt(`  ${name}${hint}${keep}: `);
       }
       if (value) {
         collectedEntries[name] = value;
@@ -973,8 +976,8 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
     }
 
   }
-  const { configureResult } = runSetup(collectedEntries, staged, 'inherit');
-  if (configureResult?.success === false) {
+  const { configureResult, env } = runSetup(collectedEntries, staged, 'inherit');
+  if (env?.error || configureResult?.success === false) {
     console.log(`  ${dim('Installation will continue; the component may need manual configuration before it can run.')}`);
   }
   const sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks);

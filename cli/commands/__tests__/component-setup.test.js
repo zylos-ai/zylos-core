@@ -78,10 +78,43 @@ test('setup keeps the legacy .env fallback and reports only the variable names',
   const { root, run } = fixture(t, { configure: false });
   const result = run('{"EXAMPLE_VALUE":"sample"}');
   assert.equal(result.status, 0);
-  assert.deepEqual(result.output.env, { written: ['EXAMPLE_VALUE'], skipped: [] });
+  assert.deepEqual(result.output.env, { written: ['EXAMPLE_VALUE'], updated: [], unchanged: [] });
   assert.equal(result.output.configureResult, null);
   assert.match(fs.readFileSync(path.join(root, '.env'), 'utf8'), /^EXAMPLE_VALUE=sample$/m);
   assert.doesNotMatch(result.stdout, /sample/);
+});
+
+test('setup updates an existing .env value and reports equal input without writing', t => {
+  const { root, run } = fixture(t, { configure: false });
+  const file = path.join(root, '.env');
+  fs.writeFileSync(file, 'EXAMPLE_VALUE=old-sample\nOTHER=keep\n');
+  const input = JSON.stringify({ EXAMPLE_VALUE: 'new-sample' });
+  const updated = run(input);
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.deepEqual(updated.output.env, { written: [], updated: ['EXAMPLE_VALUE'], unchanged: [] });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'EXAMPLE_VALUE=new-sample\nOTHER=keep\n');
+  assert.doesNotMatch(updated.stdout, /old-sample|new-sample/);
+
+  const unchanged = run(input);
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.deepEqual(unchanged.output.env, { written: [], updated: [], unchanged: ['EXAMPLE_VALUE'] });
+  assert.doesNotMatch(unchanged.stdout, /old-sample|new-sample/);
+});
+
+test('an unrepresentable .env value fails setup while post-install still runs', t => {
+  const { root, data, run } = fixture(t, { configure: false });
+  const file = path.join(root, '.env');
+  fs.writeFileSync(file, 'EXAMPLE_VALUE=old-sample\n');
+  const result = run(JSON.stringify({ EXAMPLE_VALUE: 'new-sample\nsecond line' }));
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.output.env, {
+    written: [], updated: [], unchanged: [],
+    error: { code: 'ENV_VALUE_UNREPRESENTABLE', keys: ['EXAMPLE_VALUE'] },
+  });
+  assert.equal(result.output.postInstallResult.success, true);
+  assert.equal(fs.readFileSync(path.join(data, 'post'), 'utf8'), root);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'EXAMPLE_VALUE=old-sample\n');
+  assert.doesNotMatch(result.stdout + result.stderr, /old-sample|new-sample|second line/);
 });
 
 test('invalid input, missing registration, and active upgrades do not run hooks', t => {

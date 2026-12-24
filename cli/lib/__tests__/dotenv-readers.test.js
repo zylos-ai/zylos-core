@@ -26,17 +26,106 @@ function assertIsolatedEnvironment() {
   }
 }
 
-test('environment entry writes recognize exported existing keys and remain append-only', () => {
-  const file = path.join(ZYLOS_DIR, '.env');
-  assert.equal(fs.existsSync(file), false);
-  try {
-    fs.writeFileSync(file, 'EXPORTED=first\nexport EXPORTED="last # literal" # comment\n');
-    assert.equal(readEnvFile().get('EXPORTED'), 'last # literal');
-    const before = fs.readFileSync(file, 'utf8');
-    const result = writeEnvEntries({ EXPORTED: 'replacement' }, 'fixture');
-    assert.deepEqual(result, { written: [], skipped: ['EXPORTED'] });
-    assert.equal(fs.readFileSync(file, 'utf8'), before);
-  } finally { fs.rmSync(file, { force: true }); }
+const envFile = path.join(ZYLOS_DIR, '.env');
+
+function envFixture(t, content) {
+  assertIsolatedEnvironment();
+  assert.equal(fs.existsSync(envFile), false);
+  t.after(() => fs.rmSync(envFile, { force: true }));
+  if (content !== undefined) fs.writeFileSync(envFile, content);
+}
+
+test('new entries are appended under the component heading', t => {
+  envFixture(t, '# original\nOTHER=one\n');
+  assert.deepEqual(writeEnvEntries({ ADDED: 'now' }, 'fixture'), {
+    written: ['ADDED'], updated: [], unchanged: [],
+  });
+  assert.equal(fs.readFileSync(envFile, 'utf8'), '# original\nOTHER=one\n\n# fixture\nADDED=now\n');
+});
+
+test('an equal value preserves file content and mtime', t => {
+  const before = '# original\nexport KNOWN="same" # keep\n';
+  envFixture(t, before);
+  const oldTime = new Date('2020-01-01T00:00:00Z');
+  fs.utimesSync(envFile, oldTime, oldTime);
+  assert.deepEqual(writeEnvEntries({ KNOWN: 'same' }, 'fixture'), {
+    written: [], updated: [], unchanged: ['KNOWN'],
+  });
+  assert.equal(fs.readFileSync(envFile, 'utf8'), before);
+  assert.equal(fs.statSync(envFile).mtimeMs, oldTime.getTime());
+});
+
+test('a mixed batch appends new keys, replaces changed keys and preserves other bytes', t => {
+  const before = '\uFEFFexport CHANGED="previous" # old note\r\n# keep this adjacent comment\r\nUNCHANGED=same\nOTHER=value';
+  envFixture(t, before);
+  fs.chmodSync(envFile, 0o644);
+  assert.deepEqual(writeEnvEntries({ NEW: 'added', CHANGED: 'next', UNCHANGED: 'same' }, 'fixture'), {
+    written: ['NEW'], updated: ['CHANGED'], unchanged: ['UNCHANGED'],
+  });
+  assert.equal(fs.readFileSync(envFile, 'utf8'),
+    before.replace('export CHANGED="previous" # old note', 'CHANGED=next') + '\n# fixture\nNEW=added\n');
+  assert.equal(fs.statSync(envFile).mode & 0o777, 0o600);
+});
+
+test('duplicates are removed and a multiline colon assignment is replaced at the last definition', t => {
+  envFixture(t, '# start\r\nDUP=first\r\n# keep one\r\nexport DUP=second\n# keep two\n\nDUP: "third\r\nEMBEDDED=within the value"\r\nAFTER=unrelated\r\n');
+  assert.equal(readEnvFile().get('DUP'), 'third\nEMBEDDED=within the value');
+  assert.deepEqual(writeEnvEntries({ DUP: 'replacement' }, 'fixture'), {
+    written: [], updated: ['DUP'], unchanged: [],
+  });
+  assert.equal(fs.readFileSync(envFile, 'utf8'),
+    '# start\r\n# keep one\r\n# keep two\n\nDUP=replacement\r\nAFTER=unrelated\r\n');
+  assert.deepEqual(Object.fromEntries(readEnvFile()), { DUP: 'replacement', AFTER: 'unrelated' });
+});
+
+test('dotenv reads back trimmed values and literal special characters', t => {
+  envFixture(t);
+  const values = {
+    DOLLAR: 'p$ss', DOUBLE_QUOTE: 'a"b', BACKSLASH: 'back\\slash', APOSTROPHE: "it's",
+    HASH: 'x#y', PADDED: '  trimmed  ', BOTH_QUOTES: `it's "quoted"`,
+    HASH_AND_APOSTROPHE: "it's # quoted", EMPTY: '',
+  };
+  assert.deepEqual(writeEnvEntries(values, 'fixture'), { written: Object.keys(values), updated: [], unchanged: [] });
+  assert.deepEqual(Object.fromEntries(readEnvFile()), { ...values, PADDED: 'trimmed' });
+});
+
+test('one unrepresentable value rejects the entire batch without exposing values', t => {
+  const before = 'EXISTING=previous\n';
+  envFixture(t, before);
+  const values = {
+    EXISTING: 'now', MULTILINE: 'sensitive\nmultiline', CONTROL: 'sensitive\tcontrol',
+    UNENCODABLE: `has # ' " \x5cn`,
+  };
+  assert.deepEqual(writeEnvEntries(values, 'fixture'), {
+    written: [], updated: [], unchanged: [],
+    error: { code: 'ENV_VALUE_UNREPRESENTABLE', keys: ['MULTILINE', 'CONTROL', 'UNENCODABLE'] },
+  });
+  assert.equal(fs.readFileSync(envFile, 'utf8'), before);
+});
+
+test('a rewrite that fails dotenv readback leaves the whole batch unwritten', t => {
+  const before = 'EXISTING=previous\n';
+  envFixture(t, before);
+  assert.deepEqual(writeEnvEntries({ EXISTING: 'now', 'INVALID KEY': 'new' }, 'fixture'), {
+    written: [], updated: [], unchanged: [],
+    error: { code: 'ENV_REWRITE_UNSAFE', keys: ['EXISTING', 'INVALID KEY'] },
+  });
+  assert.equal(fs.readFileSync(envFile, 'utf8'), before);
+  assert.deepEqual(writeEnvEntries({ EXISTING: '\uD800' }, 'fixture'), {
+    written: [], updated: [], unchanged: [],
+    error: { code: 'ENV_REWRITE_UNSAFE', keys: ['EXISTING'] },
+  });
+  assert.equal(fs.readFileSync(envFile, 'utf8'), before);
+});
+
+test('replacing an existing value rejects invalid UTF-8 in an unrelated comment', t => {
+  const before = Buffer.concat([Buffer.from('# keep '), Buffer.from([0xff]), Buffer.from('\nEXISTING=previous\n')]);
+  envFixture(t, before);
+  assert.deepEqual(writeEnvEntries({ EXISTING: 'replacement' }, 'fixture'), {
+    written: [], updated: [], unchanged: [],
+    error: { code: 'ENV_REWRITE_UNSAFE', keys: ['EXISTING'] },
+  });
+  assert.deepEqual(fs.readFileSync(envFile), before);
 });
 
 // Integration boundary: load the real PM2 template with a fixture instance and

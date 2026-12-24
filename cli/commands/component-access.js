@@ -112,7 +112,9 @@ function setupComponent(args) {
       log: json ? undefined : message => console.log(message),
     });
     if (json) console.log(JSON.stringify({ action: 'setup', component: name, mode, ...result }, null, 2));
-    if (result.configureResult?.success === false || result.postInstallResult?.success === false) process.exitCode = 1;
+    if (result.env?.error || result.configureResult?.success === false || result.postInstallResult?.success === false) {
+      process.exitCode = 1;
+    }
   } catch (error) {
     if (!json) throw error;
     process.exitCode = 1;
