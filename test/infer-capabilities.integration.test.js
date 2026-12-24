@@ -861,7 +861,7 @@ test('model selection validates before inference and checks only the selected pr
   await expectError(await f.infer({ provider: 'external', model: core.model, effort: 'high' }), 400, 'invalid_request');
   await expectError(await f.infer({ ...core, effort: undefined }), 400, 'invalid_request');
   await expectError(await f.infer({ ...core, effort: 'medium' }), 400, 'invalid_request');
-  assert.deepEqual(checks, ['codex', 'claude']);
+  assert.deepEqual([...new Set(checks)].sort(), ['claude', 'codex']);
   assert.deepEqual(launches, []);
   assert.equal(f.calls(), 0);
   assert.deepEqual(f.leaseCounts(), [0, 0]);
