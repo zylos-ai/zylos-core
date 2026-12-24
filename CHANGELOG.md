@@ -7,6 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2-beta.3] - 2026-12-24
+
+Third beta of 1.2.2, on top of 1.2.2-beta.2. Sandboxed components can now run
+one-shot inference on the instance's default runtime (Claude, Codex or
+Antigravity) without installing a provider, and the owner can approve a
+component's requested inference quota in the Dashboard.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.2.2-beta.3` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Runtime inference uses the owner's runtime account (#2277).** After the
+  upgrade, every caller that already holds `infer.use` (components and API
+  keys) also gets a built-in `runtime` profile when the default runtime
+  supports inference and its CLI is installed. The runtime CLI uses the
+  instance owner's configured credentials, so these requests count toward
+  that account's usage, and it runs outside Core's component sandbox. Tools
+  and MCP are disabled and each request starts in a fresh temporary directory.
+  Per-caller quotas still apply, and by default the instance allows up to 2
+  runtime requests at a time; change that with
+  `zylos config set infer_runtime_concurrency <N>` or restore it with
+  `zylos config unset infer_runtime_concurrency`. There is no separate switch
+  for the runtime profile: `zylos component access <name> revoke infer.use`
+  removes all inference for that component.
+- **External profiles named `runtime` (#2277).** When the built-in profile is
+  available, it takes the name `runtime`, and an external provider profile
+  with that name is listed as unavailable (`name_conflict`). Requests for
+  `runtime` then need a `model` and fail with 400 `invalid_request` without
+  one. Rename such a profile and update its callers.
+- **Runtime credentials (#2277).** Runtime inference does not load the
+  session's custom environment additions; the CLI gets the base environment
+  plus the variables its runtime adapter declares. If the runtime cannot
+  authenticate without those additions, requests can fail with
+  `provider_error`.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and
+  scheduler schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- Built-in `runtime` inference profile. Discovery lists it first with the
+  default runtime's catalog models, their efforts and vision support; a
+  request names a listed model and, when the model has efforts, an effort.
+  The runtime profile ignores `max_tokens`. The instance-wide runtime
+  concurrency limit is set with `infer_runtime_concurrency` (default 2); a
+  full instance returns 429 with `Retry-After: 1` before charging the caller's
+  rolling quota. (#2277)
+- The component sandbox drawer shows the inference quota in force (default or
+  approved) and the quota the component requests. When the requested RPM or
+  concurrency is above the quota in force, the owner can approve the request;
+  an approved quota can be restored to the default. The change takes effect
+  on save and writes the same grant as `zylos component access <name> grant
+  infer.use --rpm <n> --concurrency <n>`. (#2275)
+
+### Changed
+
+- Inference profiles no longer carry a latency label. Providers may omit it
+  (other profile fields are ignored) and discovery no longer returns it; Core
+  still reports each request's measured `latency_ms`. (#2274)
+
+### Fixed
+
+- The API key settings page shows a name for the inference permission group
+  instead of a raw i18n key. (#2275)
+
 ## [1.2.2-beta.2] - 2026-12-24
 
 Second beta of 1.2.2, on top of 1.2.2-beta.1. Core now ships a model catalog
