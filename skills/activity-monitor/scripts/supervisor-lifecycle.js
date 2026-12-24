@@ -525,18 +525,25 @@ export class SupervisorLifecycle {
     return { ok: true, result: fence ? 'already_accepted' : 'accepted' };
   }
 
-  // Voluntary intent belongs only to this supervisor process. Restart drops it;
+  // Release intent belongs only to this supervisor process. Restart drops it;
   // ordinary TTL remains the fallback. Registration never exempts any tool from
   // activity tracking: release waits for a closed turn as well as normal idle().
-  async requestRelease(scene, context) {
+  async requestRelease(scene, context, { external = false } = {}) {
     if (modeOf(context) !== 'multi') return { ok: false, result: 'rejected', reason: 'not_multi' };
     await this.refreshAuthorities(context);
     if (!this.allowed(scene.sessionGroup, context)) return { ok: false, result: 'rejected', reason: 'other_fence' };
-    if (this.releasePreparation.get(scene.sessionGroup)?.runId === scene.runId) return { ok: true, result: 'already_accepted' };
+    const existing = this.releasePreparation.get(scene.sessionGroup);
+    if (existing?.runId === scene.runId) {
+      if (external && !existing.external) {
+        existing.external = true;
+        await this.event('release_escalated', { session_group: scene.sessionGroup, run_id: scene.runId });
+      }
+      return { ok: true, result: 'already_accepted' };
+    }
     const cutoff = scene.turnOpen === true || scene.state === 'busy' ? (finite(scene.busySince) ? scene.busySince : finite(scene.createdAt) ? scene.createdAt : 0) : this.now();
-    this.releasePreparation.set(scene.sessionGroup, { runId: scene.runId, cutoff, controlIds: [], prepared: false });
+    this.releasePreparation.set(scene.sessionGroup, { runId: scene.runId, cutoff, controlIds: [], prepared: false, external });
     const delivered = this.deliveredWork.get(scene.sessionGroup);
-    if (delivered?.runId === scene.runId && delivered.pastedAt >= cutoff) {
+    if (!external && delivered?.runId === scene.runId && delivered.pastedAt >= cutoff) {
       this.releasePreparation.delete(scene.sessionGroup);
       await this.event('reclaim_cancelled', { session_group: scene.sessionGroup, run_id: scene.runId, reason: 'new_work' });
     }
@@ -607,7 +614,7 @@ export class SupervisorLifecycle {
     const at = Number.isFinite(pastedAt) ? pastedAt : this.now();
     const previous = this.deliveredWork.get(sessionGroup);
     if (!previous || previous.runId !== runId || at > previous.pastedAt) this.deliveredWork.set(sessionGroup, { runId, pastedAt: at });
-    if (!intent || intent.runId !== runId || at < intent.cutoff) return;
+    if (!intent || intent.external || at < intent.cutoff) return;
     // The intent is removed when its fence starts. Work pasted after that point
     // remains queued under the existing fence/dispatcher contract.
     this.releasePreparation.delete(sessionGroup);
