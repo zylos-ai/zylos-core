@@ -74,14 +74,16 @@ refused while a Core upgrade is in progress. This release includes the
   parsed reports an uncertain result without sending a request.
 - **Runtime and model changes during a Core upgrade (#2236).** While a Core
   upgrade is installing or waiting for sessions to restart, runtime switches,
-  runtime CLI upgrades, `zylos group runtime|model set`, Dashboard model and
-  effort changes, group starts that name a runtime, model or effort, and
-  `zylos init` with a different runtime are refused with
+  runtime CLI upgrades, `zylos group runtime|model set` and `reset`,
+  `zylos config set` of `runtime` or a runtime's default model key, Dashboard
+  model and effort changes, group starts that name a runtime, model or effort,
+  and `zylos init` with a different runtime are refused with
   `UPGRADE_IN_PROGRESS` (HTTP 409 in the Dashboard API) and change nothing;
   retry after the upgrade finishes. If the upgrade state cannot be read, they
-  are refused with `UPGRADE_STATE_UNREADABLE` (HTTP 503). If an upgrade starts after a change was saved, the command reports
-  that the change was saved and the affected sessions should be restarted
-  after the upgrade. Ordinary group starts are unaffected.
+  are refused with `UPGRADE_STATE_UNREADABLE` (HTTP 503). If an upgrade
+  starts after a change was saved or after the runtime CLI was updated, the
+  command reports this; restart the affected sessions after the upgrade
+  finishes. Ordinary group starts are unaffected.
 
 ### Added
 
@@ -96,11 +98,15 @@ refused while a Core upgrade is in progress. This release includes the
   or in the component sandbox drawer, which shows the quota in force and the
   quota requested and can restore the default. Install, upgrade and
   `zylos component access <name> show` report a request above the current
-  quota. (#2225, #2252, #2275)
+  quota. External provider components must be installed on the host:
+  install them without `--sandbox`. (#2225, #2252, #2275)
 - **Built-in `runtime` inference profile (#2277).** Discovery lists it first
   with the default runtime's catalog models, their efforts and vision support;
   a request names a listed model and, when the model has efforts, an effort.
-  The runtime profile ignores `max_tokens`. A full instance returns 429 with
+  The runtime profile ignores `max_tokens`. With `response_format: "json"`,
+  Core parses the returned text as JSON, so the prompt must still ask for
+  JSON; text that does not parse returns `output_not_json`, and the usage
+  already recorded still counts under Other. A full instance returns 429 with
   `Retry-After: 1` before charging the caller's rolling quota.
 - **Speech provider selection (#2219).** Speech requests can name a provider
   for batch STT, batch and streaming TTS and STT WebSocket sessions; discovery
@@ -115,8 +121,11 @@ refused while a Core upgrade is in progress. This release includes the
 - **Stop a session group (#2189).** In multi-session mode, `zylos group stop`
   stops the current run of a non-Origin group and reports success only after
   that run has exited and freed its slot; pending messages can start a new run
-  afterwards. Use `--interrupt` to stop during a turn. Dashboard can submit the
-  same stop request asynchronously through its group actions API.
+  afterwards. Without `--interrupt`, the stop waits for the current turn to
+  end; the regular release check can defer it, and a message delivered before
+  the stop takes effect cancels it. With `--interrupt`, the current turn is
+  interrupted and its reply can be lost. Dashboard can submit the same stop
+  request asynchronously through its group actions API.
 - **Model warnings in Dashboard (#2235, #2245).** Dashboard warns when a
   running session's adapter observes a different model or effort than its
   saved override or saved default, and the group configuration editor and AI
