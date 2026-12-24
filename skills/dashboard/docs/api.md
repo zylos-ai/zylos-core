@@ -800,7 +800,7 @@ Returns `range:string`, `since:string`, `until:string`, `tz:string`, `tzFallback
 
 | Field | Type | Meaning |
 |---|---|---|
-| `totals` | object | `tokens`, `inputTokens`, `cacheReadTokens`, `cacheHitRate`, `cost`, `costByRuntime`, `otherCost`, `messages:{in,out}`, `rotations`, `tools`; unavailable items nullable. `otherCost` is the part of `cost` spent by runtimes zylos starts itself (Other), counted in no group |
+| `totals` | object | `tokens`, `inputTokens`, `cacheReadTokens`, `cacheHitRate`, `cost`, `costByRuntime`, `otherCost`, `otherBreakdown`, `messages:{in,out}`, `rotations`, `tools`; unavailable items nullable. `otherCost` is the part of `cost` spent by runtimes zylos starts itself (Other), counted in no group. `otherBreakdown` splits it by caller for the whole period: `{key, category, name?, cost}[]` in descending cost, without zero-cost items; `category` is `component` (`name` is the component), `dreaming` (all `dream:*` stages), `naming`, `infer` (inference without a component name), `caller` (any other caller, `name` is the recorded caller without surrounding whitespace) or `unlabeled` (no caller, or a blank or non-string one). `key` is unique per item. `otherCost` is the sum of the items' costs in their returned order. Older instances answer in one of two shapes: without `otherBreakdown` but with `otherCost`, or without either |
 | `costByRuntime`, `tokensByRuntime` | `{runtime:string,at:string,value:number}[]` | Bucketed runtime cost/token series |
 | `cache` | `{at:string,inputTokens:number,cacheReadTokens:number,value:number\|null}[]` | Bucket-aligned weighted cache rates |
 | `messages` | `{at:string,in:number\|null,out:number\|null}[]` | Inbound/outbound message buckets |

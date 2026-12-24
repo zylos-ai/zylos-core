@@ -1165,11 +1165,24 @@ main:has(> #tab-memory.active) { padding: 0 0 var(--space-xl); }
 .wb-usage-summary { margin-top: 14px; padding: 12px 16px; }
 /* The caption is the card's title, set like the Cost and Messages chart titles rather than as a small label above the numbers. */
 .wb-usage-scope { margin: 0 0 10px; color: var(--text); font-size: var(--fs-body-sm); font-weight: var(--fw-strong); }
-.wb-usage-totals { display: flex; flex-wrap: wrap; gap: 10px 36px; }
+/* Top-aligned, so an open Other list does not stretch the totals beside it. */
+.wb-usage-totals { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 36px; }
 .wb-usage-total { display: grid; gap: 1px; min-width: 0; }
 .wb-usage-total > small:first-child { color: var(--text-muted); font-size: var(--fs-caption); }
 .wb-usage-total strong { font-size: var(--fs-title-lg); font-weight: var(--fw-strong); letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .wb-usage-sub { color: var(--text-muted); font-size: var(--fs-caption); }
+/* The Other line folds open to its items: name on the left, cost on the right. */
+.wb-usage-other-fold { min-width: 0; }
+.wb-usage-other-fold > summary { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; cursor: pointer; list-style: none; }
+.wb-usage-other-fold > summary::-webkit-details-marker { display: none; }
+.wb-usage-other-fold > summary:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 2px; }
+.wb-usage-other-fold > summary .wb-ico { flex: none; transition: transform .15s; }
+.wb-usage-other-fold[open] > summary .wb-ico { transform: rotate(90deg); }
+.wb-usage-other-items { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; margin: 4px 0 2px; padding: 0 0 0 10px; border-left: 2px solid var(--wb-line); list-style: none; color: var(--text-dim); font-size: var(--fs-caption); }
+.wb-usage-other-items li { display: contents; }
+.wb-usage-other-name { min-width: 0; overflow-wrap: anywhere; }
+.wb-usage-other-cost { text-align: right; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .wb-usage-other-fold > summary .wb-ico { transition: none; } }
 .wb-usage-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
 .wb-usage-chart { padding: 12px 16px 10px; }
 .wb-usage-wide { grid-column: 1 / -1; }
@@ -1222,6 +1235,9 @@ main:has(> #tab-memory.active) { padding: 0 0 var(--space-xl); }
   .wb-usage-total .wb-usage-sub { grid-area: sub; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The cost's "Other" line goes under its runtime line, still left of the number. */
   .wb-usage-total .wb-usage-other { grid-area: auto / 1; }
+  /* Open, its items take the card's full width, costs lined up under the number. */
+  .wb-usage-total .wb-usage-other-fold { grid-column: 1 / -1; }
+  .wb-usage-other-fold > .wb-usage-other { grid-area: auto; }
   .wb-usage-chart { padding: 12px; }
   /* Chart titles keep their line; the legend goes under them. */
   .wb-usage-head .wb-usage-legend { flex-basis: 100%; }
