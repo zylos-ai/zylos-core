@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The usage page's "Including Other $X" line folds open to the cost of each
+  caller in the selected period: each component's inference, memory dreaming,
+  conversation naming, inference without a component name, and unlabeled
+  usage. The items add up to the Other total (#2289).
+
 ### Fixed
 
 - Graceful group stops from the CLI and Dashboard survive work delivered before
