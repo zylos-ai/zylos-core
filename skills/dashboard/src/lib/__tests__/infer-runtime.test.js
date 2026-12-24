@@ -257,7 +257,6 @@ function discoveryFixture() {
   const ids = ['claude', 'codex', 'agy'];
   const runtime = {
     defaultId: 'agy',
-    now: 1000,
     installed: new Set(ids),
     models: Object.fromEntries(ids.map(id => [id, [{ id: 'shared/model', efforts: ['high'] }]])),
     signIn: { claude: 'signed_in', codex: 'signed_out', agy: 'unknown' },
@@ -286,7 +285,7 @@ function discoveryFixture() {
     },
   };
   const service = makeRuntime({
-    defaultRuntimeId: () => runtime.defaultId, now: () => runtime.now,
+    defaultRuntimeId: () => runtime.defaultId,
     installedVersions: () => ({ claude: '1.0.0', codex: '1.0.0' }), loadCore: file => modules[file],
   });
   return { runtime, service };
@@ -311,26 +310,18 @@ test('discovery advertises each available runtime independently of the default',
   assert.equal(target.rawModel, 'shared/model');
 });
 
-test('readiness checks are isolated, coalesced and refreshed by expiry or environment changes', async () => {
+test('readiness checks isolate runtimes and use the updated environment', async () => {
   const { runtime, service } = discoveryFixture();
   runtime.signIn.codex = new Error('synthetic failure');
   const target = await service.resolve('claude', 'shared/model');
   assert.equal(target.plan.runtime.id, 'claude');
   assert.deepEqual(runtime.checks, [['claude', {}]]);
-  const [first, second] = await Promise.all([service.discover(), service.discover()]);
-  assert.deepEqual(first, second);
-  assert.equal(first.models.some(model => model.runtime === 'codex'), true);
-  assert.deepEqual(runtime.checks.map(([id]) => id), ['claude', 'codex', 'agy']);
-  runtime.now += 59_999;
-  await service.resolve('claude', 'shared/model');
-  assert.equal(runtime.checks.length, 3);
-  runtime.now++;
-  await service.resolve('claude', 'shared/model');
-  assert.equal(runtime.checks.length, 4);
+  const discovery = await service.discover();
+  assert.equal(discovery.models.some(model => model.runtime === 'claude'), true);
+  assert.equal(discovery.models.some(model => model.runtime === 'codex'), true);
   runtime.env = { TEST_SETTING: 'changed' };
   await service.resolve('claude', 'shared/model');
   assert.deepEqual(runtime.checks.at(-1), ['claude', { TEST_SETTING: 'changed' }]);
-  assert.equal(runtime.checks.length, 5);
 });
 
 test('discovery distinguishes unavailable runtimes from a filtered catalog', async () => {

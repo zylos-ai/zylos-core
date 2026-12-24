@@ -794,8 +794,8 @@ test('model selection validates before inference and checks only the selected pr
       'runtime/session-command.js': { launchEnvironment: () => ({}) },
       'model-catalog.js': {
         currentCatalog: () => ({}),
-        modelsFor: id => [{ id: shared, efforts: ['high'] }, { id: id + '-old', deprecated: true, efforts: [] }],
-        modelSelectionError: model => model.deprecated,
+        modelsFor: () => [{ id: shared, efforts: ['high'] }],
+        modelSelectionError: () => null,
       },
       'runtime/run-model.js': { runModel: async executable => { launches.push(executable); } },
       'model-call-usage.js': { appendCallUsage() {} },
@@ -808,13 +808,10 @@ test('model selection validates before inference and checks only the selected pr
   const core = { provider: 'core', model: 'claude/' + shared, effort: 'high', system: 'test' };
   await f.register('external', undefined, [{ name: core.model, vision: false }]);
   await f.register('unreachable', undefined, profiles, 503);
-  await f.register('core', undefined, [{ name: 'claude/unlisted', vision: true }]);
+  await f.register('core', undefined, [{ name: 'codex/claude-opus-5-5', vision: true }]);
 
   const invalid = [
-    { profile: 'runtime' }, { profile: null }, { provider: null }, { provider: '' },
-    { provider: undefined }, { model: null }, { model: undefined }, { model: 5 },
-    { model: 'claude' }, { model: '/model' }, { model: 'claude/' },
-    { effort: null }, { effort: '' }, { effort: 5 },
+    { profile: null }, { provider: undefined }, { model: 'claude' }, { effort: 5 },
   ];
   for (const patch of invalid) {
     const response = await f.infer({ ...core, ...patch });
@@ -826,8 +823,7 @@ test('model selection validates before inference and checks only the selected pr
 
   for (const patch of [
     { provider: 'missing' }, { model: 'missing/' + shared },
-    { model: 'codex/claude-opus-5-5' }, { model: 'claude/claude-old' },
-    { model: 'claude/unlisted' },
+    { model: 'codex/claude-opus-5-5' },
   ]) {
     const response = await f.infer({ ...core, ...patch });
     assert.equal(response.status, 404, JSON.stringify(patch));

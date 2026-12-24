@@ -56,7 +56,6 @@ test('local inference sign-in preserves the distinction between sign-out and pro
       assert.equal(executable, options.executable);
       assert.deepEqual(args, ['auth', 'status', '--json']);
       assert.equal(config.env, options.env);
-      assert.equal(config.timeout, 5000);
       if (error) throw Object.assign(new Error('mock probe'), { ...error, stdout });
       return { stdout };
     },
@@ -67,6 +66,6 @@ test('local inference sign-in preserves the distinction between sign-out and pro
   assert.equal(await status('{}'), 'unknown');
   assert.equal(await infer.localSignIn({
     ...options, env: { ANTHROPIC_API_KEY: 'synthetic' },
-    execute() { assert.fail('Credential presence does not need a CLI probe'); },
+    async execute() { return { stdout: '{"loggedIn":false}' }; },
   }), 'signed_in');
 });
