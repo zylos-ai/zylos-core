@@ -118,6 +118,16 @@ test('a rewrite that fails dotenv readback leaves the whole batch unwritten', t 
   assert.equal(fs.readFileSync(envFile, 'utf8'), before);
 });
 
+test('replacing an existing value rejects invalid UTF-8 in an unrelated comment', t => {
+  const before = Buffer.concat([Buffer.from('# keep '), Buffer.from([0xff]), Buffer.from('\nEXISTING=previous\n')]);
+  envFixture(t, before);
+  assert.deepEqual(writeEnvEntries({ EXISTING: 'replacement' }, 'fixture'), {
+    written: [], updated: [], unchanged: [],
+    error: { code: 'ENV_REWRITE_UNSAFE', keys: ['EXISTING'] },
+  });
+  assert.deepEqual(fs.readFileSync(envFile), before);
+});
+
 // Integration boundary: load the real PM2 template with a fixture instance and
 // installed Core on PATH; no PM2, tmux, runtime or database is started. Run when
 // template dotenv reads or Core dependency resolution changes; skip otherwise.
