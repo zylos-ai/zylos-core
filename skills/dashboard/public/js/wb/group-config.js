@@ -404,9 +404,18 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   };
   setEffort(followGlobal ? defaultEffort : (draft.effort ?? baselineEffort));
   if (ready && supportsModelOverride) void controller.loadMeta(target);
-  const checkId = JSON.stringify([target, start?.stored, start?.effort]);
-  void controller.checkModel(target, ready && supportsModelOverride ? start?.stored : null, start?.effort);
-  const check = state.modelCheck?.id === checkId ? state.modelCheck : null;
+  // With no saved override model, the saved configuration runs the default model of its saved runtime.
+  // Check that default with the values the AI settings page checks. Draft edits do not change it.
+  const followsDefaultModel = ready && supportsModelOverride && start != null && !start.stored &&
+    target === (savedRuntimeOverride ?? resolved);
+  const savedDefault = followsDefaultModel && typeof meta?.current_model === 'string' && meta.current_model
+    ? { model: meta.current_model, effort: meta.current_effort ?? NO_MODEL_EFFORT } : null;
+  const checked = ready && supportsModelOverride && start?.stored ? { model: start.stored, effort: start.effort } : savedDefault;
+  const checkId = checked && JSON.stringify([target, checked.model, checked.effort]);
+  // A reloading catalog keeps the default's check, so one Retry sends one check.
+  if (!(followsDefaultModel && meta === undefined)) void controller.checkModel(target, checked?.model, checked?.effort);
+  const check = checkId && state.modelCheck?.id === checkId ? state.modelCheck : null;
+  const recheck = () => void controller.checkModel(target, checked.model, checked.effort, { retry: true });
 
   const threshold = element(document, 'p', '', 'wb-note wb-cfg-threshold');
   threshold.setAttribute('aria-live', 'polite');
@@ -560,7 +569,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
       retry.disabled = true;
       void controller.loadMeta(target, { retry: true });
       // The saved-model check's own Retry is hidden behind this one.
-      if (check?.catalog_error) void controller.checkModel(target, start.stored, start.effort, { retry: true });
+      if (check?.catalog_error) recheck();
     });
     const note = element(document, 'div', undefined, 'wb-action-row');
     note.append(element(document, 'span', catalogMessage(meta.catalog_error, t), 'wb-note'), retry);
@@ -568,7 +577,13 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   }
   const observed = state.runtimeInfo?.runtime === target ? mismatchText(state.runtimeInfo, t) : null;
   if (supportsModelOverride && observed) form.append(element(document, 'p', observed, 'wb-note wb-txt-warn'));
-  if (check?.available === false) {
+  if (check?.available === false && checked === savedDefault) {
+    // Named as on the AI settings page, which is where the default is changed.
+    const listed = meta.models?.find(item => item.id === savedDefault.model);
+    const config = editor?.current ? t(editor.label)
+      : [listed?.display_name ?? savedDefault.model, visibleEffort(meta.current_effort)].filter(Boolean).join(' · ');
+    form.append(element(document, 'p', t('wb.config.defaultNotOffered', { config }), 'wb-note wb-txt-warn'));
+  } else if (check?.available === false) {
     const listed = meta?.models?.find(item => item.id === start.model);
     const config = start.custom ? (start.custom.id === editor?.id ? t(editor.label) : start.model)
       : [listed?.display_name ?? start.model, visibleEffort(start.effort)].filter(Boolean).join(' · ');
@@ -578,7 +593,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     retry.type = 'button';
     retry.addEventListener('click', () => {
       retry.disabled = true;
-      void controller.checkModel(target, start.stored, start.effort, { retry: true });
+      recheck();
     });
     const note = element(document, 'div', undefined, 'wb-action-row');
     note.append(element(document, 'span', catalogMessage(check.catalog_error, t), 'wb-note'), retry);

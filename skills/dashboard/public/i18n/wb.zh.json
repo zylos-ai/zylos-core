@@ -1355,6 +1355,7 @@
   "wb.config.modelThresholdUnknown": "换会话阈值未知（跟随模型）",
   "wb.config.mismatch": "实际运行 {observed}，与已保存配置不一致",
   "wb.config.modelNotOffered": "当前模型目录不提供已保存的配置 {config}，请重新选择或跟随全局",
+  "wb.config.defaultNotOffered": "此运行时的模型目录不提供已保存的默认配置 {config}，请前往 AI 设置修改",
   "wb.observer.chooseGroup": "选择运行中的组",
   "wb.observer.noRunningGroups": "当前没有运行中的组，可以切换到历史查看已保存的会话。",
   "wb.observer.enabledRunning": "已启用 · {count} 个组在运行，可观察",
