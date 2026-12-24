@@ -19,8 +19,10 @@ export function runComponentSetup({ name, skillDir, dataDir, hooks, values, conf
     log(configureResult.success ? 'Configure hook complete.' : `Configure hook failed: ${configureResult.error}`);
   } else if (hasValues) {
     env = writeEnvEntries(values, name);
-    if (env.written.length) log(`Saved ${env.written.length} variable(s) to .env`);
-    if (env.skipped.length) log(`Skipped existing: ${env.skipped.join(', ')}`);
+    if (env.error) log(`Could not update .env (${env.error.code}): ${env.error.keys.join(', ')}`);
+    if (env.written.length) log(`Saved ${env.written.length} new variable(s) to .env`);
+    if (env.updated.length) log(`Updated existing: ${env.updated.join(', ')}`);
+    if (env.unchanged.length) log(`Unchanged: ${env.unchanged.join(', ')}`);
   }
 
   if (hooks['post-install']) {
