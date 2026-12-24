@@ -413,12 +413,13 @@ const codexDefaults = {
 const checkResult = (available, catalog_error) => ({ model_check: { available, ...(catalog_error && { catalog_error }) } });
 
 // Saved group configuration as the group detail returns it. pinned: a runtime override; model: an override model.
-function savedConfig({ runtime = 'agy', pinned = false, model = '', effort = '', modelReadFailed = false } = {}) {
+// modelReadFailed: the group's model read failed; overridesRead: the separate override list was still read.
+function savedConfig({ runtime = 'agy', pinned = false, model = '', effort = '', modelReadFailed = false, overridesRead = false } = {}) {
   return {
     runtime: { ok: true, data: { desired: pinned ? { mode: 'override', runtime } : { mode: 'inherit' }, resolved: { runtime } } },
     model: modelReadFailed ? { ok: false, error: { code: 'read_failed' } }
       : { ok: true, data: { runtime, desired: model ? { mode: 'override', runtime, model, effort } : { mode: 'default', runtime } } },
-    ...(!modelReadFailed && { modelOverrides: model ? [{ runtime, model, effort }] : [] }),
+    ...((!modelReadFailed || overridesRead) && { modelOverrides: model ? [{ runtime, model, effort }] : [] }),
   };
 }
 
@@ -522,9 +523,12 @@ test('only the saved configuration is checked: draft edits send no check and an 
   assert.deepEqual(override.checks, [['agy', 'carbon', 'high']]);
   assert.equal(override.shows('wb.config.defaultNotOffered'), false);
 
-  const unreadable = liveEditor({ config: savedConfig({ modelReadFailed: true }), onCheck: () => checkResult(false) });
-  await tick();
-  assert.deepEqual(unreadable.checks, []);
+  for (const overridesRead of [false, true]) {
+    const unreadable = liveEditor({ config: savedConfig({ modelReadFailed: true, overridesRead }), onCheck: () => checkResult(false) });
+    await tick();
+    assert.deepEqual(unreadable.checks, [], `override list ${overridesRead ? 'read' : 'missing'}`);
+    assert.equal(unreadable.shows('wb.config.defaultNotOffered'), false);
+  }
 });
 
 test('a failed default check offers Retry, and one click sends exactly one check', async () => {
@@ -540,22 +544,26 @@ test('a failed default check offers Retry, and one click sends exactly one check
   assert.ok(f.texts().includes('wb.config.defaultNotOffered: Gemini Neon · xhigh'));
 });
 
-test('catalog Retry sends one default check while the catalog reloads, and a recovered catalog checks once by itself', async () => {
-  // The catalog and the check both failed: one catalog Retry reloads both, once each.
-  const reload = deferred();
-  const f = liveEditor({ config: savedConfig(),
-    onMeta: (runtime, n) => n === 1 ? { ...structuredClone(agyDefaults), models: [], catalog_error: { code: 'command_failed' } } : reload.promise,
-    onCheck: (_, n) => n === 1 ? checkResult(null, { code: 'command_failed' }) : checkResult(false) });
-  await tick();
-  assert.equal(f.checks.length, 1);
-  f.button('wb.catalog.retry').dispatch('click');
-  await tick();
-  assert.equal(f.checks.length, 2, 'the check reply arriving mid-reload is kept');
-  reload.resolve(structuredClone(agyDefaults));
-  await tick();
-  assert.equal(f.checks.length, 2, 'the reloaded catalog does not send another check');
-  assert.equal(f.metaReads.length, 2);
-  assert.ok(f.texts().includes('wb.config.defaultNotOffered: Gemini Neon · xhigh'));
+test('catalog Retry checks the reloaded default exactly once, even when the reload names another default', async () => {
+  // The catalog and the check both failed; meanwhile the default changed on the AI settings page.
+  for (const [reloaded, expected] of [[agyDefaults, ['agy', 'neon', 'xhigh']],
+    [{ ...agyDefaults, current_model: 'carbon', current_effort: 'high' }, ['agy', 'carbon', 'high']]]) {
+    const reload = deferred();
+    const f = liveEditor({ config: savedConfig(),
+      onMeta: (runtime, n) => n === 1 ? { ...structuredClone(agyDefaults), models: [], catalog_error: { code: 'command_failed' } } : reload.promise,
+      onCheck: (_, n) => n === 1 ? checkResult(null, { code: 'command_failed' }) : checkResult(false) });
+    await tick();
+    assert.equal(f.checks.length, 1);
+    f.button('wb.catalog.retry').dispatch('click');
+    await tick();
+    assert.equal(f.checks.length, 1, 'the default is unknown until the catalog reloads');
+    reload.resolve(structuredClone(reloaded));
+    await tick();
+    assert.deepEqual(f.checks.slice(1), [expected], 'one check, for the reloaded default');
+    assert.equal(f.metaReads.length, 2);
+    const listed = reloaded.models.find(item => item.id === expected[1]).display_name;
+    assert.ok(f.texts().includes(`wb.config.defaultNotOffered: ${listed} · ${expected[2]}`));
+  }
 
   // The catalog read itself failed, so the default is unknown: nothing is checked until it recovers.
   let fail = true;
@@ -586,4 +594,32 @@ test('saving an override group to follow the default drops the late override rep
   await tick();
   assert.equal(f.shows('wb.config.modelNotOffered'), false, 'the earlier override reply is dropped');
   assert.ok(f.texts().includes('wb.config.defaultNotOffered: Gemini Neon · xhigh'));
+});
+
+test('reopening the editor reads the catalog again and checks the current default, not the cached one', async () => {
+  let meta = structuredClone(agyDefaults);
+  const f = liveEditor({ config: savedConfig(), onMeta: () => structuredClone(meta), onCheck: () => checkResult(false) });
+  await tick();
+  assert.deepEqual(f.checks, [['agy', 'neon', 'xhigh']]);
+  // Close as the conversation and group pages do, change the default elsewhere, then open the same group again.
+  f.controller.closeEditor();
+  meta = { ...agyDefaults, current_model: 'carbon', current_effort: 'high' };
+  f.render();
+  await tick();
+  assert.equal(f.metaReads.length, 2);
+  assert.deepEqual(f.checks, [['agy', 'neon', 'xhigh'], ['agy', 'carbon', 'high']]);
+  assert.ok(f.texts().includes('wb.config.defaultNotOffered: Gemini Carbon · high'));
+
+  // A catalog reply from before the close does not replace the reopened editor's catalog.
+  const stale = deferred();
+  let reads = 0;
+  const g = liveEditor({ config: savedConfig(), onMeta: () => ++reads === 1 ? stale.promise : structuredClone(meta),
+    onCheck: () => checkResult(false) });
+  g.controller.closeEditor();
+  g.render();
+  await tick();
+  stale.resolve(structuredClone(agyDefaults));
+  await tick();
+  assert.equal(g.controller.state.meta.agy.current_model, 'carbon');
+  assert.deepEqual(g.checks, [['agy', 'carbon', 'high']]);
 });
