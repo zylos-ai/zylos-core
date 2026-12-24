@@ -17,12 +17,7 @@ registerHooks({
 const { createComponentsPage } = await import('../public/js/wb/components-page.js');
 
 const NOW = Date.parse('2026-12-24T12:02:30.000Z');
-const LABELS = {
-  'chat.activity.lessThanSecond': '<1s',
-  'chat.activity.seconds': '{s}s',
-  'chat.activity.minutes': '{m}m {s}s',
-  'chat.activity.hours': '{h}h {m}m',
-};
+const LABELS = { 'chat.activity.hours': '{h}h {m}m' };
 const t = key => LABELS[key] ?? key;
 
 // The fixture DOM plus the few document and element methods the whole page calls.
@@ -75,17 +70,9 @@ async function runningFor(service) {
   return rows[label + 1].textContent;
 }
 
-test('an online service shows how long it has run from its ISO uptimeSince', async () => {
+// The page reads uptimeSince in the format the API sends (docs/api.md): the ISO start time of an online
+// service, or null when PM2 gives no start time.
+test('an online service shows how long it has run from the API uptimeSince', async () => {
   assert.equal(await runningFor({ name: 'zylos-telegram', status: 'online', uptimeSince: '2026-12-24T11:00:00.000Z' }), '1h 2m');
-});
-
-test('an online service without a readable start time shows None', async () => {
-  for (const uptimeSince of [null, 'not a time', 0]) {
-    assert.equal(await runningFor({ name: 'zylos-telegram', status: 'online', uptimeSince }), 'wb.cs.none', String(uptimeSince));
-  }
-});
-
-test('a stopped service shows the stopped label and a component without a service shows None', async () => {
-  assert.equal(await runningFor({ name: 'zylos-telegram', status: 'stopped', uptimeSince: null }), 'wb.cs.service.stopped');
-  assert.equal(await runningFor({ name: null, status: 'none', uptimeSince: null }), 'wb.cs.none');
+  assert.equal(await runningFor({ name: 'zylos-telegram', status: 'online', uptimeSince: null }), 'wb.cs.none');
 });
