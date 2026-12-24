@@ -180,9 +180,12 @@ function usageFixture(t, decode) {
   const deadline = 2000;
   const caller = 'infer:fixture';
   let now = 1000;
-  const usage = { input_tokens: 5, output_tokens: 2 };
-  const entries = [{ model: 'fixture', usage: { ...usage, cached_input_tokens: 3 } }];
-  const result = { ok: true, text: 'answer', backend: 'fixture', usage };
+  const usage = { input_tokens: 12, output_tokens: 5 };
+  const entries = [
+    { model: 'fixture-main', usage: { input_tokens: 5, output_tokens: 2, cached_input_tokens: 3 } },
+    { model: 'fixture-sub', usage: { input_tokens: 7, output_tokens: 3, cached_input_tokens: 1 } },
+  ];
+  const result = { ok: true, text: 'answer', backend: 'fixture-main', usage };
   const runtime = makeRuntime({
     now: () => now,
     loadCore: async () => ({ runModel: async () => result.text }),
