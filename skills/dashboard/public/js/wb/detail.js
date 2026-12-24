@@ -31,7 +31,9 @@ function hasRunningTarget(row) {
 
 // A default stop waits in the supervisor until the run finishes its turn and is idle. Until the supervisor writes the
 // stop fence (then the state pill shows stopping) nothing readable says a stop is waiting, so the page remembers the
-// accepted stop for that run. It is forgotten when the run changes or ends, or after the CLI's default wait.
+// accepted stop for that run. It applies only while the group shows that same running run, and is forgotten after the
+// CLI's default wait. A row without a run (such as the list row a detail first opens with) must not drop it, and a new
+// run never matches it because run IDs are not reused.
 export const STOP_WAIT_MS = 300_000;
 const pendingStops = new Map();
 
@@ -42,11 +44,11 @@ export function rememberGroupStop(sessionGroup, runId, at = Date.now(), pending 
 export function groupStopPending(row, now = Date.now(), pending = pendingStops) {
   const key = row?.sessionGroup, entry = key ? pending.get(key) : null;
   if (!entry) return false;
-  if (!hasRunningTarget(row) || row.live.runId !== entry.runId || now - entry.at >= STOP_WAIT_MS) {
+  if (now - entry.at >= STOP_WAIT_MS) {
     pending.delete(key);
     return false;
   }
-  return true;
+  return hasRunningTarget(row) && row.live.runId === entry.runId;
 }
 
 export function groupActionButtons(row, writable = true, { stopPending = false } = {}) {

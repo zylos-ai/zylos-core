@@ -45,13 +45,11 @@ test('a remembered stop is pending only for the same running run and within the 
   assert.equal(groupStopPending(running('telegram:2'), 2000, pending), false, 'another group has no stop');
 
   assert.equal(groupStopPending(running('telegram:1', 'run-2'), 2000, pending), false, 'a replaced run is not waiting');
-  assert.equal(pending.has('telegram:1'), false, 'and the old stop is forgotten');
-
-  rememberGroupStop('telegram:1', 'run-1', 1000, pending);
   assert.equal(groupStopPending({ ...running('telegram:1'), presence: 'not_running' }, 2000, pending), false, 'an ended run is not waiting');
-  assert.equal(pending.has('telegram:1'), false);
+  // A detail first draws the list row, which carries no run; that must not drop the mark before the full row arrives.
+  assert.equal(groupStopPending({ sessionGroup: 'telegram:1', name: null }, 2000, pending), false);
+  assert.equal(groupStopPending(running('telegram:1'), 3000, pending), true, 'the same run is still waiting after those reads');
 
-  rememberGroupStop('telegram:1', 'run-1', 1000, pending);
   assert.equal(groupStopPending(running('telegram:1'), 1000 + STOP_WAIT_MS, pending), false, 'the mark expires after the wait');
   assert.equal(pending.has('telegram:1'), false);
 });
@@ -62,7 +60,8 @@ test('stop results read as stop results; failures keep the shared wording', () =
   assert.equal(groupStopText({ ok: true, submission: 'accepted', result: 'not_running' }), 'wb.actions.stopNotRunning');
   assert.equal(groupStopText({ ok: false, submission: 'unknown', unknown: true }), 'wb.actions.unknown');
   assert.equal(groupStopText({ ok: false, submission: 'not_submitted', error: { code: 'GROUP_STOP_FAILED', message: 'socket closed' } }),
-    'wb.actions.notSubmitted · socket closed');
+    'wb.actions.notSubmitted · GROUP_STOP_FAILED · socket closed');
+  assert.equal(groupStopText({ ok: false, submission: 'rejected', requestId: 'stop-1', reason: 'transition_open' }), 'transition_open');
 });
 
 // The detail panel on the fixture DOM: stop posts an empty body, then waits until the run changes.
@@ -101,8 +100,10 @@ test('confirming stop posts no run target, then shows the group waiting to stop 
   assert.equal(view.stopButton().disabled, true);
   assert.deepEqual(view.notes(), ['wb.actions.stopAccepted']);
 
-  // Reopening loses the result line but not the waiting state, and a second click does nothing.
-  await view.detail.open(view.row);
+  // Reopening from the board (a list row without the run, then the detail read) loses the result line but not the
+  // waiting state, and a second click does nothing.
+  await view.detail.open({ sessionGroup: 'telegram:panel-accept', name: null });
+  await tick();
   assert.equal(view.stopButton().disabled, true);
   assert.deepEqual(view.notes(), ['wb.actions.stopPending']);
   await view.detail.act('stop');
