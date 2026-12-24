@@ -53,9 +53,9 @@ setInterval(()=>{},1000);
   const tmux = { binary: tm.binary, socketPath: tm.socketPath, configFile: '/dev/null' };
   const reader = createSessionReader({ connectionOptions: tmux });
   const events = [], launches = [], resolved = [];
-  const resolve = db.resolveSessionLaunchConfig;
-  db.resolveSessionLaunchConfig = input => {
-    const value = resolve(input); resolved.push({ input, value }); return value;
+  const resolve = db.readSessionLaunchConfig;
+  db.readSessionLaunchConfig = input => {
+    const value = resolve(input); resolved.push({ input, value: value.launchConfig }); return value;
   };
   let beforeLaunch = () => {};
   const sessionOptions = { root: tm.dir, tmux,

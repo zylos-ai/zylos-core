@@ -9,8 +9,8 @@ test('same runtime single-flight, independent runtime advances, U suppresses cur
   const f = routerFixture(t, { poolSize: 4 });
   f.health.set('claude', { health: 'unavailable' }); f.health.set('codex', { health: 'rate_limited' });
   f.add('a'); f.add('b'); f.add('c');
-  const resolve = f.db.resolveSessionLaunchConfig;
-  f.db.resolveSessionLaunchConfig = input => input.sessionGroup === 'c' ? { runtime: 'codex', mode: 'default' } : resolve(input);
+  const resolve = f.db.readSessionLaunchConfig;
+  f.db.readSessionLaunchConfig = input => input.sessionGroup === 'c' ? { launchConfig: { runtime: 'codex', mode: 'default' }, runtimeSource: 'override' } : resolve(input);
   const hold = deferred(); const submitted = [];
   f.deps.submit = async request => { submitted.push(request); if (request.runtime === 'claude') return hold.promise;
     return { kind: 'rejected', sent: true, reply: { ...request, ok: false, code: 'probe_inflight' } }; };

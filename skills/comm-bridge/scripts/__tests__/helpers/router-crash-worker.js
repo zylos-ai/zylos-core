@@ -3,6 +3,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import Database from 'better-sqlite3';
 import { createStore } from '../../c4-v2-store.js';
+import { SupervisorRunEndings } from '../../../../activity-monitor/scripts/supervisor-run-endings.js';
 import { createRouter } from '../../router/scheduler.js';
 import { tmuxNameForGroup } from '../../../../../cli/lib/session-group-paths.js';
 
@@ -88,11 +89,18 @@ if (phase === 'restart') {
     if (!slot || slot.state!=='running') throw Error('Crashed Router lost occupancy');
     for(let i=0;i<2;i++){router.tick();await router.idle();}
     if(readScene().a) throw Error('Restart launched before orphan slot cleanup');
-    const orphans=[{sessionGroup:'a',runId:slot.runId}];
-    now=slot.createdAt*1000+999;
-    if(store.pruneSlots({orphans,minAgeSeconds:1}).deletedOrphans.length!==0) throw Error('Premature orphan removal');
-    now+=1;
-    if(store.pruneSlots({orphans,minAgeSeconds:1}).deletedOrphans.length!==1) throw Error('Orphan slot cleanup failed');
+    now = Math.max(now, slot.createdAt * 1000);
+    const supervisor = new SupervisorRunEndings({
+      db: store, now: () => now, readIdentity: group => readScene()[group] ?? { present: false },
+    });
+    const context = { configuration: { mode: 'multi' }, scenes: [] };
+    await supervisor.prune(context);
+    now += 29_999;
+    await supervisor.prune(context);
+    if (!store.listSlotOccupancy().some(row => row.runId === slot.runId)) throw Error('Premature orphan removal');
+    now += 1;
+    await supervisor.prune(context);
+    if (store.listSlotOccupancy().some(row => row.runId === slot.runId)) throw Error('Orphan slot cleanup failed');
     record('orphan-pruned',{runId:slot.runId});
   }
 }

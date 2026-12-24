@@ -257,12 +257,15 @@ export function createRouter(dependencies, configuration = {}) {
   function adoptReadySlots() {
     if (!state.sceneObservable) return;
     for (const group of state.listed) {
-      if (group === 'origin') continue;
       const live = state.live.get(group);
       if (!live?.present || !live.ready || !live.runId) continue;
       const own = state.slots.get(group);
-      if (own?.state === 'running' && own.runId === live.runId) continue;
       try {
+        if (group === 'origin' || (own?.state === 'running' && own.runId === live.runId)) {
+          deps.db.settleRun(group, live.runId);
+          continue;
+        }
+        if (state.mode !== 'multi') continue;
         const result = deps.db.adoptSlot(group, { runId: live.runId });
         if (result.adopted || result.reason === 'already') {
           state.slots.set(group, { sessionGroup: group, runId: live.runId, state: 'running', heldUntil: null });
@@ -310,7 +313,8 @@ export function createRouter(dependencies, configuration = {}) {
       return;
     }
     context.deliveryBackoff.refreshHealth();
-    if (state.mode === 'multi') { context.refreshSlots(); adoptReadySlots(); }
+    if (state.mode === 'multi') context.refreshSlots();
+    adoptReadySlots();
     const pending = state.mode === 'multi' ? deps.db.listPendingSessionGroups() : [];
     const continuations = state.mode === 'multi' ? deps.db.listPendingContinuations() : [];
     state.continuations = new Map(continuations.map(row => [row.sessionGroup, row]));

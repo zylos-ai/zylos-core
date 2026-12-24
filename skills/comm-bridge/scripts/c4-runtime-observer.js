@@ -72,3 +72,16 @@ export function createCoreObserver({ tmux = {} } = {}) {
 const observer = createCoreObserver();
 export const observeCoreTarget = options => observer.observeCoreTarget(options);
 export const observeCoreRunning = options => observer.observeCoreRunning(options);
+
+export async function observeRestartScope({ groups, sessionMode, observeRunning, listSessionRuns }) {
+  const records = new Map(listSessionRuns().map(record => [record.sessionGroup, record]));
+  return new Map(await Promise.all(groups.map(async sessionGroup => {
+    let observation, error;
+    try { observation = await observeRunning({ sessionGroup, sessionMode }); }
+    catch (cause) { error = cause; }
+    const record = records.get(sessionGroup);
+    const verified = observation?.identityVerified === true && observation?.ready === true;
+    const runId = verified && record?.phase !== 'launching' ? observation.runId : null;
+    return [sessionGroup, { record, observation, runId, error }];
+  })));
+}

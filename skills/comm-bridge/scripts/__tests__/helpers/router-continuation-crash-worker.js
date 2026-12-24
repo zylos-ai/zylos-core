@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { createStore } from '../../c4-v2-store.js';
+import { SupervisorRunEndings } from '../../../../activity-monitor/scripts/supervisor-run-endings.js';
 import { createRouter } from '../../router/scheduler.js';
 import { tmuxNameForGroup } from '../../../../../cli/lib/session-group-paths.js';
 
@@ -72,11 +73,18 @@ if (phase === 'restart' && boundary === 'before-launch') {
   // orphan selection at its adapter boundary, using the real store transaction.
   const slot = store.listSlotOccupancy().find(row => row.sessionGroup === 'a');
   if (!slot || slot.state !== 'running') throw Error('Crash lost running occupancy');
-  clock = slot.createdAt * 1000 + 999;
-  const orphans = [{sessionGroup:'a',runId:slot.runId}];
-  if (store.pruneSlots({orphans,minAgeSeconds:1}).deletedOrphans.length !== 0) throw Error('Orphan removed before ready timeout');
+  clock = Math.max(clock, slot.createdAt * 1000);
+  const supervisor = new SupervisorRunEndings({
+    db: store, now: () => clock, readIdentity: group => readScene()[group] ?? { present: false },
+  });
+  const context = { configuration: { mode: 'multi' }, scenes: [] };
+  await supervisor.prune(context);
+  clock += 29_999;
+  await supervisor.prune(context);
+  if (!store.listSlotOccupancy().some(row => row.runId === slot.runId)) throw Error('Premature orphan removal');
   clock += 1;
-  if (store.pruneSlots({orphans,minAgeSeconds:1}).deletedOrphans.length !== 1) throw Error('Expired orphan not removed');
+  await supervisor.prune(context);
+  if (store.listSlotOccupancy().some(row => row.runId === slot.runId)) throw Error('Orphan slot cleanup failed');
   record('orphan-pruned', {runId:slot.runId});
 }
 await router.initialize();
