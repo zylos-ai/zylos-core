@@ -92,6 +92,7 @@ export function validateOverride({ model, effort }, options) {
 }
 
 export const modelConfig = Object.freeze({
+  zylosConfigKey: key,
   read(root) {
     const current = readConfigStrict(configFile(root));
     return splitModel(current.config?.[key]);

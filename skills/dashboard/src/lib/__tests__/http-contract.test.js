@@ -56,3 +56,12 @@ test('ordinary JSON data is not interpreted as a command result', () => {
 
 // Actual Core configuration validation and write-error conversion, with the child
 // transport injected; no filesystem, process, socket or live database is opened.
+
+test('upgrade guard codes map to conflict and unavailable', () => {
+  for (const [code, status] of [['UPGRADE_IN_PROGRESS', 409], ['UPGRADE_STATE_UNREADABLE', 503]]) {
+    const details = code === 'UPGRADE_IN_PROGRESS' ? { phase: 'restart', waiting: 2 } : {};
+    const result = jsonResponse(200, { ok: false, error: { code, message: 'fixture', persisted: [], ...details } }, { command: true });
+    assert.equal(result.status, status);
+    assert.deepEqual(result.body.error, { code, message: 'fixture', persisted: [], ...details });
+  }
+});

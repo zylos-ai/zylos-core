@@ -1,3 +1,4 @@
+import { assertNoUpgrade } from '../lib/upgrade-block.js';
 import { toolKeys, validateToolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, readModelWindows, setModelThreshold } from '../lib/model-rotation-thresholds.js';
 /**
@@ -16,7 +17,7 @@ import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, re
 import { NOTICE_LANGUAGES } from '../../skills/comm-bridge/scripts/notice-language.js';
 import { readZylosConfigOrThrow, updateZylosConfigLocked } from '../lib/config.js';
 import { DREAM_SETTING_KEYS, dreamModelEntry, dreamSettingUpdate, dreamSettings } from '../lib/dream-settings.js';
-import { DEFAULT_RUNTIME, getRuntime, runtimeDisplayName } from '../lib/runtime/index.js';
+import { DEFAULT_RUNTIME, getRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
 import { switchProtocol, isCaddyAvailable } from '../lib/caddy.js';
 import { parseServerAlertTarget } from '../../skills/activity-monitor/scripts/supervisor-server-observation.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
@@ -184,6 +185,9 @@ async function setConfig(key, value) {
     process.exit(1);
   }
 
+  const modelConfigKeys = key === 'runtime' ? [] : await Promise.all(SUPPORTED_RUNTIMES
+    .map(async runtime => (await getRuntime(runtime)).launch.modelConfig?.zylosConfigKey));
+  if (key === 'runtime' || modelConfigKeys.includes(key)) assertNoUpgrade();
   let stored = value;
   if (key === 'memory_dream_skip_owner_approval') stored = value === 'true';
   if (key === 'infer_runtime_concurrency') stored = Number(value);

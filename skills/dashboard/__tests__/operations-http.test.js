@@ -102,7 +102,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
       'runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js',
       'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js',
       'runtime/agy/usage.js', 'runtime/agy/transcript-steps.js', 'dream-settings.js', 'model-catalog.js',
-      'event-log.js', 'public-address.js', 'sandbox/profile.js',
+      'event-log.js', 'public-address.js', 'sandbox/profile.js', 'upgrade-block.js',
     ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
     if (name === 'config-store.js') return { readConfigStrict: () => ({ state: 'ok', config: { session_mode: mode, runtime: 'claude' } }) };
     if (name === 'cgroup-cpu.js') return import('../../../cli/lib/cgroup-cpu.js');

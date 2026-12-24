@@ -1,3 +1,12 @@
+export function upgradeErrorMessage(error, t) {
+  if (error?.code === 'UPGRADE_STATE_UNREADABLE') return t('result.upgrade_state_unreadable');
+  if (error?.code !== 'UPGRADE_IN_PROGRESS') return error?.message;
+  if (error.persisted?.length) return t('result.upgrade_saved');
+  if (error.phase === 'install') return t('result.upgrade_installing');
+  if (error.phase === 'restart') return t('result.upgrade_waiting', { count: error.waiting });
+  return error.message;
+}
+
 export function actionFailureMessage(action, runtimeLabel, error, t) {
   return action === 'upgrade-cc'
     ? t('result.runtime_upgrade_unknown', { runtime: runtimeLabel }) : t('status.failed', { error: error.message });

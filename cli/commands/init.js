@@ -32,6 +32,7 @@ import path from 'node:path';
 import { parse as parseDotEnv } from 'dotenv';
 import { createRequire } from 'node:module';
 import { execSync, execFileSync, spawnSync, spawn } from 'node:child_process';
+import { assertNoUpgrade } from '../lib/upgrade-block.js';
 import { ZYLOS_DIR, SKILLS_DIR, CONFIG_DIR, COMPONENTS_DIR, LOCKS_DIR, COMPONENTS_FILE, BIN_DIR, HTTP_DIR, CADDYFILE, CADDY_BIN, getZylosConfig, readZylosConfigOrThrow, readSessionMode, updateZylosConfigLocked } from '../lib/config.js';
 import { installationModes } from '../lib/installation-modes.js';
 import { writeEnvFile } from '../lib/env.js';
@@ -1762,7 +1763,15 @@ async function upgradeInitDatabases(options) {
   return upgradeSelfCore(options);
 }
 
-export async function initCommand(args, { upgrade = upgradeInitDatabases, withUpstream = run => run() } = {}) {
+export function persistInitRuntime(existingRuntime, selectedRuntime, {
+  guard = assertNoUpgrade, write = updateZylosConfigLocked,
+} = {}) {
+  if (existingRuntime === selectedRuntime) return;
+  if (existingRuntime) guard();
+  write({ set: { runtime: selectedRuntime } });
+}
+
+export async function initCommand(args, { upgrade = upgradeInitDatabases, withUpstream = run => run(), guard = assertNoUpgrade } = {}) {
   const opts = parseInitFlags(args);
 
   // --help: print usage and exit
@@ -1773,6 +1782,8 @@ export async function initCommand(args, { upgrade = upgradeInitDatabases, withUp
 
   // Read configuration before any write, then reload it if the upgrade changes it.
   let existingConfig = readZylosConfigOrThrow();
+  const requestedRuntime = opts.runtime || process.env.ZYLOS_RUNTIME;
+  if (existingConfig.runtime && requestedRuntime && existingConfig.runtime !== requestedRuntime) guard();
   if (detectInstallState() === 'complete' && !fs.existsSync(path.join(CONFIG_DIR, 'upgrade', 'active.json'))) {
     const { getCurrentVersion, pendingDatabaseMigrations } = await import('../lib/self-upgrade.js');
     let pending = [];
@@ -1794,10 +1805,10 @@ export async function initCommand(args, { upgrade = upgradeInitDatabases, withUp
     }
   }
 
-  return withUpstream(() => runInit(args, opts, existingConfig));
+  return withUpstream(() => runInit(args, opts, existingConfig, guard));
 }
 
-async function runInit(args, opts, existingConfig) {
+async function runInit(args, opts, existingConfig, guard) {
   // An installed instance keeps its mode; refuse a different --session-mode before any change.
   const sessionModeConflict = await initSessionModeConflict(opts.sessionMode, detectInstallState());
   if (sessionModeConflict) {
@@ -1871,6 +1882,9 @@ async function runInit(args, opts, existingConfig) {
     }
     if (!quiet) console.log('');
   }
+
+  // Preflight can perform a database upgrade. Recheck before prerequisite installation.
+  if (existingConfig.runtime && existingConfig.runtime !== configuredRuntime) guard();
 
   // Step 1: Check prerequisites (always, even on re-init)
   if (!quiet) console.log(heading('Checking prerequisites...'));
@@ -2021,9 +2035,7 @@ async function runInit(args, opts, existingConfig) {
     }
 
     // Persist the selected runtime baseline.
-    if (!existingRuntime || existingRuntime !== selectedRuntime) {
-      updateZylosConfigLocked({ set: { runtime: selectedRuntime } });
-    }
+    persistInitRuntime(existingRuntime, selectedRuntime, { guard });
 
     // Ensure new-session thresholds are explicitly set in config (idempotent)
     await ensureNewSessionThresholdDefaults();
@@ -2078,9 +2090,7 @@ async function runInit(args, opts, existingConfig) {
   }
 
   // Persist runtime selection after successful install (guard: only on change)
-  if (!existingRuntime || existingRuntime !== selectedRuntime) {
-    updateZylosConfigLocked({ set: { runtime: selectedRuntime } });
-  }
+  persistInitRuntime(existingRuntime, selectedRuntime, { guard });
 
   // Seed the configured model defaults through the shared per-model policy.
   await seedFreshInstallNewSessionThresholdDefault();
