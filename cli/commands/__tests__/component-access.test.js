@@ -6,6 +6,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { componentAccess } from '../component-access.js';
 import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { begin } from '../../lib/sandbox/component-operation.js';
+import { upgradeTransactionPath } from '../../lib/sandbox/admission.js';
 import { updateSandboxProfile } from '../../lib/sandbox/profile-control.js';
 import { readBootId, readProcStat } from '../../lib/sandbox/run-record.js';
 import { generateManifest, saveMergeBaseline } from '../../lib/manifest.js';
@@ -170,6 +172,34 @@ test('failed uninstall preflight leaves grants untouched', linux, t => {
   assert.match(result.stdout, /Unpaired Caddy route markers/);
   assert.deepEqual(read().dashboardApi, [schedule]);
 });
+
+for (const code of ['operation_in_progress', 'UPGRADE_IN_PROGRESS']) {
+  test('uninstall --json reports contention and preserves the component: ' + code, linux, t => {
+    const { root, cli, save, file, dir } = fixture(t);
+    save({ enabled: true });
+    const registration = path.join(root, '.zylos/components.json');
+    const data = path.join(root, 'components/example/data');
+    fs.writeFileSync(data, 'keep');
+    if (code === 'operation_in_progress') {
+      begin(root, 'example', { kind: 'switch', opId: 'switch-active', initiator: 'cli', phase: 'preparing', request: {} });
+    } else {
+      const transaction = upgradeTransactionPath(root, 'example');
+      fs.mkdirSync(path.dirname(transaction), { mode: 0o700 });
+      fs.writeFileSync(transaction, JSON.stringify({ opId: 'upgrade-active', phase: 'draining' }), { mode: 0o600 });
+    }
+    const files = [registration, file, path.join(dir, 'SKILL.md'), data];
+    const before = files.map(entry => fs.readFileSync(entry));
+
+    const result = cli('uninstall', 'example', '--json', '--yes');
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stdout.trim(), 'Expected a JSON failure on stdout');
+    const receipt = JSON.parse(result.stdout);
+    assert.deepEqual({ ...receipt, message: typeof receipt.message, reply: typeof receipt.reply }, {
+      action: 'uninstall', component: 'example', error: code, message: 'string', success: false, reply: 'string',
+    });
+    assert.deepEqual(files.map(entry => fs.readFileSync(entry)), before);
+  });
+}
 
 test('uninstall leaves a missing host profile absent for the next install', linux, t => {
   const { cli, file } = fixture(t);

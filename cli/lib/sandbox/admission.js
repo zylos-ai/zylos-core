@@ -8,6 +8,10 @@ import { operationIsInProgress, read as readComponentOperation } from './compone
 export const UPGRADE_IN_PROGRESS = 'UPGRADE_IN_PROGRESS';
 export const UPGRADE_BLOCKED_EXIT = 75;
 
+export function isComponentBusy(code) {
+  return code === UPGRADE_IN_PROGRESS || code === 'operation_in_progress';
+}
+
 export function upgradeInProgress() {
   return Object.assign(new Error('Component upgrade in progress (UPGRADE_IN_PROGRESS)'), {
     code: UPGRADE_IN_PROGRESS, status: 409,

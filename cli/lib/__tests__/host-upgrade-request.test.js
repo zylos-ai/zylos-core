@@ -10,6 +10,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { detectConfigLockCapability } from '../config-lock.js';
+import { begin } from '../sandbox/component-operation.js';
 import { requestHostUpgrade } from '../sandbox/host-upgrade-request.js';
 import { previewComponentProfile } from '../sandbox/profile.js';
 
@@ -568,6 +569,16 @@ test('the worker reports a failed rollback hook even when component files were r
   assert.deepEqual(notices.map(([target]) => target), ['owner', 'agent']);
   assert.match(notices[0][1], /Rollback failed/);
   assert.match(notices[1][1], /The rollback hook failed but files were restored/);
+});
+
+test('the worker suppresses failure notices while a component operation is active', async t => {
+  const { root } = await upgradeFixture(t, '');
+  begin(root, 'example', { kind: 'switch', opId: 'switch-active', initiator: 'cli', phase: 'preparing', request: {} });
+
+  const { result, notices } = await runWorker(root);
+  assert.equal(result.success, false);
+  assert.equal(result.error, 'operation_in_progress');
+  assert.deepEqual(notices, []);
 });
 
 test('the worker suppresses failure notices for contention and successful installs', async t => {

@@ -13,6 +13,7 @@ import { isLocalComponentSource } from '../upgrade.js';
 import { formatUpgradeField, notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { notifyComponentUpgradeSuccess } from '../upgrade-success.js';
 import { prepareUpstreams, withUpstreamSnapshot } from '../upstreams.js';
+import { isComponentBusy } from './admission.js';
 import { authorizeHostUpgrade } from './host-upgrade-request.js';
 import { formatPermissionItems } from './permission-items.js';
 
@@ -85,7 +86,7 @@ export async function runHostUpgradeWorker(component, {
     }
     return result;
   }
-  if (result.error === 'UPGRADE_IN_PROGRESS') return result;
+  if (isComponentBusy(result.error)) return result;
 
   current = result.from ?? result.current ?? current;
   if (result.error === 'approval_required') {
