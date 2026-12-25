@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-26
+
+Patch release on top of 1.3.0. Dashboard runs routine SQLite WAL checkpoints
+off its main thread and no longer replays its whole event history at startup
+when there is no session snapshot to restore; both could block its requests
+for seconds. The components page shows how long an online service has run.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **better-sqlite3 12.11.1 (#2314).** Core and the comm-bridge skill move from
+  better-sqlite3 12.6.2 to 12.11.1. It is a native module: npm installs its
+  prebuilt binary for the instance's Node.js version and platform, and builds
+  it from source only when no prebuilt binary can be downloaded.
+- **Schemas.** C4 schema 9, Dashboard schema 34 and scheduler schema 4 are
+  unchanged.
+
+### Changed
+
+- **Dashboard WAL checkpoints in a worker (#2314).** With SQLite 3.51.3 or
+  newer (bundled with better-sqlite3 12.11.1), Dashboard checkpoints its
+  database from a separate worker every five seconds instead of inside a
+  write on the main thread, so a routine checkpoint no longer holds up HTTP
+  requests; other slow writes can still do so (#2315). Dashboard falls back
+  to checkpointing on the main thread while the worker fails, the WAL backlog
+  stays high or the WAL is not being reused, and logs a warning when the WAL
+  stays above 256 MiB for a minute, free disk space drops below 1 GiB or
+  backfill stalls. Authenticated `/api/health` responses add a
+  `checkpoint` field. See `skills/dashboard/docs/modules/db-maintenance.md`.
+
+### Fixed
+
+- **Dashboard startup without a snapshot (#2263, #2324).** When startup cannot
+  restore a matching Origin snapshot, Dashboard skips replaying the retained
+  event history, which could block it for several seconds, and starts from
+  the latest event. A failed restore leaves no partial state.
+- **Component running time (#2302, #2303).** The components page shows how
+  long an online service has run instead of "None".
+- **Session release test (#2305, #2307).** The TTL fallback case of the
+  session release integration test no longer fails when a clock second
+  boundary falls inside its setup. Test-only change.
+
 ## [1.3.0] - 2026-12-25
 
 Minor release on top of 1.2.2. Inference now selects a provider and a model
