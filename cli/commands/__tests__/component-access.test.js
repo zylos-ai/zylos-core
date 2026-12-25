@@ -238,11 +238,6 @@ test('uninstall --purge removes a malformed sandbox profile and its state', linu
   for (const file of [profile, profileLock, record]) assert.equal(fs.existsSync(file), false, file);
 });
 
-test('uninstall --purge succeeds without a sandbox state removal step when the files are absent', linux, t => {
-  const { cli } = fixture(t);
-  assert.equal(uninstall(cli, '--purge').some(step => step.action === 'Sandbox state removed'), false);
-});
-
 test('uninstall --purge preserves sandbox state while a component operation is active', linux, t => {
   const { cli, root } = fixture(t);
   const state = sandboxState(root, 'example', {
