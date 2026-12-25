@@ -515,7 +515,13 @@ test('a switch at commit defers upgrade notices and staging cleanup', async t =>
     beforeCommit: () => begin(root, name, {
       kind: 'switch', opId: 'switch-active', initiator: 'cli', phase: 'preparing', request: {},
     }),
-    transaction: {},
+    transaction: {
+      stopService: async () => {},
+      drain: async () => {},
+      reload: async () => ({ status: 200, ok: true }),
+      reconcile: async () => ({ success: true }),
+      alert: () => {},
+    },
     notifyFailure: info => notices.push(info),
     log: message => logs.push(message),
   });

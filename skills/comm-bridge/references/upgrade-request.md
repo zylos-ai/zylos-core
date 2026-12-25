@@ -82,3 +82,4 @@ including failures before installation. In the sandbox, Core reports failures
 handled by the installation transaction. The notice includes the component,
 known versions, a failure code, and the rollback outcome when available.
 A duplicate request for an upgrade already in progress sends no failure notice.
+A request that collides with another upgrade or a component operation such as a sandbox switch sends no failure notice.
