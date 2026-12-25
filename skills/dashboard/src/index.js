@@ -185,6 +185,7 @@ try {
 const checkpoints = createCheckpointService({
   store, dbPath, options: config.checkpoint,
   onEvent(event, details) {
+    if (event === 'checkpoint' && details.duration_ms < 1_000) return;
     process.stderr.write(`[checkpoint] ${event} ${JSON.stringify(details)}\n`);
   },
 });
