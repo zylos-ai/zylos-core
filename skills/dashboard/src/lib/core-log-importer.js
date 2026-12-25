@@ -1,14 +1,17 @@
 import { sameSourceFile } from './source-file-identity.js';
+import { watch } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { loadCoreModule } from './core-modules.js';
 import { Sanitizer } from './sanitizer.js';
+import { getDashboardRuntime } from './runtime/index.js';
 import { createRedactor, UNAVAILABLE } from './redaction/engine.js';
 
 const { runtimesWith } = await loadCoreModule('runtime/descriptors.js');
 
+const GROUP_RESCAN_MS = 60_000;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const identity = row => `${row.file_dev}:${row.file_ino}`;
 const sameSnapshot = (a, b) => a && a.dev === b.dev && a.ino === b.ino
@@ -54,12 +57,13 @@ export function childTranscriptMapping(row) {
 }
 
 export class CoreLogImporter {
-  constructor({ store, zylosDir, sanitizer = new Sanitizer(zylosDir), redactor,
+  constructor({ store, zylosDir, config = {}, sanitizer = new Sanitizer(zylosDir), redactor,
     batchLines = 200, batchBytes = 256 * 1024, intervalMs = 1000,
     onImport = () => {}, statFile = handle => handle.stat(), transactionObserver,
-    readDirectory = dir => fs.readdir(dir) } = {}) {
+    readDirectory = dir => fs.readdir(dir), watchDirectory = watch, now = Date.now } = {}) {
     this.store = store;
     this.zylosDir = zylosDir;
+    this.config = config;
     this.sanitizer = sanitizer;
     this.redactor = redactor || createRedactor({ zylosDir });
     this.ownsRedactor = !redactor;
@@ -70,10 +74,16 @@ export class CoreLogImporter {
     this.statFile = statFile;
     this.transactionObserver = transactionObserver;
     this.readDirectory = readDirectory;
+    this.watchDirectory = watchDirectory;
+    this.now = now;
     this.stopping = false;
     this.running = null;
     this.timer = null;
     this.snapshots = new Map();
+    this.groupWatchers = new Map();
+    this.pendingGroups = new Set();
+    this.groupsChanged = true;
+    this.groupRescanAt = null;
     this.current = store.db.prepare(`SELECT * FROM core_log_cursors
       WHERE stream = ? AND file_dev = ? AND file_ino = ? ORDER BY generation DESC LIMIT 1`);
     this.cursors = store.db.prepare(`SELECT c.* FROM core_log_cursors c WHERE stream = ?
@@ -102,6 +112,9 @@ export class CoreLogImporter {
     clearInterval(this.timer);
     this.timer = null;
     await this.running;
+    this.rootWatcher?.close();
+    for (const watcher of this.groupWatchers.values()) watcher.close();
+    this.groupWatchers.clear();
     if (this.ownsRedactor) this.redactor.close();
   }
 
@@ -121,6 +134,7 @@ export class CoreLogImporter {
       if (this.stopping) break;
       try { await this.importStream(source); }
       catch (error) {
+        if (source.group) this.pendingGroups.add(source.group);
         this.health(`core:${source.stream}`, 'error', {
           stream: source.stream, reason: 'read_failed', error_code: error.code || 'read_failed',
         });
@@ -136,22 +150,107 @@ export class CoreLogImporter {
       ['router', p.routerDiagnosticPath(env)], ['supervisor', p.supervisorDiagnosticPath(env)],
       ['pool', p.poolMetricsPath(env)], ['receive', p.receiveDiagnosticPath(env)],
     ].map(([stream, file]) => ({ stream, file }));
-    const groups = new Set(this.store.db.prepare("SELECT DISTINCT stream FROM core_log_cursors WHERE stream LIKE 'events:%' OR stream LIKE 'children:%'").all()
-      .map(row => row.stream.slice(row.stream.indexOf(':') + 1)));
     // Cost records of child runtimes refused by the hook entry; run-less children land in the legacy directory.
+    sources.push({ stream: 'model-calls', file: path.join(p.legacyRunDir(env), p.RUN_FILES.MODEL_CALLS) });
     sources.push({ stream: 'children', file: path.join(p.legacyRunDir(env), p.RUN_FILES.CHILD_SESSIONS) });
-    try {
-      for (const item of await fs.readdir(path.dirname(p.groupRunDir('origin', env)), { withFileTypes: true })) {
-        if (item.isDirectory()) groups.add(item.name);
-      }
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const at = this.now();
+    const rescan = this.groupRescanAt === null || at < this.groupRescanAt || at - this.groupRescanAt >= GROUP_RESCAN_MS;
+    if (this.groupsChanged || rescan) await this.discoverGroups(p, env, at, rescan);
+    const groups = this.pendingGroups;
+    this.pendingGroups = new Set();
     for (const group of groups) {
-      try { p.assertSessionGroup(group); }
-      catch { continue; }
-      sources.push({ stream: `events:${group}`, file: path.join(p.groupRunDir(group, env), p.RUN_FILES.EVENTS) });
-      sources.push({ stream: `children:${group}`, file: path.join(p.groupRunDir(group, env), p.RUN_FILES.CHILD_SESSIONS) });
+      sources.push({ group, stream: `events:${group}`, file: path.join(p.groupRunDir(group, env), p.RUN_FILES.EVENTS) });
+      sources.push({ group, stream: `children:${group}`, file: path.join(p.groupRunDir(group, env), p.RUN_FILES.CHILD_SESSIONS) });
     }
     return sources;
+  }
+
+  async discoverGroups(p, env, at, rescan) {
+    const root = p.sessionGroupRunRoot(env);
+    this.groupsChanged = false;
+    this.rootWatcher ??= this.watchPath(root, (event, name) => {
+      if (event === 'rename' && name === path.basename(root)) {
+        this.rootWatcher?.close();
+        this.rootWatcher = null;
+      }
+      this.groupsChanged = true;
+    }, () => {
+      this.rootWatcher = null;
+      this.groupsChanged = true;
+    });
+    if (!this.rootWatcher) this.groupsChanged = true;
+    let entries;
+    try {
+      entries = await fs.readdir(root, { withFileTypes: true });
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        this.groupsChanged = true;
+        throw error;
+      }
+      entries = [];
+      this.groupsChanged = true;
+    }
+    const groups = new Set();
+    let watchUnavailable = !this.rootWatcher;
+    const files = [p.RUN_FILES.EVENTS, p.RUN_FILES.CHILD_SESSIONS];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      try { p.assertSessionGroup(entry.name); } catch { continue; }
+      const group = entry.name;
+      groups.add(group);
+      if (rescan || !this.groupWatchers.has(group)) this.pendingGroups.add(group);
+      if (this.groupWatchers.has(group)) continue;
+      const changed = () => {
+        this.groupWatchers.delete(group);
+        this.pendingGroups.add(group);
+        this.groupsChanged = true;
+      };
+      const watcher = this.watchPath(p.groupRunDir(group, env), (event, name) => {
+        if (event === 'rename' && name === group) {
+          this.groupWatchers.get(group)?.close();
+          changed();
+        } else if (!name || files.some(file => name === file || name.startsWith(`${file.slice(0, -6)}.`))) {
+          this.pendingGroups.add(group);
+        }
+      }, changed);
+      if (watcher) this.groupWatchers.set(group, watcher);
+      else {
+        this.groupsChanged = true;
+        watchUnavailable = true;
+      }
+    }
+    for (const [group, watcher] of this.groupWatchers) {
+      if (groups.has(group)) continue;
+      watcher.close();
+      this.groupWatchers.delete(group);
+      this.pendingGroups.add(group);
+    }
+    if (this.groupRescanAt === null) {
+      // Recover missing sources of active cursors even if they disappeared
+      // while Dashboard was stopped and no watcher could report their removal.
+      const cursors = this.store.db.prepare("SELECT DISTINCT stream FROM core_log_cursors WHERE status='active' AND (stream LIKE 'events:%' OR stream LIKE 'children:%')").all();
+      for (const { stream } of cursors) {
+        const group = stream.slice(stream.indexOf(':') + 1);
+        try { p.assertSessionGroup(group); } catch { continue; }
+        if (!groups.has(group)) this.pendingGroups.add(group);
+      }
+    }
+    if (watchUnavailable) this.health('core-log:watch', 'warning', { reason: 'watch_unavailable' });
+    else this.recoverHealth('core-log:watch');
+    if (rescan) this.groupRescanAt = at;
+  }
+
+  watchPath(dir, onChange, onError) {
+    // The periodic reconciliation retries unavailable watchers and recovers
+    // missed notifications, including filesystem or inotify resource errors.
+    try {
+      const watcher = this.watchDirectory(dir, { persistent: false }, onChange);
+      watcher.on('error', () => {
+        watcher.close();
+        onError();
+      });
+      return watcher;
+    } catch { return null; }
   }
 
   health(name, status, extra) {
@@ -162,7 +261,10 @@ export class CoreLogImporter {
   }
 
   recoverHealth(name) {
-    this.store.db.prepare("UPDATE source_health SET status='healthy',updated_at=datetime('now') WHERE name=? AND signal_type='history' AND status!='healthy'").run(name);
+    const previous = this.store.db.prepare("SELECT status FROM source_health WHERE name=? AND signal_type='history'").get(name);
+    if (previous && previous.status !== 'healthy') {
+      this.store.db.prepare("UPDATE source_health SET status='healthy',updated_at=datetime('now') WHERE name=? AND signal_type='history' AND status!='healthy'").run(name);
+    }
   }
 
   diagnostic(stream, reason, details = {}, suffix = reason) {
@@ -176,10 +278,13 @@ export class CoreLogImporter {
     try { names = await this.readDirectory(dir); }
     catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      this.store.db.transaction(() => {
-        for (const row of this.cursors.all(stream)) this.mark.run('source_missing', stream, row.file_dev, row.file_ino, row.generation);
-        this.diagnostic(stream, 'source_missing');
+      const active = this.cursors.all(stream).filter(row => row.status === 'active');
+      const recordMissing = () => this.diagnostic(stream, 'source_missing');
+      if (active.length) this.store.db.transaction(() => {
+        for (const row of active) this.mark.run('source_missing', stream, row.file_dev, row.file_ino, row.generation);
+        recordMissing();
       }).immediate();
+      else recordMissing();
       this.recoverHealth(`core:${stream}`);
       return;
     }
@@ -236,13 +341,12 @@ export class CoreLogImporter {
       }
       const order = orderedNames(names);
       opened.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
-      this.store.db.transaction(() => {
-        for (const row of cursors) {
-          if (row.status === 'active' && !retained.has(identity(row))) {
-            this.mark.run('gap', stream, row.file_dev, row.file_ino, row.generation);
-            this.diagnostic(stream, 'file_missing', { file_dev: row.file_dev, file_ino: row.file_ino,
-              generation: row.generation, byte_offset: row.byte_offset }, `${identity(row)}:g${row.generation}:missing`);
-          }
+      const missing = cursors.filter(row => row.status === 'active' && !retained.has(identity(row)));
+      if (missing.length) this.store.db.transaction(() => {
+        for (const row of missing) {
+          if (!this.mark.run('gap', stream, row.file_dev, row.file_ino, row.generation).changes) continue;
+          this.diagnostic(stream, 'file_missing', { file_dev: row.file_dev, file_ino: row.file_ino,
+            generation: row.generation, byte_offset: row.byte_offset }, `${identity(row)}:g${row.generation}:missing`);
         }
       }).immediate();
       if (!retained.size && cursors.length) this.diagnostic(stream, 'source_missing');
@@ -326,6 +430,7 @@ export class CoreLogImporter {
       !Number.isSafeInteger(row.ts) || row.ts < 0 || Number.isNaN(new Date(row.ts).valueOf())) return { warning: 'invalid_record' };
     if ((stream === 'router' && ROUTINE_ROUTER_EVENTS.has(row.event)) ||
       (stream === 'supervisor' && row.event === 'reclaim_cancelled')) return {};
+    if (stream === 'model-calls') return this.modelCallMetrics(row);
     if (stream === 'children' || stream.startsWith('children:')) return childTranscriptMapping(row);
     const healthEvent = stream.startsWith('events:') && row.type === 'runtime_health';
     const hook = stream.startsWith('events:') && !healthEvent ? HOOKS[row.event] : null;
@@ -356,6 +461,35 @@ export class CoreLogImporter {
       }
     }
     return { event, warning: row.v > 1 ? 'unknown_version' : null };
+  }
+
+  async modelCallMetrics(row) {
+    if (row.v !== 1 || !runtimesWith('usage').includes(row.runtime) ||
+        typeof row.id !== 'string' || !identifier(row.id) ||
+        typeof row.caller !== 'string' || !identifier(row.caller) ||
+        this.sanitizer.redactCredentials(row.caller) !== row.caller ||
+        !Array.isArray(row.entries) || !row.entries.length) return { warning: 'invalid_record' };
+    const { collector } = await getDashboardRuntime(row.runtime);
+    if (typeof collector?.callUsageDims !== 'function') return { warning: 'invalid_record' };
+    const metrics = [];
+    for (const [index, entry] of row.entries.entries()) {
+      if (!entry || typeof entry.model !== 'string' || !entry.model ||
+          this.sanitizer.redactCredentials(entry.model) !== entry.model ||
+          !entry.usage || typeof entry.usage !== 'object' || Array.isArray(entry.usage)) {
+        return { warning: 'invalid_record' };
+      }
+      const dims = collector.callUsageDims(entry, this.config);
+      if (!Number.isSafeInteger(dims.total_input) || dims.total_input < 0 ||
+          !Number.isSafeInteger(dims.output) || dims.output < 0) return { warning: 'invalid_record' };
+      metrics.push({
+        timestamp: new Date(row.ts).toISOString(), runtime: row.runtime,
+        session_id: null, session_group: null, metric_name: 'usage_event',
+        metric_value: dims.total_input,
+        dimensions: { ...dims, child: true, caller: row.caller, request_id: row.id + ':' + index },
+        source: 'model_call', confidence: 'actual',
+      });
+    }
+    return { metrics };
   }
 
   sanitizeValue(value) {
@@ -454,6 +588,7 @@ export class CoreLogImporter {
           for (const item of prepared) {
             if (item.event && this.store.insertEvent(item.event).inserted) { inserted++; types.add(item.event.event_type); }
             if (item.mapping) this.store.insertUsageTranscript(item.mapping, new Date().toISOString());
+            for (const metric of item.metrics || []) this.store.insertMetricOnce(metric);
             if (item.warning) this.diagnostic(stream, item.warning, { file_dev: stat.dev, file_ino: stat.ino,
               generation, byte_offset: item.offset }, `${stat.dev}:${stat.ino}:g${generation}:${item.warning}`);
           }

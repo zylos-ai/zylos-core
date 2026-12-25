@@ -8,18 +8,21 @@ export const CAPABILITIES = Object.freeze(['modelOverride', 'accountQuota', 'usa
 export const RUNTIME_DESCRIPTORS = Object.freeze([
   {
     id: 'claude',
+    launcherWrapsNative: false,
     displayName: 'Claude',
     installPolicy: 'always',
     capabilities: { modelOverride: 'supported', accountQuota: 'supported', usage: 'supported', hookHealth: 'supported' },
   },
   {
     id: 'codex',
+    launcherWrapsNative: true,
     displayName: 'Codex',
     installPolicy: 'always',
     capabilities: { modelOverride: 'supported', accountQuota: 'supported', usage: 'supported', hookHealth: 'unsupported' },
   },
   {
     id: 'agy',
+    launcherWrapsNative: false,
     displayName: 'Antigravity',
     installPolicy: 'whenUsed',
     capabilities: {
@@ -50,4 +53,8 @@ export function runtimeDisplayName(id) {
 
 export function runtimeInstallPolicy(id) {
   return typeof id === 'string' && Object.hasOwn(installPolicies, id) ? installPolicies[id] : null;
+}
+
+export function runtimeLauncherWrapsNative(id) {
+  return RUNTIME_DESCRIPTORS.find(descriptor => descriptor.id === id)?.launcherWrapsNative === true;
 }

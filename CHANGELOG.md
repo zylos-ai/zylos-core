@@ -7,9 +7,538 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-25
+
+Minor release on top of 1.2.2. Inference now selects a provider and a model
+instead of a profile, and Core can run it on every installed runtime that
+supports inference and is not confirmed signed out, not only the default one.
+This changes the inference API and withdraws the profile-based inference API of
+1.2.2. The project changes this API in a minor version because it shipped only
+in 1.2.2. Graceful group stops survive new work, whole restarts can leave
+eligible idle session groups stopped until their next message, rerunning a
+runtime switch repairs sessions still on another runtime, and `.env` writes
+keep values that contain `$`. Dashboard warns in the group editor when the
+default model is not offered and splits the usage page's Other cost by caller.
+This release contains the 1.3.0-beta.1 changes; nothing changed after that
+beta.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Breaking: inference API (#2310).** The profile-based inference API of
+  1.2.2 is withdrawn: do not build new callers on it. Discovery returns
+  `infer.providers` instead of `infer.profiles`, and a request selects
+  `provider` and `model`:
+  - Built-in runtime inference: `profile: "runtime"` with a bare model ID
+    becomes `provider: "core"` with `model: "<runtime>/<model ID>"`, for
+    example `claude/<model ID>`.
+  - External provider: `profile: "<profile name>"` becomes
+    `provider: "<component name>"` with `model: "<profile name>"`.
+  - `effort`: send one of the model's listed `efforts` when the list is not
+    empty, and omit it when the list is empty.
+
+  Requests that contain `profile` return 400 `invalid_request`. An unknown
+  provider, runtime or model returns 404 `model_not_found`, and a Core model
+  ID without the `<runtime>/` prefix returns 400. Upgrade every caller
+  together with Core, including Desk v0.4.2, which still sends `profile`.
+  Provider components need no change: Core still sends the selected model ID
+  as `profile` to the provider's `POST /v1/infer`, as in 1.2.2.
+- **Inference on every available runtime (#2310).** In 1.2.2 the built-in
+  `runtime` profile used only the default runtime. Now the `core` provider
+  lists the selectable catalog models (not deprecated and supported by the
+  installed CLI) of every installed runtime that supports inference, unless a
+  local check confirms that the runtime is signed out (an inconclusive check
+  keeps its models listed). A caller holding `infer.use` can select any of
+  them, and each request runs on the owner's account for that runtime.
+  Per-caller quotas still apply, and the instance-wide limit
+  `infer_runtime_concurrency` (default 2) is shared by all runtimes.
+- **Whole restarts and idle groups (#2286).** In multi-session mode, a whole
+  restart for an upgrade (a Core upgrade, a runtime CLI upgrade through
+  `upgrade-claude`, `restart-claude`, or a runtime hook change that needs new
+  sessions) does not relaunch a non-Origin session group when all of these
+  hold: it had been idle for at least `session_evict_min_idle_seconds`
+  (5 minutes by default) before the upgrade check, it acknowledged the check in
+  time, and it was still idle, with no unfinished turn or new activity, when it
+  stopped. It starts again on its next message. Origin, groups with queued
+  messages or active subagents, and groups marked `--evict-exempt` or
+  `--ttl-exempt` are relaunched as before.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- The usage page's "Including Other $X" line folds open to the cost of each
+  caller in the selected period: each component's inference, memory dreaming,
+  conversation naming, inference without a component name, any other named
+  caller, and unlabeled usage. The line folds open only when there is at least
+  one item, and the items add up to the Other total (#2289).
+- The group configuration editor warns when the group follows its runtime's
+  default model and the live catalog no longer offers it, and points to AI
+  settings. The model warnings in the editor and on the AI settings page are
+  reworded to match (#2288).
+
+### Changed
+
+- **Breaking:** Inference discovery returns `infer.providers`, and requests
+  select `provider` and `model`. Core model IDs use `<runtime>/<model ID>` and
+  can select any available runtime; discovery reports each runtime's
+  availability. Requests containing `profile` return 400, and an unknown
+  provider or model returns 404 `model_not_found`. An `infer.use` grant
+  permits selection of all available runtime accounts (#2310).
+- Whole restarts in multi-session mode no longer relaunch eligible idle
+  non-Origin session groups; they start again on their next message (#2286).
+
+### Fixed
+
+- Graceful group stops from the CLI and Dashboard survive work delivered before
+  the release fence, including the message that started the group's first
+  turn. When the CLI times out, it now says that the original run's exit could
+  not be confirmed (#2189).
+- Rerunning `zylos runtime <current runtime>` restarts ready sessions that
+  follow the default runtime but are still running another runtime, after the
+  same `--yes` confirmation as a switch (#2238).
+- Writing a runtime setting to `.env` keeps a value containing `$` literal and
+  updates every `KEY=` line of that key. The sandbox environment file for
+  components now round-trips every value when neighbouring lines interact, or
+  fails with `INVALID_SANDBOX_ENV` when the set cannot be written losslessly
+  (#2280).
+
+## [1.3.0-beta.1] - 2026-12-25
+
+First beta of 1.3.0, on top of 1.2.2. Inference now selects a provider and a
+model instead of a profile, and Core can run it on every installed runtime that
+supports inference and is not confirmed signed out, not only the default one. This changes the inference API
+and withdraws the profile-based inference API of 1.2.2. The project changes
+this API in a minor version because it shipped only in 1.2.2. Graceful group
+stops survive new work, whole restarts can leave eligible idle session groups
+stopped until their next message, rerunning a runtime switch repairs sessions
+still on another runtime, and `.env` writes keep values that contain `$`.
+Dashboard warns in the group editor when the default model is not offered and
+splits the usage page's Other cost by caller.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.3.0-beta.1` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Breaking: inference API (#2310).** The profile-based inference API of
+  1.2.2 is withdrawn: do not build new callers on it. Discovery returns
+  `infer.providers` instead of `infer.profiles`, and a request selects
+  `provider` and `model`:
+  - Built-in runtime inference: `profile: "runtime"` with a bare model ID
+    becomes `provider: "core"` with `model: "<runtime>/<model ID>"`, for
+    example `claude/<model ID>`.
+  - External provider: `profile: "<profile name>"` becomes
+    `provider: "<component name>"` with `model: "<profile name>"`.
+  - `effort`: send one of the model's listed `efforts` when the list is not
+    empty, and omit it when the list is empty.
+
+  Requests that contain `profile` return 400 `invalid_request`. An unknown
+  provider, runtime or model returns 404 `model_not_found`, and a Core model
+  ID without the `<runtime>/` prefix returns 400. Upgrade every caller
+  together with Core, including Desk v0.4.2, which still sends `profile`.
+  Provider components need no change: Core still sends the selected model ID
+  as `profile` to the provider's `POST /v1/infer`, as in 1.2.2.
+- **Inference on every available runtime (#2310).** In 1.2.2 the built-in
+  `runtime` profile used only the default runtime. Now the `core` provider
+  lists the selectable catalog models (not deprecated and supported by the
+  installed CLI) of every installed runtime that supports inference, unless a
+  local check confirms that the runtime is signed out (an inconclusive check
+  keeps its models listed). A caller holding `infer.use` can select any of
+  them, and each request runs on the owner's account for that runtime.
+  Per-caller quotas still apply, and the instance-wide limit
+  `infer_runtime_concurrency` (default 2) is shared by all runtimes.
+- **Whole restarts and idle groups (#2286).** In multi-session mode, a whole
+  restart for an upgrade (a Core upgrade, a runtime CLI upgrade through
+  `upgrade-claude`, `restart-claude`, or a runtime hook change that needs new
+  sessions) does not relaunch a non-Origin session group when all of these
+  hold: it had been idle for at least `session_evict_min_idle_seconds`
+  (5 minutes by default) before the upgrade check, it acknowledged the check in
+  time, and it was still idle, with no unfinished turn or new activity, when it
+  stopped. It starts again on its next message. Origin, groups with queued
+  messages or active subagents, and groups marked `--evict-exempt` or
+  `--ttl-exempt` are relaunched as before.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- The usage page's "Including Other $X" line folds open to the cost of each
+  caller in the selected period: each component's inference, memory dreaming,
+  conversation naming, inference without a component name, any other named
+  caller, and unlabeled usage. The line folds open only when there is at least
+  one item, and the items add up to the Other total (#2289).
+- The group configuration editor warns when the group follows its runtime's
+  default model and the live catalog no longer offers it, and points to AI
+  settings. The model warnings in the editor and on the AI settings page are
+  reworded to match (#2288).
+
+### Changed
+
+- **Breaking:** Inference discovery returns `infer.providers`, and requests
+  select `provider` and `model`. Core model IDs use `<runtime>/<model ID>` and
+  can select any available runtime; discovery reports each runtime's
+  availability. Requests containing `profile` return 400, and an unknown
+  provider or model returns 404 `model_not_found`. An `infer.use` grant
+  permits selection of all available runtime accounts (#2310).
+- Whole restarts in multi-session mode no longer relaunch eligible idle
+  non-Origin session groups; they start again on their next message (#2286).
+
+### Fixed
+
+- Graceful group stops from the CLI and Dashboard survive work delivered before
+  the release fence, including the message that started the group's first
+  turn. When the CLI times out, it now says that the original run's exit could
+  not be confirmed (#2189).
+- Rerunning `zylos runtime <current runtime>` restarts ready sessions that
+  follow the default runtime but are still running another runtime, after the
+  same `--yes` confirmation as a switch (#2238).
+- Writing a runtime setting to `.env` keeps a value containing `$` literal and
+  updates every `KEY=` line of that key. The sandbox environment file for
+  components now round-trips every value when neighbouring lines interact, or
+  fails with `INVALID_SANDBOX_ENV` when the set cannot be written losslessly
+  (#2280).
+
+## [1.2.2] - 2026-12-24
+
+Patch release on top of 1.2.1. Sandboxed components can call one-shot
+inference through registered providers or the instance's own runtime, and
+speech requests can pick a provider. Core ships a model catalog that refreshes
+daily and drives Dashboard model, effort and price choices. Dashboard uses less
+CPU, counts model usage outside sessions under Other, and warns when a saved
+or running model is not the expected one. Runtime and model changes are
+refused while a Core upgrade is in progress. This release includes the
+1.2.2-beta.1 to beta.3 changes and four further fixes.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Dashboard database migration 33 → 34 (#2229).** During the Core upgrade,
+  before Dashboard starts, the migration adds the `runtime_event_hourly` and
+  `usage_series_revision` tables and an index on
+  `runtime_events(event_type, event_seq)`, then backfills hourly tool-use and
+  rotation counts from the retained runtime events in the same transaction.
+  Dashboard 1.2.1 refuses a schema 34 database: to return to 1.2.1, restore
+  the pre-upgrade Dashboard database together with the 1.2.1 installation.
+  C4 schema 9 and scheduler schema 4 are unchanged. npm dependencies are
+  unchanged.
+- **Runtime inference uses the owner's runtime account (#2277).** Inference is
+  new in this release and needs the `infer.use` grant. Every caller with that
+  grant (components and API keys) also gets a built-in `runtime` profile when
+  the default runtime supports inference and its CLI is installed. The runtime
+  CLI uses the instance owner's configured credentials, so these requests count
+  toward that account's usage, and it runs outside Core's component sandbox.
+  Tools and MCP are disabled and each request starts in a fresh temporary
+  directory. Per-caller quotas still apply, and by default the instance allows
+  up to 2 runtime requests at a time; change that with
+  `zylos config set infer_runtime_concurrency <N>` or restore it with
+  `zylos config unset infer_runtime_concurrency`. There is no separate switch
+  for the runtime profile: `zylos component access <name> revoke infer.use`
+  removes all inference for that component.
+- **External profiles named `runtime` (#2277).** When the built-in profile is
+  available, it takes the name `runtime`, and an external provider profile
+  with that name is listed as unavailable (`name_conflict`). Rename such a
+  profile and update its callers.
+- **Runtime credentials (#2277).** Runtime inference does not load the
+  session's custom environment additions; the CLI gets the base environment
+  plus the variables its runtime adapter declares. If the runtime cannot
+  authenticate without those additions, requests can fail with
+  `provider_error`.
+- **Model catalog refresh (#2192).** The supervisor checks
+  `https://zylos.ai/models.json` daily from 01:00 in the instance time zone and
+  catches up later the same day if 01:00 was missed. A failed refresh is
+  recorded and not retried that day. Core uses the cached catalog only when it
+  passes validation and its revision is higher than the bundled snapshot;
+  otherwise it uses the catalog bundled with this release.
+- **Saved model prices (#2192).** Existing saved price tables are not
+  migrated. The next save of Settings → Model pricing omits only rows that are
+  identical to the current built-in price, including the long-context tariff
+  and Fast multiplier. A saved row whose built-in price has changed since stays
+  as an override; use its restore button and save to make it follow built-in
+  prices again.
+- **Antigravity dream settings (#2246).** A saved combined dream model ID such
+  as `gemini-helium-medium` is read as model plus effort when the catalog knows
+  both. Custom IDs stay as typed.
+- **Antigravity relay validation (#2227).** When the launch environment
+  provides a non-empty `GOOGLE_GEMINI_BASE_URL`, the API-key probe requests
+  `/v1beta/models` under that base URL instead of Google's endpoint. A base URL
+  that is not HTTPS, carries credentials, a query or a fragment, or cannot be
+  parsed reports an uncertain result without sending a request.
+- **Runtime and model changes during a Core upgrade (#2236).** While a Core
+  upgrade is installing or waiting for sessions to restart, runtime switches,
+  runtime CLI upgrades, `zylos group runtime|model set` and `reset`,
+  `zylos config set` of `runtime` or a runtime's default model key, Dashboard
+  model and effort changes, group starts that name a runtime, model or effort,
+  and `zylos init` with a different runtime are refused with
+  `UPGRADE_IN_PROGRESS` (HTTP 409 in the Dashboard API) and change nothing;
+  retry after the upgrade finishes. If the upgrade state cannot be read, they
+  are refused with `UPGRADE_STATE_UNREADABLE` (HTTP 503). If an upgrade
+  starts after a change was saved or after the runtime CLI was updated, the
+  command reports this; restart the affected sessions after the upgrade
+  finishes. Ordinary group starts are unaffected.
+
+### Added
+
+- **Component inference (#2223).** Sandboxed components can discover
+  inference profiles and make one-shot requests through registered providers
+  with the `infer.use` grant. Core enforces request size, deadline and quota:
+  30 requests per rolling minute and 2 concurrent requests per caller by
+  default; API keys always use the default. A component can ask for more with
+  `quota: { rpm, concurrency }` on its `infer.use` entry in SKILL.md (RPM 1–600,
+  concurrency 1–8). The owner approves it with
+  `zylos component access <name> grant infer.use --rpm <n> --concurrency <n>`
+  or in the component sandbox drawer, which shows the quota in force and the
+  quota requested and can restore the default. Install, upgrade and
+  `zylos component access <name> show` report a request above the current
+  quota. External provider components must be installed on the host:
+  install them without `--sandbox`. (#2225, #2252, #2275)
+- **Built-in `runtime` inference profile (#2277).** Discovery lists it first
+  with the default runtime's catalog models, their efforts and vision support;
+  a request names a listed model and, when the model has efforts, an effort.
+  The runtime profile ignores `max_tokens`. With `response_format: "json"`,
+  Core parses the returned text as JSON, so the prompt must still ask for
+  JSON; text that does not parse returns `output_not_json`, and the usage
+  already recorded still counts under Other. A full instance returns 429 with
+  `Retry-After: 1` before charging the caller's rolling quota.
+- **Speech provider selection (#2219).** Speech requests can name a provider
+  for batch STT, batch and streaming TTS and STT WebSocket sessions; discovery
+  lists the available providers per capability. The first installed provider
+  stays the default.
+- **Model catalog (#2192).** Dashboard model choices and prices, Antigravity
+  model rows and Claude and Antigravity context windows come from one catalog,
+  refreshed daily with a validated cache and a bundled fallback. Effort is
+  resolved per model, and new selections are checked for deprecated models and
+  minimum runtime versions. Saved group overrides and manual model IDs are
+  kept.
+- **Stop a session group (#2189).** In multi-session mode, `zylos group stop`
+  stops the current run of a non-Origin group and reports success only after
+  that run has exited and freed its slot; pending messages can start a new run
+  afterwards. Without `--interrupt`, the stop waits for the current turn to
+  end; the regular release check can defer it, and a message delivered before
+  the stop takes effect cancels it. With `--interrupt`, the current turn is
+  interrupted and its reply can be lost. Dashboard can submit the same stop
+  request asynchronously through its group actions API.
+- **Model warnings in Dashboard (#2235, #2245).** Dashboard warns when a
+  running session's adapter observes a different model or effort than its
+  saved override or saved default, and the group configuration editor and AI
+  engine settings warn when the live catalog no longer offers a saved model,
+  keeping the saved selection. A running session that follows its runtime's
+  default shows as pending restart after the saved default changes.
+- **Usage outside sessions (#2257).** Dashboard records model usage from
+  dreaming, group naming and runtime inference calls and attributes it to
+  Other. Runtime inference usage is counted once the CLI exits successfully and
+  reports valid usage; a request that fails, times out or is cancelled while
+  the CLI runs can leave the totals lower than actual usage.
+
+### Changed
+
+- Dashboard reuses session observations and group snapshots, keeps hourly
+  usage summaries instead of recounting raw events, and shares one scheduler
+  for usage collectors, which lowers idle CPU. (#2229)
+- Activity, statusLine and health hooks load a small runtime entry instead of
+  the full runtime adapters. (#2261)
+- Saving Settings → Model pricing stores only rows that differ from the
+  built-in prices, so the rest follow catalog and Core updates. A changed
+  built-in row gets a restore button. (#2192)
+- Antigravity dream settings store model and effort separately, like the main
+  session settings. The Antigravity dream card offers Retry when the model
+  catalog fails to load. (#2246)
+
+### Fixed
+
+- Antigravity API-key validation uses the Gemini base URL from the runtime
+  launch environment, and Antigravity sessions read
+  `GOOGLE_GEMINI_BASE_URL` directly from `.env`. (#2227, #2230)
+- Asking a service command for `--help` no longer starts, stops or restarts
+  services; help is handled before command dispatch. (#2234)
+- Dashboard renders quoted channel messages instead of showing raw markup in
+  the conversation preview and timeline. (#2208)
+- The Dashboard dream card no longer offers efforts the selected model does
+  not support. (#2246)
+- The component sandbox drawer and the API key settings page show names for
+  the speech and inference grants instead of raw i18n keys. (#2256, #2275)
+- A runtime switch made while a Core upgrade was restarting sessions could
+  report success while running sessions stayed on the previous runtime. Such
+  changes are now refused until the upgrade finishes, and a change saved just
+  before an upgrade starts is reported as needing a session restart. (#2236)
+
+### Known limitations
+
+- `zylos group stop` without `--interrupt` can time out while a group is on
+  its first turn after a message started it. Use `--interrupt` in that case.
+  (#2189)
+
+### Internal
+
+- The component upgrade docs now say that Core runs the `pre-upgrade` and
+  `rollback` hooks of the release being installed, that the rollback hook runs
+  before the old files are restored, and how to recover after a failed
+  rollback. (#2271)
+- Development only: `dev-llm` test images with pinned Claude Code and Codex
+  CLIs. Nothing changes for installed instances. (#2265)
+
+## [1.2.2-beta.3] - 2026-12-24
+
+Third beta of 1.2.2, on top of 1.2.2-beta.2. Sandboxed components can now run
+one-shot inference on the instance's default runtime (Claude, Codex or
+Antigravity) without installing a provider, and the owner can approve a
+component's requested inference quota in the Dashboard.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.2.2-beta.3` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Runtime inference uses the owner's runtime account (#2277).** After the
+  upgrade, every caller that already holds `infer.use` (components and API
+  keys) also gets a built-in `runtime` profile when the default runtime
+  supports inference and its CLI is installed. The runtime CLI uses the
+  instance owner's configured credentials, so these requests count toward
+  that account's usage, and it runs outside Core's component sandbox. Tools
+  and MCP are disabled and each request starts in a fresh temporary directory.
+  Per-caller quotas still apply, and by default the instance allows up to 2
+  runtime requests at a time; change that with
+  `zylos config set infer_runtime_concurrency <N>` or restore it with
+  `zylos config unset infer_runtime_concurrency`. There is no separate switch
+  for the runtime profile: `zylos component access <name> revoke infer.use`
+  removes all inference for that component.
+- **External profiles named `runtime` (#2277).** When the built-in profile is
+  available, it takes the name `runtime`, and an external provider profile
+  with that name is listed as unavailable (`name_conflict`). Requests for
+  `runtime` then need a `model` and fail with 400 `invalid_request` without
+  one. Rename such a profile and update its callers.
+- **Runtime credentials (#2277).** Runtime inference does not load the
+  session's custom environment additions; the CLI gets the base environment
+  plus the variables its runtime adapter declares. If the runtime cannot
+  authenticate without those additions, requests can fail with
+  `provider_error`.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and
+  scheduler schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- Built-in `runtime` inference profile. Discovery lists it first with the
+  default runtime's catalog models, their efforts and vision support; a
+  request names a listed model and, when the model has efforts, an effort.
+  The runtime profile ignores `max_tokens`. The instance-wide runtime
+  concurrency limit is set with `infer_runtime_concurrency` (default 2); a
+  full instance returns 429 with `Retry-After: 1` before charging the caller's
+  rolling quota. (#2277)
+- The component sandbox drawer shows the inference quota in force (default or
+  approved) and the quota the component requests. When the requested RPM or
+  concurrency is above the quota in force, the owner can approve the request;
+  an approved quota can be restored to the default. The change takes effect
+  on save and writes the same grant as `zylos component access <name> grant
+  infer.use --rpm <n> --concurrency <n>`. (#2275)
+
+### Changed
+
+- Inference profiles no longer carry a latency label. Providers may omit it
+  (other profile fields are ignored) and discovery no longer returns it; Core
+  still reports each request's measured `latency_ms`. (#2274)
+
+### Fixed
+
+- The API key settings page shows a name for the inference permission group
+  instead of a raw i18n key. (#2275)
+
+## [1.2.2-beta.2] - 2026-12-24
+
+Second beta of 1.2.2, on top of 1.2.2-beta.1. Core now ships a model catalog
+that refreshes daily and drives model, effort and price choices; Dashboard uses
+less CPU and warns when a running model differs from its saved setting;
+sandboxed components gain one-shot inference and per-request speech provider
+selection; and `zylos group stop` can stop a session group.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.2.2-beta.2` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Dashboard database migration 33 → 34 (#2229).** During the Core upgrade,
+  before Dashboard starts, the migration adds the `runtime_event_hourly` and
+  `usage_series_revision` tables and an index on
+  `runtime_events(event_type, event_seq)`, then backfills hourly tool-use and
+  rotation counts from the retained runtime events in the same transaction.
+  Dashboard itself only checks the schema and refuses an unmigrated database. A Dashboard older than this release refuses a schema 34
+  database: to return to 1.2.2-beta.1, restore the pre-upgrade Dashboard
+  database together with that installation. C4 schema 9 and scheduler schema 4
+  are unchanged. npm dependencies are unchanged.
+- **Model catalog refresh (#2192).** The supervisor checks
+  `https://zylos.ai/models.json` daily from 01:00 in the instance time zone and
+  catches up later the same day if 01:00 was missed. A failed refresh is
+  recorded and not retried that day. Core uses the cached catalog only when it
+  passes validation and its revision is higher than the bundled snapshot;
+  otherwise it uses the catalog bundled with this release.
+- **Saved model prices (#2192).** Existing saved price tables are not
+  migrated. The next save of Settings → Model pricing omits only rows that are
+  identical to the current built-in price, including the long-context tariff and
+  Fast multiplier. A saved row whose built-in price has changed since stays as
+  an override; use its restore button and save to make it follow built-in
+  prices again.
+- **Antigravity dream settings (#2246).** A saved combined dream model ID such
+  as `gemini-helium-medium` is read as model plus effort when the catalog knows
+  both. Custom IDs stay as typed.
+
+### Added
+
+- **Stop a session group (#2189).** In multi-session mode, `zylos group stop`
+  stops the current run of a non-Origin group and reports success only after
+  that run has exited and freed its slot; pending messages can start a new run
+  afterwards. Use `--interrupt` to stop during a turn. Dashboard can submit the
+  same stop request asynchronously through its group actions API.
+- Bundled model catalog. Dashboard model choices and prices, Antigravity model
+  rows and Claude and Antigravity context windows come from one catalog; effort
+  is resolved per model, and new selections are checked for deprecated models
+  and minimum runtime versions. Saved group overrides and manual model IDs are
+  kept. (#2192)
+- Daily model catalog refresh with a validated cache and bundled fallback. (#2192)
+- Inference capability for sandboxed components: the `infer.use` grant,
+  profile discovery and one-shot inference through registered providers, with
+  Core-enforced request size, deadline and quota. Each caller gets 30 requests
+  per rolling minute and 2 concurrent requests by default; API keys always use
+  the default. A component can ask for more with `quota: { rpm, concurrency }`
+  on its `infer.use` entry in SKILL.md (RPM 1–600, concurrency 1–8); it applies
+  after the owner runs `zylos component access <name> grant infer.use --rpm <n>
+  --concurrency <n>`. Install, upgrade and `zylos component access <name> show`
+  report a request above the current quota. (#2223)
+- Speech requests can name a provider for batch STT, batch and streaming TTS
+  and STT WebSocket sessions; discovery lists the available providers per
+  capability. The first installed provider stays the default. (#2219)
+- Dashboard warns when a running session's adapter observes a different model
+  or effort than its saved explicit override, while that override still matches
+  the launch configuration. An override changed during the run still shows as
+  pending restart. (#2235)
+- The group configuration editor checks a saved model and effort against the
+  live catalog and warns when the catalog no longer offers them, keeping the
+  saved selection. The runtime options API adds this read-only check. (#2235)
+- Dashboard records model usage from dreaming and group naming calls and
+  attributes it to Other. (#2257)
+
+### Changed
+
+- Dashboard reuses session observations and group snapshots, keeps hourly
+  usage summaries instead of recounting raw events, and shares one scheduler
+  for usage collectors, which lowers idle CPU. (#2229)
+- Activity, statusLine and health hooks load a small runtime entry instead of
+  the full runtime adapters. (#2261)
+- Saving Settings → Model pricing stores only rows that differ from the
+  built-in prices, so the rest follow catalog and Core updates. A changed
+  built-in row gets a restore button. (#2192)
+- Antigravity dream settings store model and effort separately, like the main
+  session settings. The Antigravity dream card offers Retry when the model
+  catalog fails to load. (#2246)
+- Development only: `dev-llm` test images with pinned Claude Code and Codex
+  CLIs. Nothing changes for installed instances. (#2265)
+
 ### Fixed
 
 - Antigravity sessions and API-key validation read `GOOGLE_GEMINI_BASE_URL` directly from `.env`. (#2230)
+- Asking a service command for `--help` no longer starts, stops or restarts
+  services; help is handled before command dispatch. (#2234)
+- Dashboard renders quoted channel messages instead of showing raw markup in
+  the conversation preview and timeline. (#2208)
+- The Dashboard dream card no longer offers efforts the selected model does
+  not support. (#2246)
+- The component sandbox drawer shows titles for the speech and inference
+  grants instead of raw i18n keys. (#2256)
 
 ## [1.2.2-beta.1] - 2026-12-23
 

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parse as parseDotenv } from 'dotenv';
 import { isSensitiveMount } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { componentShareDirectory } from '../sandbox/share.js';
 import { componentMountArgs } from '../sandbox/mounts.js';
@@ -73,6 +74,31 @@ test('sandbox environment turns on native Node proxy handling for the child', ()
   const env = projectedEnvironment('/unused', { name: 'sample', env: { allowNames: [] } }, {});
   assert.equal(JSON.parse(env.json).NODE_USE_ENV_PROXY, '1');
   assert.match(env.dotenv, /^NODE_USE_ENV_PROXY=1$/m);
+});
+
+test('sandbox dotenv round-trips values whose quote choices interact across lines', t => {
+  const root = fixture(t);
+  const values = { K: 'a #b\\', N: '#x' };
+  fs.writeFileSync(path.join(root, '.env'), `K="${values.K}"\nN='${values.N}'\n`);
+  const profile = { name: 'sample', env: { allowNames: ['K', 'N'] } };
+
+  const { json, dotenv } = projectedEnvironment(root, profile, {});
+  const parsed = parseDotenv(dotenv);
+  assert.deepEqual(parsed, JSON.parse(json));
+  assert.equal(parsed.K, values.K);
+  assert.equal(parsed.N, values.N);
+});
+
+test('sandbox dotenv reports only the key when the greedy quote choices fail', t => {
+  const root = fixture(t);
+  // The input uses a viable quoting for K that greedy selection does not revisit.
+  fs.writeFileSync(path.join(root, '.env'), 'K="a #b\\"\nN=\'#x\\n` y\'\n');
+  const profile = { name: 'sample', env: { allowNames: ['K', 'N'] } };
+
+  assert.throws(() => projectedEnvironment(root, profile, {}), {
+    code: 'INVALID_SANDBOX_ENV',
+    message: 'Cannot serialize sandbox environment variable N',
+  });
 });
 
 test('public egress wildcard is a saved profile rule and cannot be derived from a denial', t => {

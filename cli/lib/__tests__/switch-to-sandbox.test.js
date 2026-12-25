@@ -6,7 +6,7 @@ import test from 'node:test';
 import { OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { sandboxCommand } from '../../commands/sandbox.js';
-import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { defaultProfile, inferQuotaStatus } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { readComponentProfile, sandboxInstallEligibility } from '../sandbox/profile.js';
 import { begin, read, readRecord } from '../sandbox/component-operation.js';
 import { runComponentOperationWorker } from '../sandbox/component-operation-worker.js';
@@ -184,6 +184,43 @@ test('approval stages fresh dependencies, retains existing grants and keeps the 
     assert.equal(fs.readFileSync(f.registry, 'utf8'), registration);
     assert.deepEqual(fs.readdirSync(path.join(f.root, '.zylos/staging')), []);
     assert.deepEqual(f.events, ['install', 'stop', 'probe', 'delete Host', ...(running ? ['start Sandbox'] : [])]);
+  }
+});
+
+test('switching to Sandbox preserves owner control of inference quotas', async t => {
+  const sandbox = `sandbox:
+  dashboard_api:
+    - action: infer.use
+      quota: { rpm: 60, concurrency: 4 }
+`;
+  const approvedQuota = { rpm: 45, concurrency: 3 };
+  const item = 'dashboard:infer.use';
+  const scenarios = [
+    { label: 'accept inference at the default quota', declines: [], expected: [{ action: 'infer.use' }],
+      effective: { rpm: 30, concurrency: 2 }, source: 'default' },
+    { label: 'decline inference', declines: [item], expected: [] },
+    { label: 'retain the quota the owner already approved on Host', declines: [], approved: approvedQuota,
+      expected: [{ action: 'infer.use', quota: approvedQuota }], effective: approvedQuota, source: 'approved' },
+  ];
+  for (const { label, declines, expected, effective, source, approved } of scenarios) {
+    await t.test(label, async t => {
+      const f = fixture(t, { sandbox });
+      const host = defaultProfile(name);
+      host.network.allowDomains.push('existing.example.com');
+      if (approved) host.dashboardApi.push({ action: 'infer.use', quota: approved });
+      f.seed(host);
+
+      const { approvalDigest, items } = f.preview(declines);
+      assert.equal(items.some(({ id }) => id === item), !approved);
+      const result = await f.execute(approvalDigest, declines);
+      assert.equal(result.status, 'switched');
+      const saved = readComponentProfile(f.root, name);
+      assert.equal(saved.enabled, true);
+      assert.deepEqual(saved.dashboardApi.filter(({ action }) => action === 'infer.use'), expected);
+      if (effective) {
+        assert.deepEqual(inferQuotaStatus(saved.dashboardApi, []), { effective, source, requested: null });
+      }
+    });
   }
 });
 

@@ -18,6 +18,7 @@ import { readProcessInfo, firstNonShellAncestor } from './claude-pid.js';
 import { loadCoreModule } from './core-modules.js';
 
 const { belongsToPane, processName, readPaneProcess } = await loadCoreModule('runtime/pane-process.js');
+const { launcherWrapsNative } = await loadCoreModule('runtime/hook-capabilities.js');
 const { runtimesWith } = await loadCoreModule('runtime/descriptors.js');
 const usageRuntimes = runtimesWith('usage');
 
@@ -42,8 +43,7 @@ export async function classifyHookProcess({ env = process.env, dir, trigger, rea
     if (!parent) return { verdict: 'unknown', reason: 'process_unreadable' };
     if (isTmux(parent)) return { verdict: 'main', reason: 'tmux_pane_process' };
     const runtime = processName(trigger.comm);
-    const { findRuntime } = await loadCoreModule('runtime/index.js');
-    const wrapsNative = (await findRuntime(runtime))?.identity.launcherWrapsNative === true;
+    const wrapsNative = launcherWrapsNative(runtime);
     if (wrapsNative && processName(parent.comm) !== runtime) {
       const grandparent = firstNonShellAncestor(parent.ppid, readInfo);
       if (!grandparent) return { verdict: 'unknown', reason: 'process_unreadable' };
@@ -61,8 +61,7 @@ export async function classifyHookProcess({ env = process.env, dir, trigger, rea
       : { verdict: 'child', reason: 'pane_pid_reused', record };
   }
   if (trigger.ppid !== record.panePid) return { verdict: 'child', reason: 'not_pane_process', record };
-  const { findRuntime } = await loadCoreModule('runtime/index.js');
-  const wrapsNative = (await findRuntime(record.runtime))?.identity.launcherWrapsNative === true;
+  const wrapsNative = launcherWrapsNative(record.runtime);
   if (!wrapsNative) return { verdict: 'child', reason: 'not_pane_process', record };
   const paneInfo = readInfo(record.panePid);
   if (!paneInfo) return { verdict: 'unknown', reason: 'pane_unreadable', record };

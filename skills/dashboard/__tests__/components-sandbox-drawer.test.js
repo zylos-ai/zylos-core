@@ -304,11 +304,13 @@ test('switching machines clears network rows and ignores a late page or cursor r
   }
 });
 
-test('both locales explain every grant and every all-channel scope', () => {
+test('both locales name and explain every grant and every all-channel scope', () => {
   const missing = [];
   for (const lang of ['en', 'zh']) {
     const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
     for (const { action, scoped } of Object.values(DASHBOARD_API_TIERS).flat()) {
+      const title = `wb.cs.sbx.api.${action}`;
+      if (!messages[title]?.trim()) missing.push(`${lang}: ${title}`);
       for (const suffix of scoped ? ['', '.all'] : ['']) {
         for (const kind of ['allow', 'deny']) {
           const key = `wb.cs.sbx.apiNote.${action}${suffix}.${kind}`;
@@ -1040,4 +1042,61 @@ test('a poll answered after the drawer was closed and reopened does not overwrit
   t.mock.timers.tick(SWITCH_POLL_MS);
   await tick();
   assert.equal(f.reads.length, reads + 1, 'only the new drawer polls');
+});
+
+const quotaControl = (fixture, id) => allNodes(fixture.apiRow('infer.use')).find(node => node.dataset?.quotaControl === id);
+
+test('the drawer approves a requested inference quota and restores the default with the CLI grant shape', async () => {
+  const requested = { rpm: 60, concurrency: 4 };
+  const fixture = drawer(hostDetail({
+    hostDefaults: [{ action: 'infer.use' }],
+    inferQuota: { effective: { rpm: 30, concurrency: 2 }, source: 'default', requested },
+  }), {
+    saveAnswer: body => ({ ok: true, status: 200, body: { ok: true, profile: body, changes: { channel: ['dashboardApi'], boundary: [] },
+      effect: 'immediate', isolation: { state: 'unisolated', lastError: null, run: null }, hostDefaults: [{ action: 'infer.use' }] } }),
+  });
+  const { ui, puts, nodes } = fixture;
+  const save = () => nodes().find(node => node.tagName === 'BUTTON' && node.text === 'wb.cs.sbx.save.save');
+  const saved = () => puts.at(-1).body.dashboardApi.filter(grant => grant.action === 'infer.use');
+  await ui.openComponent('openmax');
+  await tick();
+
+  quotaControl(fixture, 'approve').dispatch('click');
+  await tick();
+  save().dispatch('click');
+  await tick();
+  assert.deepEqual(saved(), [{ action: 'infer.use', quota: requested }]);
+
+  // The saved answer becomes the draft, so restoring the default drops the quota and keeps the grant.
+  quotaControl(fixture, 'restore').dispatch('click');
+  await tick();
+  save().dispatch('click');
+  await tick();
+  assert.deepEqual(saved(), [{ action: 'infer.use' }]);
+});
+
+test('an approved inference quota survives other grant changes and goes away with its grant', async () => {
+  const approved = { action: 'infer.use', quota: { rpm: 60, concurrency: 4 } };
+  const f = await editable([{ action: 'instance.read' }, approved]);
+  const usage = f.checkbox(f.apiRow('usage.read'));
+  usage.checked = true;
+  usage.dispatch('change');
+  await tick();
+  f.control('readOnly').dispatch('click');
+  await f.accept();
+  let grants = await f.saveGrants();
+  assert.ok(grants.some(grant => grant.action === 'groups.read'));
+  assert.deepEqual(grants.filter(grant => grant.action === 'infer.use'), [approved]);
+
+  // Removing infer.use removes its quota; granting it again starts from the default.
+  // Each lookup renders the drawer again, so tick and dispatch on the same checkbox.
+  const toggleInfer = checked => { const box = f.checkbox(f.apiRow('infer.use')); box.checked = checked; box.dispatch('change'); };
+  toggleInfer(false);
+  await tick();
+  grants = await f.saveGrants();
+  assert.equal(grants.some(grant => grant.action === 'infer.use'), false);
+  toggleInfer(true);
+  await tick();
+  grants = await f.saveGrants();
+  assert.deepEqual(grants.filter(grant => grant.action === 'infer.use'), [{ action: 'infer.use' }]);
 });

@@ -45,8 +45,9 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   const startStore = router.db;
   const lifecycle = new SupervisorLifecycle({ db: startStore,
     observeGroup: async group => router.scene.get(group) ?? { present: false } }, { now: router.now });
-  const calls = [], restarts = [], starts = [];
+  const calls = [], restarts = [], starts = [], stops = [];
   let controlFailure = null;
+  let coreMode = 'multi';
   const previous = process.env.ZYLOS_DIR;
   t.after(async () => {
     if (previous === undefined) delete process.env.ZYLOS_DIR; else process.env.ZYLOS_DIR = previous;
@@ -118,15 +119,15 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     resolveCoreDirectory: () => `${root}/no-core`,
     loadCoreModule: async name => {
       if (name === 'zone1970.js') return { readZone1970Table: () => null };
-      if (['event-log.js', 'public-address.js', 'sandbox/profile.js'].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
+      if (['event-log.js', 'public-address.js', 'sandbox/profile.js', 'upgrade-block.js'].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
       if ([
         'runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js',
         'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js',
         'runtime/agy/usage.js', 'runtime/agy/transcript-steps.js',
       ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
-      if (['model-rotation-thresholds.js', 'session-usage-reader.js', 'session-hot-ttl.js', 'config-store.js', 'config-lock.js', 'private-file.js', 'pm2.js', 'session-nudge.js', 'session-group-paths.js', 'dream-settings.js', 'model-catalog.js', 'group-start.js'].includes(name)) return import(new URL('../../../cli/lib/' + name, import.meta.url));
+      if (['model-rotation-thresholds.js', 'session-usage-reader.js', 'session-hot-ttl.js', 'config-store.js', 'config-lock.js', 'private-file.js', 'pm2.js', 'session-nudge.js', 'session-group-paths.js', 'dream-settings.js', 'model-catalog.js', 'group-start.js', 'group-stop.js'].includes(name)) return import(new URL('../../../cli/lib/' + name, import.meta.url));
       if (name === 'cgroup-cpu.js') return import('../../../cli/lib/cgroup-cpu.js');
-      if (name === 'config.js') return { ZYLOS_DIR: root, readSessionMode: () => ({ mode: 'multi' }) };
+      if (name === 'config.js') return { ZYLOS_DIR: root, readSessionMode: () => ({ mode: coreMode }) };
       if (name === 'am-sock-client.js') return {
         submit: async request => {
           if (request.type === 'start_group') {
@@ -138,6 +139,13 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
             const reply = { version: 1, type: request.type, requestId: request.requestId, ...result };
             assert.equal(validateReply(request, reply), true);
             return { kind: reply.ok ? 'accepted' : 'rejected', reply };
+          }
+          if (request.type === 'stop_group') {
+            stops.push(request);
+            const reply = { version: 1, type: request.type, requestId: request.requestId,
+              ok: true, result: 'accepted', runId: 'selected-run' };
+            assert.equal(validateReply(request, reply), true);
+            return { kind: 'accepted', reply };
           }
           restarts.push(request);
           return { kind: 'accepted', reply: { result: 'accepted' } };
@@ -170,6 +178,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   const writes = [
     { route: '/config', body: { kind: 'runtime', value: 'codex' } },
     { route: '/actions/start', body: {} },
+    { route: '/actions/stop', body: {} },
     ...['interrupt', 'chop-chop', 'restart'].map(action => ({ route: `/actions/${action}`, body: { runId: 'fixture-run', sessionId: 'fixture-session' } })),
   ];
 
@@ -183,6 +192,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.equal(calls.length, before, 'denied writes must never reach a child transport');
     assert.equal(restarts.length, 0);
     assert.equal(starts.length, 0);
+    assert.equal(stops.length, 0);
   });
 
 
@@ -210,6 +220,28 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.equal(calls.length, before);
     assert.equal(restarts.length, restartBefore);
     assert.equal(starts.length, 0);
+  });
+
+  await t.test('group stop submits its options and returns the accepted run', async () => {
+    const route = '/api/groups/telegram%3Aa/actions/stop';
+    assert.equal((await request(route, 'admin', { interrupt: 'true' })).status, 400);
+    assert.equal((await request('/api/groups/origin/actions/stop', 'admin', {})).status, 400);
+    coreMode = 'single';
+    try {
+      const single = await request(route, 'admin', {});
+      assert.equal(single.status, 409);
+      assert.equal((await single.json()).error.code, 'not_multi');
+    } finally {
+      coreMode = 'multi';
+    }
+    assert.deepEqual(stops, []);
+    const response = await request(route, 'admin', { interrupt: true });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.submission, 'accepted');
+    assert.equal(result.runId, 'selected-run');
+    assert.deepEqual(stops, [{ version: 1, type: 'stop_group', requestId: result.requestId,
+      sessionGroup: 'telegram:a', interrupt: true }]);
   });
 
   // Run when group start dispatch, body decoding, or supervisor admission transport changes.

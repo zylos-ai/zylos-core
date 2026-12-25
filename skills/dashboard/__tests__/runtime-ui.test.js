@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { effortAfterModelChange } from '../public/js/runtime-ui.js';
-import { allNodes, createDocument } from './fixtures/workbench-dom.js';
+import { allNodes, createDocument, deferred, tick } from './fixtures/workbench-dom.js';
 
 const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
 const sourceDescriptors = new URL('../../../cli/lib/runtime/descriptors.js', import.meta.url).href;
@@ -78,4 +78,123 @@ test('changing models retains a compatible effort and restores the saved effort 
   assert.equal(cleared, '');
   assert.equal(effortAfterModelChange(saved, cleared, 'xhigh'), 'xhigh');
   assert.equal(effortAfterModelChange(saved, 'low', 'xhigh'), 'low');
+});
+
+const helium = 'gemini-helium';
+const carbon = 'gemini-4-carbon';
+const agyMeta = {
+  runtime: 'agy', current_model: helium, current_effort: null,
+  combined_model_effort: true, catalog_strict: true,
+  models: [{ id: helium, display_name: 'Gemini Helium' }, { id: carbon, display_name: 'Gemini Carbon' }],
+  efforts_by_model: { [helium]: [], [carbon]: [] },
+  model_thresholds: { [helium]: 35, [carbon]: 35 },
+};
+const checked = (available, catalog_error) => ({ model_check: { available, ...(catalog_error && { catalog_error }) } });
+const checkText = (key, params) => params?.config == null ? key : `${key}: ${params.config}`;
+
+function defaultsPanel({ meta = agyMeta, onCheck, onCatalog, execute, root, document = root?.ownerDocument ?? createDocument() }) {
+  root ??= document.createElement('div');
+  const checks = [];
+  const panel = renderDefaults(root, {
+    document, t: checkText, instance: { default_runtime: 'agy' }, metadata: { agy: structuredClone(meta) },
+    confirm: async () => true, execute,
+    read: async url => {
+      const { pathname, searchParams } = new URL(url, 'https://fixture.invalid');
+      if (searchParams.has('check_model')) {
+        const pair = [searchParams.get('runtime'), searchParams.get('check_model'), searchParams.get('check_effort')];
+        checks.push(pair);
+        return onCheck(pair, checks.length);
+      }
+      if (pathname === '/api/instance/runtime-options') return onCatalog?.() ?? structuredClone(agyMeta);
+      if (pathname === '/api/groups') return { total: 0, items: [] };
+      return {};
+    },
+  });
+  const visible = text => allNodes(root).some(node => !node.hidden && node.textContent === text);
+  const node = id => allNodes(root).find(node => node.id === id);
+  return { root, checks, panel, visible, node };
+}
+
+test('a saved default is checked once across initial render and catalog load', async () => {
+  const catalog = deferred(), request = deferred();
+  const f = defaultsPanel({
+    meta: { ...agyMeta, catalogPending: true, models: [] },
+    onCheck: () => request.promise, onCatalog: () => catalog.promise,
+  });
+  assert.deepEqual(f.checks, [['agy', helium, 'not_applicable']]);
+  request.resolve(checked(false));
+  await tick();
+  catalog.resolve(structuredClone(agyMeta));
+  await tick();
+  assert.deepEqual(f.checks, [['agy', helium, 'not_applicable']]);
+  assert.equal(f.visible('wb.settings.defaultNotOffered: Gemini Helium'), true);
+});
+
+test('a live catalog error retries the saved pair and an unsupported result clears the error', async () => {
+  const f = defaultsPanel({
+    onCheck: (_pair, count) => count === 1 ? checked(null, { code: 'timeout', message: 'fixture' }) : checked(null),
+  });
+  await tick();
+  assert.equal(f.visible('wb.catalog.timeout'), true);
+  assert.equal(f.visible('wb.settings.defaultNotOffered: Gemini Helium'), false);
+  const retry = allNodes(f.root).find(node => node.tagName === 'BUTTON' &&
+    node.textContent === 'wb.catalog.retry' && allNodes(f.root).some(parent => !parent.hidden && parent.children.includes(node)));
+  assert.ok(retry);
+  retry.dispatch('click');
+  await tick();
+  assert.deepEqual(f.checks, [['agy', helium, 'not_applicable'], ['agy', helium, 'not_applicable']]);
+  assert.equal(f.visible('wb.catalog.timeout'), false);
+  assert.equal(f.visible('wb.settings.defaultNotOffered: Gemini Helium'), false);
+});
+
+test('custom defaults send the encoded model and display the editor label', async () => {
+  const model = 'orchestrator-custom:gemini-4-neon-high:';
+  const f = defaultsPanel({
+    meta: { ...agyMeta, current_model: model, session_model: structuredClone(editor) },
+    onCheck: () => checked(false),
+  });
+  await tick();
+  assert.deepEqual(f.checks, [['agy', model, 'not_applicable']]);
+  assert.equal(f.visible('wb.settings.defaultNotOffered: wb.config.customOrchestrator'), true);
+  assert.equal(f.visible('wb.settings.defaultNotOffered: ' + model), false);
+});
+
+test('a partial save checks the saved model and discards the earlier response', async () => {
+  const previous = deferred(), actions = [];
+  const f = defaultsPanel({
+    onCheck: ([, model]) => model === helium ? previous.promise : checked(true),
+    execute: async (action, body) => {
+      actions.push([action, body]);
+      return action === 'switch-model' ? { ok: true } : false;
+    },
+  });
+  const model = f.node('settings-model-agy');
+  model.value = carbon;
+  model.dispatch('change');
+  const threshold = f.node('settings-threshold-agy');
+  threshold.value = '40';
+  threshold.dispatch('input');
+  const save = f.node('settings-save-models');
+  assert.equal(save.disabled, false);
+  save.dispatch('click');
+  await tick();
+  assert.deepEqual(actions.map(([action]) => action), ['switch-model', 'set-threshold']);
+  assert.equal(f.visible('wb.settings.partlySaved'), true);
+  assert.deepEqual(f.checks, [['agy', helium, 'not_applicable'], ['agy', carbon, 'not_applicable']]);
+  previous.resolve(checked(false));
+  await tick();
+  assert.equal(f.visible('wb.settings.defaultNotOffered: Gemini Helium'), false);
+  assert.equal(f.visible('wb.settings.defaultNotOffered: Gemini Carbon'), false);
+});
+
+test('a destroyed instance discards its outstanding default model check', async () => {
+  const oldCheck = deferred();
+  const old = defaultsPanel({ onCheck: () => oldCheck.promise });
+  const oldWarning = allNodes(old.root).find(node => node.className === 'wb-note wb-txt-warn');
+  old.panel.destroy();
+  const current = defaultsPanel({ root: old.root, onCheck: () => checked(true) });
+  oldCheck.resolve(checked(false));
+  await tick();
+  assert.equal(oldWarning.hidden, true, 'late response does not modify the destroyed panel');
+  assert.equal(current.visible('wb.settings.defaultNotOffered: Gemini Helium'), false);
 });

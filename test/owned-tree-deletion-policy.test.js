@@ -11,6 +11,7 @@ const exclusions = /(?:^|\/)(?:__tests__|test|tests|fixtures|docs|documentation|
 const permittedBuildLines = new Map([
   // These exact commands run only while building the container image, never on an installed user instance.
   ['    && rm -rf /var/lib/apt/lists/*', 'Remove image-layer package metadata after apt installation.'],
+  ['    && rm -rf /tmp/llm-build', 'Remove the temporary CLI installation home and npm cache from the image layer.'],
   ['    && rm -rf /tmp/zylos-core \\', 'Remove the temporary source copied into the image after global npm installation.'],
 ]);
 const forbidden = [

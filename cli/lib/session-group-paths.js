@@ -15,6 +15,7 @@ export const RUN_FILES = Object.freeze({
   CURRENT_SESSION: 'current-session.json', STATUSLINE: 'statusline.json',
   EVENTS: 'events.jsonl', AGENT_STATUS: 'agent-status.json',
   CHILD_SESSIONS: 'child-sessions.jsonl',
+  MODEL_CALLS: 'model-calls.jsonl',
 });
 
 export function assertSessionGroup(group) {

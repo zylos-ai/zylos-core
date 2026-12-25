@@ -21,6 +21,8 @@ export function validSupervisorRequest(request) {
       && (!Object.hasOwn(request, 'expectedSessionId') || typeof request.expectedSessionId === 'string')
       && (!Object.hasOwn(request, 'sessionGroup') || validGroup(request.sessionGroup));
     case 'request_release': return validGroup(request.sessionGroup) && nonempty(request.expectedRunId);
+    case 'stop_group': return validGroup(request.sessionGroup) && request.sessionGroup !== 'origin'
+      && (!Object.hasOwn(request, 'interrupt') || typeof request.interrupt === 'boolean');
     case 'start_group':
       return validGroup(request.sessionGroup) && request.sessionGroup !== 'origin'
         && ['runtime', 'model', 'effort'].every(key => !Object.hasOwn(request, key) || typeof request[key] === 'string')
@@ -36,8 +38,8 @@ export function validSupervisorRequest(request) {
 /** One queue is shared with lifecycle mutations; external waits must stay outside it. */
 export class SupervisorAdmission {
   constructor({ store = new RestartRequestStore(), db, readMode, listRuns, readRun,
-    requestRelease, deferReclaim, startGroup, modeSwitch, startAttempt, deletionInterrupts = new Map(), diagnostic = () => {}, now = Date.now } = {}) {
-    Object.assign(this, { store, db, readMode, listRuns, readRun, requestRelease, deferReclaim, startGroup, modeSwitch, startAttempt, deletionInterrupts, diagnostic, now });
+    requestRelease, interruptRelease, deferReclaim, startGroup, modeSwitch, startAttempt, deletionInterrupts = new Map(), diagnostic = () => {}, now = Date.now } = {}) {
+    Object.assign(this, { store, db, readMode, listRuns, readRun, requestRelease, interruptRelease, deferReclaim, startGroup, modeSwitch, startAttempt, deletionInterrupts, diagnostic, now });
     this.open = false; this.tail = Promise.resolve();
   }
   serialize(operation) {
@@ -69,7 +71,7 @@ export class SupervisorAdmission {
         if (request.type === 'defer_reclaim') {
           return reply(await this.deferReclaim(request));
         }
-        if (request.type === 'request_release') return reply(await this.release(request));
+        if (request.type === 'request_release' || request.type === 'stop_group') return reply(await this.release(request));
         if (request.type === 'start_group') return reply(await this.startGroup(request));
         const rows = this.store.read();
         switch (request.type) {
@@ -81,7 +83,7 @@ export class SupervisorAdmission {
       } catch (error) {
         if (request.type === 'delete_group' && ['DELETION_PREVIEW_STALE', 'DELETION_OWNERSHIP_MISMATCH', 'DRAFT_BECAME_ACTIVE'].includes(error.code)) return reply({ ok: false, result: 'rejected', reason: error.code });
         if (error.code !== 'requests_unreadable') throw error;
-        return reply(['manual_restart', 'delete_group', 'defer_reclaim', 'request_release', 'start_group'].includes(request.type)
+        return reply(['manual_restart', 'delete_group', 'defer_reclaim', 'request_release', 'start_group', 'stop_group'].includes(request.type)
           ? { ok: false, result: 'rejected', reason: error.code } : { ok: false, code: error.code });
       }
     });
@@ -176,15 +178,21 @@ export class SupervisorAdmission {
     if ((await this.readMode()).mode !== 'multi') return reject('not_multi');
     if (await this.db.getModeTransition() || await this.db.getDrainFence('*')) return reject('transition_open');
     const run = await this.readRun(request.sessionGroup);
-    if (run?.runId !== request.expectedRunId) return reject('run_changed');
-    if (!run.ready) return reject('not_ready');
+    const external = request.type === 'stop_group';
+    if (external && !run) return { ok: true, result: 'not_running' };
+    if (!external && run?.runId !== request.expectedRunId) return reject('run_changed');
+    if (!run.ready || !nonempty(run.runId)) return reject('not_ready');
     const fence = await this.db.getDrainFence(request.sessionGroup);
-    if (fence && (fence.reason !== 'release' || fence.runId !== request.expectedRunId)) return reject('other_fence');
+    if (fence && (fence.reason !== 'release' || fence.runId !== run.runId)) return reject('other_fence');
     const rows = this.store.read();
     if (rows.some(row => row.reason === 'manual_restart' &&
       (row.mode === 'single' ? 'origin' : row.sessionGroup ?? 'origin') === request.sessionGroup)) return reject('manual_restart_pending');
-    if (fence) return { ok: true, result: 'already_accepted' };
-    return this.requestRelease({ ...run, sessionGroup: request.sessionGroup });
+    const scene = { ...run, sessionGroup: request.sessionGroup };
+    let result;
+    if (external && request.interrupt) result = await this.interruptRelease(scene, fence);
+    else if (fence) result = { ok: true, result: 'already_accepted' };
+    else result = await this.requestRelease(scene, { external });
+    return external && result.ok ? { ...result, runId: run.runId } : result;
   }
 
 }

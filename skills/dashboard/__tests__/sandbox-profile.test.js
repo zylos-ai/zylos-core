@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dashboardApiRoute, defaultProfile, deniedGrant, ProfileError, proxyResolves, requestedGrants, validateProfile } from '../public/js/wb/sandbox-profile.js';
+import { canonicalGrants, dashboardApiRoute, defaultProfile, deniedGrant, ProfileError, proxyResolves, repairDashboardGrants, requestedGrants, validateProfile } from '../public/js/wb/sandbox-profile.js';
 
 test('registered Dashboard API requests map to their grant action', () => {
   const cases = {
@@ -103,4 +103,45 @@ test('hosted notice grants store only distinct, exact C4 source names', () => {
   assert.deepEqual(deniedGrant(refusal, 'pages'), { field: 'control.hostedTargets', value: source });
   assert.equal(deniedGrant({ ...refusal, grantable: false }, 'pages'), null);
   assert.equal(deniedGrant({ ...refusal, target: 'c4.control' }, 'pages'), null);
+});
+
+test('inference quotas validate on infer.use grants and repair preserves the grant', () => {
+  const quota = { rpm: 60, concurrency: 2 };
+  const profile = dashboardApi => ({ ...defaultProfile('pages'), dashboardApi });
+  const valid = { action: 'infer.use', quota };
+  assert.deepEqual(validateProfile(profile([valid])).dashboardApi, [valid]);
+  assert.throws(() => validateProfile(profile([{ action: 'stt.use', quota }])), { code: 'unknown_field' });
+  for (const bad of [{ rpm: 60 }, { rpm: 0, concurrency: 2 }, { rpm: 600, concurrency: 9 },
+    { rpm: 1.5, concurrency: 2 }, { rpm: '60', concurrency: 2 }, { ...quota, extra: true }]) {
+    const invalid = profile([{ action: 'infer.use', quota: bad }]);
+    assert.throws(() => validateProfile(invalid), ProfileError);
+    const repair = repairDashboardGrants(invalid);
+    assert.deepEqual(repair.profile.dashboardApi, [{ action: 'infer.use' }]);
+    assert.deepEqual(repair.removed, [{ index: 0, action: 'infer.use', reason: 'invalid quota' }]);
+  }
+});
+
+test('profile repair keeps the grant when its action does not support quotas', () => {
+  const profile = defaultProfile('pages');
+  profile.dashboardApi.push({ action: 'usage.read', quota: { rpm: 10, concurrency: 1 } });
+
+  const repaired = repairDashboardGrants(profile);
+  assert.deepEqual(repaired.profile.dashboardApi, [{ action: 'instance.read' }, { action: 'usage.read' }]);
+  assert.deepEqual(repaired.removed, [{ index: 1, action: 'usage.read', reason: 'invalid quota' }]);
+});
+
+test('canonical grants preserve the approved inference quota in either order', () => {
+  const plain = { action: 'infer.use' };
+  const approved = { action: 'infer.use', quota: { rpm: 10, concurrency: 1 } };
+
+  assert.deepEqual(canonicalGrants([plain, approved]), [approved]);
+  assert.deepEqual(canonicalGrants([approved, plain]), [approved]);
+});
+
+test('a skill can request inference quota without supplying an approved quota grant', () => {
+  const asks = (quota, action = 'infer.use') => requestedGrants({ dashboard_api: [{ action, quota }] }, 'pages').dashboardApi;
+  const quota = { rpm: 60, concurrency: 2 };
+  assert.deepEqual(asks(quota), [{ action: 'infer.use', requestedQuota: quota }]);
+  assert.deepEqual(asks({ rpm: 601, concurrency: 2 }), [{ action: 'infer.use' }]);
+  assert.deepEqual(asks(quota, 'tts.use'), [{ action: 'tts.use' }]);
 });

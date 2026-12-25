@@ -22,7 +22,7 @@ const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
 const { nudgeSession } = await loadCoreModule('session-nudge.js');
 const { appendEvent, rotateEventLog } = await loadCoreModule('event-log.js');
 const { writeSessionModeAtCutover } = await loadCoreModule('config.js');
-const { assertSessionGroup, groupRunDir, sessionGroupRunRoot, supervisorDiagnosticPath, poolMetricsPath, hookErrorLogPath } = await loadCoreModule('session-group-paths.js');
+const { RUN_FILES, assertSessionGroup, groupRunDir, sessionGroupRunRoot, supervisorDiagnosticPath, poolMetricsPath, hookErrorLogPath } = await loadCoreModule('session-group-paths.js');
 
 export const AUTH_DEMAND_RETRY_MS = 60000;
 
@@ -250,7 +250,11 @@ export function createSupervisor(deps) {
     checkAuth,requestProbe:runtime=>observer.requestProbe(runtime),log,now});
   const deletionInterrupts = new Map();
   admission=new SupervisorAdmission({db,deletionInterrupts,store:deps.requestStore,readMode,listRuns:()=>scenes.listRuns(),readRun:group=>scenes.readRun(group),
-    requestRelease:async scene=>lifecycle.requestRelease(scene,{configuration:{...await (deps.readReclaimConfiguration ?? readConfiguration)(),mode:(await readMode()).mode},scenes:[scene]}),
+    requestRelease: async (scene, options) => lifecycle.requestRelease(scene, {
+      configuration: { ...await (deps.readReclaimConfiguration ?? readConfiguration)(), mode: (await readMode()).mode },
+      scenes: [scene],
+    }, options),
+    interruptRelease:async (scene,fence)=>lifecycle.interruptRelease(scene,fence,{configuration:await readConfiguration(),scenes:[scene]}),
     deferReclaim:async request=>lifecycle.deferReclaim(request,{configuration:await (deps.readReclaimConfiguration ?? readConfiguration)()}),
     startGroup:async request=>{
       const context={configuration:await readConfiguration(),transition:await db.getModeTransition(),
@@ -298,7 +302,7 @@ export function createSupervisor(deps) {
     lifecycleSerial:operation=>admission.serialize(operation),checkManualFences:context=>lifecycle.checkManualFences(context),...lifecycleMethods,observe:context=>{roundContext=context;return listScenes();},
     observeExits:current=>exits.advance(current),
     updateCapacity:context=>deps.updateCapacity?.(context),
-    reconcileRunEndings:async context=>{await lifecycle.pruneDeletionInterrupts(); return endings.advance(context);},
+    reconcileRunEndings:async context=>{await lifecycle.pruneInterrupts(); return endings.advance(context);},
     reconciliationReadFailed:error=>endings.reportReadFailure(error),
     afterRound:()=>deps.afterRound?.({health,lifecycle,admission,context:roundContext}),
     preparePublication: typeof scenes.readIdentities === 'function' ? async context=>{
@@ -385,7 +389,7 @@ export function createSupervisor(deps) {
             }}));
           } catch(error) { reportError(error,{phase:'health-maintenance',runtime}); }
         }
-        const files=new Set([supervisorDiagnosticPath(deps.env),poolMetricsPath(deps.env),hookErrorLogPath(deps.env),path.join(path.dirname(supervisorDiagnosticPath(deps.env)),'child-sessions.jsonl'),...current.map(s=>path.join(s.runDir,'events.jsonl'))]);
+        const files=new Set([supervisorDiagnosticPath(deps.env),poolMetricsPath(deps.env),hookErrorLogPath(deps.env),path.join(path.dirname(supervisorDiagnosticPath(deps.env)),'child-sessions.jsonl'),path.join(path.dirname(supervisorDiagnosticPath(deps.env)),RUN_FILES.MODEL_CALLS),...current.map(s=>path.join(s.runDir,'events.jsonl'))]);
         try {
           const entries=await fs.readdir(sessionGroupRunRoot(deps.env),{withFileTypes:true});
           for(const entry of entries) {

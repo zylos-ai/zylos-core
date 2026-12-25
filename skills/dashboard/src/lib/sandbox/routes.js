@@ -7,8 +7,8 @@ import { isSameOriginRequest } from '../request-origin.js';
 import { listErrorBody, parseListQuery } from '../list-query.js';
 import { componentSkillDir, readComponents } from '../components-skills/catalog.js';
 import {
-  ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, lookupDeniedGrant, profileChanges, requestedGrants,
-  validIdentifier, validateProfile, withGrant,
+  ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, inferQuotaStatus, lookupDeniedGrant, profileChanges,
+  requestedGrants, validIdentifier, validateProfile, withGrant,
 } from '../../../public/js/wb/sandbox-profile.js';
 import { readDenied, readNetworkErrors, readProfile, readRuns, writeProfile } from './files.js';
 import { isolationState } from './state.js';
@@ -424,12 +424,17 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       const sandbox = (await frontmatter(name, registry[name]))?.sandbox;
       const switchPreview = saved.profile?.enabled ? null : await previewSwitch?.(name);
       const warning = switchPreview?.eligible ? await readProxyWarning() : null;
+      const requested = requestedGrants(sandbox, name);
+      const inferQuota = inferQuotaStatus(saved.profile?.dashboardApi ?? [], requested.dashboardApi);
+      // A quota request is reported in inferQuota and approved on the infer.use grant, never through the preview.
+      requested.dashboardApi = requested.dashboardApi.map(({ requestedQuota, ...grant }) => grant);
       sendJson(res, 200, {
         name,
         switch: warning ? { ...switchPreview, proxyWarning: warning } : switchPreview ?? null,
         operation: componentOperations ? (await componentOperations()).read(zylosDir, name) : null,
         profile: saved.profile,
-        preview: { profile: defaultProfile(name), requested: requestedGrants(sandbox, name) },
+        preview: { profile: defaultProfile(name), requested },
+        inferQuota,
         isolation: isolation(name, saved.profile),
         hostDefaults: await hostDefaults(name, saved.profile),
         paths: { root: zylosDir, home }, lastUsedAt: lastUsed(zylosDir, name),

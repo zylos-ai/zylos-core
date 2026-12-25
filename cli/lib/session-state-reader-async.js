@@ -6,7 +6,7 @@ import { zylosRoot } from './session-group-paths.js';
 import { groupRunDir, tmuxNameForGroup } from './session-group-paths.js';
 import { openTmuxConnection } from './runtime/tmux-connection.js';
 import { isIdentityError, tmuxError } from './runtime/tmux-protocol.js';
-import { observeSessionTarget } from './runtime/session-target.js';
+import { observeSessionTarget, readProcessTree as defaultReadProcessTree, resetProcessTreeConfirmation } from './runtime/session-target.js';
 import { observeSessionTargets } from './runtime/session-batch-observation.js';
 import { readJsonSample, sampleResult, sameIdentity } from './session-usage-reader.js';
 import { readRecordedAccountUsage } from './recorded-account-usage.js';
@@ -20,10 +20,11 @@ const absent = group => ({ present: false, tmuxName: tmuxNameForGroup(group ?? '
 export function createSessionReader({ open = openTmuxConnection, observe = observeSessionTarget, env = process.env,
   now = Date.now, connectionOptions = {}, resolveConfig,
   observeAll = observeSessionTargets, readReady, readProcessTree } = {}) {
-  const batchReady = readReady ?? (async group => {
-    const sample = readJsonSample(path.join(groupRunDir(group ?? 'origin', env), 'current-session.json'), 'status');
+  const batchReady = (group, cache) => {
+    if (readReady) return readReady(group);
+    const sample = readJsonSample(path.join(groupRunDir(group ?? 'origin', env), 'current-session.json'), 'status', cache);
     return sample.error ? null : sample.value;
-  });
+  };
   async function readSessionTargets(groups, options = {}) {
     const connection = await open(connectionOptions);
     try {
@@ -37,28 +38,35 @@ export function createSessionReader({ open = openTmuxConnection, observe = obser
   }
   // Optional caller sampling is awaited between the two shared observations;
   // observationError invalidates its result when the captured target changes.
-  async function readSessionStates(groups = [], { freshnessMs, usageFreshnessMs = freshnessMs, includeAllLive = false, sampleTarget } = {}) {
+  async function readSessionStates(groups = [], { freshnessMs, usageFreshnessMs = freshnessMs, includeAllLive = false,
+    sampleTarget, fileCache } = {}) {
     if (!Number.isFinite(freshnessMs) || freshnessMs < 0) throw new TypeError('freshnessMs must be a nonnegative number');
     if (typeof usageFreshnessMs !== 'number' || Number.isNaN(usageFreshnessMs) || usageFreshnessMs < 0) {
       throw new TypeError('usageFreshnessMs must be a nonnegative number');
     }
     const connection = await open(connectionOptions);
     try {
-      const read = () => observeAll({ connection, readReady:batchReady, readProcessTree });
+      let processTree;
+      const getTree = () => processTree ??= (readProcessTree ?? defaultReadProcessTree)();
+      const read = () => observeAll({ connection, readReady: group => batchReady(group, fileCache),
+        readProcessTree: fileCache ? getTree : readProcessTree });
       const first = await read();
       const wanted = new Set([...groups, ...(includeAllLive ? first.keys() : [])]);
       const samples = new Map(await Promise.all([...wanted].map(async group => {
         const target = first.get(group ?? 'origin') ?? absent(group);
         const dir = groupRunDir(group ?? 'origin', env);
-        const status = readJsonSample(path.join(dir, 'agent-status.json'), 'status');
+        const status = readJsonSample(path.join(dir, 'agent-status.json'), 'status', fileCache);
         const context = (await findRuntime(target.runtime))?.context;
-        const usage = context?.readUsageSample({ dir, sessionGroup: group, identity: target, env })
+        const usage = context?.readUsageSample({ dir, sessionGroup: group, identity: target, env, fileCache })
           ?? { error: 'missing', sampledAt: null };
         const usageFreshness = context?.usageSampleExpires === false ? Infinity : usageFreshnessMs;
         return [group, { target, status, usage, usageFreshness, sampled:await sampleTarget?.(group, target) }];
       })));
       let last;
-      try { last = await read(); }
+      try {
+        if (processTree) await Promise.resolve(processTree).then(resetProcessTreeConfirmation, () => {});
+        last = await read();
+      }
       catch (error) { if (!isIdentityError(error) && error.code !== 'TMUX_NO_SERVER') throw error; last = new Map(); }
       return new Map([...samples].map(([group, sample]) => {
         const { target, status, usage, usageFreshness } = sample;

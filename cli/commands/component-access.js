@@ -12,17 +12,20 @@ import { loadComponents } from '../lib/components.js';
 import { hostComponentGrants } from '../lib/sandbox/host-component.js';
 import { readComponentProfile, validateSandboxName } from '../lib/sandbox/profile.js';
 import { updateSandboxProfile } from '../lib/sandbox/profile-control.js';
-import { canonicalGrants, dashboardApiAction, DASHBOARD_API_ACTIONS } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { canonicalGrants, dashboardApiAction, DASHBOARD_API_ACTIONS,
+  inferQuotaAbove, inferQuotaStatus, requestedGrants, validInferQuota } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { lastUsed } from '../../skills/dashboard/src/lib/host-audit.js';
 
 const usage = `Usage: ${componentExecUsage}
        zylos component setup <name> [--json]
        zylos component access <name> show
        zylos component access <name> grant <permission>... [--own-channel] [--yes]
+       zylos component access <name> grant infer.use --rpm N --concurrency N
        zylos component access <name> grant --all --yes
        zylos component access <name> revoke <permission>... | --all
 Agents may run this command only at the verified owner's request.
 Channel permissions cover all channels by default. Use --own-channel to limit them to this component.
+Grant infer.use without quota flags to restore its default quota.
 Sensitive grants require --yes. Grant memory.write or schedules.write individually with --yes.
 Programs able to impersonate the component process on this machine can also use its access.`;
 
@@ -33,12 +36,20 @@ function installed(root, name) {
 }
 
 function accessPatch(name, verb, args) {
-  const { values: { all, yes, 'own-channel': own }, positionals } = parseArgs({
+  const { values: { all, yes, 'own-channel': own, rpm, concurrency }, positionals } = parseArgs({
     args, allowPositionals: true,
-    options: { all: { type: 'boolean' }, yes: { type: 'boolean' }, 'own-channel': { type: 'boolean' } },
+    options: { all: { type: 'boolean' }, yes: { type: 'boolean' }, 'own-channel': { type: 'boolean' },
+      rpm: { type: 'string' }, concurrency: { type: 'string' } },
   });
   if ((all && (positionals.length || own)) || (!all && !positionals.length)) throw new Error(usage);
   if (verb === 'revoke' && (own || yes)) throw new Error(usage);
+  let quota;
+  if (rpm !== undefined || concurrency !== undefined) {
+    if (verb !== 'grant' || all || positionals.length !== 1 || !dashboardApiAction(positionals[0])?.quota ||
+        !/^\d+$/.test(rpm ?? '') || !/^\d+$/.test(concurrency ?? '')) throw new Error(usage);
+    quota = { rpm: Number(rpm), concurrency: Number(concurrency) };
+    if (!validInferQuota(quota)) throw new Error('Inference quota is outside the allowed range.\n' + usage);
+  }
   const permissions = all ? DASHBOARD_API_ACTIONS.filter(action =>
     verb === 'revoke' || !dashboardApiAction(action).highSensitive) : positionals;
   const additions = [];
@@ -49,11 +60,39 @@ function accessPatch(name, verb, args) {
     if (own && !entry.scoped) throw new Error('--own-channel cannot restrict ' + action);
     if (entry.highSensitive && permissions.length !== 1) throw new Error('Grant ' + action + ' individually with --yes');
     if ((entry.sensitive || entry.highSensitive) && !yes) throw new Error('Granting ' + action + ' requires --yes');
-    additions.push(entry.scoped ? { action, scope: { channel: own ? name : '*' } } : { action });
+    const grant = { action };
+    if (entry.scoped) grant.scope = { channel: own ? name : '*' };
+    if (quota) grant.quota = quota;
+    additions.push(grant);
   }
-  return ({ dashboardApi }) => ({
-    dashboardApi: canonicalGrants([...dashboardApi.filter(grant => !permissions.includes(grant.action)), ...additions]),
-  });
+  return ({ dashboardApi }) => {
+    // Bulk grants preserve an existing approval. An explicit infer.use grant without flags resets it.
+    const retain = grant => !permissions.includes(grant.action) || (verb === 'grant' && all && grant.quota);
+    return { dashboardApi: canonicalGrants([...dashboardApi.filter(retain), ...additions]) };
+  };
+}
+
+function inferenceQuota(name, skillDir, grants) {
+  let sandbox;
+  try { sandbox = parseSkillMd(skillDir, { strict: true })?.frontmatter?.sandbox; }
+  catch { /* An unreadable declaration requests nothing. */ }
+  return inferQuotaStatus(grants, requestedGrants(sandbox, name).dashboardApi);
+}
+
+/** The post-install or post-upgrade hint is advisory. A profile that cannot be read must not be guessed. */
+export function inferenceQuotaHint(root, name, skillDir) {
+  let profile;
+  try { profile = readComponentProfile(root, name); }
+  catch (error) { if (error.code !== 'ENOENT') return null; }
+  const { effective, requested } = inferenceQuota(name, skillDir, profile?.dashboardApi ?? []);
+  if (!inferQuotaAbove(requested, effective)) return null;
+  const command = `zylos component access ${name} grant infer.use --rpm ${requested.rpm} --concurrency ${requested.concurrency}`;
+  return { requested, effective, command };
+}
+
+export function formatInferenceQuotaHint(name, { requested, effective, command }) {
+  return `${name} requests a higher inference quota (${requested.rpm} rpm, concurrency ${requested.concurrency}; ` +
+    `now ${effective.rpm}/${effective.concurrency}). To approve: ${command}`;
 }
 
 export async function componentAccess(root, name, verb, args, options) {
@@ -73,7 +112,8 @@ export async function componentAccess(root, name, verb, args, options) {
     profile = saved.profile;
   } else throw new Error(usage);
   const effective = profile?.enabled ? profile : hostComponentGrants({ name, profile, skillDir }, { root });
-  return { component: name, dashboardApi: canonicalGrants(effective.dashboardApi), lastUsed: lastUsed(root, name) ?? null };
+  return { component: name, dashboardApi: canonicalGrants(effective.dashboardApi), lastUsed: lastUsed(root, name) ?? null,
+    ...(verb === 'show' && { inferQuota: inferenceQuota(name, skillDir, effective.dashboardApi) }) };
 }
 
 function setupComponent(args) {

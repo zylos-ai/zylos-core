@@ -39,6 +39,17 @@ async function listMcpServerNames(env, cwd, signal) {
 
 export const dream = Object.freeze({
   decodeOutput: UNSUPPORTED,
+  decodeUsage(stdout, model) {
+    if (!stdout.trim()) return null;
+    const completed = stdout.trim().split('\n').map(line => JSON.parse(line)).at(-1);
+    const usage = completed?.type === 'turn.completed' && completed.usage;
+    if (!usage || typeof usage !== 'object') return null;
+    const fields = ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens',
+      'output_tokens', 'reasoning_output_tokens'];
+    const projected = Object.fromEntries(fields.filter(key => Number.isSafeInteger(usage[key]) && usage[key] >= 0)
+      .map(key => [key, usage[key]]));
+    return [{ model, usage: projected }];
+  },
   inspectToolAccess: UNSUPPORTED,
   defaultModel: 'gpt-6.1-terra',
   defaultEffort: 'medium',
@@ -47,7 +58,8 @@ export const dream = Object.freeze({
   async prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort, signal }) {
     const serverNames = await listMcpServerNames(env, cwd, signal);
     const answer = path.join(cwd, 'answer.json');
-    const args = ['-a', 'never', 'exec', '-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`,
+    const args = ['-a', 'never', 'exec', '-m', model,
+      ...(effort === undefined ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`]),
       '--sandbox', 'read-only', '--ignore-rules', '--skip-git-repo-check',
       '--ephemeral', ...DREAM_DISABLED_FEATURE_ARGS, '-c', 'web_search="disabled"',
       '-c', 'notify=[]', '-c', `developer_instructions=${JSON.stringify(instructions)}`,
@@ -78,6 +90,7 @@ export const dream = Object.freeze({
       args.push('-c', `${key}.enabled=true`);
     }
     // Large prompts exceed the OS per-argument limit. Write once and close stdin.
-    return { args: [...args, '-'], env, stdin: input, answer };
+    return { args: [...args, '--json', '-'], env, stdin: input, answer,
+      stdoutLinePrefix: '{"type":"turn.completed"' };
   },
 });

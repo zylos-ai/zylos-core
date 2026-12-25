@@ -4,6 +4,7 @@ name: Docker Image Check
 # the image reaches main, and checks what users would get: current glibc, a
 # non-root runtime and a Dashboard that answers after first start. Nothing is
 # pushed. Release publishing stays in docker-publish.yml.
+# Also checks that the dev-llm CLIs start as the default user and runner UIDs.
 on:
   pull_request:
     paths:
@@ -100,3 +101,90 @@ jobs:
       - name: Remove container
         if: always()
         run: docker rm -f zylos-check || true
+
+  dev-llm-image:
+    name: dev-llm image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      IMAGE: zylos-dev-llm-check
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build dev-llm image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: dev-llm
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: ${{ env.IMAGE }}
+
+      - name: Check the image for CLI login state
+        run: |
+          # Only root can inspect paths beneath /root.
+          docker run --rm --network none --user 0 --entrypoint bash "$IMAGE" -euc '
+            for path in /home/zylos/.claude /home/zylos/.codex /root/.claude /root/.codex; do
+              if [[ -e "$path" || -L "$path" ]]; then
+                echo "::error::Unexpected CLI state at $path"
+                exit 1
+              fi
+            done
+          '
+
+      - name: Check CLI startup as the default user and runner UIDs
+        run: |
+          set -euo pipefail
+          claude_version=$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' Dockerfile)
+          codex_version=$(sed -n 's/^ARG CODEX_VERSION=//p' Dockerfile)
+          [[ -n "$claude_version" && -n "$codex_version" ]]
+          for user in default 65534 1001; do
+            user_args=()
+            if [[ "$user" != default ]]; then
+              user_args=(--user "$user")
+            fi
+            docker run --rm --network none --workdir /tmp "${user_args[@]}" --entrypoint bash "$IMAGE" -euc '
+              echo "Checking CLIs as $1 (uid $(id -u))"
+              if [[ "$1" == default ]]; then
+                [[ "$(id -un)" == zylos ]]
+              else
+                [[ "$(id -u)" == "$1" ]]
+              fi
+              for name in $(compgen -e); do
+                case "$name" in
+                  ANTHROPIC_*|OPENAI_*|CLAUDE_*|CODEX_*)
+                    echo "::error::Unexpected environment variable $name"
+                    exit 1
+                    ;;
+                esac
+              done
+              temp_dir=$(mktemp -d)
+              export HOME="$temp_dir/home"
+              mkdir "$HOME" "$temp_dir/work"
+              cd "$temp_dir/work"
+              [[ "$(command -v claude)" == /usr/local/bin/claude ]]
+              [[ "$(command -v codex)" == /usr/local/bin/codex ]]
+              claude_version=$(claude --version)
+              codex_version=$(codex --version)
+              echo "$claude_version"
+              echo "$codex_version"
+              [[ "${claude_version%% *}" == "$2" ]]
+              [[ "$codex_version" == "codex-cli $3" ]]
+              claude --help >/dev/null
+              codex --help >/dev/null
+            ' bash "$user" "$claude_version" "$codex_version"
+          done

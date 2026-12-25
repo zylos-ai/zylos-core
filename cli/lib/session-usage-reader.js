@@ -1,5 +1,30 @@
 import fs from 'node:fs';
 
+export function createSessionFileCache() {
+  let previous = new Map(), current = new Map();
+  const signature = file => {
+    try {
+      const stat = fs.statSync(file);
+      return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+    } catch { return null; }
+  };
+  return {
+    advance() { previous = current; current = new Map(); },
+    read(file, kind, load) {
+      const key = JSON.stringify([file, kind]);
+      const before = signature(file);
+      const cached = current.get(key) ?? previous.get(key);
+      if (before && cached?.signature === before) {
+        current.set(key, cached);
+        return cached.value;
+      }
+      const value = load();
+      if (before && value && !value.error && before === signature(file)) current.set(key, { signature: before, value });
+      return value;
+    },
+  };
+}
+
 // Open once: an atomic rename cannot splice bytes from two different files.
 export function readSnapshot(file) {
   let fd;
@@ -13,7 +38,8 @@ export function readSnapshot(file) {
   } catch (error) { return { error: error.code === 'ENOENT' ? 'missing' : 'unparseable', mtime: null }; }
   finally { if (fd !== undefined) fs.closeSync(fd); }
 }
-export function readJsonSample(file, kind) {
+export function readJsonSample(file, kind, cache) {
+  if (cache) return cache.read(file, kind, () => readJsonSample(file, kind));
   const source = readSnapshot(file);
   let value;
   try { if (!source.error) value = JSON.parse(source.text); }

@@ -17,6 +17,7 @@ export const DASHBOARD_CAPABILITIES = Object.freeze({
     discoverChildren: 'optional',
     flush: 'required',
     projectWeights: 'optional',
+    callUsageDims: 'optional',
   }) }),
   // A HistoryParser class. Override sanitizeRecord for native fields that
   // must be excluded from both ordinary records and deferred detail views.

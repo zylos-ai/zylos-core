@@ -21,6 +21,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { readZylosConfigOrThrow, readZylosConfigStrict, readSessionMode, updateZylosConfigLocked, ZYLOS_DIR } from '../lib/config.js';
 import { getRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
+import { assertNoUpgrade, upgradeErrorDetails, restartRejectedByUpgrade, SAVED_DURING_UPGRADE, UPDATED_DURING_UPGRADE } from '../lib/upgrade-block.js';
 import { observeRuntimeGroups, requestConfigRestart, restartObservedGroups } from '../lib/config-restart.js';
 import { instructionPaths, isSplitInstructionsActive, buildInstructionFile, refreshSplitInstructions } from '../lib/runtime/instruction-builder.js';
 import { legacyUserInstructionPath } from '../lib/runtime/shared/instruction-paths.js';
@@ -202,13 +203,19 @@ export async function runtimeHooksReady(target) {
 export async function executeRuntimeSwitch(target, flags, { read = readZylosConfigStrict, mode = readSessionMode,
   runtimeFor = getRuntime, prepareCli, credentials = applyCredentials, baseUrl = applyBaseUrl,
   hooksReady = runtimeHooksReady, write = updateZylosConfigLocked, observe = observeRuntimeGroups,
-  restart = requestConfigRestart, stdin = process.stdin,
+  restart = requestConfigRestart, stdin = process.stdin, guard = assertNoUpgrade,
 } = {}) {
   const credentialsSaved = [], warnings = [];
   // A failure after a save keeps the warnings collected so far (for example a
   // settings.json key that overrides the saved credential and fails the probe).
   const fail = (code, message, extra = {}) => ({ ok: false, error: { code, message, persisted: [...credentialsSaved],
     ...(warnings.length ? { warnings: [...warnings] } : {}), ...extra } });
+  const confirmRestart = affected => {
+    const groups = affected.map(row => row.sessionGroup);
+    const message = groups.length ? `This change may interrupt ${groups.join(', ')}.` : 'Could not verify which sessions are running.';
+    return fail('CONFIRMATION_REQUIRED', `${message} Rerun zylos runtime ${target} with --yes to confirm.`, { groups });
+  };
+  try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
   const parsed = parseRuntimeFlags(flags);
   if (!SUPPORTED_RUNTIMES.includes(target)) return fail('RUNTIME_UNSUPPORTED', 'Unsupported runtime');
   let selected;
@@ -238,6 +245,7 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
   const fullPath = previousBaseline !== target || parsed.hasApiKey || parsed.hasSetupToken || parsed.hasBaseUrl;
   if (fullPath) {
     if (selected.identity.findExecutable() === null) {
+      try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
       try {
         const { installCliOnUse } = await import('./init.js');
         const installation = await installCliOnUse(selected, { prepare: prepareCli });
@@ -250,6 +258,7 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
         return fail('RUNTIME_NOT_INSTALLED', error.message);
       }
     }
+    try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
     try {
       for (const [key, value, save] of [
         ['apiKey', parsed.apiKey, () => credentials(selected, { apiKey: parsed.apiKey }, warnings)],
@@ -320,12 +329,9 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       if (observedMode !== null) {
         before = await observeFor(target, observedMode);
         const affected = before.groups.filter(row => row.inherits !== false && ['restart_needed', 'unknown'].includes(row.status));
-        if (!parsed.yes && (affected.length || !before.groupsComplete)) {
-          const groups = affected.map(row => row.sessionGroup);
-          const message = groups.length ? `This change may interrupt ${groups.join(', ')}.` : 'Could not verify which sessions are running.';
-          return fail('CONFIRMATION_REQUIRED', `${message} Rerun zylos runtime ${target} with --yes to confirm.`, { groups });
-        }
+        if (!parsed.yes && (affected.length || !before.groupsComplete)) return confirmRestart(affected);
       }
+      try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
       try {
         const saved = write({ set: { runtime: target } });
         previousBaseline = saved.previous.runtime ?? DEFAULT_RUNTIME; baseline = saved.config.runtime ?? DEFAULT_RUNTIME;
@@ -345,15 +351,34 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
     await restartObservedGroups(observed, {
       restart, modeChanged: sessionMode !== observedMode, skipStartingRuntime: baseline,
     });
+    if (restartRejectedByUpgrade(observed)) {
+      return fail('UPGRADE_IN_PROGRESS', SAVED_DURING_UPGRADE, { persisted: [...credentialsSaved, 'runtime'] });
+    }
+  } else if (!changed && baseline === target) {
+    // A ready legacy session can have a known live runtime without launch config.
+    const candidates = observed.groups.filter(group =>
+      group.inherits === true && ['restart_needed', 'unknown'].includes(group.status) &&
+      group.runId && SUPPORTED_RUNTIMES.includes(group.liveRuntime) && group.liveRuntime !== baseline);
+    if (candidates.length) {
+      if (!parsed.yes) return confirmRestart(candidates);
+      try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
+      // The helper writes restart outcomes to the same rows returned in observed.groups.
+      const repair = { groups: candidates };
+      await restartObservedGroups(repair, { restart, skipStartingRuntime: baseline });
+      if (restartRejectedByUpgrade(repair)) {
+        return fail('UPGRADE_IN_PROGRESS', 'Core upgrade is in progress. Some sessions may not have restarted. Retry after the upgrade finishes.');
+      }
+    }
   }
   return { ok: true, data: { result: changed ? 'saved' : 'unchanged', previousBaseline, baseline,
     credentialsSaved, sessionMode, ...observed, warnings } };
 }
 
 export async function executeRuntimeUpgrade(target, flags, { runtimeFor = getRuntime, mode = readSessionMode,
-  observe = observeRuntimeGroups, restart = requestConfigRestart, runFile = exec,
+  observe = observeRuntimeGroups, restart = requestConfigRestart, runFile = exec, guard = assertNoUpgrade,
 } = {}) {
   const fail = (code, message, extra = {}) => ({ ok: false, error: { code, message, ...extra } });
+  try { guard(); } catch (error) { return fail(error.code, error.message, { persisted: [], ...upgradeErrorDetails(error) }); }
   if (!target || target.startsWith('-')) return fail('INVALID_ARGUMENT', 'Usage: zylos runtime upgrade <runtime> [--yes] [--json]');
   const invalid = flags.find((flag, index) => !['--yes', '--json'].includes(flag) || flags.indexOf(flag) !== index);
   if (invalid !== undefined) return fail('INVALID_ARGUMENT', `Invalid or duplicate option: ${invalid}`);
@@ -382,6 +407,7 @@ export async function executeRuntimeUpgrade(target, flags, { runtimeFor = getRun
     return fail('CONFIRMATION_REQUIRED', `${impact} Rerun zylos runtime upgrade ${target} with --yes to confirm.`, { groups });
   }
 
+  try { guard(); } catch (error) { return fail(error.code, error.message, { persisted: [], ...upgradeErrorDetails(error) }); }
   let update, timedOut = false;
   try {
     update = await selected.install.upgradeCli({ root: ZYLOS_DIR, execFile: async (...args) => {
@@ -405,6 +431,7 @@ export async function executeRuntimeUpgrade(target, flags, { runtimeFor = getRun
   // Reobserve after the upgrade and use only these run IDs for a confirmed restart.
   const observed = confirmed ? await observeGroups() : before;
   if (confirmed) await restartObservedGroups(observed, { restart });
+  if (restartRejectedByUpgrade(observed)) return fail('UPGRADE_IN_PROGRESS', UPDATED_DURING_UPGRADE, { persisted: ['binary'] });
   return { ok: true, data: { result: 'updated', ...observed } };
 }
 

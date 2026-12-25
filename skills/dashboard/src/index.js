@@ -4,7 +4,7 @@
 
 import { createInstalledVersionReader } from './lib/installed-versions.js';
 import { CoreState } from './lib/core-state.js';
-import { createSessionObservations } from './lib/session-observations.js';
+import { createSessionObservations, createInstancePayloadReader } from './lib/session-observations.js';
 import { createTranscriptSnapshot } from './lib/collectors/transcript-snapshot.js';
 import { loadCoreModule, resolveCoreDirectory } from './lib/core-modules.js';
 import { execFile } from 'node:child_process';
@@ -58,6 +58,7 @@ import { SystemCollector } from './lib/collectors/system-collector.js';
 import { UsageTranscripts } from './lib/collectors/usage-transcripts.js';
 import { StateEngine } from './lib/state-engine.js';
 import { runMetricMaintenance } from './lib/metric-maintenance.js';
+import { createCheckpointService } from './lib/checkpoint-service.js';
 import { EventLoopMonitor } from './lib/event-loop-monitor.js';
 import { SseHub } from './lib/sse.js';
 import { FleetPoller, stateToFleetRecord, fleetStateFromObjects } from './lib/fleet-poller.js';
@@ -81,6 +82,7 @@ import { ThreadpoolWatchdog } from './lib/threadpool-watchdog.js';
 import { MemoryBrowser, memoryErrorPayload } from './lib/memory-browser.js';
 import { avatarFileInfo, handleInstanceAvatar } from './lib/instance-avatar.js';
 import { agentColor } from '../public/js/agent-color.js';
+import { priceOverrides } from '../public/js/pricing-form.js';
 import { C4Reader } from './lib/c4-reader.js';
 import { createDisplayNames } from './lib/workbench/display-names.js';
 import { workbenchGroupKey, workbenchGroupDetailKey, workbenchFailure } from './lib/workbench/group-http.js';
@@ -95,6 +97,7 @@ import { createSessionHostRoutes } from './lib/session-host-routes.js';
 import { createGroupDeletionRoutes } from './lib/workbench/group-deletion.js';
 import { createGroupsApi, groupCounts, groupListRows } from './lib/workbench/groups-api.js';
 import { createUsageCostReader, createUsageSummaryReader } from './lib/workbench/usage-api.js';
+import { createUsageSeriesReader } from './lib/workbench/usage-series-cache.js';
 import { handlePushTargets } from './lib/push-target-routes.js';
 import { isSameOriginRequest } from './lib/request-origin.js';
 import { createWorkbenchReadWorkers } from './lib/workbench/read-workers.js';
@@ -117,6 +120,8 @@ import { createApiKeyRoutes } from './lib/api-key-routes.js';
 import { createDevicePairingRoutes } from './lib/device-pairing.js';
 import { handleDashboardCors } from './lib/dashboard-cors.js';
 import { handleInferRoutes } from './lib/infer-routes.js';
+import { createRuntimeInfer } from './lib/infer-runtime.js';
+import { createInferLimiter } from './lib/infer-limiter.js';
 import { handleSpeechRoutes } from './lib/speech-routes.js';
 import { createSpeechTickets } from './lib/speech-tickets.js';
 import { createSttStream } from './lib/speech-stt-stream.js';
@@ -126,10 +131,9 @@ import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
 import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-requests.js';
 import { notifySettingsRequest } from './lib/settings-request-notice.js';
-import { handleAction, instanceDefaults, modelObservationMatch } from './lib/actions.js';
+import { handleAction } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
-import { groupRestartState } from './lib/group-model-state.js';
-import { isNewerVersion } from './lib/version-utils.js';
+import { groupRuntimeInfo } from './lib/group-model-state.js';
 import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runtimeDefaults, handleRuntimeOptions } from './lib/runtime-api.js';
 
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime, runtimeInstallPolicy, runtimesWith } = await loadCoreModule('runtime/index.js');
@@ -178,12 +182,28 @@ try {
   process.exit(1);
 }
 
-const workbenchReads = createWorkbenchReadWorkers(dbPath);
+const checkpoints = createCheckpointService({
+  store, dbPath,
+  onEvent(event, details) {
+    if (event === 'checkpoint' && details.duration_ms < 1_000) return;
+    process.stderr.write(`[checkpoint] ${event} ${JSON.stringify(details)}\n`);
+  },
+});
+const workbenchReads = createWorkbenchReadWorkers(dbPath, config.zylosDir);
+const usageSeriesRevision = store.db.prepare('SELECT version FROM usage_series_revision WHERE id = 1').pluck();
+const readCachedUsageSeries = createUsageSeriesReader(options => workbenchReads.report('usageSeries', options), {
+  deletionVersion: () => `${usageSeriesRevision.get()}:${c4Reader.messageDeletionVersion()}`,
+});
 
 let publishCoreStateChange = () => {};
 const sessionObservations = createSessionObservations({ zylosDir: config.zylosDir });
 const coreState = new CoreState({ zylosDir: config.zylosDir, sessionObservations, onSample: () => publishCoreStateChange() });
 const auth = new AuthGate(config, store);
+const inferLimiter = createInferLimiter();
+const runtimeInfer = createRuntimeInfer({
+  root: config.zylosDir, defaultRuntimeId: () => defaultRuntime(),
+  readConfig: () => loadZylosConfig(config.zylosDir), installedVersions,
+});
 const memoryBrowser = new MemoryBrowser({ zylosDir: config.zylosDir });
 const observerInstaller = new ObserverInstaller({ dataDir: config.dataDir });
 const observerTargets = createObserverTargets();
@@ -228,7 +248,7 @@ observerService.ensureCoordinatorOwnership = async () => {
 
 // 3. Sanitizer
 const sanitizer = new Sanitizer(config.zylosDir);
-const coreLogImporter = new CoreLogImporter({ store, zylosDir: config.zylosDir, sanitizer,
+const coreLogImporter = new CoreLogImporter({ store, zylosDir: config.zylosDir, config, sanitizer,
   onImport: event => {
     scheduleHistoryBroadcast();
     for (const { instance } of eventDrivenCollectors) instance.afterImport(event);
@@ -261,14 +281,18 @@ const healthAlerts = createHealthAlerts({
 });
 const usageTranscripts = new UsageTranscripts(store, config, {
   collectors: Object.fromEntries(usageRuntimes.map(runtime => [runtime.id, runtime.collector])),
-  getSnapshot: createTranscriptSnapshot({ zylosDir: config.zylosDir }),
+  getSnapshot: createTranscriptSnapshot({ zylosDir: config.zylosDir, getObservedBatch: () => sessionObservations.peek() }),
   getSnapshotKey: () => coreState.costKey,
 });
-const usageCollectors = usageRuntimes.map(({ collector }) => ({
+const usageCollectors = usageRuntimes.map(({ id, collector }) => ({
+  id,
   collector,
   instance: collector.create(store, config, { transcripts: usageTranscripts }),
 }));
 const eventDrivenCollectors = usageCollectors.filter(({ collector }) => collector.eventDriven);
+function reportUsageCollectorError(error, item) {
+  process.stderr.write(`[${item?.collector.logName ?? 'usage'}] collection failed: ${error.message}\n`);
+}
 
 // Wrap the instance entry points, so timer and initial reads have the same
 // attribution, including synchronous continuations after async I/O.
@@ -467,27 +491,8 @@ function runtimeVersionRecord(runtime) {
     installed: installedVersions(), latest: versionChecker.getLatest(), unsupported: versionChecker.unsupportedIds(),
   });
 }
-function groupRuntimeInfo(row) {
-  const runtime = row.runtime ?? row.target?.runtime ?? null;
-  const versions = runtimeVersionRecord(runtime);
-  const runningVersion = row.runningVersion ?? null;
-  const desired = row.desired ? row.desired.mode === 'override' ? row.desired : 'default' : row.target?.model;
-  const { model: defaultModel, effort: defaultEffort } = instanceDefaults(runtime, config.zylosDir);
-  const model = row.model ?? null, effort = row.effort ?? null;
-  const desiredModel = typeof desired === 'object' && desired ? desired.model : defaultModel;
-  const desiredEffort = typeof desired === 'object' && desired ? desired.effort : defaultEffort;
-  const modelMatches = modelObservationMatch(runtime, row.modelObserved ? { model, effort } : null,
-    { model: desiredModel, effort: desiredEffort });
-  const modelChanged = modelMatches === undefined
-    ? (model && desiredModel && model !== desiredModel) || (effort && desiredEffort && effort !== desiredEffort)
-    : modelMatches === false;
-  return { runtime, model, effort, runningVersion, installedVersion: versions.installed, update: versions.update,
-    ...(modelMatches !== undefined && { modelMatches }),
-    ...groupRestartState(row, modelMatches, modelChanged,
-      (runningVersion && versions.installed && isNewerVersion(versions.installed, runningVersion)) ||
-      (row.desired?.runtime && runtime !== row.desired.runtime)) };
-}
-const groupsApi = createGroupsApi({ workbench, groupConfig, getRuntimeInfo: groupRuntimeInfo });
+const groupsApi = createGroupsApi({ workbench, groupConfig,
+  getRuntimeInfo: row => groupRuntimeInfo(row, { zylosDir: config.zylosDir, runtimeVersionRecord }) });
 const scheduleReader = createScheduleRead({ zylosDir: config.zylosDir, scheduleTz, displayNames,
   getSnapshot: () => workbench.getSnapshot(),
   readPreviews: options => workbenchReads.report('schedulePreviews', options) });
@@ -551,9 +556,9 @@ function explicitSingleSession() {
   return result.state === 'ok' && Object.hasOwn(result.config, 'session_mode') && result.config.session_mode === 'single';
 }
 
-async function refreshDashboardState({ fresh = false } = {}) {
-  await coreState.refresh({ fresh });
-  return workbench.getSnapshot(undefined, { cachedObservations: true });
+async function refreshDashboardState({ fresh = false, maxAgeMs } = {}) {
+  await coreState.refresh({ fresh, maxAgeMs });
+  return workbench.getSnapshot(undefined, { cachedObservations: true, reuseBatch: maxAgeMs !== undefined });
 }
 
 const readFleetCost = createUsageCostReader(options => workbenchReads.report('usageCost', options));
@@ -940,11 +945,7 @@ async function runInitialCollectors() {
   try { await systemCollector.warmup(); } catch (err) {
     process.stderr.write(`[startup] System collector warmup failed: ${err.message}\n`);
   }
-  for (const { collector, instance } of usageCollectors) {
-    try { await instance.collect(); } catch (err) {
-      process.stderr.write(`[startup] ${collector.logName} initial run failed: ${err.message}\n`);
-    }
-  }
+  await usageTranscripts.collectAll(usageCollectors, reportUsageCollectorError);
 }
 
 async function startupSequence({ initialCollectors = true } = {}) {
@@ -965,10 +966,7 @@ function loadZylosConfig(zylosDir, fallback = {}) {
 
 const checkReadiness = createReadinessCheck();
 
-async function readInstancePayload() {
-  await Promise.all([refreshDashboardState({ fresh: true }), scheduleTz()]);
-  return buildInstancePayload();
-}
+const readInstancePayload = createInstancePayloadReader({ refreshDashboardState, scheduleTz, buildInstancePayload });
 
 function scheduleFailure(res, error) {
   sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
@@ -1085,6 +1083,7 @@ async function handleApi(req, res, pathname, url, history) {
         uptimeSeconds: Math.round(process.uptime()),
         event_loop: eventLoopMonitor.snapshot(),
         threadpool: threadpoolWatchdog.snapshot(),
+        checkpoint: checkpoints.snapshot(),
         source: stateEngine.getSourceHealth()
       } : {})
     });
@@ -1188,12 +1187,10 @@ async function handleApi(req, res, pathname, url, history) {
         sendJson(res, 200, hostSeries(store, { range, pm2Data: pm2Collector.getLatestPM2Data() }));
       } else {
         const tz = (await scheduleTz()).tz;
-        const { series, intervals } = await workbenchReads.report('usageSeries', {
-          range, tz, now: new Date(), since: url.searchParams.get('since'), until: url.searchParams.get('until'),
+        const series = await readCachedUsageSeries({
+          range, tz, since: url.searchParams.get('since'), until: url.searchParams.get('until'),
         });
-        const messages = c4Reader.getMessageSeries({ since: series.since, until: series.until, intervals });
-        sendJson(res, 200, { ...series, messages: messages.points, messagesReason: messages.reason ?? null,
-          messagesSampledAt: messages.sampledAt ?? null, totals: { ...series.totals, messages: messages.total } });
+        sendJson(res, 200, series);
       }
     } catch (error) { workbenchFailure(res, error); }
     return true;
@@ -1299,6 +1296,8 @@ function settingsPayload(runtime) {
     runtime,
     builtInModels: Object.keys(prices.defaultModelPrices),
     builtInPriorityModels: serviceTier ? Object.keys(prices.serviceTiers[serviceTier] || {}) : [],
+    defaultModelPrices: prices.defaultModelPrices,
+    defaultPriorityModelPrices: serviceTier ? prices.serviceTiers[serviceTier] || {} : null,
     modelPrices: modelPricesForRuntime(config, prices),
     priorityModelPrices: serviceTier ? modelPricesForRuntime(config, prices, serviceTier) : null,
     runtimeModelPrices: config.runtimeModelPrices,
@@ -1314,16 +1313,11 @@ function settingsPayload(runtime) {
   };
 }
 
-function validateModelPrices(modelPrices, requiredModels) {
+function validateModelPrices(modelPrices) {
   const errors = [];
   if (typeof modelPrices !== 'object' || modelPrices === null || Array.isArray(modelPrices)) {
     errors.push('modelPrices must be an object');
     return errors;
-  }
-  for (const builtIn of requiredModels) {
-    if (!(builtIn in modelPrices)) {
-      errors.push(`Cannot remove built-in model: ${builtIn}`);
-    }
   }
   for (const [prefix, prices] of Object.entries(modelPrices)) {
     if (!prefix || typeof prefix !== 'string') {
@@ -1370,10 +1364,10 @@ function validateRuntimeSettings(body, runtime) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return ['Runtime settings must be an object'];
   const unknown = Object.keys(body).filter(key => !['modelPrices', 'priorityModelPrices', 'fastModeMultiplier'].includes(key));
   if (unknown.length) errors.push(`Unknown keys not allowed: ${unknown.join(', ')}`);
-  if (body.modelPrices !== undefined) errors.push(...validateModelPrices(body.modelPrices, Object.keys(prices.defaultModelPrices)));
+  if (body.modelPrices !== undefined) errors.push(...validateModelPrices(body.modelPrices));
   if (body.priorityModelPrices !== undefined) {
     if (fastMode?.mode !== 'service_tier') errors.push(`priorityModelPrices is not supported for ${runtime} runtime`);
-    else errors.push(...validateModelPrices(body.priorityModelPrices, Object.keys(prices.serviceTiers[fastMode.serviceTier])));
+    else errors.push(...validateModelPrices(body.priorityModelPrices));
   }
   if (body.fastModeMultiplier !== undefined) {
     if (fastMode?.mode !== 'multiplier') errors.push(`fastModeMultiplier is not supported for ${runtime} runtime`);
@@ -1411,6 +1405,14 @@ async function handleSettingsUpdate(req, res) {
     if (Object.hasOwn(pricing, runtime)) errors.push(...validateRuntimeSettings(patch, runtime));
   }
   if (errors.length) { sendJson(res, 400, { error: errors.join('; ') }); return; }
+  // A saved table holds only the rows that differ from the built-in prices; the other rows follow price updates.
+  updates = Object.fromEntries(Object.entries(updates).map(([runtime, patch]) => {
+    const { defaultModelPrices, serviceTiers, fastMode } = pricing[runtime];
+    const saved = { ...patch };
+    if (patch.modelPrices !== undefined) saved.modelPrices = priceOverrides(patch.modelPrices, defaultModelPrices);
+    if (patch.priorityModelPrices !== undefined) saved.priorityModelPrices = priceOverrides(patch.priorityModelPrices, serviceTiers[fastMode.serviceTier]);
+    return [runtime, saved];
+  }));
 
   try {
     await mutateConfig(config.configPath, existing => {
@@ -1634,8 +1636,8 @@ export function createServer() {
       publishCoreStateChange();
     } })) return;
     if (speechTickets.handle(req, res, url)) return;
-    if (await handleInferRoutes(req, res, url, { auth, root: config.zylosDir })) return;
-    if (await handleSpeechRoutes(req, res, url, { auth, root: config.zylosDir })) return;
+    if (await handleInferRoutes(req, res, url, { auth, root: config.zylosDir, limiter: inferLimiter, runtimeInfer })) return;
+    if (await handleSpeechRoutes(req, res, url, { auth, root: config.zylosDir, runtimeInfer })) return;
     if (await handleChatAttachments(req, res, url, { auth, config, sender, attachments,
       readMode: () => loadZylosConfig(config.zylosDir).session_mode })) return;
     if (pathname.startsWith('/api/conversations/')) {
@@ -1748,11 +1750,11 @@ export function createServer() {
       return;
     }
 
-    const detailWrite = pathname.match(/^\/api\/groups\/([^/]+)\/(config|actions\/(interrupt|chop-chop|restart|start))$/);
+    const detailWrite = pathname.match(/^\/api\/groups\/([^/]+)\/(config|actions\/(interrupt|chop-chop|restart|start|stop))$/);
     if (detailWrite && req.method === (detailWrite[2] === 'config' ? 'PUT' : 'POST')) {
       try {
         const key = workbenchGroupKey(detailWrite[1]);
-        const body = await readJsonBody(req, 4096, { allowEmpty: detailWrite[3] === 'start' });
+        const body = await readJsonBody(req, 4096, { allowEmpty: ['start', 'stop'].includes(detailWrite[3]) });
         const result = detailWrite[2] === 'config'
           ? await groupConfig.submit(key, body)
           : await groupAction(key, detailWrite[3], body);
@@ -1981,6 +1983,7 @@ if (isMain && process.argv.includes('--smoke')) {
     state: coreState.getState().state
   }, null, 2));
   workbenchReads.close();
+  await checkpoints.close();
   store.close();
 } else if (isMain) {
   await observerService.startup();
@@ -2023,6 +2026,7 @@ if (isMain && process.argv.includes('--smoke')) {
   server.listen(config.port, config.host, () => {
     threadpoolWake.start();
     threadpoolWatchdog.start(shutdownDashboard);
+    checkpoints.start();
     coreLogImporter.start();
     console.log(`zylos-dashboard listening on http://${config.host}:${config.port}`);
     setTimeout(() => {
@@ -2033,7 +2037,7 @@ if (isMain && process.argv.includes('--smoke')) {
         // Start periodic collectors
         pm2Collector.start(60_000);
         systemCollector.start(30_000);
-        for (const { instance } of usageCollectors) instance.start(5_000);
+        usageTranscripts.start(usageCollectors, 5_000, reportUsageCollectorError);
 
         // Start snapshot timer
         stateEngine.startSnapshotTimer();
@@ -2048,6 +2052,7 @@ if (isMain && process.argv.includes('--smoke')) {
           if (retentionRun || retentionAbort.signal.aborted) return;
           retentionRun = eventLoopMonitor.runTask('metrics.retention', () => runMetricMaintenance(store, {
             configPath: config.configPath,
+            requestCheckpoint: store.checkpointWorkerEnabled ? checkpoints.request : undefined,
             lastConversionDate, signal: retentionAbort.signal,
           })).then((result) => {
             lastConversionDate = result.lastConversionDate;
@@ -2072,14 +2077,16 @@ if (isMain && process.argv.includes('--smoke')) {
     const shutdownDeadline = performance.now() + 10_000;
     threadpoolWake.stop();
     threadpoolWatchdog.stop();
+    if (retentionTimer) clearInterval(retentionTimer);
+    retentionAbort.abort();
+    const checkpointShutdown = checkpoints.close();
     const pendingNaming = server.closeNaming();
     pm2Collector.stop();
     systemCollector.stop();
     for (const { instance } of usageCollectors) instance.stop();
+    await usageTranscripts.stop();
     stateEngine.stopSnapshotTimer();
     await coreState.stop();
-    if (retentionTimer) clearInterval(retentionTimer);
-    retentionAbort.abort();
     await retentionRun;
     fleetPoller.stop();
     sse.closeAll();
@@ -2109,6 +2116,7 @@ if (isMain && process.argv.includes('--smoke')) {
     await pendingNaming;
     eventLoopMonitor.stop();
     c4Reader.close();
+    await checkpointShutdown;
     store.close();
     process.exit(exitCode);
   }

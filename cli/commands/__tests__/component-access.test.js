@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { componentAccess } from '../component-access.js';
+import { componentAccess, inferenceQuotaHint } from '../component-access.js';
+import { sandboxCommand } from '../sandbox.js';
 import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { begin } from '../../lib/sandbox/component-operation.js';
 import { upgradeTransactionPath } from '../../lib/sandbox/admission.js';
@@ -105,7 +106,8 @@ test('component access CLI grants across channels, limits a grant, then revokes 
     return JSON.parse(child.stdout);
   }
   const auto = [{ action: 'usage.read' }];
-  assert.deepEqual(invoke('show'), { component: 'example', dashboardApi: [{ action: 'instance.read' }, ...auto], lastUsed: null });
+  assert.deepEqual(invoke('show'), { component: 'example', dashboardApi: [{ action: 'instance.read' }, ...auto], lastUsed: null,
+    inferQuota: { effective: { rpm: 30, concurrency: 2 }, source: 'default', requested: null } });
   assert.equal(fs.existsSync(file), false);
   invoke('grant', 'schedules.read', '--yes');
   assert.deepEqual(read().dashboardApi, [{ action: 'instance.read' }, schedule]);
@@ -342,3 +344,79 @@ for (const occupied of [false, true]) {
     }
   });
 }
+
+function declareInferenceQuota(dir) {
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), `---
+name: example
+sandbox:
+  dashboard_api:
+    - action: infer.use
+      quota: { rpm: 60, concurrency: 2 }
+---
+`);
+}
+
+test('component access requires both quota flags, saves approval and restores the default', linux, async t => {
+  const { access, read, dir, file } = fixture(t);
+  declareInferenceQuota(dir);
+  const quota = { rpm: 60, concurrency: 2 };
+  const initial = await access('show');
+  assert.deepEqual(initial.inferQuota, { effective: { rpm: 30, concurrency: 2 }, source: 'default', requested: quota });
+  assert.ok(initial.dashboardApi.some(grant => grant.action === 'infer.use'));
+  assert.deepEqual(initial.dashboardApi.find(grant => grant.action === 'infer.use'), { action: 'infer.use' });
+
+  for (const flags of [
+    ['grant', 'infer.use', '--rpm', '60'],
+    ['grant', 'infer.use', '--concurrency', '2'],
+    ['grant', 'stt.use', '--rpm', '60', '--concurrency', '2'],
+    ['grant', 'infer.use', '--rpm', '601', '--concurrency', '2'],
+    ['revoke', 'infer.use', '--rpm', '60', '--concurrency', '2'],
+  ]) await assert.rejects(access(...flags), /Usage/);
+  assert.equal(fs.existsSync(file), false);
+
+  await access('grant', 'infer.use', '--rpm', '60', '--concurrency', '2');
+  assert.deepEqual(read().dashboardApi.find(grant => grant.action === 'infer.use'), { action: 'infer.use', quota });
+  assert.deepEqual((await access('show')).inferQuota, { effective: quota, source: 'approved', requested: quota });
+  await access('grant', '--all', '--yes');
+  assert.deepEqual((await access('show')).inferQuota, { effective: quota, source: 'approved', requested: quota });
+  await access('grant', 'infer.use');
+  assert.deepEqual(read().dashboardApi.find(grant => grant.action === 'infer.use'), { action: 'infer.use' });
+  assert.deepEqual((await access('show')).inferQuota, initial.inferQuota);
+});
+
+test('install quota hint includes the approval command only when the request exceeds the saved quota', t => {
+  const { root, dir, save, read } = fixture(t);
+  declareInferenceQuota(dir);
+  const requested = { rpm: 60, concurrency: 2 };
+  const command = 'zylos component access example grant infer.use --rpm 60 --concurrency 2';
+  const hint = () => inferenceQuotaHint(root, 'example', dir);
+  assert.deepEqual(hint(), { requested, effective: { rpm: 30, concurrency: 2 }, command });
+  save({ dashboardApi: [{ action: 'infer.use', quota: { rpm: 100, concurrency: 1 } }] });
+  assert.deepEqual(hint(), { requested, effective: { rpm: 100, concurrency: 1 }, command });
+  save({ dashboardApi: [{ action: 'infer.use', quota: requested }] });
+  assert.equal(hint(), null);
+  assert.deepEqual(read().dashboardApi, [{ action: 'infer.use', quota: requested }]);
+});
+
+test('sandbox upgrade-status keeps JSON output and includes quota hints only after upgrade', async t => {
+  const { root, dir, save } = fixture(t);
+  declareInferenceQuota(dir);
+  const messages = t.mock.method(console, 'log', () => {});
+  const run = async phase => {
+    const status = { status: 200, phase };
+    await sandboxCommand(['upgrade-status', 'example'], { root, readUpgradeStatus: async () => status });
+    const call = messages.mock.calls.at(-1);
+    assert.equal(call.arguments.length, 1);
+    return JSON.parse(call.arguments[0]);
+  };
+  assert.deepEqual(await run('installing'), { status: 200, phase: 'installing' });
+  const expected = {
+    requested: { rpm: 60, concurrency: 2 },
+    effective: { rpm: 30, concurrency: 2 },
+    command: 'zylos component access example grant infer.use --rpm 60 --concurrency 2',
+  };
+  for (const phase of ['upgraded', 'restart_pending']) assert.deepEqual((await run(phase)).inferQuotaHint, expected);
+  save({ dashboardApi: [{ action: 'infer.use', quota: expected.requested }] });
+  assert.deepEqual(await run('upgraded'), { status: 200, phase: 'upgraded' });
+  assert.equal(messages.mock.callCount(), 4);
+});

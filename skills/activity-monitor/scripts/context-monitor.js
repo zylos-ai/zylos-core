@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isMainModule } from './is-main-module.js';
 
-const { DEFAULT_RUNTIME, findRuntime } = await loadCoreModule('runtime/index.js');
+const { DEFAULT_RUNTIME } = await loadCoreModule('runtime/descriptors.js');
+const { findHookCapabilities } = await loadCoreModule('runtime/hook-capabilities.js');
 const { UNSUPPORTED } = await loadCoreModule('runtime/contract.js');
 const { runDirFromEnv, RUN_FILES, hookErrorLogPath } = await loadCoreModule('session-group-paths.js');
 
@@ -34,7 +35,7 @@ export async function publishContextSample(raw, { env = process.env, now = Date.
   const location = runDirFromEnv(env);
   let id = DEFAULT_RUNTIME;
   try { id = JSON.parse(env.ZYLOS_MODEL_CONFIG || '{}')?.runtime || DEFAULT_RUNTIME; } catch { /* Keep the default for malformed optional metadata. */ }
-  const runtime = await findRuntime(id);
+  const runtime = await findHookCapabilities(id);
   const statusLine = runtime?.context.statusLine;
   if (!statusLine || statusLine === UNSUPPORTED) throw new Error('Unsupported statusLine runtime');
   const sample = statusLine.normalize({ ...status });

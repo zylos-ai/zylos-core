@@ -76,6 +76,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 USER zylos
 
+# ── Development/test image with runtime CLIs ──────────────────────────────────
+FROM dev AS dev-llm
+ARG CLAUDE_CODE_VERSION=2.1.357
+ARG CODEX_VERSION=0.180.0
+USER root
+RUN export HOME=/tmp/llm-build npm_config_cache=/tmp/llm-build/npm-cache \
+    && mkdir -p "$HOME" \
+    && npm install -g --prefix /usr/local \
+        "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+        "@openai/codex@${CODEX_VERSION}" \
+    && claude_version="$(/usr/local/bin/claude --version)" \
+    && test "${claude_version%% *}" = "$CLAUDE_CODE_VERSION" \
+    && test "$(/usr/local/bin/codex --version)" = "codex-cli $CODEX_VERSION" \
+    && rm -rf /tmp/llm-build
+ENV DISABLE_AUTOUPDATER=1
+USER zylos
+
 # ── Default target ────────────────────────────────────────────────────────────
 # Keep the product image as the last stage so a plain `docker build` and the
 # release workflow never produce the development image.

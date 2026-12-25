@@ -1,4 +1,6 @@
+import { runtimeLauncherWrapsNative } from '../descriptors.js';
 import { dream } from './dream.js';
+import { infer } from './infer.js';
 import { health } from './health.js';
 import { auth } from './auth.js';
 import { context } from './context.js';
@@ -19,7 +21,7 @@ import { validateSessionOverride as validateOverride } from './orchestrator.js';
 const id = 'agy';
 const identity = Object.freeze({
   ...createIdentity(id),
-  launcherWrapsNative: false,
+  launcherWrapsNative: runtimeLauncherWrapsNative(id),
 });
 
 export default Object.freeze({
@@ -41,8 +43,9 @@ export default Object.freeze({
   }),
   auth,
   dream,
+  infer,
   health,
-  launch: Object.freeze({ modelConfig, validateOverride, prepare, preAccept: UNSUPPORTED, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags, checkAutonomous: UNSUPPORTED }),
+  launch: Object.freeze({ modelConfig, passesDefaultModel: true, validateOverride, prepare, preAccept: UNSUPPORTED, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags, checkAutonomous: UNSUPPORTED }),
   instructions,
   input,
   busy,

@@ -14,6 +14,7 @@ const CAPACITY_REASONS = new Set(['ttl', 'evict', 'upgrade', 'auth']);
 const RECLAIM_REASONS = new Set([...CAPACITY_REASONS, 'mode_switch', 'delete', 'release']);
 const error = (code, message) => Object.assign(new Error(message), { code });
 const modeOf = context => context.configuration.mode;
+const hotTtlMs = context => (context.configuration.hotTtlSeconds ?? 3300) * 1000;
 const finite = value => Number.isFinite(value);
 const legacy = context => context.configuration.legacy === true;
 const oldUnique = (scene, context) => !legacy(context) && scene.sessionGroup === 'origin' && scene.sourceScope === null;
@@ -63,6 +64,7 @@ export class SupervisorLifecycle {
     ackTimeoutMs = 300000, evictionAckTimeoutMs = EVICTION_CHECK_ACK_TIMEOUT_MS,
     upgradeAckTimeoutMs = UPGRADE_CHECK_ACK_TIMEOUT_MS } = {}) {
     this.d = deps;
+    this.releaseInterrupts = new Map();
     this.deletionInterrupts = deps.deletionInterrupts ?? new Map();
     this.now = now;
     this.idleConfirmMs = idleConfirmMs;
@@ -188,25 +190,41 @@ export class SupervisorLifecycle {
     return { conversations, controls: controls.running };
   }
 
+  forgetReleaseInterrupt(fence) {
+    if (fence.reason === 'release' && this.releaseInterrupts.get(fence.sessionGroup) === fence.runId) {
+      this.releaseInterrupts.delete(fence.sessionGroup);
+    }
+  }
+
   async clear(fence, context) {
     const current = await this.d.db.getDrainFence(fence.sessionGroup);
     if (!current) {
+      this.forgetReleaseInterrupt(fence);
       context.fences = context.fences.filter(item => item.sessionGroup !== fence.sessionGroup);
       return;
     }
-    if (current.reason !== fence.reason || current.runId !== fence.runId) throw error('FENCE_MISMATCH', 'Reclaim fence changed');
+    if (current.reason !== fence.reason || current.runId !== fence.runId) {
+      this.forgetReleaseInterrupt(fence);
+      throw error('FENCE_MISMATCH', 'Reclaim fence changed');
+    }
     await this.d.db.clearDrainFence(fence.sessionGroup, { expectedReason: fence.reason, expectedRunId: fence.runId });
+    this.forgetReleaseInterrupt(fence);
     context.fences = context.fences.filter(item => item.sessionGroup !== fence.sessionGroup);
   }
 
   beginRound() { this.roundToken = {}; }
 
-  async completeRun(fence, context) {
+  async completeRun(fence, context, skipContinuation = false) {
     if (legacy(context) || fence.sessionGroup === '*' || fence.reason === 'model_config') return this.clear(fence, context);
     const key = JSON.stringify([fence.sessionGroup, fence.runId]);
     const current = await this.d.db.getDrainFence(fence.sessionGroup);
-    if (!current) { context.fences = context.fences.filter(item => item.sessionGroup !== fence.sessionGroup); this.runEndFailures.delete(key); return; }
-    if (current.reason !== fence.reason || current.runId !== fence.runId) { this.runEndFailures.delete(key); throw error('FENCE_MISMATCH', 'Reclaim fence changed'); }
+    if (!current || current.reason !== fence.reason || current.runId !== fence.runId) {
+      this.forgetReleaseInterrupt(fence);
+      this.runEndFailures.delete(key);
+      if (current) throw error('FENCE_MISMATCH', 'Reclaim fence changed');
+      context.fences = context.fences.filter(item => item.sessionGroup !== fence.sessionGroup);
+      return;
+    }
     if (fence.reason === 'delete') {
       // The deleting caller owns the fence until storage cleanup and audit finish.
       // Failure must remain retryable without reopening the group.
@@ -218,11 +236,17 @@ export class SupervisorLifecycle {
     }
     try {
       await this.d.db.recordRunEnd(fence.sessionGroup, { runId: fence.runId, reason: fence.reason,
+        ...(skipContinuation && { skipContinuation: true }),
         clearFence: fence.reason === 'manual_restart' ? { expectedReason: fence.reason, expectedRunId: fence.runId } : true });
+      this.forgetReleaseInterrupt(fence);
       this.runEndFailures.delete(key);
       context.fences = context.fences.filter(item => item.sessionGroup !== fence.sessionGroup);
     } catch (cause) {
-      if (cause.code === 'FENCE_MISMATCH') { this.runEndFailures.delete(key); throw cause; }
+      if (cause.code === 'FENCE_MISMATCH') {
+        this.forgetReleaseInterrupt(fence);
+        this.runEndFailures.delete(key);
+        throw cause;
+      }
       const previous = this.runEndFailures.get(key);
       const round = this.roundToken ?? context;
       const count = (previous?.count ?? 0) + (previous?.round === round ? 0 : 1);
@@ -243,14 +267,14 @@ export class SupervisorLifecycle {
     }
   }
 
-  async beginReclaim(scene, reason, context, { subreason } = {}) {
+  async beginReclaim(scene, reason, context, { subreason, interrupt = false } = {}) {
     if (reason === 'evict' && scene.sessionGroup === 'origin') return false;
     if (!scene.present || !scene.ready || !scene.runId) return false;
-    if (this.subagentReclaimBlocked(scene, reason, context)) return false;
+    if (!interrupt && this.subagentReclaimBlocked(scene, reason, context)) return false;
     if (!await this.allowed(scene.sessionGroup, context)) return false;
     const fresh = await this.observe(scene.sessionGroup, context);
     if (!fresh.present || !fresh.ready || fresh.runId !== scene.runId) return false;
-    if (this.subagentReclaimBlocked(fresh, reason, context)) return false;
+    if (!interrupt && this.subagentReclaimBlocked(fresh, reason, context)) return false;
     if (reason === 'evict' && !(await this.evictionCandidates([fresh], context, subreason ?? 'capacity_demand')).length) return false;
     if (!await this.beforeWrite(scene.sessionGroup, context)) return false;
     await this.d.db.setDrainFence(scene.sessionGroup, { reason, runId: scene.runId });
@@ -273,10 +297,15 @@ export class SupervisorLifecycle {
     this.stopped(fresh, context);
   }
 
-  async pruneDeletionInterrupts() {
+  async pruneInterrupts() {
     for (const [operationId, marker] of this.deletionInterrupts) {
       const active = await this.d.db.getActiveDeletion(marker.sessionGroup);
       if (active?.operationId !== operationId) this.deletionInterrupts.delete(operationId);
+    }
+    for (const [group, runId] of this.releaseInterrupts) {
+      // Read current authority: the round's snapshot can predate stop admission.
+      const fence = await this.d.db.getDrainFence(group);
+      if (fence?.reason !== 'release' || fence.runId !== runId) this.releaseInterrupts.delete(group);
     }
   }
 
@@ -293,7 +322,7 @@ export class SupervisorLifecycle {
     const preparedTtl = fence.reason === 'ttl' && this.ttlPreparation.get(group)?.runId === fence.runId;
     const currentFence = context.fences.find(item => item.sessionGroup === group);
     if (!currentFence || currentFence.runId !== fence.runId || currentFence.reason !== fence.reason) return 'changed';
-    let interrupt = false;
+    let interrupt = fence.reason === 'release' && this.releaseInterrupts.get(group) === fence.runId;
     if (fence.reason === 'delete' && this.deletionInterrupts.size) {
       const active = await this.reclaimRead(fence, () => this.d.db.getActiveDeletion(group));
       const marker = this.deletionInterrupts.get(active?.operationId);
@@ -313,6 +342,7 @@ export class SupervisorLifecycle {
     }
     const counts = await this.reclaimRead(fence, () => this.running(group, { context }));
     if (counts.conversations > 0 || counts.controls > 0) return 'waiting_inflight';
+    let skipContinuation = false;
     if (scene.present && scene.runId === fence.runId) {
       if (typeof scene.processRunning !== 'boolean') return 'unknown_process';
       if (scene.processRunning !== false) {
@@ -353,6 +383,7 @@ export class SupervisorLifecycle {
           if (!current || current.runId !== fence.runId || current.reason !== fence.reason) throw error('FENCE_MISMATCH', 'Reclaim fence changed');
         });
         await this.reclaimRead(fence, async () => {
+          if (fence.reason === 'upgrade') skipContinuation = await this.canSkipUpgradeContinuation(scene, context);
           await this.d.stop(scene);
           this.stopped(scene, context);
         }, 'reclaim_stop_unconfirmed');
@@ -375,7 +406,7 @@ export class SupervisorLifecycle {
     if (replacement?.runId && replacement.runId !== fence.runId) {
       if (fence.reason === 'delete') return 'changed';
       await this.clear(fence, context);
-    } else await this.completeRun(fence, context);
+    } else await this.completeRun(fence, context, skipContinuation);
     this.ttlPreparation.delete(group);
     this.evictionPreparation.delete(group);
     this.releasePreparation.delete(group);
@@ -402,7 +433,7 @@ export class SupervisorLifecycle {
   }
 
   activeSubagents(scene, context) {
-    const ttl = (context.configuration.hotTtlSeconds ?? 3300) * 1000;
+    const ttl = hotTtlMs(context);
     return scene.activeSubagents?.some(agent => finite(agent.lastActivityAt) && this.now() - agent.lastActivityAt < ttl) ?? false;
   }
 
@@ -453,6 +484,17 @@ export class SupervisorLifecycle {
     const group = request.sessionGroup;
     await this.refreshAuthorities(context);
     if (context.fences.some(fence => fence.sessionGroup === group || fence.sessionGroup === '*')) return reject('reclaim_started');
+    const upgrade = this.upgradePreparation.get(request.expectedRunId);
+    if (!context.transition && upgrade?.sessionGroup === group && context.restartRequests.some(
+      row => row.reason === 'upgrade' && row.runIds.includes(request.expectedRunId)
+    )) {
+      const scene = await this.d.observeGroup(group);
+      if (scene?.runId !== request.expectedRunId || !scene.present) return reject('run_changed');
+      const control = await this.d.db.getControlById(upgrade.controlId);
+      if (this.now() >= upgrade.deadline || control?.status !== 'running') return reject('restart_pending');
+      this.ttlReset.set(group, { runId: scene.runId, at: this.now() });
+      return { ok: true, result: 'accepted' };
+    }
     const preparation = this.ttlPreparation.get(group) ?? this.evictionPreparation.get(group) ?? this.releasePreparation.get(group);
     if (!preparation) return reject('no_preparation');
     const scene = await this.d.observeGroup(group);
@@ -484,18 +526,39 @@ export class SupervisorLifecycle {
     return { ok: true, result: 'accepted' };
   }
 
-  // Voluntary intent belongs only to this supervisor process. Restart drops it;
+  async interruptRelease(scene, fence, context) {
+    const { sessionGroup, runId } = scene;
+    if (!fence) {
+      await this.refreshAuthorities(context);
+      if (!await this.beginReclaim(scene, 'release', context, { interrupt: true })) {
+        return { ok: false, result: 'rejected', reason: 'other_fence' };
+      }
+    }
+    // Admission and lifecycle share a queue. Publish the marker only after the fence exists.
+    this.releaseInterrupts.set(sessionGroup, runId);
+    this.releasePreparation.delete(sessionGroup);
+    return { ok: true, result: fence ? 'already_accepted' : 'accepted' };
+  }
+
+  // Release intent belongs only to this supervisor process. Restart drops it;
   // ordinary TTL remains the fallback. Registration never exempts any tool from
   // activity tracking: release waits for a closed turn as well as normal idle().
-  async requestRelease(scene, context) {
+  async requestRelease(scene, context, { external = false } = {}) {
     if (modeOf(context) !== 'multi') return { ok: false, result: 'rejected', reason: 'not_multi' };
     await this.refreshAuthorities(context);
     if (!this.allowed(scene.sessionGroup, context)) return { ok: false, result: 'rejected', reason: 'other_fence' };
-    if (this.releasePreparation.get(scene.sessionGroup)?.runId === scene.runId) return { ok: true, result: 'already_accepted' };
+    const existing = this.releasePreparation.get(scene.sessionGroup);
+    if (existing?.runId === scene.runId) {
+      if (external && !existing.external) {
+        existing.external = true;
+        await this.event('release_escalated', { session_group: scene.sessionGroup, run_id: scene.runId });
+      }
+      return { ok: true, result: 'already_accepted' };
+    }
     const cutoff = scene.turnOpen === true || scene.state === 'busy' ? (finite(scene.busySince) ? scene.busySince : finite(scene.createdAt) ? scene.createdAt : 0) : this.now();
-    this.releasePreparation.set(scene.sessionGroup, { runId: scene.runId, cutoff, controlIds: [], prepared: false });
+    this.releasePreparation.set(scene.sessionGroup, { runId: scene.runId, cutoff, controlIds: [], prepared: false, external });
     const delivered = this.deliveredWork.get(scene.sessionGroup);
-    if (delivered?.runId === scene.runId && delivered.pastedAt >= cutoff) {
+    if (!external && delivered?.runId === scene.runId && delivered.pastedAt >= cutoff) {
       this.releasePreparation.delete(scene.sessionGroup);
       await this.event('reclaim_cancelled', { session_group: scene.sessionGroup, run_id: scene.runId, reason: 'new_work' });
     }
@@ -566,7 +629,7 @@ export class SupervisorLifecycle {
     const at = Number.isFinite(pastedAt) ? pastedAt : this.now();
     const previous = this.deliveredWork.get(sessionGroup);
     if (!previous || previous.runId !== runId || at > previous.pastedAt) this.deliveredWork.set(sessionGroup, { runId, pastedAt: at });
-    if (!intent || intent.runId !== runId || at < intent.cutoff) return;
+    if (!intent || intent.external || at < intent.cutoff) return;
     // The intent is removed when its fence starts. Work pasted after that point
     // remains queued under the existing fence/dispatcher contract.
     this.releasePreparation.delete(sessionGroup);
@@ -638,7 +701,7 @@ export class SupervisorLifecycle {
     // Ignore the preparation check itself when testing for new activity.
     const now = this.now(), last = await this.lastActivity(scene,
       preparation?.runId === scene.runId ? preparation.at : Infinity);
-    const ttl = (context.configuration.hotTtlSeconds ?? 3300) * 1000;
+    const ttl = hotTtlMs(context);
     if (preparation && (preparation.runId !== scene.runId || last > preparation.at)) {
       this.ttlPreparation.delete(group);
       return;
@@ -869,16 +932,46 @@ export class SupervisorLifecycle {
     // A started restart continues as before; other fences and manual work keep their existing precedence.
     if (context.fences.some(fence => fence.sessionGroup === scene.sessionGroup)) return true;
     if (!await this.beforeWrite(scene.sessionGroup, context, scene)) return false;
+    scene = this.scene(scene.sessionGroup, context);
     const targetBinding = await this.bindCurrentRun(scene);
     // Without a bindable current run there is nobody to ask; the restart's own guards decide.
     if (!targetBinding) return true;
+    const last = scene.sessionGroup !== 'origin' && modeOf(context) === 'multi' && this.idle(scene) && scene.turnOpen !== true
+      ? await this.upgradeActivity(scene) : Infinity;
     const now = this.now();
     const control = await this.d.db.insertControl(this.prompt('UPGRADE_RESTART_CHECK_PROMPT'), {
       sessionGroup: scene.sessionGroup, targetBinding, appendAckSuffix: true,
       ackDeadlineAt: Math.floor((now + this.upgradeAckTimeoutMs) / 1000), createdAt: Math.floor(now / 1000),
     });
-    this.upgradePreparation.set(scene.runId, { controlId: control.id, at: now, deadline: now + this.upgradeAckTimeoutMs });
+    this.upgradePreparation.set(scene.runId, { sessionGroup: scene.sessionGroup, controlId: control.id,
+      at: now, deadline: now + this.upgradeAckTimeoutMs, last });
     return false;
+  }
+
+  async upgradeActivity(scene, from) {
+    try { return await this.lastActivity(scene, from); }
+    catch (cause) {
+      this.d.reportError?.(cause, { phase: 'upgrade_activity' });
+      return Infinity;
+    }
+  }
+
+  async canSkipUpgradeContinuation(scene, context) {
+    const preparation = this.upgradePreparation.get(scene.runId);
+    const minIdle = (context.configuration.evictMinIdleSeconds ?? 300) * 1000;
+    if (modeOf(context) !== 'multi' || scene.sessionGroup === 'origin' ||
+        preparation?.sessionGroup !== scene.sessionGroup || preparation.at - preparation.last < minIdle ||
+        !this.idle(scene) || scene.turnOpen === true || this.activeSubagents(scene, context)) return false;
+    // The upgrade may interrupt child work. Keep continuation for child
+    // activity during the check even though the TTL recheck ignores it.
+    if (scene.lastSubagentActivityAt >= preparation.at) return false;
+    const ack = await this.d.db.getControlById(preparation.controlId);
+    if (ack?.status !== 'done' || !Number.isSafeInteger(ack.updated_at) ||
+        ack.updated_at < Math.floor(preparation.at / 1000) ||
+        ack.updated_at > Math.floor(preparation.deadline / 1000)) return false;
+    // The check turn includes the closing reply after ACK. Apply the TTL
+    // cutoff to transcript activity and still count C4 messages and deferrals.
+    return await this.upgradeActivity(scene, preparation.at) <= preparation.last;
   }
 
   manualBlocked(request, context) {

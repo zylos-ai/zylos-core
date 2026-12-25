@@ -18,14 +18,13 @@ import { hasPermission } from '../skills/dashboard/src/lib/api-key-scope.js';
 const prefix = '/api/capabilities/v1';
 const start = { type: 'start', format: { encoding: 'pcm_s16le', rate: 16000, channels: 1 } };
 
-async function fixture(t, { native = false, mismatch = false, maxSeconds = 1, beforeTranscribe, nativeTts = false, wavLength } = {}) {
+async function fixture(t, { native = false, mismatch = false, maxSeconds = 1, beforeTranscribe, nativeTts = false, wavLength, twoProviders = false } = {}) {
   for (const variable of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) {
     assert.ok(process.env[variable] && process.env[variable] !== os.userInfo().homedir &&
       !process.env[variable].startsWith(os.userInfo().homedir + path.sep));
   }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'speech-stream-'));
   fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
-  fs.mkdirSync(path.join(root, '.claude/skills/fake'), { recursive: true });
   let scope = 'stt.use,tts.use';
   const auth = {
     resolveAuthContext: req => ({ kind: req.headers['x-fixture-cookie'] ? 'cookie' : 'api', scope }),
@@ -50,70 +49,83 @@ async function fixture(t, { native = false, mismatch = false, maxSeconds = 1, be
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     return server;
   }
-  const calls = [];
-  const provider = await listen(async (req, res) => {
-    if (req.url === '/v1/info') {
-      res.end(JSON.stringify({ protocol: 1,
-        stt: { batch: true, stream: native, interim: native, endpointing: 'client', max_seconds: maxSeconds,
-          input_formats: ['audio/wav', 'audio/ogg', 'audio/webm', 'audio/mp4', 'audio/mpeg'], languages: [] },
-        tts: { batch: true, stream_output: nativeTts, output_formats: ['wav'], max_chars: 4096, voices: [] },
-      }));
-      return;
-    }
-    const parts = [];
-    for await (const chunk of req) parts.push(chunk);
-    if (req.url.startsWith('/v1/stt/transcribe')) {
-      calls.push(Buffer.concat(parts));
-      await beforeTranscribe?.(calls.length);
-      res.end(JSON.stringify({ text: 'segment' }));
-    } else {
-      calls.push(JSON.parse(Buffer.concat(parts)));
-      if (nativeTts) {
-        const events = [
-          ['start', { format: start.format, warnings: [] }],
-          ['audio', { seg: 0, data: 'AQACAA==' }],
-          ['segment_end', { seg: 0, text: 'Hello.' }],
-          mismatch ? ['error', { code: 'provider_error', message: 'Upstream failed' }] : ['done', {}],
-        ];
-        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.end(events.map(([type, data]) => 'event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n').join(''));
+  async function fake(component) {
+    const calls = [];
+    const starts = [];
+    let reads = 0;
+    const provider = await listen(async (req, res) => {
+      if (req.url === '/v1/info') {
+        reads++;
+        res.end(JSON.stringify({ protocol: 1,
+          stt: { batch: true, stream: native, interim: native, endpointing: 'client', max_seconds: maxSeconds,
+            input_formats: ['audio/wav', 'audio/ogg', 'audio/webm', 'audio/mp4', 'audio/mpeg'], languages: [] },
+          tts: { batch: true, stream_output: nativeTts, output_formats: ['wav'], max_chars: 4096, voices: [] },
+        }));
         return;
       }
-      const data = pcmToWav(Buffer.from([1, 0, 2, 0]));
-      if (wavLength !== undefined) {
-        data.writeUInt32LE(wavLength, 4);
-        data.writeUInt32LE(wavLength, 40);
+      const parts = [];
+      for await (const chunk of req) parts.push(chunk);
+      if (req.url.startsWith('/v1/stt/transcribe')) {
+        calls.push(Buffer.concat(parts));
+        await beforeTranscribe?.(calls.length);
+        res.end(JSON.stringify({ text: 'segment' }));
+      } else {
+        calls.push(JSON.parse(Buffer.concat(parts)));
+        if (nativeTts) {
+          const events = [
+            ['start', { format: start.format, warnings: [] }],
+            ['audio', { seg: 0, data: 'AQACAA==' }],
+            ['segment_end', { seg: 0, text: 'Hello.' }],
+            mismatch ? ['error', { code: 'provider_error', message: 'Upstream failed' }] : ['done', {}],
+          ];
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.end(events.map(([type, data]) => 'event: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n').join(''));
+          return;
+        }
+        const data = pcmToWav(Buffer.from([1, 0, 2, 0]));
+        if (wavLength !== undefined) {
+          data.writeUInt32LE(wavLength, 4);
+          data.writeUInt32LE(wavLength, 40);
+        }
+        if (mismatch && calls.length === 2) data.writeUInt32LE(8000, 24);
+        res.writeHead(200, { 'Content-Type': 'audio/wav' });
+        res.end(data);
       }
-      if (mismatch && calls.length === 2) data.writeUInt32LE(8000, 24);
-      res.writeHead(200, { 'Content-Type': 'audio/wav' });
-      res.end(data);
-    }
-  });
-  provider.on('upgrade', (req, socket, head) => {
-    const ws = acceptObserverWebSocket(req, socket, head, 'zylos.stt.v1');
-    clients.add(ws);
-    ws.on('close', () => clients.delete(ws));
-    ws.on('message', message => {
-      if (Buffer.isBuffer(message)) return;
-      const event = JSON.parse(message);
-      if (event.type === 'start') {
-        ws.sendText(JSON.stringify({ type: 'ready', effective: { native: true, interim: true, endpointing: 'client' }, warnings: [] }));
-        for (const item of [
-          { type: 'partial', seg: 0, text: 'earlier' },
-          { type: 'partial', seg: 0, text: 'corrected' },
-          { type: 'final', seg: 1, text: 'second' },
-          { type: 'final', seg: 0, text: 'first' },
-          { type: 'partial', seg: 0, text: 'too late' },
-        ]) ws.sendText(JSON.stringify(item));
-      }
-      if (event.type === 'end') ws.sendText(JSON.stringify({ type: 'done', text: 'wrong' }));
     });
-    ws.activate();
-  });
-  fs.writeFileSync(path.join(root, '.zylos/components.json'), '{"fake":{}}');
-  fs.writeFileSync(path.join(root, '.zylos/providers.json'), '{"stt":[{"component":"fake"}],"tts":[{"component":"fake"}]}');
-  fs.writeFileSync(path.join(root, '.claude/skills/fake/SKILL.md'),
-    '---\nname: fake\nprovides:\n  protocol: 1\n  target: 127.0.0.1:' + provider.address().port + '\n  capabilities: [stt, tts]\n---\n');
+    provider.on('upgrade', (req, socket, head) => {
+      const ws = acceptObserverWebSocket(req, socket, head, 'zylos.stt.v1');
+      clients.add(ws);
+      ws.on('close', () => clients.delete(ws));
+      ws.on('message', message => {
+        if (Buffer.isBuffer(message)) return;
+        const event = JSON.parse(message);
+        if (event.type === 'start') {
+          starts.push(event);
+          ws.sendText(JSON.stringify({ type: 'ready', effective: { native: true, interim: true, endpointing: 'client' }, warnings: [] }));
+          for (const item of [
+            { type: 'partial', seg: 0, text: 'earlier' },
+            { type: 'partial', seg: 0, text: 'corrected' },
+            { type: 'final', seg: 1, text: 'second' },
+            { type: 'final', seg: 0, text: 'first' },
+            { type: 'partial', seg: 0, text: 'too late' },
+          ]) ws.sendText(JSON.stringify(item));
+        }
+        if (event.type === 'end') ws.sendText(JSON.stringify({ type: 'done', text: 'wrong' }));
+      });
+      ws.activate();
+    });
+    const directory = path.join(root, '.claude/skills', component);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'SKILL.md'),
+      '---\nname: ' + component + '\nprovides:\n  protocol: 1\n  target: 127.0.0.1:' + provider.address().port + '\n  capabilities: [stt, tts]\n---\n');
+    return { server: provider, calls, starts, reads: () => reads };
+  }
+  const a = await fake('fake');
+  const b = twoProviders ? await fake('second') : undefined;
+  const components = twoProviders ? { fake: {}, second: {} } : { fake: {} };
+  const entries = Object.keys(components).map(component => ({ component }));
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify(components));
+  fs.writeFileSync(path.join(root, '.zylos/providers.json'), JSON.stringify({ stt: entries, tts: entries }));
   const dashboard = await listen(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (tickets.handle(req, res, url)) return;
@@ -147,7 +159,7 @@ async function fixture(t, { native = false, mismatch = false, maxSeconds = 1, be
       }
     } };
   }
-  return { post, ticket, connect, collect, calls, setScope: value => { scope = value; } };
+  return { post, ticket, connect, collect, calls: a.calls, a, b, setScope: value => { scope = value; } };
 }
 
 test('speech tickets require permission and same-origin cookie POST and are single use', { timeout: 15000 }, async t => {
@@ -295,4 +307,77 @@ test('native TTS forwards PCM event data and provider errors', { timeout: 15000 
       mismatch ? { type: 'error', code: 'provider_error', message: 'Upstream failed', recoverable: true } : { type: 'done' },
     ]);
   }
+});
+
+test('native speech streams select the default or B and forward only that provider’s options', { timeout: 15000 }, async t => {
+  const f = await fixture(t, { native: true, nativeTts: true, twoProviders: true });
+  const providerOptions = { fake: { voice_hint: 'a' }, second: { voice_hint: 'b' } };
+  for (const component of ['fake', 'second']) {
+    const named = component === 'second';
+    const [selected, other] = named ? [f.b, f.a] : [f.a, f.b];
+    const priorOtherReads = other.reads();
+    const priorOtherStarts = other.starts.length;
+    const priorOtherCalls = other.calls.length;
+    const fields = { ...(named && { provider: component }), provider_options: providerOptions };
+    const ws = await f.connect(await f.ticket());
+    const stream = f.collect(ws);
+    ws.sendText(JSON.stringify({ ...start, ...fields }));
+    await stream.wait('ready');
+    assert.equal(stream.events[0].provider, component);
+    ws.sendText(JSON.stringify({ type: 'end' }));
+    await stream.wait('done');
+    assert.equal(selected.starts.length, 1);
+    assert.equal(Object.hasOwn(selected.starts[0], 'provider'), false);
+    assert.deepEqual(selected.starts[0].provider_options, providerOptions[component]);
+
+    const response = await f.post('/tts/synthesize', { headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Hello.', stream: true, ...fields }) });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('X-Zylos-Provider'), component);
+    const sse = await response.text();
+    assert.equal(JSON.parse(sse.match(/^data: (.+)$/m)[1]).provider, component);
+    assert.match(sse, /^event: done$/m);
+    assert.equal(selected.calls.length, 1);
+    assert.equal(Object.hasOwn(selected.calls[0], 'provider'), false);
+    assert.deepEqual(selected.calls[0].provider_options, providerOptions[component]);
+    assert.equal(other.reads(), priorOtherReads);
+    assert.equal(other.starts.length, priorOtherStarts);
+    assert.equal(other.calls.length, priorOtherCalls);
+  }
+});
+
+test('speech streams reject invalid, unknown and unreachable providers before contacting the default', { timeout: 15000 }, async t => {
+  const f = await fixture(t, { twoProviders: true });
+  f.b.server.closeAllConnections();
+  await new Promise(resolve => f.b.server.close(resolve));
+  for (const [provider, status, code, recoverable] of [
+    ['', 400, 'invalid_request', false],
+    [null, 400, 'invalid_request', false],
+    [1, 400, 'invalid_request', false],
+    ['missing', 503, 'provider_not_configured', false],
+    ['second', 502, 'provider_unreachable', true],
+  ]) {
+    const ws = await f.connect(await f.ticket());
+    const stream = f.collect(ws);
+    ws.sendText(JSON.stringify({ ...start, provider }));
+    await stream.wait('error');
+    const [event] = stream.events;
+    assert.equal(event.code, code);
+    assert.equal(event.recoverable, recoverable);
+    if (status === 503) assert.ok(event.message.includes(provider));
+
+    const response = await f.post('/tts/synthesize', { headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Hello.', stream: true, provider }) });
+    assert.equal(response.status, status);
+    const { error } = await response.json();
+    assert.equal(error.code, code);
+    assert.equal(error.recoverable, recoverable);
+    if (status === 503) assert.ok(error.message.includes(provider));
+  }
+  assert.equal(f.a.reads(), 0);
+  assert.equal(f.b.reads(), 0);
+  assert.deepEqual(f.a.starts, []);
+  assert.deepEqual(f.b.starts, []);
+  assert.deepEqual(f.a.calls, []);
+  assert.deepEqual(f.b.calls, []);
 });
