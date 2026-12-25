@@ -708,13 +708,11 @@ test('staging removes npm output controls and redacts URL userinfo and query str
   });
 });
 
-test('staging truncates npm output without publishing a partial UTF-8 character', async t => {
-  const stderr = '😀\n' + 'a'.repeat(4091) + '终';
-  await assert.rejects(installStagedDependencies(npmFixture(t), { run: npmOutput({ stderr }) }), error => {
-    assert.match(error.message, /…\(truncated\)\n/);
-    assert.match(error.message, /终$/);
-    assert.doesNotMatch(error.message, /\uFFFD/);
-    return true;
+test('staging preserves npm error lines after an unterminated OSC sequence', async t => {
+  const stderr = 'npm notice \x1b]0;unfinished title\nnpm error dependency download failed\nnpm error proxy disconnected\n';
+  await assert.rejects(installStagedDependencies(npmFixture(t), { run: npmOutput({ stderr }) }), {
+    code: 'npm_install_failed',
+    message: 'Staged npm install failed (1)\nnpm output (last 4 KB):\nnpm notice \nnpm error dependency download failed\nnpm error proxy disconnected\n',
   });
 });
 

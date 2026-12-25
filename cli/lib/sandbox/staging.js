@@ -228,8 +228,8 @@ export async function installStagedDependencies({ root, name, staging, domains =
           const firstLineEnd = tail.indexOf(0x0a);
           tail = tail.subarray(firstLineEnd === -1 ? tail.length : firstLineEnd + 1);
         }
-        // Strip OSC strings before the general VT cleanup, including titles with spaces.
-        const withoutOsc = tail.toString('utf8').replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)/g, '');
+        // An unterminated OSC string must not erase later diagnostic lines.
+        const withoutOsc = tail.toString('utf8').replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c|(?=\n)|$)/g, '');
         const sanitized = stripVTControlCharacters(withoutOsc)
           .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')
           .replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s<>"'`]+/gi, url => url
