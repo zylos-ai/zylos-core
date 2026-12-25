@@ -45,7 +45,7 @@ Messages on stderr, each followed by a JSON object:
 - `[checkpoint] checkpoint`: a worker run took 1 second or longer (`busy`, `log`, `checkpointed`, `duration_ms`, `at`).
 - `[checkpoint] transition`: one of the three conditions started or cleared. The object is the new state (`auto_checkpoint`, `worker_failure`, `backlog`, `wal_not_reused`).
 - `[checkpoint] failure`: a worker run failed or timed out (`consecutive`).
-- `[checkpoint] warning`: the `-wal` file has stayed above 256 MiB for one minute, or free space on the database filesystem is below 1 GiB (each repeated at most every 10 minutes), or pending frames have made no progress for 5 minutes (repeated at most every minute). Fields: `wal_bytes`, `stalled_ms`, `free_bytes`.
+- `[checkpoint] warning`: the `-wal` file has stayed above 256 MiB for one minute, or free space on the database filesystem is below 1 GiB (each repeated at most every 10 minutes), or frames are pending and no valid worker sample has shown backfill progress for 5 minutes, which includes time while the worker is failing (repeated at most every minute). Fields: `wal_bytes`, `stalled_ms`, `free_bytes`.
 - `[checkpoint] error`: an unexpected error in the scheduling timer (`message`).
 
 The current state is in the `checkpoint` field of the authenticated `GET /api/health` response; see [GET /api/health](../api.md#get-apihealth).

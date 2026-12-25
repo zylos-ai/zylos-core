@@ -40,9 +40,8 @@ export class CheckpointFallback {
   recordFrames(sample, now) {
     if (sample.busy !== 0 || sample.log < 0 || sample.checkpointed < 0) return false;
     const pending = sample.log - sample.checkpointed;
-    const previousPending = this.previous && this.previous.log - this.previous.checkpointed;
     const advanced = !this.previous || sample.log < this.previous.log ||
-      sample.checkpointed > this.previous.checkpointed || pending < previousPending;
+      sample.checkpointed > this.previous.checkpointed;
     if (this.walNotReused) {
       if (sample.log < this.highFrames) this.walNotReused = false;
     } else if (this.previous && sample.log >= WAL_REUSE_HIGH_WATERMARK_MULTIPLIER * this.highFrames &&
@@ -76,7 +75,7 @@ export class CheckpointFallback {
 
 export function createCheckpointService({
   store, dbPath, options = {}, clock = Date.now, onEvent,
-  createClient = createWorkerClient, intervalMs = INTERVAL_MS,
+  createClient = createWorkerClient,
   readStat = stat, readStatfs = statfs,
 }) {
   if (!store.checkpointWorkerEnabled) {
@@ -142,7 +141,7 @@ export function createCheckpointService({
     const now = clock();
     if (!result) {
       state.recordFailure();
-      retryAt = now + Math.min(intervalMs * 2 ** Math.min(state.failures - 1, 4), 60_000);
+      retryAt = now + Math.min(INTERVAL_MS * 2 ** Math.min(state.failures - 1, 4), 60_000);
       onEvent?.('failure', { consecutive: state.failures });
     } else {
       lastCheckpoint = { ...result, at: now };
@@ -179,7 +178,7 @@ export function createCheckpointService({
       timer = setInterval(() => {
         const pending = inFlight ? sampleDisk() : request();
         void pending.catch(error => onEvent?.('error', { message: error.message }));
-      }, intervalMs);
+      }, INTERVAL_MS);
       timer.unref();
     },
     async close() {
