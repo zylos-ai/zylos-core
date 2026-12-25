@@ -49,7 +49,7 @@ Runtime environment: self-hosted Linux hosts need bwrap installed and unprivileg
 
 ### 1.4 Goals and boundaries
 
-The component sandbox protects against **third-party component code**: if a component misbehaves, the damage stays inside its own sandbox.
+The component sandbox protects against **third-party component code**: if a component's code misbehaves while running in the sandbox, the damage stays inside its own sandbox. Code the agent runs directly on the host is not covered (7.2).
 
 | What is protected | What a component must not do | How |
 |---|---|---|
@@ -85,7 +85,7 @@ Skill-type components' scripts are run directly by the agent, so they fall into 
 | ④ Permissions follow the component | When the agent calls a Sandbox component through `zylos component exec`, the command enters that component's sandbox and uses its profile | The agent itself has broad permissions; component code must not run under the agent's identity. What the agent can do through a Sandbox component's exec = what the user granted the component; running its files directly on the host is not covered (7.2) |
 | ⑤ Network by domain, decided on the host | The sandbox has no routes and no DNS; requests go through the proxy to the gateway; the gateway checks the domain, resolves it on the host, and connects only to public addresses | Authors and users only know domain names; resolving on the host prevents an allowed domain from pointing into the internal network |
 | ⑥ Processes are ephemeral, state is persistent | A sandbox can be destroyed and rebuilt at any time; code, dependencies, data, and HOME all live in host directories | Restarts, upgrades, and deleting temporary sandboxes after use never lose logins or data |
-| ⑦ Keep the complexity in Core | The agent has only two rules (see the top); commands are written the same way in both modes; mounting, path translation, and validation are all done by Core | The agent may be Claude Code or Codex, and fewer rules mean fewer mistakes; commands listed under `bin` in component docs do not need to change (a script run by path needs the in-sandbox path, 7.2) |
+| ⑦ Keep the complexity in Core | The agent has only two rules (see the top); commands are written the same way in both modes, except that a Sandbox component's script run by path uses the in-sandbox path (7.2); mounting, path translation, and validation are all done by Core | The agent may be Claude Code or Codex, and fewer rules mean fewer mistakes; commands listed under `bin` in component docs do not need to change (a script run by path needs the in-sandbox path, 7.2) |
 
 ![](component-sandbox/fig05.svg)
 
@@ -151,7 +151,7 @@ The lark-cli npm package downloads native binaries from `github.com`, `objects.g
 - **Default install mode**: no declaration field. If all three conditions hold, the component installs into the sandbox by default; if any one is missing, it installs on the host: the environment supports the sandbox; the component is service-type (SKILL.md has `lifecycle.service`); SKILL.md has a `sandbox` section, even an empty one. Components that declare system software also install on the host. `zylos add` with no flags uses the default mode; `--host` forces host, `--sandbox` forces sandbox (with an error if the component is not eligible), and the two cannot be given together; when the default is sandbox, `--yes` means accepting the permissions checked by default. The Dashboard host-to-sandbox switch uses the same check.
 - **No field for HOME**: a sandboxed component's HOME is persistent by default (like Flatpak's `~/.var/app/<id>`); the user can turn this off in the Dashboard (4.2).
 - **Only the user can set**: extra mounted directories (4.6), cross-channel messaging, auto-upgrade. These are set in the Dashboard, not on the card.
-- **What authors need to change**: put the CLI in `package.json` dependencies instead of `npm -g`; make install scripts non-interactive. Commands in component docs do not change.
+- **What authors need to change**: put the CLI in `package.json` dependencies instead of `npm -g`; make install scripts non-interactive. Commands listed under `bin` in component docs do not change; a script the docs run by path is passed to exec as `/zylos/component/<path>` in Sandbox mode (7.2).
 
 ### 3.4 Install, upgrade, and profile
 
@@ -366,6 +366,8 @@ The install card defaults to sandbox with every item checked by default; uncheck
 > ☑ Receive external requests: &lt;our domain&gt;/lark/webhook
 >
 > Once approved, the agent can also use these permissions through lark.
+>
+> Sandbox mode limits the code this component runs itself. It does not stop the agent from running the component's files directly on the host.
 
 | Scenario | User side | System side |
 |---|---|---|
@@ -427,7 +429,7 @@ No code, so the sandbox does not apply.
 
 ## 6 Security Boundary
 
-**Guarantees** (Sandbox mode components):
+**Guarantees** (Sandbox mode components, for code running in the sandbox):
 
 - Cannot access user files, secrets, memory, the chat database, or other components
 - Can only connect to approved domains; the internal network, the local machine, and cloud metadata addresses are unreachable
@@ -438,7 +440,7 @@ No code, so the sandbox does not apply.
 
 - Abuse of approved permissions, such as sending data out through an allowed domain (7.7)
 - Host mode components (only Dashboard authorization is enforced, noted on the card), Skill-type components (7.3)
-- The agent running component code directly without exec (7.2)
+- The agent running component code directly without exec, including when the component's own docs lead it to; Dashboard running telegram's `scripts/topics.js` on the host (7.2)
 - A component placing symlinks in a writable directory, which the agent follows and reads or writes host files through (7.1)
 - Kernel or bwrap vulnerabilities (isolation level same as Flatpak); creating new namespaces inside the sandbox (7.6)
 - Resource exhaustion (7.5)
