@@ -21,7 +21,8 @@ for seconds. The components page shows how long an online service has run.
   better-sqlite3 12.6.2 to 12.11.1, which bundles SQLite 3.53.2. It is a
   native module: npm installs its prebuilt binary for the instance's Node.js
   version and platform, and builds it from source if that fails, which needs
-  Python 3, make and a C++ compiler. If neither works, the upgrade fails.
+  a supported Python 3 version, make and a C/C++ toolchain. If neither works,
+  the upgrade fails.
 - **Schemas.** C4 schema 9, Dashboard schema 34 and scheduler schema 4 are
   unchanged.
 
@@ -36,9 +37,10 @@ for seconds. The components page shows how long an online service has run.
   is used. The main thread turns automatic checkpoints back on after three
   failed or timed-out worker runs in a row, while the WAL has a high backlog,
   or when the WAL reaches four times its 64 MiB high watermark without
-  shrinking, until the condition clears. Dashboard logs a warning when the
-  WAL file stays above 256 MiB for 60 seconds, free disk space drops below
-  1 GiB, or pending frames see no backfill progress for five minutes.
+  shrinking, until the condition clears. While the worker is on, Dashboard
+  logs a warning when the WAL file stays above 256 MiB for 60 seconds, free
+  disk space drops below 1 GiB, or pending frames see no backfill progress
+  for five minutes.
   `/api/health` adds a `checkpoint` field for callers that receive health
   details, also when the worker is off. See
   `skills/dashboard/docs/modules/db-maintenance.md`.
@@ -57,11 +59,13 @@ for seconds. The components page shows how long an online service has run.
 
 ### Known limitations
 
-- Under sustained heavy writes, Dashboard's longest single stall can be
-  longer than in 1.3.0: Runner measurements showed 3.3–4.2 s against
-  1.8–3.2 s. The longest stalls came from ordinary main-thread writes slowed
-  by disk writeback and from main-thread checkpoints while automatic
-  checkpoints were turned back on. Moving writes off the main thread is tracked in #2315. (#2314)
+- In a synthetic sustained-write benchmark, Dashboard's longest single write
+  stall was longer than on main before #2314: 3.3–4.2 s against 1.8–3.2 s.
+  With a full Dashboard importing core logs, the longest stall was 2.0 s on
+  both. The longest stalls came from ordinary main-thread writes slowed by
+  disk writeback and from a main-thread checkpoint while automatic
+  checkpoints were turned back on. Moving writes off the main thread is
+  tracked in #2315. (#2314)
 
 ### Internal
 
