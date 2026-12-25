@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { componentAccess } from '../component-access.js';
 import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { updateSandboxProfile } from '../../lib/sandbox/profile-control.js';
+import { readBootId, readProcStat } from '../../lib/sandbox/run-record.js';
 import { generateManifest, saveMergeBaseline } from '../../lib/manifest.js';
 
 const schedule = { action: 'schedules.read', scope: { channel: '*' } };
@@ -25,6 +26,7 @@ function fixture(t) {
   fs.writeFileSync(path.join(dir, 'SKILL.md'), skill);
   fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ example: { version: '1.0.0' } }));
   fs.writeFileSync(path.join(root, 'bin/pm2'), '#!/bin/sh\necho "[]"\n', { mode: 0o700 });
+  fs.writeFileSync(path.join(root, '.zylos/config.json'), JSON.stringify({ tool_path_pm2: path.join(root, 'bin/pm2') }));
   const run = (entry, ...args) => spawnSync(process.execPath, [new URL(entry, import.meta.url).pathname, ...args], {
     encoding: 'utf8', timeout: 15_000, env: {
       ZYLOS_DIR: root, HOME: root, PM2_HOME: path.join(root, '.pm2'), PATH: path.join(root, 'bin') + ':' + process.env.PATH,
@@ -177,21 +179,90 @@ test('uninstall leaves a missing host profile absent for the next install', linu
   assert.equal(JSON.parse(result.stdout).steps.some(step => step.action === 'Component profile reset'), false);
 });
 
-for (const purge of [true, false]) {
-  test('uninstall resets the entire profile while preserving switches, purge=' + purge, linux, async t => {
-    const { cli, save, read, root, access } = fixture(t);
-    save({
-      enabled: true, autoUpgrade: true, dashboardApi: [schedule], hooks: { approved: ['session_start'] },
-      network: { allowDomains: ['example.org'] }, env: { allowNames: ['LANG'] }, messaging: { outboundChannels: ['other'] },
-    });
-    const result = cli('uninstall', 'example', '--json', '--yes', ...(purge ? ['--purge'] : []));
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(JSON.parse(result.stdout).success, true);
-    assert.equal(fs.existsSync(path.join(root, 'components/example')), !purge);
-    assert.deepEqual(read(), { ...defaultProfile('example'), enabled: true, autoUpgrade: true });
-    await assert.rejects(access('grant', 'memory.list'), /not installed/);
-  });
+function sandboxState(root, name = 'example', operation = { phase: 'switched' }) {
+  const profile = path.join(root, 'sandbox/profiles/components', name + '.json');
+  const profileLock = profile + '.lock';
+  const record = path.join(root, 'sandbox/operations', name + '.json');
+  const admissionLock = path.join(root, 'sandbox/admission', name + '.lock');
+  fs.writeFileSync(profile, JSON.stringify({
+    ...defaultProfile(name), enabled: true, autoUpgrade: true, dashboardApi: [schedule],
+    hooks: { approved: ['session_start'] }, network: { allowDomains: ['example.org'] },
+    env: { allowNames: ['LANG'] }, messaging: { outboundChannels: ['other'] },
+  }), { mode: 0o600 });
+  for (const file of [profileLock, record, admissionLock]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, file === record ? JSON.stringify(operation) : '', { mode: 0o600 });
+  }
+  return { profile, profileLock, record, admissionLock };
 }
+
+function uninstall(cli, ...flags) {
+  const result = cli('uninstall', 'example', '--json', '--yes', ...flags);
+  assert.equal(result.status, 0, result.stderr);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.success, true);
+  return output.steps;
+}
+
+test('uninstall resets the entire profile and retains locks and the operation record', linux, async t => {
+  const { cli, read, root, access } = fixture(t);
+  const { profileLock, record, admissionLock } = sandboxState(root);
+  const steps = uninstall(cli);
+  assert.equal(fs.existsSync(path.join(root, 'components/example')), true);
+  assert.deepEqual(read(), { ...defaultProfile('example'), enabled: true, autoUpgrade: true });
+  for (const file of [profileLock, record, admissionLock]) assert.equal(fs.existsSync(file), true, file);
+  assert.equal(steps.some(step => step.action === 'Sandbox state removed'), false);
+  await assert.rejects(access('grant', 'memory.list'), /not installed/);
+});
+
+test('uninstall --purge removes component sandbox state and keeps the admission lock and adjacent files', linux, async t => {
+  const { cli, root, access } = fixture(t);
+  const { profile, profileLock, record, admissionLock } = sandboxState(root);
+  const adjacent = sandboxState(root, 'example-x');
+  const untouched = Object.entries(adjacent).map(([name, file]) => [name, fs.readFileSync(file)]);
+  const steps = uninstall(cli, '--purge');
+  assert.equal(fs.existsSync(path.join(root, 'components/example')), false);
+  for (const file of [profile, profileLock, record]) assert.equal(fs.existsSync(file), false, file);
+  assert.equal(fs.existsSync(admissionLock), true);
+  assert.ok(steps.some(step => step.action === 'Sandbox state removed' && step.success === true));
+  for (const [name, before] of untouched) assert.deepEqual(fs.readFileSync(adjacent[name]), before);
+  await assert.rejects(access('grant', 'memory.list'), /not installed/);
+});
+
+test('uninstall --purge removes a malformed sandbox profile and its state', linux, t => {
+  const { cli, root } = fixture(t);
+  // Failed rollback skips the profile read that can block uninstall during admission for other completed operations.
+  const { profile, profileLock, record } = sandboxState(root, 'example', { phase: 'failed', rollback: 'failed' });
+  fs.writeFileSync(profile, '{invalid');
+  uninstall(cli, '--purge');
+  for (const file of [profile, profileLock, record]) assert.equal(fs.existsSync(file), false, file);
+});
+
+test('uninstall --purge preserves sandbox state while a component operation is active', linux, t => {
+  const { cli, root } = fixture(t);
+  const state = sandboxState(root, 'example', {
+    phase: 'preparing', opId: 'active-operation', bootId: readBootId(), ownerPid: process.pid,
+    ownerPidStartTime: readProcStat(process.pid).startTime,
+  });
+  const result = cli('uninstall', 'example', '--json', '--yes', '--purge');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr + result.stdout, /Component operation in progress/);
+  for (const file of Object.values(state)) assert.equal(fs.existsSync(file), true, file);
+});
+
+test('uninstall --purge continues removing sandbox state after one unlink fails', linux, t => {
+  const { cli, root } = fixture(t);
+  const { profile, profileLock, record, admissionLock } = sandboxState(root);
+  fs.unlinkSync(profileLock);
+  fs.mkdirSync(profileLock);
+  const steps = uninstall(cli, '--purge');
+  assert.equal(fs.existsSync(profile), false);
+  assert.equal(fs.statSync(profileLock).isDirectory(), true);
+  assert.equal(fs.existsSync(record), false);
+  assert.equal(fs.existsSync(admissionLock), true);
+  assert.ok(steps.some(step => step.success === false && step.error?.includes(profileLock)));
+  assert.ok(steps.some(step => step.action === 'Sandbox state removed' && step.success === true));
+});
 
 test('component upgrade retains saved grants', linux, t => {
   const { run, root, save, read, dir, skill } = fixture(t);

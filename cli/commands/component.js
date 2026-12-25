@@ -4,6 +4,8 @@ import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 import { resetUninstalledProfile, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
 import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission } from '../lib/sandbox/admission.js';
+import { recordPath as componentOperationPath } from '../lib/sandbox/component-operation.js';
+import { componentProfilePath } from '../lib/sandbox/policy.js';
 /**
  * Component management commands
  */
@@ -1847,13 +1849,14 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
   const { removeComponentHookApprovals } = await import('../lib/component-hook-approvals.js');
   const { removeLegacyComponentShards } = await import('../../skills/activity-monitor/scripts/shard-registry.js');
   let reloadPublicWeb = false;
-  const remove = () => {
+  const remove = (holdsAdmission = false) => {
     assertComponentAdmission(ZYLOS_DIR, target);
     const current = loadComponents();
     const comp = current[target];
     if (!comp) return;
     reloadPublicWeb = readCaddySandboxProfile(ZYLOS_DIR, target)?.publicWeb?.enabled === true;
-    if (resetUninstalledProfile(ZYLOS_DIR, target)) {
+    const purgeSandboxState = purge && holdsAdmission;
+    if (!purgeSandboxState && resetUninstalledProfile(ZYLOS_DIR, target)) {
       steps.push({ action: 'Component profile reset', success: true });
     }
     // 1. Stop + delete PM2 service (use execFileSync to avoid shell injection)
@@ -1924,6 +1927,24 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
         steps.push({ action: 'Data directory not found', success: false });
         if (!jsonOutput) console.log(`  ${dim('○')} ${dim('Data directory not found (skipped)')}`);
       }
+      if (purgeSandboxState) {
+        const profileFile = componentProfilePath(ZYLOS_DIR, target);
+        let removed = false;
+        for (const file of [profileFile, profileFile + '.lock', componentOperationPath(ZYLOS_DIR, target)]) {
+          try {
+            fs.unlinkSync(file);
+            removed = true;
+          } catch (err) {
+            if (err.code === 'ENOENT') continue;
+            steps.push({ action: 'Sandbox state removal failed', success: false, error: err.message });
+            if (!jsonOutput) console.log(warn(`Sandbox state removal failed: ${err.message}`));
+          }
+        }
+        if (removed) {
+          steps.push({ action: 'Sandbox state removed', success: true });
+          if (!jsonOutput) console.log(`  ${success('Sandbox state removed')}`);
+        }
+      }
     } else {
       steps.push({ action: 'Data directory kept', success: true });
     }
@@ -1935,7 +1956,7 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
     if (!jsonOutput) console.log(`  ${success('Removed from components.json')}`);
   };
   if (process.platform === 'linux' && /^[a-z0-9][a-z0-9._-]{0,95}$/.test(target)) {
-    withComponentAdmission(ZYLOS_DIR, target, remove);
+    withComponentAdmission(ZYLOS_DIR, target, () => remove(true));
   } else {
     remove();
   }

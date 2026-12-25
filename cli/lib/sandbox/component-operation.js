@@ -9,7 +9,7 @@ import { ensurePrivateDirectory, readBootId, readProcStat } from './run-record.j
 const finished = new Set(['switched', 'restart_pending', 'failed']);
 const pendingLifetimeMs = 30_000;
 
-function recordPath(root, name) {
+export function recordPath(root, name) {
   return path.join(root, 'sandbox/operations', validateSandboxName(name) + '.json');
 }
 
