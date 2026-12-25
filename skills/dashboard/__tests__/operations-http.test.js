@@ -102,7 +102,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
       'runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js',
       'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js',
       'runtime/agy/usage.js', 'runtime/agy/transcript-steps.js', 'dream-settings.js', 'model-catalog.js',
-      'event-log.js', 'public-address.js', 'sandbox/profile.js',
+      'event-log.js', 'public-address.js', 'sandbox/profile.js', 'upgrade-block.js',
     ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
     if (name === 'config-store.js') return { readConfigStrict: () => ({ state: 'ok', config: { session_mode: mode, runtime: 'claude' } }) };
     if (name === 'cgroup-cpu.js') return import('../../../cli/lib/cgroup-cpu.js');
@@ -112,6 +112,8 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
     }) };
     if (name === 'session-mode-status.js') return { readSessionModeStatus: async () => ({}) };
     if (name === 'session-pool-config.js') return { readPoolCapacity: () => ({ k: 4 }) };
+    if (name === 'runtime/pane-process.js') return { readPaneProcess: () => null };
+    if (name === 'session-group-paths.js') return { groupRunDir: () => root };
     if (name === 'session-hot-ttl.js') return { resolveSessionHotTtl: () => ({ seconds: 1800 }) };
     if (name === 'pm2.js') return { createPm2Helpers: () => ({}) };
     if (name === 'model-rotation-thresholds.js') return { readDefaultModels: () => ({}), loadRuntimeContexts: async () => ({}), readModelWindows: () => ({}), modelThreshold: () => 80, thresholdLimit: () => 100 };

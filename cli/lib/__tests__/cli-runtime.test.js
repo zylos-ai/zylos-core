@@ -283,3 +283,204 @@ test('real writer preserves concurrent keys and returns the lock-time baseline',
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('runtime switch reports upgrade rejection after saving without rolling back', async () => {
+  const f = fixture({
+    observe: async () => ({ groups: ['chat:a', 'chat:b'].map(sessionGroup => ({
+      sessionGroup, runId: sessionGroup, inherits: true, status: 'restart_needed',
+    })), groupsComplete: true, observationErrors: [] }),
+    restart: ({ sessionGroup }) => sessionGroup === 'chat:a' ? { status: 'accepted' }
+      : { status: 'not_restarted', reason: 'restart_all_pending' },
+  });
+  const result = await f.run(['--yes']);
+  assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
+  assert.match(result.error.message, /Configuration was saved/);
+  assert.deepEqual(result.error.persisted, ['runtime']);
+  assert.equal(f.calls.filter(call => call === 'write').length, 1);
+});
+
+test('runtime switch checks again before installing, saving credentials and writing the baseline', async () => {
+  for (const stage of ['install', 'credentials', 'baseline']) {
+    let checks = 0;
+    const f = fixture({
+      ...(stage === 'install' && { target: 'agy', findExecutable: () => null,
+        prepareCli: () => assert.fail('installer ran after upgrade began') }),
+      guard() {
+        if (++checks === (stage === 'baseline' ? 3 : 2)) {
+          throw Object.assign(new Error('upgrade started'), { code: 'UPGRADE_IN_PROGRESS', phase: 'restart', waiting: 2 });
+        }
+      },
+      restart: () => assert.fail('restart ran after upgrade began'),
+    });
+    const result = await f.run(stage === 'credentials' ? ['--save-apikey', 'fixture-key'] : ['--yes']);
+    assert.deepEqual(result.error, { code: 'UPGRADE_IN_PROGRESS', message: 'upgrade started', phase: 'restart', waiting: 2, persisted: [] });
+    assert.equal(f.calls.includes('credentials'), false);
+    assert.equal(f.calls.includes('write'), false);
+  }
+});
+
+function repairFixture({
+  sessions = { 'chat:stale': { runtime: 'claude' } },
+  overrides = () => [],
+  list = () => Object.keys(sessions).map(sessionGroup => ({ sessionGroup })),
+  guard = () => {},
+  restartResult = { status: 'accepted' },
+} = {}) {
+  const requests = [];
+  const f = fixture({
+    read: () => ({ state: 'ok', config: { runtime: 'codex', session_mode: 'multi' } }),
+    write: () => assert.fail('same-target repair must not write the baseline'),
+    guard,
+    observe: (baseline, mode) => observeRuntimeGroups(baseline, mode, {
+      list,
+      overrides,
+      identity(sessionGroup) {
+        const session = sessions[sessionGroup];
+        if (!session) return { present: false };
+        return { present: true, ready: true, runId: `run-${sessionGroup}`,
+          launchConfig: { runtime: session.runtime, mode: 'default' }, ...session };
+      },
+    }),
+    restart(request) {
+      requests.push(request);
+      return restartResult;
+    },
+  });
+  return { ...f, requests };
+}
+
+function mixedRepairFixture() {
+  return repairFixture({
+    sessions: {
+      'chat:stale': { runtime: 'claude' },
+      'chat:override': { runtime: 'claude' },
+      'chat:aligned': { runtime: 'codex' },
+      'chat:starting': { runtime: 'claude', ready: false },
+      'chat:unknown': { runtime: 'unknown', launchConfig: null },
+      'chat:no-run-id': { runtime: 'claude', runId: null },
+    },
+    overrides: () => [{ sessionGroup: 'chat:override' }],
+  });
+}
+
+test('same-target repair confirms only the stale group', async () => {
+  const f = mixedRepairFixture();
+  const result = await f.run();
+  assert.equal(result.error?.code, 'CONFIRMATION_REQUIRED');
+  assert.deepEqual(result.error.groups, ['chat:stale']);
+  assert.deepEqual(f.requests, []);
+});
+
+test('confirmed same-target repair restarts only the stale group', async () => {
+  const f = mixedRepairFixture();
+  const result = await f.run(['--yes']);
+  assert.equal(result.data.result, 'unchanged');
+  assert.deepEqual(f.requests, [{ sessionGroup: 'chat:stale', runId: 'run-chat:stale' }]);
+  assert.deepEqual(result.data.groups.map(row => [row.sessionGroup, row.status, row.restart]), [
+    ['chat:aligned', 'effective', undefined],
+    ['chat:no-run-id', 'restart_needed', undefined],
+    ['chat:override', 'override_kept', undefined],
+    ['chat:stale', 'restart_needed', { status: 'accepted' }],
+    ['chat:starting', 'starting', undefined],
+    ['chat:unknown', 'unknown', undefined],
+    ['origin', 'not_running', undefined],
+  ]);
+});
+
+test('same-target repair restarts an identified stale session without launch config', async () => {
+  const f = repairFixture({ sessions: { origin: { runtime: 'claude', launchConfig: null } } });
+  const result = await f.run(['--yes']);
+  assert.deepEqual(f.requests, [{ sessionGroup: 'origin', runId: 'run-origin' }]);
+  assert.equal(result.data.groups[0].status, 'unknown');
+  assert.deepEqual(result.data.groups[0].restart, { status: 'accepted' });
+});
+
+const upgradeError = () => Object.assign(new Error('Core upgrade is installing'), {
+  code: 'UPGRADE_IN_PROGRESS', phase: 'install',
+});
+
+test('same-target repair rechecks the upgrade guard before restart', async () => {
+  let observed = false;
+  const f = repairFixture({
+    list: () => { observed = true; return [{ sessionGroup: 'chat:stale' }]; },
+    guard() { if (observed) throw upgradeError(); },
+  });
+  const result = await f.run(['--yes']);
+  assert.equal(result.error?.code, 'UPGRADE_IN_PROGRESS');
+  assert.equal(result.error.phase, 'install');
+  assert.deepEqual(result.error.persisted, []);
+  assert.deepEqual(f.requests, []);
+});
+
+test('same-target repair reports upgrade refusal with only newly persisted credentials', async () => {
+  for (const [flags, persisted] of [[[], []], [['--save-apikey', 'fixture-key'], ['apiKey']]]) {
+    const f = repairFixture({ restartResult: { status: 'not_restarted', reason: 'restart_all_pending' } });
+    const result = await f.run(['--yes', ...flags]);
+    assert.equal(result.error?.code, 'UPGRADE_IN_PROGRESS');
+    assert.deepEqual(result.error.persisted, persisted);
+    assert.match(result.error.message, /Some sessions may not have restarted/);
+    assert.doesNotMatch(result.error.message, /Configuration was saved/);
+    assert.deepEqual(f.requests, [{ sessionGroup: 'chat:stale', runId: 'run-chat:stale' }]);
+  }
+});
+
+test('same-target repair uses identified stale groups when observation is incomplete', async () => {
+  const f = repairFixture({
+    sessions: { origin: { runtime: 'claude' } },
+    list: () => { throw new Error('tmux listing unavailable'); },
+  });
+  const unconfirmed = await f.run();
+  assert.equal(unconfirmed.error?.code, 'CONFIRMATION_REQUIRED');
+  assert.deepEqual(unconfirmed.error.groups, ['origin']);
+  assert.deepEqual(f.requests, []);
+
+  const result = await f.run(['--yes']);
+  assert.deepEqual(f.requests, [{ sessionGroup: 'origin', runId: 'run-origin' }]);
+  assert.equal(result.data.result, 'unchanged');
+  assert.equal(result.data.groupsComplete, false);
+  assert.deepEqual(result.data.observationErrors, [
+    { source: 'tmux', sessionGroup: null, code: 'READ_FAILED', message: 'tmux listing unavailable' },
+  ]);
+});
+
+test('same-target rerun without candidates keeps its observed status', async () => {
+  for (const [sessions, status] of [
+    [{}, 'not_running'],
+    [{ origin: { runtime: 'codex', launchConfig: null } }, 'unknown'],
+  ]) {
+    const f = repairFixture({ sessions });
+    for (const flags of [[], ['--yes']]) {
+      const result = await f.run(flags);
+      assert.equal(result.data.result, 'unchanged');
+      assert.equal(result.data.groups[0].status, status);
+    }
+    assert.deepEqual(f.requests, []);
+  }
+});
+
+test('same-target rerun keeps incomplete observation diagnostics without candidates', async () => {
+  const f = repairFixture({
+    sessions: { origin: { runtime: 'claude' } },
+    overrides: () => { throw new Error('override lookup unavailable'); },
+  });
+  for (const flags of [[], ['--yes']]) {
+    const result = await f.run(flags);
+    assert.equal(result.data.result, 'unchanged');
+    assert.equal(result.data.groupsComplete, false);
+    assert.deepEqual(result.data.observationErrors, [
+      { source: 'overrides', sessionGroup: null, code: 'READ_FAILED', message: 'override lookup unavailable' },
+    ]);
+    assert.equal(result.data.groups[0].status, 'unknown');
+  }
+  assert.deepEqual(f.requests, []);
+});
+
+test('same-target rerun rejects an upgrade already in progress', async () => {
+  const f = repairFixture({
+    list: () => assert.fail('must not observe sessions while upgrading'),
+    guard: () => { throw upgradeError(); },
+  });
+  const result = await f.run(['--yes']);
+  assert.equal(result.error?.code, 'UPGRADE_IN_PROGRESS');
+  assert.deepEqual(f.requests, []);
+});

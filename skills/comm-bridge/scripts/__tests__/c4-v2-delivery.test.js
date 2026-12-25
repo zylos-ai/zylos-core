@@ -40,6 +40,21 @@ test('global fence covers existing, legacy and newly created groups after store 
   assert.equal(reopened.getNextPending(), null); assert.deepEqual(reopened.listPendingSessionGroups(), []);
   for (const id of [legacy.id, fresh.id]) assert.equal(reopened.claimConversation(id), false);
 });
+test('work received behind a release fence stays pending for the replacement run', t => {
+  const { store, db } = fixture(t);
+  store.setDrainFence('a', { reason: 'release', runId: 'old-run' });
+  const inbound = add(store);
+  assert.equal(row(db, inbound.id).status, 'pending');
+  assert.equal(store.claimConversation(inbound.id), false);
+  assert.deepEqual(store.listPendingSessionGroups(), []);
+
+  store.recordRunEnd('a', { reason: 'release', runId: 'old-run', clearFence: true });
+  assert.equal(row(db, inbound.id).status, 'pending');
+  assert.deepEqual(store.listPendingSessionGroups().map(group => group.headId), [inbound.id]);
+  assert.equal(store.claimConversation(inbound.id), true);
+  store.markDelivered(inbound.id, { sessionId: 'replacement-session' });
+  assert.equal(row(db, inbound.id).status, 'delivered');
+});
 test('group head scheduling keeps priority and head id paired and excludes nonpending/outbound/empty/fenced rows', t => {
   const { store: s, db } = fixture(t);
   add(s, 'a', { priority: 3 }); const ahead = add(s, 'a', { priority: 1 }); const b = add(s, 'b', { priority: 2 });

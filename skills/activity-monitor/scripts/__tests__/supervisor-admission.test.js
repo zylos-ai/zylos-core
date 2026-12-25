@@ -94,3 +94,54 @@ test('group start admission runs the lifecycle decision inside the serial queue 
     { version: 1, type: 'start_group', requestId: 'start-telegram:b', ok: false, result: 'rejected', reason: 'requests_unreadable' });
   assert.deepEqual(calls, ['telegram:c', 'telegram:a']);
 });
+
+test('stop admission reuses release guards and pins accepted requests to the current run', async t => {
+  const { admission, state, store } = fixture(t);
+  const group = 'telegram:a';
+  const stop = (options = {}) => admission.handle({ version: 1, type: 'stop_group',
+    requestId: 'stop', sessionGroup: group, ...options });
+  const calls = [];
+  admission.requestRelease = async run => {
+    calls.push(['release', run.sessionGroup, run.runId]);
+    return { ok: true, result: 'accepted' };
+  };
+  admission.interruptRelease = async (run, fence) => {
+    calls.push(['interrupt', run.sessionGroup, run.runId, fence]);
+    return { ok: true, result: fence ? 'already_accepted' : 'accepted' };
+  };
+  assert.equal((await stop({ sessionGroup: 'origin' })).code, 'invalid_request');
+  assert.equal((await stop({ interrupt: 'false' })).code, 'invalid_request');
+  state.mode = 'single';
+  assert.equal((await stop()).reason, 'not_multi');
+  state.mode = 'multi';
+  state.transition = {};
+  assert.equal((await stop()).reason, 'transition_open');
+  state.transition = null;
+  state.fences.set('*', { reason: 'upgrade' });
+  assert.equal((await stop()).reason, 'transition_open');
+  state.fences.clear();
+  state.run = null;
+  const absent = await stop();
+  assert.equal(absent.result, 'not_running');
+  assert.equal(Object.hasOwn(absent, 'runId'), false);
+  state.run = { runId: 'r1', ready: false };
+  assert.equal((await stop()).reason, 'not_ready');
+  state.run.ready = true;
+  state.fences.set(group, { reason: 'delete', runId: 'r1' });
+  assert.equal((await stop({ interrupt: true })).reason, 'other_fence');
+  state.fences.clear();
+  await admission.handle(manual({ sessionGroup: group }));
+  assert.equal((await stop({ interrupt: true })).reason, 'manual_restart_pending');
+  store.write([]);
+  assert.deepEqual(calls, []);
+
+  assert.equal((await stop()).runId, 'r1');
+  assert.equal((await stop({ interrupt: true })).runId, 'r1');
+  const fence = { reason: 'release', runId: 'r1' };
+  state.fences.set(group, fence);
+  assert.equal((await stop()).result, 'already_accepted');
+  const escalation = await stop({ interrupt: true });
+  assert.equal(escalation.result, 'already_accepted');
+  assert.equal(escalation.runId, 'r1');
+  assert.deepEqual(calls, [['release', group, 'r1'], ['interrupt', group, 'r1', null], ['interrupt', group, 'r1', fence]]);
+});

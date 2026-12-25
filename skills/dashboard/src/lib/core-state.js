@@ -71,18 +71,20 @@ export class CoreState {
     this.costKey = null; this.pending = null;
     this.watched = false; this.started = false;
   }
-  async refresh({ fresh = false } = {}) {
+  async refresh({ fresh = false, maxAgeMs } = {}) {
     if (this.pending) {
       if (!fresh) return this.pending;
       await this.pending;
       return this.refresh({ fresh: true });
     }
-    this.pending = this._read({ fresh }).finally(() => { this.pending = null; });
+    this.pending = this._read({ fresh, maxAgeMs }).finally(() => { this.pending = null; });
     return this.pending;
   }
-  async _read({ fresh = false } = {}) {
+  async _read({ fresh = false, maxAgeMs } = {}) {
     try {
-      const { mode, sessionMode, group, observations, reader } = await this.sessionObservations.get({ fresh });
+      const batch = await this.sessionObservations.get({ fresh, maxAgeMs });
+      if (maxAgeMs !== undefined && batch === this.lastBatch) return this.snapshot;
+      const { mode, sessionMode, group, observations, reader } = batch;
       this.lastSessionMode = mode;
       this.lastSessionGroup = group;
       const observation = observations.get(group);
@@ -126,9 +128,11 @@ export class CoreState {
       const changed = !isDeepStrictEqual(source, this.lastSource);
       this.lastSource = source;
       this.snapshot = projected;
+      this.lastBatch = batch;
       this.onSample(this.snapshot);
       if (changed) this.onChange(this.snapshot);
     } catch (error) {
+      this.lastBatch = null;
       this.costKey = null;
       this.accountUsage = null;
       this.observation = null;

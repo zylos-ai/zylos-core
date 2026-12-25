@@ -1,4 +1,6 @@
+import { runtimeLauncherWrapsNative } from '../descriptors.js';
 import { dream } from './dream.js';
+import { infer } from './infer.js';
 import { health } from './health.js';
 import { auth } from './auth.js';
 import { context } from './context.js';
@@ -17,7 +19,7 @@ import { createUpgradeCli } from '../shared/upgrade-cli.js';
 const id = 'claude';
 const identity = Object.freeze({
   ...createIdentity(id),
-  launcherWrapsNative: false,
+  launcherWrapsNative: runtimeLauncherWrapsNative(id),
 });
 
 export default Object.freeze({
@@ -46,8 +48,9 @@ export default Object.freeze({
   }),
   auth,
   dream,
+  infer,
   health,
-  launch: Object.freeze({ modelConfig, validateOverride: UNSUPPORTED, prepare, preAccept, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags, checkAutonomous }),
+  launch: Object.freeze({ modelConfig, passesDefaultModel: false, validateOverride: UNSUPPORTED, prepare, preAccept, buildArgs, env, helpProbe, promptPlacement, efforts, overrideHelpFlags, checkAutonomous }),
   instructions,
   input,
   busy,

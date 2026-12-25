@@ -42,6 +42,17 @@ test('the dev stage is the product stage plus a C compiler and bubblewrap', () =
   assert.equal(dev.body.at(-1), 'USER zylos', 'dev stage must drop back to the zylos user');
 });
 
+test('the product and dev stages exclude Claude Code and Codex', () => {
+  const imageStages = stages(dockerfile);
+  for (const name of ['product', 'dev']) {
+    const stage = imageStages.find(stage => stage.name === name);
+    assert.ok(stage, `Dockerfile must define a ${name} stage`);
+    const body = stage.body.join('\n');
+    assert.doesNotMatch(body, /@anthropic-ai\/claude-code\b/, `${name} must exclude Claude Code`);
+    assert.doesNotMatch(body, /@openai\/codex\b/, `${name} must exclude Codex`);
+  }
+});
+
 test('a plain build produces the product image', () => {
   const last = stages(dockerfile).at(-1);
   assert.equal(last.base, 'product');

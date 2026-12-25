@@ -67,9 +67,11 @@ export function readLaunchDotenv(root) {
   } catch (e) { if (e.code !== 'ENOENT') throw e; }
   return dotenvVars;
 }
-export function launchEnvironment(root, processEnv = process.env, { runtimeEnv } = {}) {
+export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, baseOnly = false } = {}) {
   const dotenvVars = readLaunchDotenv(root);
-  const {env} = dotenvVars.ZYLOS_CLEAN_ENV === 'false'
+  const {env} = baseOnly
+    ? buildCleanEnv({processEnv, dotenvVars: {}, uid:process.getuid?.()})
+    : dotenvVars.ZYLOS_CLEAN_ENV === 'false'
     ? buildCompatEnv({processEnv, dotenvVars})
     : buildCleanEnv({processEnv, dotenvVars, manifest:loadRuntimeEnvManifest(root), uid:process.getuid?.()});
   if (runtimeEnv) {

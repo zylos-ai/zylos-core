@@ -197,3 +197,78 @@ test('saved custom Orchestrator metadata exposes the shared Neon threshold and i
   assert.equal(meta.session_model.threshold_model_display_name, 'Orchestrator (Neon)');
   assert.equal(meta.model_thresholds[preset], 35);
 });
+
+test('default model and effort reject install and restart phases before writes', async t => {
+  const zylosDir = makeZylosDir();
+  t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
+  const marker = path.join(zylosDir, '.zylos/upgrade/active.json');
+  const requests = path.join(zylosDir, 'activity-monitor/restart-requests.json');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.mkdirSync(path.dirname(requests), { recursive: true });
+  const config = { runtime: 'codex', zylosDir };
+  for (const phase of ['install', 'restart']) {
+    if (phase === 'install') fs.writeFileSync(marker, '{}');
+    else {
+      fs.unlinkSync(marker);
+      fs.writeFileSync(requests, JSON.stringify([{ requestId: 'upgrade', reason: 'upgrade', acceptedAt: 1, runIds: ['a'] }]));
+    }
+    for (const [action, body] of [['switch-model', { model: phase === 'install' ? 'gpt-5.5' : 'gpt-6.1-sol-fast' }], ['switch-effort', { effort: phase === 'install' ? 'medium' : 'low' }]]) {
+      const result = await handleAction(action, body, config);
+      assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
+      assert.deepEqual(result.error.persisted, []);
+    }
+    assert.equal(fs.existsSync(path.join(zylosDir, '.codex/config.toml')), false);
+  }
+});
+
+test('default model and effort recheck before any persistence', async t => {
+  await withCodexHome(async codexHome => {
+    const zylosDir = makeZylosDir();
+    t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify({ models: [{
+      slug: 'gpt-5.5', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }],
+    }] }));
+    const file = path.join(zylosDir, '.codex/config.toml');
+    for (const [action, body, currentModel] of [
+      ['switch-model', { model: 'gpt-6.1-sol', effort: 'low' }, 'gpt-5.5'],
+      ['switch-effort', { effort: 'xhigh', runtime: 'codex' }, 'gpt-6.1-sol'],
+    ]) {
+      const original = `model = "${currentModel}"\nmodel_reasoning_effort = "low"\n`;
+      fs.writeFileSync(file, original);
+      let checks = 0;
+      const result = await handleAction(action, body, { runtime: 'codex', zylosDir }, {
+        guard() {
+          if (++checks === 2) throw Object.assign(new Error('upgrade started'), { code: 'UPGRADE_IN_PROGRESS', phase: 'restart', waiting: 2, persisted: [] });
+        },
+      });
+      assert.equal(result.error?.code, 'UPGRADE_IN_PROGRESS', JSON.stringify(result));
+      assert.equal(result.error.phase, 'restart');
+      assert.equal(result.error.waiting, 2);
+      assert.equal(fs.readFileSync(file, 'utf8'), original);
+      assert.equal(fs.existsSync(path.join(zylosDir, '.zylos/config.json')), false);
+    }
+  });
+});
+
+test('default model reports upgrade conflict after saving when any restart is refused', async t => {
+  const zylosDir = makeZylosDir();
+  t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
+  const observed = { groupsComplete: true, groups: [
+    { sessionGroup: 'chat:a', status: 'restart_needed' }, { sessionGroup: 'chat:b', status: 'restart_needed' },
+  ] };
+  const result = await handleAction('switch-model', { runtime: 'codex', model: 'gpt-6.1-sol', confirmed: true },
+    { runtime: 'codex', zylosDir }, { loadCore: async name => {
+      if (name === 'config.js') return { readSessionMode: () => ({ mode: 'multi' }) };
+      assert.equal(name, 'config-restart.js');
+      return {
+        observeRuntimeGroups: () => observed,
+        restartObservedGroups: ({ groups }) => {
+          assert.match(fs.readFileSync(path.join(zylosDir, '.codex/config.toml'), 'utf8'), /gpt-6\.1-sol/);
+          groups[0].restart = { status: 'accepted' };
+          groups[1].restart = { status: 'not_restarted', reason: 'restart_all_pending' };
+        },
+      };
+    } });
+  assert.equal(result.error?.code, 'UPGRADE_IN_PROGRESS', JSON.stringify(result));
+  assert.match(result.error.message, /Configuration was saved/);
+});

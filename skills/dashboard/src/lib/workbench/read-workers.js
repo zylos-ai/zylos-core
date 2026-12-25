@@ -3,9 +3,9 @@ import { listFailure } from '../list-query.js';
 
 const workerURL = new URL('./read-worker.js', import.meta.url);
 
-export function createWorkbenchReadWorkers(dbPath) {
+export function createWorkbenchReadWorkers(dbPath, zylosDir) {
   const openLane = (lane, timeoutMs) => createWorkerClient({
-    workerURL, timeoutMs, workerData: { dbPath, lane }, failure: () => ({ unavailable: true }),
+    workerURL, timeoutMs, workerData: { dbPath, lane, zylosDir }, failure: () => ({ unavailable: true }),
   });
   const realtime = openLane('realtime', 10_000);
   const reports = openLane('reports', 30_000);

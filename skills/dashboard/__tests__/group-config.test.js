@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { createDocument, allNodes } from './fixtures/workbench-dom.js';
+import { createDocument, allNodes, deferred, tick } from './fixtures/workbench-dom.js';
 
 const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
 const sourceDescriptors = new URL('../../../cli/lib/runtime/descriptors.js', import.meta.url).href;
@@ -396,4 +396,202 @@ test('createGroupConfig.save refreshes canonical detail on model save, unified r
   ]);
   assert.ok(controller.state.error);
   assert.deepEqual(controller.state.value.runtime.data.desired, { mode: 'override', runtime: 'codex' });
+});
+
+// Saved default model check (#2288): the real controller and editor, with only the HTTP layer stubbed.
+const agyDefaults = {
+  runtime: 'agy', combined_model_effort: true, current_model: 'neon', current_effort: 'xhigh',
+  models: [{ id: 'neon', display_name: 'Gemini Neon' }, { id: 'carbon', display_name: 'Gemini Carbon' }],
+  efforts_by_model: { neon: ['medium', 'high', 'xhigh'], carbon: ['medium', 'high', 'xhigh'] },
+  model_thresholds: { neon: 70, carbon: 70 },
+};
+const codexDefaults = {
+  runtime: 'codex', current_model: 'gpt-old', current_effort: 'high',
+  models: [{ id: 'gpt-new', display_name: 'GPT New' }], efforts_by_model: { 'gpt-new': ['low', 'medium', 'high'] },
+  model_thresholds: { 'gpt-new': 70 },
+};
+const checkResult = (available, catalog_error) => ({ model_check: { available, ...(catalog_error && { catalog_error }) } });
+
+// Saved group configuration as the group detail returns it. pinned: a runtime override; model: an override model.
+// modelReadFailed: the group's model read failed; overridesRead: the separate override list was still read.
+function savedConfig({ runtime = 'agy', pinned = false, model = '', effort = '', modelReadFailed = false, overridesRead = false } = {}) {
+  return {
+    runtime: { ok: true, data: { desired: pinned ? { mode: 'override', runtime } : { mode: 'inherit' }, resolved: { runtime } } },
+    model: modelReadFailed ? { ok: false, error: { code: 'read_failed' } }
+      : { ok: true, data: { runtime, desired: model ? { mode: 'override', runtime, model, effort } : { mode: 'default', runtime } } },
+    ...((!modelReadFailed || overridesRead) && { modelOverrides: model ? [{ runtime, model, effort }] : [] }),
+  };
+}
+
+function liveEditor({ config, defaultRuntime = 'agy', meta = { agy: agyDefaults, codex: codexDefaults }, onMeta, onCheck,
+  onSave = () => ({ ok: true, data: {} }), detail = () => ({ config }) }) {
+  const document = createDocument();
+  const root = document.createElement('div');
+  const checks = [], metaReads = [];
+  const t = (key, params) => params?.config == null ? key : `${key}: ${params.config}`;
+  const request = async (url, options = {}) => {
+    const { pathname, searchParams } = new URL(url, 'https://fixture.invalid');
+    if (searchParams.has('check_model')) {
+      const pair = [searchParams.get('runtime'), searchParams.get('check_model'), searchParams.get('check_effort')];
+      checks.push(pair);
+      return onCheck(pair, checks.length);
+    }
+    if (pathname === '/api/instance/runtime-options') {
+      const runtime = searchParams.get('runtime');
+      metaReads.push(runtime);
+      return onMeta ? onMeta(runtime, metaReads.length) : structuredClone(meta[runtime]);
+    }
+    if (options.method === 'PUT') return onSave(JSON.parse(options.body));
+    if (pathname === '/api/groups/dashboard%3Atest') return detail();
+    throw new Error('unexpected request ' + url);
+  };
+  let controller;
+  const render = () => {
+    root.replaceChildren();
+    renderGroupConfig(root, controller, { document, t, defaultRuntime });
+  };
+  controller = createGroupConfig({ key: 'dashboard:test', request, t, onChange: render });
+  controller.state.value = config;
+  render();
+  const texts = () => allNodes(root).filter(node => !node.hidden && !node.children.length).map(node => node.textContent);
+  const shows = prefix => texts().some(text => text.startsWith(prefix));
+  const button = text => allNodes(root).find(node => node.tagName === 'BUTTON' && node.textContent === text);
+  const selectNode = label => allNodes(root).find(node => node.tagName === 'SELECT' && node.getAttribute('aria-label') === label);
+  const checkbox = () => allNodes(root).find(node => node.tagName === 'INPUT' && node.type === 'checkbox');
+  return { root, controller, checks, metaReads, texts, shows, button, selectNode, checkbox, render };
+}
+
+test('a group following an unavailable default warns once with the AI settings text; an available default stays silent', async () => {
+  const f = liveEditor({ config: savedConfig(), onCheck: () => checkResult(false) });
+  await tick();
+  assert.deepEqual(f.checks, [['agy', 'neon', 'xhigh']]);
+  assert.ok(f.texts().includes('wb.config.defaultNotOffered: Gemini Neon · xhigh'));
+  assert.equal(f.shows('wb.config.modelNotOffered'), false, 'the override text would point at this group');
+  f.render();
+  await tick();
+  assert.equal(f.checks.length, 1, 'redraws reuse the check');
+
+  for (const result of [checkResult(true), checkResult(null)]) {
+    const quiet = liveEditor({ config: savedConfig(), onCheck: () => result });
+    await tick();
+    assert.equal(quiet.checks.length, 1);
+    assert.equal(quiet.shows('wb.config.defaultNotOffered'), false);
+    assert.equal(quiet.button('wb.catalog.retry'), undefined, 'a result without an error offers no Retry');
+  }
+});
+
+test('a pinned runtime with its default model checks that runtime default; an override model keeps the override text', async () => {
+  const pinned = liveEditor({ config: savedConfig({ runtime: 'codex', pinned: true }), onCheck: () => checkResult(false) });
+  await tick();
+  assert.deepEqual(pinned.checks, [['codex', 'gpt-old', 'high']]);
+  assert.ok(pinned.texts().includes('wb.config.defaultNotOffered: gpt-old · high'));
+
+  const override = liveEditor({ config: savedConfig({ model: 'carbon', effort: 'high' }), onCheck: () => checkResult(false) });
+  await tick();
+  assert.deepEqual(override.checks, [['agy', 'carbon', 'high']]);
+  assert.ok(override.texts().includes('wb.config.modelNotOffered: Gemini Carbon · high'));
+  assert.equal(override.shows('wb.config.defaultNotOffered'), false);
+});
+
+test('a custom session default is checked with the raw saved value and shown with the editor label', async () => {
+  const custom = { ...agyDefaults, current_model: 'orchestrator-custom::a::b', current_effort: null,
+    session_model: { id: 'orchestrator-custom', label: 'wb.config.customOrchestrator', effort: 'not_applicable',
+      current: { id: 'orchestrator-custom', selections: ['a', 'b'], labels: [null, null] } } };
+  const f = liveEditor({ config: savedConfig(), meta: { agy: custom }, onCheck: () => checkResult(false) });
+  await tick();
+  assert.deepEqual(f.checks, [['agy', 'orchestrator-custom::a::b', 'not_applicable']]);
+  assert.ok(f.texts().includes('wb.config.defaultNotOffered: wb.config.customOrchestrator'));
+});
+
+test('only the saved configuration is checked: draft edits send no check and an unreadable model sends none', async () => {
+  const f = liveEditor({ config: savedConfig(), onCheck: () => checkResult(false) });
+  await tick();
+  const runtime = f.selectNode('wb.term.runtime');
+  runtime.value = 'codex';
+  runtime.dispatch('change');
+  await tick();
+  assert.deepEqual(f.checks, [['agy', 'neon', 'xhigh']], 'a draft runtime is not the saved one');
+  assert.equal(f.shows('wb.config.defaultNotOffered'), false);
+
+  // Saved override, draft ticks "follow default": the saved override is still what is checked.
+  const override = liveEditor({ config: savedConfig({ model: 'carbon', effort: 'high' }), onCheck: () => checkResult(false) });
+  await tick();
+  const follow = override.checkbox();
+  follow.checked = true;
+  follow.dispatch('change');
+  await tick();
+  assert.deepEqual(override.checks, [['agy', 'carbon', 'high']]);
+  assert.equal(override.shows('wb.config.defaultNotOffered'), false);
+
+  for (const overridesRead of [false, true]) {
+    const unreadable = liveEditor({ config: savedConfig({ modelReadFailed: true, overridesRead }), onCheck: () => checkResult(false) });
+    await tick();
+    assert.deepEqual(unreadable.checks, [], `override list ${overridesRead ? 'read' : 'missing'}`);
+    assert.equal(unreadable.shows('wb.config.defaultNotOffered'), false);
+  }
+});
+
+test('a failed default check offers Retry, and one click sends exactly one check', async () => {
+  const f = liveEditor({ config: savedConfig(),
+    onCheck: (_, n) => n === 1 ? checkResult(null, { code: 'command_failed' }) : checkResult(false) });
+  await tick();
+  assert.equal(f.checks.length, 1);
+  const retry = f.button('wb.catalog.retry');
+  assert.ok(retry, 'the failed check shows its Retry');
+  retry.dispatch('click');
+  await tick();
+  assert.deepEqual(f.checks, [['agy', 'neon', 'xhigh'], ['agy', 'neon', 'xhigh']]);
+  assert.ok(f.texts().includes('wb.config.defaultNotOffered: Gemini Neon · xhigh'));
+});
+
+test('catalog Retry checks the reloaded default exactly once, even when the reload names another default', async () => {
+  // The catalog and the check both failed; meanwhile the default changed on the AI settings page.
+  for (const [reloaded, expected] of [[agyDefaults, ['agy', 'neon', 'xhigh']],
+    [{ ...agyDefaults, current_model: 'carbon', current_effort: 'high' }, ['agy', 'carbon', 'high']]]) {
+    const reload = deferred();
+    const f = liveEditor({ config: savedConfig(),
+      onMeta: (runtime, n) => n === 1 ? { ...structuredClone(agyDefaults), models: [], catalog_error: { code: 'command_failed' } } : reload.promise,
+      onCheck: (_, n) => n === 1 ? checkResult(null, { code: 'command_failed' }) : checkResult(false) });
+    await tick();
+    assert.equal(f.checks.length, 1);
+    f.button('wb.catalog.retry').dispatch('click');
+    await tick();
+    assert.equal(f.checks.length, 1, 'the default is unknown until the catalog reloads');
+    reload.resolve(structuredClone(reloaded));
+    await tick();
+    assert.deepEqual(f.checks.slice(1), [expected], 'one check, for the reloaded default');
+    assert.equal(f.metaReads.length, 2);
+    const listed = reloaded.models.find(item => item.id === expected[1]).display_name;
+    assert.ok(f.texts().includes(`wb.config.defaultNotOffered: ${listed} · ${expected[2]}`));
+  }
+
+  // The catalog read itself failed, so the default is unknown: nothing is checked until it recovers.
+  let fail = true;
+  const g = liveEditor({ config: savedConfig(),
+    onMeta: () => { if (fail) throw new Error('offline'); return structuredClone(agyDefaults); },
+    onCheck: () => checkResult(false) });
+  await tick();
+  assert.deepEqual(g.checks, []);
+  fail = false;
+  g.button('wb.catalog.retry').dispatch('click');
+  await tick();
+  assert.deepEqual(g.checks, [['agy', 'neon', 'xhigh']]);
+});
+
+test('saving an override group to follow the default drops the late override reply and checks the default', async () => {
+  const late = deferred();
+  let config = savedConfig({ model: 'carbon', effort: 'high' });
+  const f = liveEditor({ config,
+    onCheck: (_, n) => n === 1 ? late.promise : checkResult(false),
+    onSave: () => { config = savedConfig(); return { ok: true, data: { desired: { mode: 'inherit' }, resolved: { runtime: 'agy' } } }; },
+    detail: () => ({ config }) });
+  await tick();
+  assert.deepEqual(f.checks, [['agy', 'carbon', 'high']]);
+  await f.controller.save([{ kind: 'runtime', value: 'inherit' }]);
+  await tick();
+  assert.deepEqual(f.checks, [['agy', 'carbon', 'high'], ['agy', 'neon', 'xhigh']]);
+  late.resolve(checkResult(false));
+  await tick();
+  assert.equal(f.shows('wb.config.modelNotOffered'), false, 'the earlier override reply is dropped');
+  assert.ok(f.texts().includes('wb.config.defaultNotOffered: Gemini Neon · xhigh'));
 });

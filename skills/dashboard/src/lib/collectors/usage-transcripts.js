@@ -15,6 +15,7 @@ const SNAPSHOT_FALLBACK_MS = 10 * 60000;
 const SESSION_LIFECYCLE_EVENTS = ['session_start', 'activate_new', 'start_always',
   'activate_continuation', 'adopt_ready', 'activate_failed', 'activate_timeout',
   'reclaim_done', 'rotate_done', 'crash_detected', 'manual_restart_done', 'unowned_start_stopped'];
+const RUN_ENDED_EVENTS = ['reclaim_done', 'rotate_done', 'crash_detected', 'manual_restart_done'];
 
 /** A non-origin group's own main transcript (not a subagent file): its assistant words belong to that group. */
 export function groupMainTranscript(mapping) {
@@ -66,14 +67,18 @@ export class UsageTranscripts {
       if (typeof file !== 'string' || !path.isAbsolute(file) || !file.endsWith('.jsonl')) continue;
       const row = { ...start, transcript_path: file };
       const inserted = insert(row);
-      if (hasResolver && !inserted.changes) {
+      if (!inserted.changes) {
         // A resumed conversation may append to the same native path after the
         // previous run reached EOF. Retain its owner and resume at that cursor.
         const saved = this.store.getUsageTranscript(file);
-        const size = fs.statSync(file, { throwIfNoEntry: false })?.size;
         if (saved?.status === 'finished' && saved.runtime === row.runtime && saved.session_id === row.session_id &&
-            saved.session_group === row.session_group && size !== undefined && size !== saved.byte_offset) {
-          this.store.updateUsageTranscript(file, { status: 'active', now: stamp });
+            saved.session_group === row.session_group) {
+          const size = fs.statSync(file, { throwIfNoEntry: false })?.size;
+          // A new session_start can precede the first appended bytes. Reopen
+          // now so the next collection round sees that append, even at EOF.
+          if (size !== undefined && (size !== saved.byte_offset || row.timestamp > saved.updated_at)) {
+            this.store.updateUsageTranscript(file, { status: 'active', now: stamp });
+          }
         }
       }
       if (collector && collector.onRegistered !== UNSUPPORTED &&
@@ -116,11 +121,42 @@ export class UsageTranscripts {
     return snapshot.rows?.find(item => (item.sessionGroup ?? 'origin') === group)?.live?.runId ?? null;
   }
 
+  _hasEnded(row, snapshot) {
+    const group = row.session_group ?? 'origin';
+    const live = snapshot?.rows?.find(item => (item.sessionGroup ?? 'origin') === group)?.live;
+    if (this._legacy?.runtime === row.runtime && row.run_id == null && row.session_group == null) {
+      return this._legacy.stale || row.session_id !== this._legacy.sessionId;
+    }
+    if (live) {
+      if (!childTranscript(row) && live.sessionId === row.session_id) return false;
+      if (row.run_id !== (live.runId ?? null)) return true;
+      if (!childTranscript(row) && row.run_id === live.runId && live.sessionId && row.session_id !== live.sessionId) return true;
+    }
+    if (snapshot && !snapshot.transcriptIdentityOnly && !live) return true;
+    if (!row.run_id) return false;
+    // Without an active view, supervisor diagnostics still establish that a
+    // matching run ended. In-place rotations end only the superseded session.
+    this._findRunEnding ??= this.store.db.prepare(`
+      SELECT 1 FROM runtime_events
+      WHERE session_group IS ? AND run_id = ? AND source = 'core-log'
+        AND event_type IN (${RUN_ENDED_EVENTS.map(() => '?').join(',')})
+        AND (event_type != 'rotate_done' OR COALESCE(json_extract(metadata, '$.oldSessionId'), session_id, ?) = ?)
+      LIMIT 1
+    `);
+    return Boolean(this._findRunEnding.get(row.session_group, row.run_id, ...RUN_ENDED_EVENTS, row.session_id, row.session_id) ||
+      (group === 'origin' && this._findRunEnding.get(row.session_group === null ? 'origin' : null,
+        row.run_id, ...RUN_ENDED_EVENTS, row.session_id, row.session_id)));
+  }
+
   async _newRound(at) {
     if (this._round && at < this._round.at) this._lastChecked.clear();
-    const discoveryDue = this._lastDiscovery == null || at - this._lastDiscovery >= 60000 || at < this._lastDiscovery;
-    if (discoveryDue) this.discover(at);
     const snapshotKey = this._readSnapshotKey();
+    const discoveryDue = this._lastDiscovery == null || at - this._lastDiscovery >= 60000 ||
+      at < this._lastDiscovery || snapshotKey !== this._discoveryKey;
+    if (discoveryDue) {
+      this.discover(at);
+      this._discoveryKey = snapshotKey;
+    }
     let snapshot = this.snapshot;
     // A known group list can still carry an unreadable Origin observation.
     // Retry those snapshots at the previous cadence so lost current summaries
@@ -184,12 +220,56 @@ export class UsageTranscripts {
     return pending;
   }
 
+  _beginRound(at) {
+    this._flushRound(this._round);
+    this._round = { at, runtimes: new Set(), completed: new Set(), updates: [], data: this._newRound(at) };
+    return this._round;
+  }
+
+  start(collectors, intervalMs, onError) {
+    this.stop();
+    this._timer = setInterval(() => this.collectAll(collectors, onError).catch(error => onError?.(error)), intervalMs);
+    this._timer.unref();
+  }
+
+  stop() {
+    clearInterval(this._timer);
+    return this._collectingAll;
+  }
+
+  collectAll(collectors, onError, at = this.now()) {
+    this._collectingAll ??= this._collectAll(collectors, onError, at)
+      .finally(() => { this._collectingAll = null; });
+    return this._collectingAll;
+  }
+
+  async _collectAll(collectors, onError, at) {
+    const round = !this._round || this._round.runtimes.size || at < this._round.at ? this._beginRound(at) : this._round;
+    try {
+      const { rows, snapshot } = await round.data;
+      const runtimes = new Set(rows.map(row => row.runtime));
+      for (const { live } of snapshot?.rows ?? []) {
+        if (live?.runtime) runtimes.add(live.runtime);
+      }
+      await Promise.all(collectors.filter(({ id }) => runtimes.has(id)).map(async item => {
+        try {
+          if (round.runtimes.has(item.id)) await this._pending.get(item.id);
+          else await item.instance.collect();
+        } catch (error) { onError?.(error, item); }
+      }));
+    } finally {
+      if (this._round === round) {
+        this._flushRound(round);
+        this._round = null;
+      }
+    }
+  }
+
   async _collect(runtime, callback, at) {
     // Runtime pollers consume one shared oldest-file selection.
     if (!this._round || this._round.runtimes.has(runtime) || at < this._round.at) {
       // A stopped runtime poller must not hold completed progress indefinitely.
-      this._flushRound(this._round);
-      this._round = { at, runtimes: new Set(), completed: new Set(), updates: [], data: this._newRound(at) };
+      this._beginRound(at);
     }
     const round = this._round;
     round.runtimes.add(runtime);
@@ -203,19 +283,13 @@ export class UsageTranscripts {
         let status = 'active', offset = row.byte_offset, identity = null;
         try {
           identity = fs.statSync(row.transcript_path);
-          const result = await callback(row, this.isOriginCurrent(row, snapshot));
+          const result = await callback(row, this.isOriginCurrent(row, snapshot), identity);
           if (typeof result === 'number') offset = result;
           else {
             offset = result?.byteOffset ?? offset;
             written += result?.written ?? 0;
           }
-          const stat = fs.statSync(row.transcript_path);
-          const legacyRow = this._legacy?.runtime === row.runtime && row.run_id == null && row.session_group == null;
-          const ended = snapshot && (legacyRow
-            ? this._legacy.stale || row.session_id !== this._legacy.sessionId
-            : row.run_id !== this._currentRun(row, snapshot));
-          const ownershipKnown = !snapshot?.transcriptIdentityOnly || this._currentRun(row, snapshot) !== null;
-          if (snapshot && ownershipKnown && stat.size === offset && stat.mtimeMs < at - INACTIVE_MS && ended) status = 'finished';
+          if (identity.size === offset && identity.mtimeMs < at - INACTIVE_MS && this._hasEnded(row, snapshot)) status = 'finished';
         } catch (error) {
           if (error.code === 'ENOENT') status = 'missing';
           else throw error;
@@ -238,7 +312,7 @@ export class UsageTranscripts {
         // that EOF proof and never put an old cursor onto a replacement file.
         const current = this.store.getUsageTranscript(row.transcript_path);
         if (!current || current.status === 'finished' || current.byte_offset !== row.byte_offset) continue;
-        if (identity && !sameSourceFile(row.transcript_path, identity)) continue;
+        if (identity && !sameSourceFile(row.transcript_path, identity, status === 'finished')) continue;
         if (current.byte_offset === offset && current.status === status) continue;
         this.store.updateUsageTranscript(row.transcript_path, { byte_offset: offset, status, now: stamp });
       }

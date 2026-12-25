@@ -55,31 +55,36 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
       currentRunId: reply.error?.runId ?? null };
   }
   async function groupAction(key, action, body = {}) {
-    if (!['interrupt', 'chop-chop', 'restart', 'start'].includes(action)) throw invalid('UNKNOWN_ACTION', 'Unknown group action');
+    if (!['interrupt', 'chop-chop', 'restart', 'start', 'stop'].includes(action)) throw invalid('UNKNOWN_ACTION', 'Unknown group action');
     if (!parseSessionGroup(key)) throw invalid('SESSION_GROUP_INVALID', 'Invalid session group');
     if (key === 'origin') {
-      if (action === 'start') throw invalid('SESSION_GROUP_INVALID', 'Choose a session group other than origin');
+      if (action === 'start' || action === 'stop') throw invalid('SESSION_GROUP_INVALID', 'Choose a session group other than origin');
       return handleCoreAction(action === 'restart' ? 'restart-session' : action, body, config);
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid('INVALID_ARGUMENT', 'A target object is required');
     if (action === 'start') validateStartBody(body);
+    if (action === 'stop' && Object.entries(body).some(([key, value]) => key !== 'interrupt' || typeof value !== 'boolean')) {
+      throw invalid('INVALID_ARGUMENT', 'Invalid group stop options');
+    }
     if (body.sessionId !== undefined && body.sessionId !== null &&
         (typeof body.sessionId !== 'string' || !body.sessionId)) throw invalid('INVALID_ARGUMENT', 'Invalid session target');
     const coreConfig = await loadCoreModule('config.js');
     if (coreConfig.readSessionMode().mode !== 'multi') throw invalid('not_multi', 'Group actions require multi mode', 409);
-    if (action === 'start' || action === 'restart') {
+    if (['start', 'stop', 'restart'].includes(action)) {
       if (coreConfig.ZYLOS_DIR && path.resolve(coreConfig.ZYLOS_DIR) !== path.resolve(zylosDir)) {
         return { ok: false, submission: 'not_submitted',
           error: { code: 'INSTANCE_ROOT_MISMATCH', message: 'Core instance root does not match this Dashboard' } };
       }
     }
-    if (action === 'start') {
+    if (action === 'start' || action === 'stop') {
       const { submit } = await loadCoreModule('am-sock-client.js');
-      const { submitGroupStart } = await loadCoreModule('group-start.js');
+      const submitAction = action === 'start'
+        ? (await loadCoreModule('group-start.js')).submitGroupStart
+        : (await loadCoreModule('group-stop.js')).submitGroupStop;
       const socketPath = path.join(zylosDir, 'activity-monitor', 'am.sock');
       try {
-        const { kind, sent, reply, requestId } = await submitGroupStart({ ...body, sessionGroup: key }, {
-          submit, deadlineAt: now() + 10000, socketPath, uuid,
+        const { kind, sent, reply, requestId } = await submitAction({ ...body, sessionGroup: key }, {
+          submit, deadlineAt: now() + 10000, socketPath, uuid, zylosDir,
         });
         if (kind === 'accepted' || kind === 'rejected') {
           return { ...reply, ok: kind === 'accepted', requestId, submission: kind };
@@ -87,7 +92,8 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
         return { ok: false, requestId, submission: sent ? 'unknown' : 'not_submitted', unknown: Boolean(sent), error: kind };
       } catch (error) {
         return { ok: false, submission: 'not_submitted',
-          error: { code: error.code ?? 'GROUP_START_FAILED', message: error.message } };
+          error: { code: error.code ?? (action === 'start' ? 'GROUP_START_FAILED' : 'GROUP_STOP_FAILED'), message: error.message, ...(error.persisted !== undefined && { persisted: error.persisted }),
+            ...(error.phase !== undefined && { phase: error.phase }), ...(error.waiting !== undefined && { waiting: error.waiting }) } };
       }
     }
     if (typeof body.runId !== 'string' || !body.runId) throw invalid('TARGET_REQUIRED', 'Refresh and confirm the current group run');

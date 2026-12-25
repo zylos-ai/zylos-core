@@ -139,6 +139,8 @@ Returns `ok:boolean` (true), `service:string` (`zylos-dashboard`) and `bootId:st
 
 Callers with access to health details also receive `threadpool`. Its `ok` flag is false after the asynchronous I/O watchdog detects a stall. `probe_pending_ms` is the current probe age in milliseconds, or zero if idle. `last_ok_at` is the Unix timestamp in milliseconds of the latest probe response, or `null` before the first response. After a stall, `wedged_at` records detection time in the same format, `kind` may include the observed marker outcome (`completion_lost` or `not_dispatched`), and `restart_suppressed` is present when automatic restart was suppressed. The endpoint still returns HTTP 200 for stall diagnostics.
 
+Callers with access to health details also receive `checkpoint` for Dashboard WAL maintenance. It reports `enabled:boolean` and the main connection's `auto_checkpoint:number` threshold in frames (0 or 1000). When enabled, it also reports `worker_failure:boolean`, `backlog:boolean`, `wal_not_reused:boolean` (the logical WAL remains above the high watermark after triggering the reuse fallback), and `last_checkpoint`. The latest result is null before the first response or an object with SQLite's `busy`, `log` and `checkpointed` values, `duration_ms:number`, and `at:number` (Unix milliseconds). For example, an enabled worker awaiting its first result returns `{"enabled":true,"auto_checkpoint":0,"worker_failure":false,"backlog":false,"wal_not_reused":false,"last_checkpoint":null}`.
+
 Missing, invalid or expired credentials receive the public response. Health
 authentication does not touch session activity or delete expired sessions.
 Responses are not cached. Process IDs are not returned over HTTP: no remaining
@@ -184,6 +186,8 @@ Example: `GET /api/health/ready` → `{"ok":false,"error":{"code":"supervisor_un
 ## Instance
 
 ### GET /api/instance
+
+Session observations may be reused for up to five seconds. Current operation and configuration fields are assembled on each request.
 
 **Access:** Read. **Parameters:** none.
 
@@ -339,6 +343,8 @@ Example: `POST /api/instance/actions/switch-mode` with `{"mode":"multi"}`.
 ### One runtime operation at a time
 
 `POST /api/instance/actions/switch-runtime` (including its unconfirmed check without `confirmed:true`) and `POST /api/instance/actions/upgrade-runtime` share one slot in the Dashboard process: at most one of them runs at a time. The slot is taken just before the action runs and released when it ends, whatever the outcome (success, failure, timeout or an unexpected error). A request naming no supported runtime is rejected as before and never takes the slot. While the slot is taken, both routes run no command and return HTTP 409 `operation_in_progress` in the common envelope (`error.code:"operation_in_progress"`), with `messageKey:"result.operation_in_progress"` and `operation` set to the running record. `GET /api/instance` and the `instance` stream event report the same record in `operation_in_progress`; taking and releasing the slot each publish an `instance` event. The record lives only in the Dashboard process: a Dashboard restart clears it, and `zylos runtime` or CLI upgrades run outside Dashboard are neither seen nor refused. The 2-second identical-request dedup is unchanged.
+
+Core runtime and model/effort writes, configured group starts, and runtime CLI upgrades reject an active Core upgrade with HTTP 409 `UPGRADE_IN_PROGRESS`, or HTTP 503 `UPGRADE_STATE_UNREADABLE` if upgrade state cannot be read. A rejection before saving leaves configuration unchanged (`error.persisted: []`). An active upgrade reports `error.phase: "install"|"restart"` and, for the restart phase, `error.waiting` is the count of distinct pending runs. If an upgrade is admitted concurrently after saving, the command can return HTTP 409 with a message explaining that configuration was saved and sessions must be restarted after the upgrade. Ordinary group starts using existing configuration are unaffected.
 
 ### POST /api/instance/actions/switch-runtime
 
@@ -499,7 +505,7 @@ Example: `GET /api/groups/activity?range=6h&ids=origin,telegram%3Aexample`.
 
 **Access:** Read. **Parameters:** encoded group ID; optional `include=raw,config`. Omit the parameter to request neither part. Either name can be selected independently, once. The Origin Operations Interface retains its default of both parts and accepts an empty `include=` to omit them.
 
-Returns the complete group observation, including the applicable list fields plus `sessionGroup:string|null`, `name:object|null`, `side:"running"|"offline"`, `presence:string`, `live:object|null`, `fence:object|null`, `working:object|null`, `queue:object|null`, `wait:object|null`, `target:object|null`, `launchConfig:object|null`, `createdAt:string|null`, `c4:object|null`, `tools:array`, and other source observations. `readAt:string` is the snapshot’s ISO observation timestamp. `runtimeInfo` is the group-specific object `{runtime:string|null,model:string|null,effort:string|null,runningVersion:string|null,installedVersion:string|null,update:string|null,pendingRestart:boolean,modelMismatch:boolean}`. Its runtime/model/effort and running version are observed group values; unavailable strings remain null. `installedVersion` is the installed version for that runtime; `update` is an available newer version string or null, using the same version comparison as `versions[runtime]`. `pendingRestart` is true only on the running side when known evidence identifies a newer installed CLI or a desired runtime/model/effort that differs from the current observation. When `modelMismatch` is true, a running session was launched with the same explicit runtime/model/effort override that is currently saved, but the adapter confirms that the observed model or effort differs. This discrepancy is excluded from `pendingRestart`. Independent restart reasons still apply. False does not establish that unknown values match. This group-specific object does not appear in `/api/instance`.
+Returns the complete group observation, including the applicable list fields plus `sessionGroup:string|null`, `name:object|null`, `side:"running"|"offline"`, `presence:string`, `live:object|null`, `fence:object|null`, `working:object|null`, `queue:object|null`, `wait:object|null`, `target:object|null`, `launchConfig:object|null`, `launchDefault:{model:string|null,effort:string|null}|null`, `createdAt:string|null`, `c4:object|null`, `tools:array`, and other source observations. `readAt:string` is the snapshot’s ISO observation timestamp. `runtimeInfo` is the group-specific object `{runtime:string|null,model:string|null,effort:string|null,runningVersion:string|null,installedVersion:string|null,update:string|null,pendingRestart:boolean,modelMismatch:boolean}`. It can also include `modelMatches:boolean|null` when model configuration status is available. `launchDefault` is the model and effort passed at default-mode launch, when a record matches the observed run and runtime. Its runtime/model/effort and running version are observed group values; unavailable strings remain null. `installedVersion` is the installed version for that runtime; `update` is an available newer version string or null, using the same version comparison as `versions[runtime]`. `pendingRestart` is true on the running side if evidence identifies a newer installed CLI, a different desired runtime, or a change to the model configuration. When a running session follows its runtime's default and has a matching launch record, a change from the launch default to the current saved default sets `pendingRestart` and reports `modelMatches:false` even when the observation agrees with the new default or is missing. For an unchanged launch configuration, `modelMismatch:true` means the adapter confirms that the observed model or effort differs from the applied override or saved default. This discrepancy does not count towards `pendingRestart`. Independent restart reasons still apply. An indeterminate observation for an unchanged default with a matching record reports `modelMatches:null`. This group-specific object does not appear in `/api/instance`.
 
 Detail also includes `currentAction:{tool:string|null,message:string|null,receivedAt:string|null}` using the same bounded, sanitized projection as a running list row. Optional `include` extras do not change this field.
 
@@ -708,6 +714,31 @@ Validation can return 400 `SESSION_GROUP_INVALID`, `INVALID_ARGUMENT`, `RUNTIME_
 
 Example request to `POST /api/groups/dashboard%3Aad70f0ad-7ff4-4171-b4cb-b5b4bddf9e2d/actions/start` with body `{"runtime":"codex"}`.
 
+### POST /api/groups/:id/actions/stop
+
+**Access** requires admin or an API key with `groups.control` in the
+Authorization header. Pass an encoded non-Origin group ID in multi-session
+mode. The optional JSON body accepts the single field `interrupt` (boolean,
+default false). For example, send `{"interrupt":true}` to
+`POST /api/groups/dashboard%3Aexample/actions/stop`.
+
+The endpoint submits the stop request and returns without waiting for the
+process to exit. A submitted request includes `requestId`. Successful
+responses use HTTP 200. Failed responses include `error.code` and
+`error.message`.
+
+| Response | Meaning |
+| --- | --- |
+| `submission:"accepted"`, `result:"accepted"` or `"already_accepted"` | A stop is pending for the returned `runId`. |
+| `submission:"accepted"`, `result:"not_running"` | The group had no current run. |
+| `submission:"rejected"` | The supervisor refused the request. See `error.code` for the reason. |
+| `submission:"unknown"`, `unknown:true` | The request may still take effect. |
+| `submission:"not_submitted"` | Submission failed. Read the `error` field. |
+
+HTTP 400 returns `SESSION_GROUP_INVALID` for an invalid ID or Origin and
+`INVALID_ARGUMENT` for invalid options. HTTP 409 returns `not_multi` in
+single-session mode. Missing group control permission returns HTTP 403.
+
 ### GET /api/groups/:id/restarts/:requestId
 
 **Access:** Read. **Parameters:** encoded group ID and UUID-shaped restart request ID.
@@ -771,7 +802,7 @@ Returns `range:string`, `since:string`, `until:string`, `tz:string`, `tzFallback
 
 | Field | Type | Meaning |
 |---|---|---|
-| `totals` | object | `tokens`, `inputTokens`, `cacheReadTokens`, `cacheHitRate`, `cost`, `costByRuntime`, `otherCost`, `messages:{in,out}`, `rotations`, `tools`; unavailable items nullable. `otherCost` is the part of `cost` spent by runtimes zylos starts itself (Other), counted in no group |
+| `totals` | object | `tokens`, `inputTokens`, `cacheReadTokens`, `cacheHitRate`, `cost`, `costByRuntime`, `otherCost`, `otherBreakdown`, `messages:{in,out}`, `rotations`, `tools`; unavailable items nullable. `otherCost` is the part of `cost` spent by runtimes zylos starts itself (Other), counted in no group. `otherBreakdown` splits it by caller for the whole period: `{key, category, name?, cost}[]` in descending cost, without zero-cost items; `category` is `component` (`name` is the component), `dreaming` (all `dream:*` stages), `naming`, `infer` (inference without a component name), `caller` (any other caller, `name` is the recorded caller without surrounding whitespace) or `unlabeled` (no caller, or a blank or non-string one). `key` is unique per item. `otherCost` is the sum of the items' costs in their returned order. Older instances answer in one of two shapes: without `otherBreakdown` but with `otherCost`, or without either |
 | `costByRuntime`, `tokensByRuntime` | `{runtime:string,at:string,value:number}[]` | Bucketed runtime cost/token series |
 | `cache` | `{at:string,inputTokens:number,cacheReadTokens:number,value:number\|null}[]` | Bucket-aligned weighted cache rates |
 | `messages` | `{at:string,in:number\|null,out:number\|null}[]` | Inbound/outbound message buckets |
@@ -781,7 +812,7 @@ Returns `range:string`, `since:string`, `until:string`, `tz:string`, `tzFallback
 | `runtimeEventsUnknown` | boolean | Range exceeds retained runtime-event history |
 | `projects` | object | Project distribution with `items`, `totalTokens`, `totalOutput`, `totalCost`; items include name, output tokens, cost, percentage |
 
-Hourly buckets are fixed epoch hours; daily buckets follow local calendar boundaries, including DST. Cache data is included here and requires no separate metric API request. Runtime events are retained for seven rolling days; wider ranges return null for rotations/tools instead of implying zero.
+Hourly buckets are fixed epoch hours and daily buckets follow local calendar boundaries, including DST. Cache data is included here and requires no separate metric API request. Runtime events are retained for seven rolling days. Wider ranges return null for rotations/tools. Results can be reused for up to 15 seconds within the current bucket, and usage or message deletions invalidate cached results.
 
 **Errors:** 400 `invalid_range`; 503 `unavailable` when the usage query cannot complete; common read errors.
 
@@ -865,7 +896,7 @@ The launch hash is Core's `hashComponentProfile` encoding (sorted keys, JSON sca
 |---|---|---|
 | `GET /api/sandbox/support` | Runs Core's support probe (up to 15 s): `{status:"supported",code:null,executable,repair:null,checkedAt}`, `{status:"unsupported",code,repair,exitCode,stderr,checkedAt}` (`code` is the probe code, for example `APPARMOR_BLOCKED` or `NODE_VERSION_UNSUPPORTED`; `repair` is Core's repair text). | 502 `probe_failed`. Example: `GET /api/sandbox/support`. |
 | `GET /api/sandbox/components` | Every registered component, sorted by name: `{items:[{name,enabled,state,lastError}]}`. `enabled` is the profile's value, false without a profile, or null when the profile cannot be read (`state` is then `unknown`). One request fills the isolation column of the component list. | 503 `components_unreadable`. Example: `GET /api/sandbox/components`. |
-| `GET /api/sandbox/components/:name` | `{name,profile,preview:{profile,requested},switch,operation,isolation,hostDefaults,paths:{root,home}}`. `profile` is the saved profile or null; `preview.profile` is the default profile for a first assignment (off, `dashboardApi:[{action:"instance.read"}]`, `messaging.outboundChannels:[<name>]`, nothing else). `preview.requested` is what the component's SKILL.md `sandbox:` block asks for, as `{env,domains,dashboardApi,publicWeb}`: `env` the valid variable names from `env`, `domains` the lowercased exact hosts, wildcard subdomains, and `*` (all public domains) from `domains`, `dashboardApi` the known tier-2 grants from `dashboard_api` (`scope: own_channel` becomes `{channel:<name>}`; `instance.read` and unknown actions are left out), and `publicWeb` the routes from `public_web.routes` (`/` or normalized absolute paths, deduplicated), read the same way Core reads them for upgrade requests. Nothing in `requested` is granted until the owner picks it. `switch` is null for sandboxed components and otherwise contains `{eligible,reason,items,proxyWarning?}` with CLI permission items. When the component is eligible, `proxyWarning` may contain an upstream proxy setup message to show before confirmation. Use the support endpoint to check sandbox support separately. `hostDefaults` lists the Dashboard API grants the component holds on the [host component socket](#host-component-socket) whatever its profile says (the non-sensitive actions it requests), as `[{action,scope?}]`; it is null when the component is assigned to the sandbox or its grants cannot be read. The page shows them as on and not editable while the component runs on the host. `paths` lets the page warn about sensitive mounts. | 404 `unknown_component`; 503 `profile_unreadable`, `components_unreadable`. Example: `GET /api/sandbox/components/pages`. |
+| `GET /api/sandbox/components/:name` | `{name,profile,preview:{profile,requested},switch,operation,inferQuota,isolation,hostDefaults,paths:{root,home}}`. `profile` is the saved profile or null; `preview.profile` is the default profile for a first assignment (off, `dashboardApi:[{action:"instance.read"}]`, `messaging.outboundChannels:[<name>]`, nothing else). `preview.requested` is what the component's SKILL.md `sandbox:` block asks for, as `{env,domains,dashboardApi,publicWeb}`: `env` the valid variable names from `env`, `domains` the lowercased exact hosts, wildcard subdomains, and `*` (all public domains) from `domains`, `dashboardApi` the known tier-2 grants from `dashboard_api` (`scope: own_channel` becomes `{channel:<name>}`; `instance.read` and unknown actions are left out), and `publicWeb` the routes from `public_web.routes` (`/` or normalized absolute paths, deduplicated), read the same way Core reads them for upgrade requests. Nothing in `requested` is granted until the owner picks it. `inferQuota` is `{effective:{rpm,concurrency},source:"default"|"approved",requested:{rpm,concurrency}|null}`. Inference quota requests appear in `inferQuota.requested`, outside `preview.requested` and `switch.items`. The saved `infer.use` grant’s optional `quota` determines the approved limit. A first grant of `infer.use` during a switch or install starts at the default quota. Switching preserves an already approved quota. `switch` is null for sandboxed components and otherwise contains `{eligible,reason,items,proxyWarning?}` with CLI permission items. When the component is eligible, `proxyWarning` may contain an upstream proxy setup message to show before confirmation. Use the support endpoint to check sandbox support separately. `hostDefaults` lists the Dashboard API grants the component holds on the [host component socket](#host-component-socket) whatever its profile says (the non-sensitive actions it requests), as `[{action,scope?}]`; it is null when the component is assigned to the sandbox or its grants cannot be read. The page shows them as on and not editable while the component runs on the host. `paths` lets the page warn about sensitive mounts. | 404 `unknown_component`; 503 `profile_unreadable`, `components_unreadable`. Example: `GET /api/sandbox/components/pages`. |
 | `PUT /api/sandbox/components/:name` | Body: the whole profile (up to 64 KiB). Validates and writes the profile. An enabled profile starts the gateway if needed and reloads it for `component:<name>`. A disabled profile reloads when the gateway is required or healthy. If neither holds, the save succeeds without a reload. Changes to sandbox assignment or public web grants also update the component's managed Caddy routes. New grants take effect after restart and successful revocations close active requests and WebSockets when the gateway reloads. Returns `{ok:true,profile,changes:{channel,boundary},effect,isolation,hostDefaults,caddy?,proxyWarning?}`. When enabling sandboxing, `proxyWarning` may contain an upstream proxy setup message. A saved profile with a failed gateway reload can also return this message. The optional `caddy` result includes `success` and can include `action`, `notice`, or `error`; `changes` lists the changed top-level fields, `effect` is `immediate` when only gateway rules changed and `restart_required` when the launch boundary changed. Unassigning with `enabled:false` uses Core to apply the profile, reconcile routes, restart the online component service, and reclaim the idle gateway. The response includes the observed isolation state. For an unassignment, `effect` is `immediate` when isolation is already `unisolated`. A component that has never been in the sandbox can be given an `enabled:false` profile here too, to grant it Dashboard API actions on the host; it also closes that component's host socket requests that lost their grants. | 400 `invalid_profile` (`field`, `reason`); a rejected public web route includes `field: "publicWeb.routes"`, `route` and `reason: "PUBLIC_WEB_ROUTE_CONFLICT"`. Also `invalid_request`; 404 `unknown_component`; 409 `UPGRADE_IN_PROGRESS`, `operation_in_progress`, `core_upgrade_in_progress`, `bin_conflict` when unassigning with an occupied host command name, `sandbox_switch_required` when enabling a Host component; 413 `payload_too_large`; 503 `profile_unreadable`, `GATEWAY_RELOAD_FAILED` (with the saved `profile`, `changes`, `effect`, `isolation`, `hostDefaults`). Use the switch endpoint for a Host-to-Sandbox transition. |
 | `POST /api/sandbox/components/:name/switch` | Starts an installed Host component's switch to Sandbox in a detached Core process. Body `{items:[id...],decline:[id...]}`. Send every preview item ID in `items` and optionally send unchecked IDs in `decline`. Returns 202 `{ok:true,operation}` once the worker claims the operation. Poll the detail endpoint for progress. Core sends an owner notice if switching and rollback both fail. Example body: `{"items":["domain:*"],"decline":["domain:*"]}`. | 400 `invalid_request`, `unknown_item`; 404 `unknown_component`; 409 `already_sandboxed`, `switch_not_eligible` with a reason, `switch_items_changed`, `operation_in_progress`, `UPGRADE_IN_PROGRESS`, `core_upgrade_in_progress` while Core is upgrading; 413 `payload_too_large`; 502 `switch_start_failed` if the worker cannot start or claim the operation within 10 seconds. |
 | `POST /api/sandbox/components/:name/restart` | No body. Restarts the PM2 service named by SKILL.md `lifecycle.service.name`, by replacing its saved PM2 definition with the Core ecosystem entry for the current profile. Restart requests wait for existing profile saves and grant requests. Use this endpoint to apply a pending launch boundary or retry an unassignment when the detail still reports `pending_restart`. After a successful restart with sandboxing disabled, Core checks whether it can retire the idle gateway. A cleanup failure is logged and the restart still returns success. Returns `{ok:true,service,isolation}`. | 404 `unknown_component`; 409 `no_service`, `UPGRADE_IN_PROGRESS`, `operation_in_progress`, `core_upgrade_in_progress`; 502 `restart_failed`. Example: `POST /api/sandbox/components/pages/restart`. |
@@ -1094,8 +1125,8 @@ Schedule `nextRunAt`, `lastRunAt`, `updatedAt`, history `executedAt`/`completedA
 
 | Method/path | Access, input and result | Errors / example |
 |---|---|---|
-| `GET /api/settings/pricing` | Read. Returns `{active,runtimes}`; `active` is the saved instance default and `runtimes` is keyed by the runtime IDs that support pricing. Runtime objects contain built-in model names, effective model prices, priority prices where applicable, configured prices and fast-mode metadata. Prices use input/output/cacheRead/cacheCreation per million tokens. | Common read errors. Example: `GET /api/settings/pricing`. |
-| `PUT /api/settings/pricing` | Admin. JSON `{runtimes:{[runtimeId]:{modelPrices?,priorityModelPrices?,fastModeMultiplier?}}}`. Only the fast-mode setting advertised for each runtime may be sent. Returns `{ok:true,active,runtimes}`. Claude multiplier can be null to restore default. Prices must be finite nonnegative numbers; built-in models cannot be removed. | 400 `invalid_pricing` / `invalid_request`; 500 save failure. Example body: `{"runtimes":{"claude":{"fastModeMultiplier":2}}}`. The single-runtime request format is removed. |
+| `GET /api/settings/pricing` | Read. Returns `{active,runtimes}`; `active` is the saved instance default and `runtimes` is keyed by the runtime IDs that support pricing. Runtime objects contain built-in model names, built-in prices (`defaultModelPrices`, and `defaultPriorityModelPrices` where a priority tier exists, otherwise null), effective model prices, priority prices where applicable, configured prices and fast-mode metadata. Prices use input/output/cacheRead/cacheCreation per million tokens. | Common read errors. Example: `GET /api/settings/pricing`. |
+| `PUT /api/settings/pricing` | Admin. JSON `{runtimes:{[runtimeId]:{modelPrices?,priorityModelPrices?,fastModeMultiplier?}}}`. Only the fast-mode setting advertised for each runtime may be sent. Returns `{ok:true,active,runtimes}`. Claude multiplier can be null to restore default. Prices must be finite nonnegative numbers. A sent table replaces that runtime's saved table: rows equal to the current built-in price are not stored, and built-in models left out use the built-in price, so both follow built-in price updates. | 400 `invalid_pricing` / `invalid_request`; 500 save failure. Example body: `{"runtimes":{"claude":{"fastModeMultiplier":2}}}`. The single-runtime request format is removed. |
 | `GET /api/settings/timezone` | Read. Returns `{tz,writable,read_only_reason,timezone_options,configured_tz_outside_table,restart_services,restart_status}`. `tz` is an IANA name or null. `timezone_options` is an array of `{tz:string,countries:string[],search_terms:string[]}` with supported names from the host's `zone1970.tab` plus UTC, or null if the table cannot be read. Search terms are legacy city names derived from the same directory's optional `zone.tab`. `configured_tz_outside_table` is true when a saved `TZ` is outside a readable table. The service list is advisory. | Common read errors. Example: `GET /api/settings/timezone`. |
 | `PUT /api/settings/timezone` | Admin. JSON `{tz:string}`. A readable time zone table limits saves to its listed names plus UTC, subject to runtime recognition and the host's installed zone files. Saves instance `.env` without restarting services and returns `{ok:true,previous,changed,...settings}` with the GET settings fields. | 400 `invalid_timezone`, `timezone_unavailable_on_host`; 503 `tz_env_read_error` when `.env` cannot be read; 500 `tz_write_failed` when saving `.env` fails. A body that cannot be read also uses the `invalid_timezone` code rather than the common ones: invalid JSON returns 400 `invalid_timezone` and a body over 4 KiB returns 413 `invalid_timezone`. Example body: `{"tz":"Asia/Singapore"}`. |
 | `POST /api/settings/timezone/actions/restart-services` | Admin. JSON confirmation required by the timezone restart action. Restarts only services identified as belonging to this instance. Returns `{ok:true,restarted,failed,restart_services,restart_status}`; failures carry the same fields. A confirmed service that is no longer running when its turn comes is skipped: it appears in neither `restarted` nor `failed`, and the request still returns 200. | 400 `confirmation_required` (body is not exactly `{tz,confirm:true,services}`, `tz` is not a valid time zone name, or `services` is empty, longer than the number of restartable services, or contains unknown or repeated names), `invalid_timezone` (`tz` is not in Dashboard's list of selectable time zones), `timezone_unavailable_on_host`; 409 `timezone_changed` when the saved timezone no longer equals `tz`; 503 `service_discovery_unavailable` (`restart_status:"unknown"`) or `tz_env_read_error`; 502 `restart_failed` when at least one service failed to restart (`failed` names them); 500 `restart_failed` for an unexpected failure (`restart_status:"unknown"`). Example body: `{"tz":"Asia/Singapore","confirm":true,"services":["scheduler"]}`. |
@@ -1475,15 +1506,29 @@ capability. Host components may request these automatic permissions in
 
 ### GET /api/capabilities/v1
 
-Requires any capability permission. Returns one entry per allowed capability
-with its provider metadata; unavailable capabilities are reported
-individually. Available entries contain `stream`: STT has `native`, `interim`
-and `endpointing`; TTS has `native`. Core emulates streaming on batch providers.
+Requires any capability permission. Returns one entry per allowed capability.
+The fields on each speech capability describe its default provider. The
+`providers` array lists the installed providers registered for that
+capability in registry order. Each item follows the same metadata rules
+and adds a boolean `default`. The array is empty when the capability has
+no registered providers.
+
+Available STT entries have `native`, `interim`, and `endpointing` in
+`stream`. Available TTS entries have `native` in `stream`. Core emulates
+streaming on batch providers.
 
 ```json
 {
-  "stt": {"available":false,"reason":"provider_not_configured"},
-  "tts": {"available":true,"provider":"local-speech","batch":true,"output_formats":["wav"],"voices":[],"max_chars":500,"instructions":"unknown","stream":{"native":false}}
+  "stt": {"available":false,"reason":"provider_not_configured","providers":[]},
+  "tts": {
+    "available":true,"provider":"local-speech","batch":true,"output_formats":["wav"],
+    "voices":[],"max_chars":500,"instructions":"unknown","stream":{"native":false},
+    "providers":[
+      {"available":true,"provider":"local-speech","default":true,"batch":true,"output_formats":["wav"],
+        "voices":[],"max_chars":500,"instructions":"unknown","stream":{"native":false}},
+      {"available":false,"provider":"cloud-speech","default":false,"reason":"provider_unreachable"}
+    ]
+  }
 }
 ```
 
@@ -1492,15 +1537,18 @@ and tri-state `timestamps`. The input formats include
 `audio/pcm;rate=16000`. Available TTS entries carry `output_formats`,
 `voices`, `max_chars`, and tri-state `instructions`. Tri-state fields
 default to `"unknown"`. A registered provider whose info is unreadable returns
-`available:false`, `provider`, and reason `provider_unreachable`.
-Info is cached for 60 seconds.
+`available:false`, `provider`, and reason `provider_unreachable` in its own
+entry. Discovery reads provider info in parallel with a 5-second timeout
+per read and caches successful info for 60 seconds.
 
 ### POST /api/capabilities/v1/stt/transcribe
 
 Requires `stt.use`. Send raw audio with its MIME type in `Content-Type`.
-Accepted formats are reported by discovery. PCM is mono signed little-endian
-16-bit audio at 16000 Hz; Core wraps it as WAV. Optional query fields are
-`language`, `model`, boolean `timestamps`, and JSON `provider_options`.
+Discovery reports the accepted formats. Core wraps mono signed little-endian
+16-bit PCM at 16000 Hz as WAV. Optional query fields are `provider` (a
+component name), `language`, `model`, boolean `timestamps`, and JSON
+`provider_options`. For example, append `?provider=local-speech` to select
+that provider.
 The upload limit is `DASHBOARD_MAX_UPLOAD_MB` (default 20 MiB).
 
 Example result
@@ -1516,17 +1564,24 @@ The result may include `language`, `duration_ms` and `segments`.
 Requires `tts.use`. Request JSON example
 
 ```json
-{"text":"Hello","format":"wav","stream":false}
+{"text":"Hello","format":"wav","stream":false,"provider":"local-speech"}
 ```
 
 Text must contain at least one non-whitespace character and is limited to 4096
 characters and the provider limit. Optional parameters
-are `voice`, `language`, `speed`, `instructions`, and `provider_options`.
+are `provider` (a component name), `voice`, `language`, `speed`,
+`instructions`, and `provider_options`. Both batch and streaming TTS
+accept `provider` in the JSON body.
 Format defaults to WAV. The result is raw audio with the provider's audio
 Content-Type. With `stream:true`, the response is SSE with base64 PCM audio.
 
-For both batch routes, `provider_options` is an object keyed by provider name.
-Core forwards only the selected provider's object, unwrapped. Caller
+Across batch and streaming requests, omitting `provider` selects the
+default. An explicit value must be a non-empty string. Core selects from the
+installed providers registered for the requested capability. The speech
+permission for that capability covers all of its registered providers.
+
+`provider_options` is an object keyed by provider name. Core uses `provider`
+for routing and forwards only the selected provider's options object, unwrapped. Caller
 credentials are never forwarded. Batch calls time out after 120 seconds.
 Responses with a selected provider carry `X-Zylos-Provider`. STT returns
 warnings in the JSON body and batch TTS in the optional ASCII JSON
@@ -1552,6 +1607,11 @@ Speech errors use the Dashboard error envelope with a code, message and
 recoverable flag. Permission failures use the existing insufficient-scope
 error format.
 
+An empty `provider` or a value of the wrong type returns `invalid_request`.
+A name outside the capability's installed registry returns
+`provider_not_configured` with the requested name in the message.
+Unreachable providers, timeouts, and provider errors return the applicable
+error for the selected provider. The request ends with that error.
 
 ### POST /api/capabilities/v1/stt/stream-ticket
 
@@ -1570,11 +1630,14 @@ Send a JSON start event. Wait for `ready` before sending audio, `commit` or
 (maximum 64 KiB per message).
 
 ```json
-{"type":"start","format":{"encoding":"pcm_s16le","rate":16000,"channels":1},"interim":true,"endpointing":"client"}
+{"type":"start","format":{"encoding":"pcm_s16le","rate":16000,"channels":1},"interim":true,"endpointing":"client","provider":"local-speech"}
 ```
 
-Optional start fields are language, interim, endpointing (client or auto),
-and provider_options. Send `{"type":"commit"}` to end a segment and
+Optional start fields are `provider`, `language`, `interim`, `endpointing`
+(`client` or `auto`), and `provider_options`. The same selection and error
+rules apply. Invalid or unregistered selections produce an `error` event
+with `recoverable:false` and close the session. The `ready.provider` field
+names the provider in use. Send `{"type":"commit"}` to end a segment and
 `{"type":"end"}` to finish the session.
 
 | Event | Fields |
@@ -1597,6 +1660,7 @@ Waiting for a batch call uses its own 120-second timeout.
 ### Streaming TTS events
 
 For `stream:true` the synthesis response uses these SSE events.
+The `start.provider` field names the provider in use.
 
 | Event | Fields |
 |---|---|
@@ -1619,34 +1683,79 @@ with `X-Zylos-Component: <component-name>`. Sandboxed components use
 Local sessions and admin keys can also call the route. Cookie-authenticated
 POST requests require the same origin.
 
-`GET /api/capabilities/v1` includes `infer` for callers with `infer.use`.
+Discovery at `GET /api/capabilities/v1` includes `infer.providers` for callers
+with `infer.use`. The built-in provider `core` comes first. Its `runtimes`
+list reports each runtime's `available` status, with `default: true` on the
+instance default and a `reason` of `runtime_unavailable` or `not_signed_in`
+when unavailable. Its `models` list excludes unavailable runtimes, deprecated
+models, and models requiring a newer installed CLI. Each Core model uses
+`<runtime>/<model ID>` and carries `runtime`, `vision` (the runtime adapter's
+declaration), and `efforts` (the supported values).
 
-```json
-{"infer":{"available":true,"profiles":[{"name":"fast-vision","vision":true,"latency":"fast","provider":"local-models"}]}}
-```
+External providers follow in registration order and use the component name as
+their ID. Their model IDs are the exact profile names in their provider
+metadata, and their `efforts` arrays are empty. Each selectable model belongs
+to one provider. Core reserves the provider ID `core`.
 
-Profiles are ordered by provider registration. A repeated name is routed to
-the first provider listing it. Later entries include `"available":false`
-and `"reason":"name_conflict"`. If the first provider is temporarily
-unreachable, the next reachable provider listing the same name handles the
-request. With no provider installed, `infer` is
-`{"available":false,"reason":"provider_not_configured"}`. If no registered
-provider's metadata can be read, the reason is `provider_unreachable`.
+A provider is `available` when it has a selectable model. Core reports
+`no_runtime_available` when all runtimes are unavailable or `no_models` when
+its available runtimes offer no selectable models. An external provider can
+report `provider_unreachable` or `no_models`. The top-level `infer.available`
+is true when any provider is available. Otherwise its `reason` is
+`provider_not_configured` without external providers, or the first provider's
+reason when external providers are registered.
 
-Send a JSON object up to 8 MiB. The required `profile` is the profile name.
+Core checks local sign-in state without a model call, using the runtime's
+inference environment. Confirmed sign-out hides that runtime's models.
+An inconclusive check leaves them selectable. Status commands have a
+five-second timeout. Results are cached for 60 seconds. Credentials can
+expire between discovery and inference.
+
+Select a model with `provider` and `model`. Supply one listed `effort` when
+the selected model has efforts and omit it when the list is empty. Runtime
+requests ignore `max_tokens` and return the raw model ID as `backend`. For
+JSON output, ask explicitly for a JSON object in the prompt. Runtime CLI
+startup can take several seconds, so consider `timeout_ms` of at least 30000.
+
+The `providers` array replaces the `profiles` discovery field from v1.2.2.
+Requests containing `profile` return 400. Update consumers such as Desk v0.4.2
+to use the new API when upgrading Core.
+
+Runtime inference uses the owner's runtime account and retains per-caller
+quotas. The instance-wide concurrency limit defaults to two and applies only
+to runtime inference. Set it with `zylos config set infer_runtime_concurrency N`,
+where N is a positive safe integer, or restore the default with
+`zylos config unset infer_runtime_concurrency`. Each concurrent call uses
+roughly one CLI process's memory. A full instance returns 429 with
+`Retry-After: 1` before charging the caller's rolling limit.
+
+Runtime inference usage counts toward **Other** in Dashboard once the CLI
+exits successfully and the runtime decodes valid usage. It still counts if the
+request subsequently times out, disconnects, or returns `output_not_json`.
+CLI failures, timeouts or cancellations during execution, and decoding
+failures can leave Dashboard totals lower than actual usage.
+
+The CLI receives the base environment and the runtime adapter's declared
+variables. Deployments that supply credentials only through session
+environment additions may receive `provider_error`. Runtime inference
+disables tools and MCP and starts in an empty temporary directory. It runs
+without Core OS sandboxing, so a CLI that bypasses its tool restrictions can
+access files available to the owner.
+
+Send a JSON object up to 8 MiB with the provider ID and model ID.
 Optional fields include a string `system`, a `messages` array, positive integer
 `max_tokens`, and `response_format` with value `"text"` or `"json"`.
 Each message has a string `role` and `content` containing a string or an array
 of typed blocks. A text block has `type: "text"` and a string `text`. An image
 block has `type: "image_base64"`, `media_type: "image/jpeg"` or
-`"image/png"`, and a base64 `data` string. Use images with vision profiles.
+`"image/png"`, and a base64 `data` string. Use images with vision models.
 The optional integer `timeout_ms` defaults to 15000 and accepts 1 through
 60000 ms. This timeout covers the inference call itself. Provider metadata
 lookup precedes it and has a separate 5-second timeout. Successful metadata
 reads are cached for 60 seconds.
 
 ```json
-{"profile":"fast-vision","messages":[{"role":"user","content":[{"type":"text","text":"Summarize this."}]}]}
+{"provider":"model-provider","model":"fast-vision","messages":[{"role":"user","content":"Summarize this."}]}
 ```
 
 A successful response has HTTP 200 and this shape.
@@ -1659,18 +1768,44 @@ Core measures `latency_ms` and adds `json` by parsing `text` when the request
 asks for `"json"`. Failures use the Dashboard error envelope. Malformed input
 and oversized bodies return 400 `invalid_request` and 413 `input_too_long`
 when handled by Dashboard. Permission failures use the existing access-check
-error format. A missing profile returns 404 `profile_not_found` when all
-registered providers report their metadata successfully. If any metadata read
-fails and no matching profile is found, Core returns the retryable 502
-`provider_unreachable`. Invalid JSON output returns 502 `output_not_json`,
+error format. An unknown provider, runtime or model returns 404
+`model_not_found` with `recoverable:false`. A known Core model returns 503
+`provider_not_configured` when its runtime is unavailable or 502
+`provider_auth_failed` when the local check confirms sign-out. Unreadable
+metadata from the selected external provider returns 502
+`provider_unreachable`. CLI execution failures return `provider_error`.
+Invalid JSON output returns 502 `output_not_json`,
 and an expired inference returns 504 `provider_timeout`.
-Other provider errors follow the speech error mapping. A 429 `rate_limited`
-response includes `Retry-After`.
+Other provider errors follow the speech error mapping.
+
+Core defaults to 30 requests per rolling minute and two concurrent requests
+per authenticated caller. API keys always use the default. After reaching the
+RPM limit, a 429 `rate_limited` response gives the seconds until another RPM
+slot opens in `Retry-After`, rounded up. At the concurrency limit, it gives
+`Retry-After: 1`. Back off for the indicated time. Dashboard restarts reset
+the in-memory counters.
+
+A component can request a quota in its `SKILL.md` frontmatter.
+
+```yaml
+sandbox:
+  dashboard_api:
+    - action: infer.use
+      quota: { rpm: 60, concurrency: 2 }
+```
+
+Both fields must be integers. RPM accepts 1–600 and concurrency accepts 1–8.
+Core ignores invalid quota requests. The owner approves a quota with
+`zylos component access <name> grant infer.use --rpm 60 --concurrency 2`.
+The next request uses the approved quota, stored on the `infer.use` grant
+in the component profile. Run the grant command without flags to restore the
+default or use `zylos component access <name> show` to see the effective and
+requested values.
 
 The provider protocol uses `GET /v1/info` with protocol 1 and
-`infer: {batch:true, profiles:[{name, vision, latency}]}`. Each profile
-uses a boolean `vision` and latency `"fast"`, `"standard"`, or `"slow"`.
-Core sends the validated request and an absolute Unix millisecond
-`deadline_ms` to `POST /v1/infer`. The provider response uses the success
+`infer: {batch:true, profiles:[{name, vision}]}`. Each profile
+uses a boolean `vision`. Other profile fields are ignored.
+Core sends the selected model ID as `profile` with the validated request
+and an absolute Unix millisecond `deadline_ms` to `POST /v1/infer`. The provider response uses the success
 shape above without Core's `latency_ms`. An unknown provider error is
 reported as `provider_error`.

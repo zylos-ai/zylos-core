@@ -10,7 +10,7 @@ function fixture({ mode = 'single', health = { missing: true }, responsive = tru
     if (name === 'am-sock-client.js') return { submit: async (request, options) => {
       assert.equal(request.version, 0);
       assert.equal(request.type, 'restart_all');
-      assert.deepEqual(options, { replyMaxMs: 1000 });
+      assert.deepEqual(options, { replyMaxMs: 3000 });
       return responsive ? { kind: 'rejected', reply: { code: 'invalid_request' } } : { kind: 'timeout' };
     } };
     if (name === 'session-state-reader.js') return {

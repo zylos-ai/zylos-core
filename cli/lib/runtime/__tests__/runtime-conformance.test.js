@@ -131,6 +131,8 @@ for (const id of SUPPORTED_RUNTIMES) {
       if (Object.hasOwn(busy.transcript, 'responseOnly')) assert.equal(typeof busy.transcript.responseOnly, 'boolean');
     }
     if (busy.statuslineActivity !== UNSUPPORTED) assert.equal(typeof busy.statuslineActivity, 'function');
+    assert.equal(typeof runtime.infer.prepare, 'function');
+    assert.equal(typeof runtime.infer.vision, 'boolean');
     for (const [name, { required, members }] of Object.entries(RUNTIME_CONTRACT)) {
       assert.ok(Object.hasOwn(runtime, name), `missing capability ${name}`);
       const capability = runtime[name];

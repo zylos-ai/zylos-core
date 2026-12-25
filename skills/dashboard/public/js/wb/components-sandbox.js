@@ -1,7 +1,7 @@
 import { copyText, element, icon } from './plain-text.js';
 import { formatZoned } from './instance-zone.js';
 import {
-  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, canonicalGrants, deniedGrant,
+  DASHBOARD_API_FORBIDDEN, DASHBOARD_API_TIERS, canonicalGrants, deniedGrant, inferQuotaAbove, inferQuotaStatus,
   isNormalizedPath, isSensitiveMount, profileChanges, validDomain, validEnvName,
 } from './sandbox-profile.js';
 
@@ -838,6 +838,38 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     return controls;
   }
 
+  // The approved inference quota is saved on the infer.use grant; without one the Core default applies. The component's
+  // own request comes from its SKILL.md and only takes effect once the owner approves it here or with the CLI.
+  function inferQuota(draft, grants) {
+    const { effective, source } = inferQuotaStatus(grants, []);
+    const requested = current.detail.inferQuota?.requested ?? null;
+    const wrap = node('div', undefined, 'cs-sbx-quota');
+    wrap.dataset.quotaSource = source;
+    wrap.append(node('p', t(`wb.cs.sbx.quota.${source}`, effective), 'cs-sbx-note'));
+    if (requested) wrap.append(node('p', t('wb.cs.sbx.quota.requested', requested), 'cs-sbx-note'));
+    const apply = quota => {
+      if (current?.draft !== draft || current.busy) return;
+      draft.dashboardApi = draft.dashboardApi.filter(item => item.action !== 'infer.use');
+      draft.dashboardApi.push(quota ? { action: 'infer.use', quota: { ...quota } } : { action: 'infer.use' });
+      renderSide();
+    };
+    const actions = [];
+    if (inferQuotaAbove(requested, effective)) actions.push(['approve', () => apply(requested)]);
+    if (source === 'approved') actions.push(['restore', () => apply(null)]);
+    if (actions.length) {
+      const controls = node('div', undefined, 'cs-sbx-acts');
+      for (const [id, run] of actions) {
+        const control = button(t(`wb.cs.sbx.quota.${id}`));
+        control.dataset.quotaControl = id;
+        control.disabled = current.busy;
+        control.addEventListener('click', run);
+        controls.append(control);
+      }
+      wrap.append(controls);
+    }
+    return wrap;
+  }
+
   function apiTiers(draft) {
     const { name } = current;
     const wrap = node('div', undefined, 'cs-sbx-field cs-sbx-api');
@@ -904,6 +936,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
           row.append(scope);
         }
         row.append(capabilityDetails(entry.action, undefined, allChannels));
+        if (entry.quota && (grant || fixed)) row.append(inferQuota(draft, grants));
         block.append(row);
       }
       wrap.append(block);

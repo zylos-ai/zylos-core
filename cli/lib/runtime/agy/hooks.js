@@ -11,6 +11,7 @@ import { readLaunchDotenv } from '../session-command.js';
 import { buildKickPrompt } from '../kick-prompt.js';
 import { sessionSwitch } from './switch.js';
 import { quotaPoolForModel } from './usage.js';
+import { hookCapabilities, ACTIVITY_MATCHER, isActivityTool } from './hook-capabilities.js';
 
 function objectFile(file) {
   try {
@@ -27,30 +28,6 @@ function objectFile(file) {
 }
 
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
-
-/**
- * Native tools whose start and end become activity steps, each with the arguments kept from its call. Names and
- * argument keys are those of the native CLI (1.5.25): its built-in tool set and argument schemas, and its own
- * transcript labels, which name a file tool's target from Path, AbsolutePath or TargetFile. Only what a step shows
- * is kept: the command, the file a tool acts on, or the search text.
- */
-const fileTarget = args => {
-  const file = [args.Path, args.AbsolutePath, args.TargetFile].find(value => typeof value === 'string' && value);
-  return file ? { file_path: file } : {};
-};
-const ACTIVITY_TOOLS = Object.freeze({
-  run_command: args => Object.fromEntries(['CommandLine', 'Cwd'].filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]])),
-  read_file: fileTarget,
-  edit_file: fileTarget,
-  write_file: fileTarget,
-  search_web: args => typeof args.query === 'string' && args.query ? { query: args.query } : {},
-});
-const ACTIVITY_MATCHER = `^(?:${Object.keys(ACTIVITY_TOOLS).join('|')})$`;
-
-function agyToolInput(tool, args) {
-  if (!Object.hasOwn(ACTIVITY_TOOLS, tool) || !args || typeof args !== 'object' || Array.isArray(args)) return undefined;
-  return ACTIVITY_TOOLS[tool](args);
-}
 
 export function agyConfigurationPaths(home = os.homedir()) {
   const gemini = path.join(home, '.gemini');
@@ -156,7 +133,7 @@ function normalizeAgyHook(payload, eventName) {
   if (!nativeEvents.has(event) || typeof session !== 'string' || !session) return null;
   if (event === 'PreToolUse' || event === 'PostToolUse') {
     const tool = payload.toolCall?.name;
-    if (typeof tool !== 'string' || !Object.hasOwn(ACTIVITY_TOOLS, tool)
+    if (typeof tool !== 'string' || !isActivityTool(tool)
       || typeof payload.toolCall.id !== 'string' || !payload.toolCall.id) return null;
     return { session_id: session, transcript_path: payload.transcriptPath,
       hook_event_name: event === 'PostToolUse' && payload.error ? 'PostToolUseFailure' : event,
@@ -302,7 +279,7 @@ export const hooks = Object.freeze({
   installHooks: UNSUPPORTED,
   normalize: normalizeAgyHook,
   output,
-  toolInput: agyToolInput,
+  toolInput: hookCapabilities.hooks.toolInput,
   mainSession,
   readSessionSource: readAgySessionSource,
   toolGuard: guardAgyTool,

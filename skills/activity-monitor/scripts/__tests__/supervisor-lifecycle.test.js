@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SupervisorLifecycle, evictionDemand } from '../supervisor-lifecycle.js';
+import { SupervisorAdmission } from '../supervisor-admission.js';
 import { MANUAL_WAKE_PROMPT } from '../origin-prompts.js';
 import { SupervisorScenes } from '../supervisor-scenes.js';
 
@@ -385,7 +386,7 @@ test('a TTL-exempt group is still chosen by memory pressure and capacity evictio
   assert.equal(f.fences.get('a')?.reason, 'release');
 });
 
-// An upgrade restart asks each due run to check waiting work first, waits at most 60 seconds, and always restarts.
+// An upgrade restart asks each due run to check waiting work first and waits at most 60 seconds for the ACK.
 // Run for upgrade restart or check-control changes; unrelated Sync or eviction changes may skip.
 function upgradeFixture(groups = ['a']) {
   const f = fixture();
@@ -414,6 +415,73 @@ test('upgrade restart sends a bound check first and fences only after it is answ
 });
 
 const deferRequest = (extra = {}) => ({ sessionGroup: 'a', expectedRunId: 'run-a', reason: 'background command', ...extra });
+
+test('only an eligible run with a timely upgrade ACK and fresh idle confirmation can skip continuation', async t => {
+  const finishCheck = f => {
+    f.now += 3000;
+    f.scenes[0].lastActivityAt = f.now;
+    f.scenes[0].idleSince = f.now;
+    f.now += 3000;
+  };
+  for (const [label, change, skips, idleSeconds] of [
+    ['idle at the threshold, with a closing reply after ACK', finishCheck, true],
+    ['inbound activity after ACK', f => { finishCheck(f); f.lastActivity = f.now; }, false],
+    ['recently active at dispatch', () => {}, false],
+    ['400 seconds idle with a 300-second eviction threshold', finishCheck, true, 400],
+    ['299 seconds idle with a 300-second eviction threshold', finishCheck, false, 299],
+    ['active subagent', f => { f.scenes[0].activeSubagents = [{ lastActivityAt: f.now }]; }, false],
+    ['new child activity within the ACK window', f => { f.scenes[0].lastSubagentActivityAt = f.now; }, false],
+    ['failed control', f => { f.controls[0].status = 'failed'; }, false],
+    ['timed-out control', f => { f.now += 60000; f.controls[0].status = 'timeout'; }, false],
+    ['late ACK', f => { f.controls[0].updated_at += 61; f.now += 61000; }, false],
+    ['missing binding', () => {}, false],
+    ['Origin', () => {}, false],
+  ]) {
+    await t.test(label, async () => {
+      const group = label === 'Origin' ? 'origin' : 'a';
+      const f = upgradeFixture([group]);
+      f.context.configuration.hotTtlSeconds = 3300;
+      f.context.configuration.evictMinIdleSeconds = idleSeconds === undefined ? 600 : 300;
+      const idleMs = label === 'recently active at dispatch' ? 599999 : (idleSeconds ?? 600) * 1000;
+      f.lastActivity = f.now - idleMs;
+      if (label === 'missing binding') f.deps.bindTarget = () => null;
+      await f.lifecycle.advanceRestarts(f.context);
+      f.now += 5000;
+      if (f.controls.length) Object.assign(f.controls[0], { status: 'done', updated_at: f.now / 1000 });
+      change(f);
+      await f.lifecycle.advanceRestarts(f.context);
+      assert.equal(await f.lifecycle.advanceReclaim(f.fences.get(group), f.context), 'done');
+      assert.deepEqual(f.stops, [`run-${group}`]);
+      assert.equal(f.endings[0].skipContinuation ?? false, skips);
+    });
+  }
+});
+
+test('upgrade defer-reclaim registers work during the same run check without delaying the stop', async () => {
+  const f = upgradeFixture();
+  await f.lifecycle.advanceRestarts(f.context);
+  f.now += 5000;
+  const [control] = f.controls;
+  assert.deepEqual(await f.lifecycle.deferReclaim(deferRequest(), f.context),
+    { ok: false, result: 'rejected', reason: 'restart_pending' });
+  control.status = 'running';
+  assert.equal((await f.lifecycle.deferReclaim(deferRequest({ expectedRunId: 'replacement' }), f.context)).ok, false);
+  assert.deepEqual(await f.lifecycle.deferReclaim(deferRequest(), f.context), { ok: true, result: 'accepted' });
+  Object.assign(control, { status: 'done', updated_at: f.now / 1000 });
+  await f.lifecycle.advanceRestarts(f.context);
+  assert.equal(await f.lifecycle.advanceReclaim(f.fences.get('a'), f.context), 'done');
+  assert.deepEqual(f.stops, ['run-a']);
+  assert.equal(f.endings[0].skipContinuation ?? false, false);
+});
+
+test('upgrade fence recovered after stop records a normal continuation without the original sample', async () => {
+  const f = upgradeFixture();
+  const fence = f.fence('upgrade');
+  f.scenes = [];
+  const restarted = new SupervisorLifecycle(f.deps, { now: () => f.now });
+  assert.equal(await restarted.advanceReclaim(fence, f.context), 'done');
+  assert.deepEqual(f.endings, [{ sessionGroup: 'a', runId: 'run-a', reason: 'upgrade', clearFence: true }]);
+});
 
 test('accepted deferral immediately cancels TTL preparation and starts the entire idle interval again', async () => {
   const f = fixture();
@@ -473,3 +541,167 @@ test('native single reclaims only after global conversations and Origin controls
   assert.equal(f.endings[0].sessionGroup, 'origin');
 });
 
+
+test('external default stop waits for the turn and check, records the ending and frees the slot', async () => {
+  const f = fixture();
+  const group = 'telegram:a';
+  f.scenes = [scene(group, { state: 'busy', busySince: f.now - 10, idleSince: null, turnOpen: true })];
+  const { runId } = f.scenes[0];
+  const admission = stopAdmission(f);
+  await f.lifecycle.workDelivered({ sessionGroup: group, runId, pastedAt: f.now - 1 });
+  const accepted = await admission.handle(stopRequest(group));
+  assert.equal(accepted.result, 'accepted');
+  assert.equal(accepted.runId, runId);
+  assert.equal((await admission.handle(stopRequest(group))).result, 'already_accepted');
+  await f.lifecycle.advanceReleases(f.context);
+  assert.deepEqual(f.controls, []);
+  assert.equal(f.fences.size, 0);
+  assert.deepEqual(f.stops, []);
+  Object.assign(f.scenes[0], { state: 'idle', idleSince: f.now - 3000, turnOpen: false });
+  await f.lifecycle.advanceReleases(f.context);
+  assert.deepEqual(f.controls.map(control => control.content), ['check']);
+  assert.equal(f.fences.size, 0);
+  f.settle();
+  await f.lifecycle.advanceReleases(f.context);
+  assert.equal((await admission.handle(stopRequest(group))).result, 'already_accepted');
+  assert.equal(await f.lifecycle.advanceReclaim(f.fences.get(group), f.context), 'done');
+  assert.deepEqual(f.stops, [runId]);
+  assert.equal(f.endings[0].reason, 'release');
+  assert.equal(f.events.some(event => event.reason === 'new_work'), false);
+  assert.deepEqual(f.db.listSlotOccupancy(), []);
+});
+
+function stopAdmission(f) {
+  const admission = new SupervisorAdmission({
+    db: f.db, store: f.deps.requests,
+    readMode: () => f.context.configuration,
+    readRun: group => f.scenes.find(item => item.sessionGroup === group) ?? null,
+    requestRelease: (run, options) => f.lifecycle.requestRelease(run, f.context, options),
+    interruptRelease: (run, fence) => f.lifecycle.interruptRelease(run, fence, f.context),
+  });
+  admission.openEntry();
+  return admission;
+}
+
+const stopRequest = (sessionGroup, interrupt = false) =>
+  ({ version: 1, type: 'stop_group', requestId: 'stop-test', sessionGroup, interrupt });
+
+const selfRelease = (sessionGroup, expectedRunId) =>
+  ({ version: 1, type: 'request_release', requestId: 'self-release', sessionGroup, expectedRunId });
+
+test('external stop survives delivery before the reclaim check and after its ACK', async () => {
+  const f = fixture(), group = 'telegram:a';
+  f.scenes = [scene(group, { turnOpen: true, state: 'busy', busySince: f.now })];
+  const current = f.scenes[0];
+  const { runId } = f.scenes[0];
+  const admission = stopAdmission(f);
+  assert.equal((await admission.handle(stopRequest(group))).result, 'accepted');
+  assert.equal((await admission.handle(selfRelease(group, runId))).result, 'already_accepted');
+  assert.equal(f.lifecycle.releasePreparation.get(group).external, true);
+  await f.lifecycle.workDelivered({ sessionGroup: group, runId, pastedAt: ++f.now });
+  await f.lifecycle.advanceReleases(f.context);
+  assert.deepEqual(f.controls, []);
+
+  Object.assign(current, { turnOpen: false, state: 'idle', idleSince: f.now });
+  f.now += 3000;
+  await f.lifecycle.advanceReleases(f.context);
+  assert.deepEqual(f.controls.map(control => control.content), ['check']);
+  assert.equal(f.fences.size, 0);
+  f.settle();
+  Object.assign(current, { turnOpen: true, state: 'busy', busySince: ++f.now });
+  await f.lifecycle.workDelivered({ sessionGroup: group, runId, pastedAt: f.now });
+  await f.lifecycle.advanceReleases(f.context);
+  assert.equal(f.fences.size, 0);
+  assert.deepEqual(f.stops, []);
+  assert.deepEqual(f.lifecycle.deliveredWork.get(group), { runId, pastedAt: f.now });
+
+  Object.assign(current, { turnOpen: false, state: 'idle', idleSince: f.now });
+  f.now += 3000;
+  await f.lifecycle.advanceReleases(f.context);
+  const fence = f.fences.get(group);
+  assert.equal(fence?.reason, 'release');
+  assert.equal(await f.lifecycle.advanceReclaim(fence, f.context), 'done');
+  assert.equal(f.endings[0].reason, 'release');
+  assert.equal(f.events.some(event => event.reason === 'new_work'), false);
+});
+
+test('external stop promotes a prepared voluntary release in place', async () => {
+  const f = fixture(), group = 'telegram:a';
+  f.scenes = [scene(group)];
+  const { runId } = f.scenes[0];
+  const admission = stopAdmission(f);
+  assert.equal((await admission.handle(selfRelease(group, runId))).result, 'accepted');
+  await f.lifecycle.advanceReleases(f.context);
+  const intent = f.lifecycle.releasePreparation.get(group);
+  assert.deepEqual(intent.controlIds, [f.controls[0].id]);
+  assert.equal(intent.prepared, true);
+  const expected = { ...intent, controlIds: [...intent.controlIds], external: true };
+  assert.equal((await admission.handle(stopRequest(group))).result, 'already_accepted');
+  assert.equal(f.lifecycle.releasePreparation.get(group), intent);
+  assert.deepEqual(intent, expected);
+  assert.equal((await admission.handle(stopRequest(group))).result, 'already_accepted');
+  assert.deepEqual(f.events.filter(event => event.event === 'release_escalated'),
+    [{ event: 'release_escalated', session_group: group, run_id: runId }]);
+  await f.lifecycle.workDelivered({ sessionGroup: group, runId, pastedAt: ++f.now });
+  assert.equal(f.lifecycle.releasePreparation.get(group), intent);
+  f.settle();
+  await f.lifecycle.advanceReleases(f.context);
+  const fence = f.fences.get(group);
+  assert.equal(fence?.reason, 'release');
+  assert.equal(await f.lifecycle.advanceReclaim(fence, f.context), 'done');
+  assert.equal(f.endings[0].reason, 'release');
+  assert.equal(f.controls.length, 1);
+});
+
+test('a fenced external stop still cancels for a busy run or active subagent', async () => {
+  for (const reason of ['not_idle', 'subagent_activity']) {
+    const f = fixture(), group = 'telegram:a';
+    f.scenes = [scene(group)];
+    assert.equal((await stopAdmission(f).handle(stopRequest(group))).result, 'accepted');
+    await f.lifecycle.advanceReleases(f.context);
+    f.settle();
+    await f.lifecycle.advanceReleases(f.context);
+    const fence = f.fences.get(group);
+    assert.equal(fence?.reason, 'release');
+    if (reason === 'not_idle') f.scenes[0].state = 'busy';
+    else f.scenes[0].activeSubagents = [{ agentId: 'child', lastActivityAt: f.now }];
+    assert.equal(await f.lifecycle.advanceReclaim(fence, f.context), 'cancelled');
+    assert.equal(f.events.at(-1).reason, reason);
+    assert.equal(f.fences.size, 0);
+    assert.deepEqual(f.stops, []);
+  }
+});
+
+test('interrupt fences a busy run with active children or escalates its existing release fence', async () => {
+  for (const existingFence of [false, true]) {
+    const f = fixture(), group = 'telegram:a';
+    f.scenes = [scene(group, { turnOpen: true, state: 'busy', idleSince: null,
+      activeSubagents: [{ agentId: 'child', lastActivityAt: f.now - 1 }] })];
+    const { runId } = f.scenes[0];
+    const admission = stopAdmission(f);
+    assert.equal((await admission.handle(selfRelease(group, runId))).result, 'accepted');
+    if (existingFence) f.fence('release', group);
+    const result = await admission.handle(stopRequest(group, true));
+    assert.equal(result.result, existingFence ? 'already_accepted' : 'accepted');
+    assert.equal(result.runId, runId);
+    assert.equal(f.lifecycle.releasePreparation.size, 0);
+    assert.equal(await f.lifecycle.advanceReclaim(f.fences.get(group), f.context), 'done');
+    assert.deepEqual(f.stops, [runId]);
+    assert.deepEqual(f.controls, []);
+    assert.equal(f.endings[0].reason, 'release');
+    assert.equal(f.lifecycle.releaseInterrupts.size, 0);
+  }
+});
+
+test('only a marked release for the same run can interrupt a busy group', async () => {
+  for (const [reason, markedRun] of [['release', null], ['release', 'old-run'], ['ttl', 'run-a'], ['evict', 'run-a']]) {
+    const f = fixture();
+    Object.assign(f.scenes[0], { state: 'busy', turnOpen: true });
+    if (markedRun) f.lifecycle.releaseInterrupts.set('a', markedRun);
+    const fence = f.fence(reason);
+    assert.equal(await f.lifecycle.advanceReclaim(fence, f.context), 'cancelled');
+    assert.deepEqual(f.stops, []);
+    await f.lifecycle.pruneInterrupts();
+    assert.equal(f.lifecycle.releaseInterrupts.size, 0);
+  }
+});

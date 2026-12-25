@@ -117,3 +117,36 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
   assert.deepEqual(errors.mock.calls.map(call => call.arguments), []);
   assert.equal((await getRuntime('claude')).dream.inspectToolAccess, UNSUPPORTED);
 });
+
+test('Codex dreaming records CLI usage before reading the independent answer file', async t => {
+  const { legacyRunDir, RUN_FILES } = await import('../../../../cli/lib/session-group-paths.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-call-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const program = path.join(root, 'runtime-cli');
+  const missing = path.join(root, 'missing-answer');
+  fs.writeFileSync(path.join(root, '.env'), `ZYLOS_TMUX_ENV=CODEX_BIN\nCODEX_BIN=${JSON.stringify(program)}\n`);
+  fs.writeFileSync(program, `#!${process.execPath}
+const fs = require('node:fs'), args = process.argv.slice(2);
+if (args.slice(-3).join(' ') === 'mcp list --json') { process.stdout.write('[]'); return; }
+process.stdin.resume();
+process.stdin.on('end', () => {
+  process.stdout.write('{"type":"item.completed","text":"' + 'x'.repeat(100000) + '"}\\n');
+  process.stdout.write('{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":5}}');
+  if (!fs.existsSync(${JSON.stringify(missing)})) fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], 'actual answer');
+});
+`, { mode: 0o755 });
+  const model = await createDreamModel(root, { runtime: 'codex' });
+  const invoke = () => model({ stage: 'stage1', instructions: 'fixture', input: 'fixture' });
+  const log = path.join(legacyRunDir({ ZYLOS_DIR: root }), RUN_FILES.MODEL_CALLS);
+  const entries = () => fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(await invoke(), 'actual answer');
+  assert.equal(entries().length, 1);
+  assert.deepEqual(entries()[0].entries[0].usage, { input_tokens: 100, output_tokens: 5 });
+  fs.writeFileSync(missing, '');
+  await assert.rejects(invoke(), { code: 'ENOENT' });
+  assert.equal(entries().length, 2);
+  fs.unlinkSync(missing);
+  fs.renameSync(log, log + '.old');
+  fs.mkdirSync(log);
+  assert.equal(await invoke(), 'actual answer');
+});

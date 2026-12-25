@@ -6,7 +6,10 @@ const refreshers = new WeakMap();
 function principal(name, grants, read) {
   const scope = unrestrictedActions(grants).sort().join(',');
   const context = { kind: 'api', principalId: 'component:' + name, scope };
-  Object.defineProperty(context, 'component', { value: name });
+  Object.defineProperties(context, {
+    component: { value: name },
+    inferQuota: { value: grants.find(grant => grant.action === 'infer.use')?.quota },
+  });
   refreshers.set(context, read);
   return context;
 }
