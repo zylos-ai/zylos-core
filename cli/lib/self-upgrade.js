@@ -21,7 +21,7 @@ import { copyTree } from './fs-utils.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
 import { parseSemver, compareSemver } from './semver.js';
 import { getAllowedTmpRoots } from './upgrade.js';
-import { getCoreEcosystemPath, createPm2Helpers, deletePm2Process, filteredComponentServices } from './pm2.js';
+import { getCoreEcosystemPath, createPm2Helpers, deletePm2Process, componentServiceNames } from './pm2.js';
 import { collectPm2Snapshot } from './pm2-snapshot.js';
 import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning } from './pm2-logrotate.js';
 import { assertDashboardUninstalled as assertIndependentDashboardUninstalled, probeCoreDbVersions, inspectCoreManagesDashboardDb } from './core-db-backup.js';
@@ -633,12 +633,12 @@ export async function step11_startCoreServices(ctx, deps = {}) {
   const namesToStart = ctx.servicesWereRunning.filter(name => name !== SANDBOX_GATEWAY);
   ctx.gatewayNeeded = needsGateway;
   ctx.serviceNamesToVerify = namesToStart.slice();
-  let ecosystemNames, filteredNames, externalNames = new Set();
+  let ecosystemNames, componentNames, externalNames = new Set();
   try {
     // Forward startup has already admitted/published its configuration above.
     // Preserve its routing and concise loading errors independently of recovery.
     ecosystemNames = new Set(fsApi.existsSync(ecosystemPath) ? maintenance.ecosystemServiceNames(ecosystemPath) : []);
-    filteredNames = new Set(filteredComponentServices(ecosystemPath));
+    componentNames = new Set(componentServiceNames(ecosystemPath));
     const saved = ctx.journal?.originalServices;
     const selected = ctx.serviceNamesToVerify.map(name => {
       if (!saved || ecosystemNames.has(name)) return {name};
@@ -679,7 +679,7 @@ export async function step11_startCoreServices(ctx, deps = {}) {
         ecosystemPath,
         stdio: 'pipe',
         fallbackToPlainRestartOnError: false,
-        ...(filteredNames.has(name) ? { replace: true } : {}),
+        ...(componentNames.has(name) ? { replace: true } : {}),
       });
       started.push(name);
     } catch {
@@ -687,7 +687,7 @@ export async function step11_startCoreServices(ctx, deps = {}) {
         if (!externalNames.has(name)) failed.push(name);
         continue;
       }
-      if (filteredNames.has(name)) {
+      if (componentNames.has(name)) {
         failed.push(name);
         continue;
       }

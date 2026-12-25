@@ -497,6 +497,52 @@ describe('component upgrade rollback', () => {
 });
 
 describe('step11_startCoreServices', () => {
+  function sandboxRestartFixture(t) {
+    const f = serviceRestartFixture(t);
+    fs.writeFileSync(f.file, `module.exports = { apps: ${JSON.stringify([
+      { name: 'scheduler', script: f.scripts.scheduler },
+      { name: 'sample', script: process.execPath, interpreter: 'none',
+        args: [path.join(f.root, 'cli/lib/sandbox/runner.js'), '{}'] },
+    ])} };`);
+    return {
+      ctx: { servicesWereRunning: ['scheduler', 'sample'] },
+      deps: {
+        zylosDir: f.env.ZYLOS_DIR,
+        ecosystemPath: f.file,
+        stopSandboxGatewayIfIdle: async () => false,
+      },
+    };
+  }
+
+  it('replaces a sandbox component PM2 record and starts the Core service normally', async t => {
+    const { ctx, deps } = sandboxRestartFixture(t);
+    const calls = [];
+    const result = await step11_startCoreServices(ctx, {
+      ...deps,
+      restartManagedProcess: (name, options) => calls.push([name, options.replace]),
+      execSync: () => '',
+    });
+    assert.equal(result.status, 'done');
+    assert.deepEqual(calls, [['scheduler', undefined], ['sample', true]]);
+  });
+
+  it('fails a sandbox component replacement without accepting an online PM2 record', async t => {
+    const { ctx, deps } = sandboxRestartFixture(t);
+    const commands = [];
+    const result = await step11_startCoreServices(ctx, {
+      ...deps,
+      restartManagedProcess(name) {
+        if (name === 'sample') throw new Error('start failed');
+      },
+      execSync(command) {
+        commands.push(command);
+        return JSON.stringify([{ name: 'sample', pm2_env: { status: 'online' } }]);
+      },
+    });
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, 'Failed to restart: sample');
+    assert.deepEqual(commands, []);
+  });
 
   it('fails before saving when activity-monitor restarts without refreshed package-root env', async t => {
     const f=serviceRestartFixture(t,{names:['activity-monitor']});
