@@ -171,6 +171,7 @@ for (const failure of [null, 'missing', 'long', 'state']) test(failure === 'stat
   // response. Rendering-only changes may skip this case. The enclosing fixture
   // owns cleanup and uses private HOME, ZYLOS_DIR and PM2_HOME, a short TMPDIR,
   // a test database, and PM2/tmux stubs to keep the case off live instances.
+  // Run under a dedicated test system user with TZ=Asia/Singapore.
   await t.test('authenticated health reports the scheduled WAL checkpoint', async () => {
     const deadline = Date.now() + 7_000;
     let checkpoint;

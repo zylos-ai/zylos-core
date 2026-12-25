@@ -69,6 +69,12 @@ test('runtime gate preserves existing auto-checkpoint without creating a worker'
   assert.deepEqual(pragmas, ['wal_autocheckpoint = 1000']);
 });
 
+// Run only in isolation under a dedicated test system user, with a private HOME,
+// ZYLOS_DIR, PM2_HOME, tmux socket and test database, a short TMPDIR, and
+// TZ=Asia/Singapore. Keep live resources outside the test environment.
+// This case covers shared WAL settings on write connections and backfill of
+// committed frames through an independent worker. Run for changes to writer
+// settings, the SQLite dependency or worker wiring. Logging-only changes may skip it.
 test('Dashboard writers share WAL settings and the independent worker backfills committed frames', async t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'dashboard-checkpoint-'));
   const dbPath = path.join(dir, 'dashboard.db');
