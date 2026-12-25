@@ -98,7 +98,13 @@ test('hourly incremental vacuum frees pages in chunks of at most 50 pages', asyn
   const freePages = store.spaceUsage().freePages;
   assert.ok(freePages > 100, `expected more than two chunks of free pages, got ${freePages}`);
 
-  const result = await runMetricMaintenance(store, { now: retentionAnchor });
+  store.walCheckpoint = () => assert.fail('retention checkpoint must use the worker');
+  let checkpointRequests = 0;
+  const result = await runMetricMaintenance(store, {
+    now: retentionAnchor,
+    requestCheckpoint: () => { checkpointRequests++; },
+  });
+  assert.equal(checkpointRequests, 2);
 
   assert.equal(result.pagesFreed, freePages);
   assert.equal(result.chunks, Math.ceil(freePages / 50));

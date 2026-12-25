@@ -1,4 +1,5 @@
 import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
+import { configureWalWriter } from './wal-settings.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
@@ -53,6 +54,7 @@ export class Store {
       if (readonly) return;
       this.checkSchema(schemaOptions);
       this.db.pragma('journal_mode = WAL');
+      this.checkpointWorkerEnabled = configureWalWriter(this.db);
       this._prepareStatements();
     } catch (error) {
       this.db.close();

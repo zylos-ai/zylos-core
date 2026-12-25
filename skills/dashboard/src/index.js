@@ -58,6 +58,7 @@ import { SystemCollector } from './lib/collectors/system-collector.js';
 import { UsageTranscripts } from './lib/collectors/usage-transcripts.js';
 import { StateEngine } from './lib/state-engine.js';
 import { runMetricMaintenance } from './lib/metric-maintenance.js';
+import { createCheckpointService } from './lib/checkpoint-service.js';
 import { EventLoopMonitor } from './lib/event-loop-monitor.js';
 import { SseHub } from './lib/sse.js';
 import { FleetPoller, stateToFleetRecord, fleetStateFromObjects } from './lib/fleet-poller.js';
@@ -181,6 +182,12 @@ try {
   process.exit(1);
 }
 
+const checkpoints = createCheckpointService({
+  store, dbPath, options: config.checkpoint,
+  onEvent(event, details) {
+    process.stderr.write(`[checkpoint] ${event} ${JSON.stringify(details)}\n`);
+  },
+});
 const workbenchReads = createWorkbenchReadWorkers(dbPath, config.zylosDir);
 const usageSeriesRevision = store.db.prepare('SELECT version FROM usage_series_revision WHERE id = 1').pluck();
 const readCachedUsageSeries = createUsageSeriesReader(options => workbenchReads.report('usageSeries', options), {
@@ -1069,6 +1076,7 @@ async function handleApi(req, res, pathname, url, history) {
         uptimeSeconds: Math.round(process.uptime()),
         event_loop: eventLoopMonitor.snapshot(),
         threadpool: threadpoolWatchdog.snapshot(),
+        checkpoint: checkpoints.snapshot(),
         source: stateEngine.getSourceHealth()
       } : {})
     });
@@ -1968,6 +1976,7 @@ if (isMain && process.argv.includes('--smoke')) {
     state: coreState.getState().state
   }, null, 2));
   workbenchReads.close();
+  await checkpoints.close();
   store.close();
 } else if (isMain) {
   await observerService.startup();
@@ -2010,6 +2019,7 @@ if (isMain && process.argv.includes('--smoke')) {
   server.listen(config.port, config.host, () => {
     threadpoolWake.start();
     threadpoolWatchdog.start(shutdownDashboard);
+    checkpoints.start();
     coreLogImporter.start();
     console.log(`zylos-dashboard listening on http://${config.host}:${config.port}`);
     setTimeout(() => {
@@ -2035,6 +2045,7 @@ if (isMain && process.argv.includes('--smoke')) {
           if (retentionRun || retentionAbort.signal.aborted) return;
           retentionRun = eventLoopMonitor.runTask('metrics.retention', () => runMetricMaintenance(store, {
             configPath: config.configPath,
+            requestCheckpoint: store.checkpointWorkerEnabled ? checkpoints.request : undefined,
             lastConversionDate, signal: retentionAbort.signal,
           })).then((result) => {
             lastConversionDate = result.lastConversionDate;
@@ -2059,6 +2070,9 @@ if (isMain && process.argv.includes('--smoke')) {
     const shutdownDeadline = performance.now() + 10_000;
     threadpoolWake.stop();
     threadpoolWatchdog.stop();
+    if (retentionTimer) clearInterval(retentionTimer);
+    retentionAbort.abort();
+    const checkpointShutdown = checkpoints.close();
     const pendingNaming = server.closeNaming();
     pm2Collector.stop();
     systemCollector.stop();
@@ -2066,8 +2080,6 @@ if (isMain && process.argv.includes('--smoke')) {
     await usageTranscripts.stop();
     stateEngine.stopSnapshotTimer();
     await coreState.stop();
-    if (retentionTimer) clearInterval(retentionTimer);
-    retentionAbort.abort();
     await retentionRun;
     fleetPoller.stop();
     sse.closeAll();
@@ -2097,6 +2109,7 @@ if (isMain && process.argv.includes('--smoke')) {
     await pendingNaming;
     eventLoopMonitor.stop();
     c4Reader.close();
+    await checkpointShutdown;
     store.close();
     process.exit(exitCode);
   }
