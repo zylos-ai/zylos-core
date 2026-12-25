@@ -6,7 +6,12 @@ import { test } from 'node:test';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { Worker } from 'node:worker_threads';
 import { githubRequestSync, githubRequestAsync } from '../github-http.js';
+import { githubUrl } from '../upstreams.js';
+import { downloadArchive } from '../download.js';
+import { downloadCaddy } from '../../commands/init.js';
+import { CADDY_BIN } from '../config.js';
 
 function fixture(t, routes) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'github-upstream-test-'));
@@ -21,10 +26,12 @@ const input = fs.readFileSync(0, 'utf8');
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({url,args,input})+'\\n');
 const response = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(dir, 'routes.json'))}, 'utf8'))[url];
 if (!response) { console.error('UNEXPECTED NETWORK '+url); process.exit(2); }
+if (response.exit) { console.error(response.stderr); process.exit(response.exit); }
 const status = response.status || 200;
 if (args.includes('-D')) fs.writeFileSync(args[args.indexOf('-D')+1], 'HTTP/1.1 '+status+' Result\\r\\n'+(response.location ? 'Location: '+response.location+'\\r\\n' : '')+'\\r\\n');
 if (status >= 400) { console.error('curl: (22) The requested URL returned error: '+status); process.exit(22); }
-if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o')+1], response.body || '');
+if (response.file) fs.copyFileSync(response.file, args[args.indexOf('-o')+1]);
+else if (args.includes('-o')) fs.writeFileSync(args[args.indexOf('-o')+1], response.body || '');
 else process.stdout.write(response.body || '');
 `, { mode: 0o755 });
   process.env.PATH = dir + path.delimiter + oldPath;
@@ -122,4 +129,178 @@ test('real custom-route curl ignores curlrc auto-follow and injected authorizati
   requests.length = 0;
   await assert.rejects(githubRequestAsync(url, { snapshot: { allowHttp: true } }), /Unsafe GitHub upstream redirect/);
   assert.deepEqual(requests, [{ url: '/start', authorization: undefined }]);
+});
+
+function outputPath(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'github-download-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return path.join(dir, 'asset');
+}
+
+async function serveDownloads(t) {
+  const worker = new Worker(new URL('./fixtures/github-download-server.js', import.meta.url));
+  t.after(() => worker.terminate());
+  const origin = await new Promise((resolve, reject) => {
+    worker.once('message', resolve);
+    worker.once('error', reject);
+  });
+  return origin;
+}
+
+function createArchive(t, entry) {
+  const archive = outputPath(t);
+  const dir = path.dirname(archive);
+  const file = path.join(dir, entry);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'fixture');
+  return promisify(execFile)('tar', ['-czf', archive, '-C', dir, entry]).then(() => archive);
+}
+
+for (const [mode, request] of [['sync', githubRequestSync], ['async', githubRequestAsync]]) {
+  test(`${mode}: download uses default curl settings`, async t => {
+    const url = 'https://mirror.test/asset';
+    const calls = fixture(t, { [url]: { body: 'ok' } });
+    const snapshot = {};
+    await request(url, { output: outputPath(t), snapshot });
+    const [download] = calls();
+    for (const [flag, value] of [['--speed-limit', '1024'], ['--speed-time', '60'], ['--connect-timeout', '30']]) {
+      assert(download.args.includes(flag), flag);
+      assert.equal(download.args[download.args.indexOf(flag) + 1], value);
+    }
+    assert(download.args.includes('--max-time'));
+    const seconds = Number(download.args[download.args.indexOf('--max-time') + 1]);
+    assert(seconds > 1799 && seconds <= 1800, `unexpected default budget: ${seconds}`);
+  });
+
+  test(`${mode}: download timeout messages discard curl details`, async t => {
+    const cases = [
+      ['Operation too slow. Less than 1024 bytes/sec transferred the last 60 seconds',
+        'GitHub download stalled: transfer rate stayed below 1 KiB/s for 60 seconds'],
+      ['Connection timed out after 30000 milliseconds', 'Could not connect to GitHub within 30 seconds'],
+      ['Unclassified timeout', 'GitHub download timed out'],
+    ];
+    const routes = Object.fromEntries(cases.map(([diagnostic], i) => [
+      `https://mirror.test/asset?private=${i}`,
+      { exit: 28, stderr: `curl: (28) ${diagnostic} (private mirror URL)` },
+    ]));
+    fixture(t, routes);
+    const output = outputPath(t);
+    for (const [i, url] of Object.keys(routes).entries()) {
+      await assert.rejects(async () => request(url, { output, snapshot: {} }), err => {
+        assert.equal(err.message, cases[i][1]);
+        assert(!err.stderr && !err.cause);
+        return true;
+      });
+    }
+  });
+
+  for (const [name, route] of [['waiting for headers', '/headers'], ['after a partial body', '/partial']]) {
+    test(`${mode}: low-speed timeout ${name}`, async t => {
+      const origin = await serveDownloads(t);
+      const start = performance.now();
+      await assert.rejects(async () => request(origin + route, {
+        output: outputPath(t), snapshot: { allowHttp: true }, timeout: 2600,
+        downloadTimeouts: { speedTime: 1, totalMs: 4000 },
+      }), {
+        message: 'GitHub download stalled: transfer rate stayed below 1 KiB/s for 1 second',
+      });
+      assert(performance.now() - start < 2500);
+    });
+  }
+
+  for (const [name, route] of [['steady transfer', '/steady'], ['redirect chain', '/redirect/0']]) {
+    test(`${mode}: total download budget covers ${name}`, async t => {
+      const origin = await serveDownloads(t);
+      await assert.rejects(async () => request(origin + route, {
+        output: outputPath(t), snapshot: { allowHttp: true }, timeout: 2600,
+        downloadTimeouts: { speedTime: 3, totalMs: 1500 },
+      }), {
+        message: 'GitHub download did not finish within 1.5 seconds',
+      });
+    });
+  }
+
+  test(`${mode}: API requests keep the explicit process timeout and omit download flags`, async t => {
+    const origin = await serveDownloads(t);
+    const start = performance.now();
+    await assert.rejects(async () => request(origin + '/headers', {
+      snapshot: { allowHttp: true }, timeout: 250,
+    }), err => err.code === 'ETIMEDOUT' || (err.killed && err.signal === 'SIGTERM'));
+    assert(performance.now() - start < 2000);
+    const url = 'https://mirror.test/api';
+    const calls = fixture(t, { [url]: { body: 'ok' } });
+    assert.equal(await request(url, { timeout: 15000, snapshot: {} }), 'ok');
+    for (const flag of ['--speed-limit', '--speed-time', '--connect-timeout', '--max-time', '-o']) {
+      assert(!calls()[0].args.includes(flag), flag);
+    }
+  });
+
+  test(`${mode}: steady download completes past the previous process timeout`, async t => {
+    const origin = await serveDownloads(t);
+    const output = outputPath(t);
+    await request(origin + '/complete', {
+      output, snapshot: { allowHttp: true }, timeout: 400,
+      downloadTimeouts: { speedTime: 1, totalMs: 4000 },
+    });
+    assert.deepEqual(fs.readFileSync(output), Buffer.alloc(8192, 97));
+  });
+
+  test(`${mode}: 403 and 429 download errors retain curl HTTP status`, async t => {
+    const codes = [403, 429];
+    fixture(t, Object.fromEntries(codes.map(status => [`https://mirror.test/${status}`, { status }])));
+    const output = outputPath(t);
+    for (const status of codes) {
+      await assert.rejects(async () => request(`https://mirror.test/${status}`, { output, snapshot: {} }),
+        new RegExp(`returned error: ${status}`));
+    }
+  });
+}
+
+test('archive download falls back to authenticated tarball after public failure', async t => {
+  const originalToken = process.env.GITHUB_TOKEN;
+  process.env.GITHUB_TOKEN = 'fixture-token';
+  t.after(() => {
+    if (originalToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = originalToken;
+  });
+  const archive = await createArchive(t, 'repo-v1.0.0/fixture.txt');
+  const publicUrl = githubUrl('archive', 'org/repo', { ref: 'v1.0.0', refType: 'tag' });
+  const authUrl = githubUrl('tarball', 'org/repo', { ref: 'v1.0.0' });
+  const calls = fixture(t, { [publicUrl]: { status: 404 }, [authUrl]: { file: archive } });
+  const dest = outputPath(t);
+  const result = downloadArchive('org/repo', '1.0.0', dest);
+  assert.equal(result.success, true, result.error);
+  assert.deepEqual(calls().map(({ url, input }) => [url, input.trim()]), [
+    [publicUrl, ''], [authUrl, 'Authorization: Bearer fixture-token'],
+  ]);
+  assert.equal(fs.readFileSync(path.join(dest, 'fixture.txt'), 'utf8'), 'fixture');
+});
+
+test('init installs Caddy from the selected release asset', async t => {
+  const archive = await createArchive(t, 'caddy');
+  const api = githubUrl('releaseLatest', 'caddyserver/caddy');
+  const platform = process.platform === 'darwin' ? 'mac' : 'linux';
+  const arch = { x64: 'amd64', arm64: 'arm64', arm: 'armv7' }[process.arch] || 'amd64';
+  const asset = githubUrl('releaseAsset', 'caddyserver/caddy', {
+    ref: 'v2.11.9', asset: `caddy_2.11.9_${platform}_${arch}.tar.gz`,
+  });
+  const calls = fixture(t, { [api]: { body: '{"tag_name":"v2.11.9"}' }, [asset]: { file: archive } });
+  assert.equal(downloadCaddy(), true);
+  assert.equal(fs.readFileSync(CADDY_BIN, 'utf8'), 'fixture');
+  assert.deepEqual(calls().map(({ url }) => url), [api, asset]);
+  assert(!calls()[0].args.includes('--max-time'));
+});
+
+test('three download call sites use shared defaults', () => {
+  const download = fs.readFileSync(new URL('../download.js', import.meta.url), 'utf8');
+  const init = fs.readFileSync(new URL('../../commands/init.js', import.meta.url), 'utf8');
+  const archiveOptions = [...download.matchAll(/githubRequestSync\(\w+, (\{[^}]+\})\)/g)].map(match => match[1]);
+  assert.equal(archiveOptions.length, 2);
+  assert(archiveOptions.every(options => options.includes('output:') && !options.includes('timeout:')));
+  assert.match(init, /githubRequestSync\(url, \{ output: tarballPath \}\)/);
+});
+
+test('Caddy metadata query keeps its explicit 15-second timeout', () => {
+  const init = fs.readFileSync(new URL('../../commands/init.js', import.meta.url), 'utf8');
+  assert.match(init, /githubRequestSync\(githubUrl\('releaseLatest', 'caddyserver\/caddy'\), \{ timeout: 15000 \}\)/);
 });
