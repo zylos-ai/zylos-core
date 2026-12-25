@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { isIP } from 'node:net';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { stripVTControlCharacters } from 'node:util';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readConfigStrict } from '../config-store.js';
 import { sha256File } from '../checksum.js';
@@ -174,7 +175,31 @@ export async function installStagedDependencies({ root, name, staging, domains =
   const { spawnComponentSandbox, waitForSandboxChild } = await import('./runner.js');
   const spawn = run ?? spawnComponentSandbox;
   const startedAt = Date.now();
-  const child = spawn({ root, name, staging, stagingDomains: domains, command: '/zylos/runtime/bin/npm', args }, { stdio });
+  const captureOutput = stdio === 'ignore' ||
+    (Array.isArray(stdio) && stdio.length === 3 && stdio.every(stream => stream === 'ignore'));
+  const child = spawn({ root, name, staging, stagingDomains: domains, command: '/zylos/runtime/bin/npm', args }, {
+    stdio: captureOutput ? ['ignore', 'pipe', 'pipe'] : stdio,
+  });
+  const outputLimit = 4096;
+  const output = captureOutput ? Buffer.alloc(outputLimit) : null;
+  let outputLength = 0;
+  let truncated = false;
+  if (captureOutput) {
+    function capture(chunk) {
+      const overflow = outputLength + chunk.length - outputLimit;
+      if (overflow > 0) {
+        truncated = true;
+        // Keep consuming both pipes even when the tail is full.
+        if (overflow < outputLength) output.copyWithin(0, overflow, outputLength);
+        else chunk = chunk.subarray(overflow - outputLength);
+        outputLength = Math.max(0, outputLength - overflow);
+      }
+      chunk.copy(output, outputLength);
+      outputLength += chunk.length;
+    }
+    child.stdout?.on('data', capture);
+    child.stderr?.on('data', capture);
+  }
   let expired = false;
   const timer = setTimeout(() => {
     expired = true;
@@ -196,6 +221,32 @@ export async function installStagedDependencies({ root, name, staging, domains =
         // The denial record is diagnostic. Keep the npm failure if it is unreadable.
       }
       if (blockedDomains.length) message += '. Blocked domains outside the component manifest: ' + blockedDomains.join(', ') + '.';
+      if (outputLength) {
+        let tail = output.subarray(0, outputLength);
+        if (truncated) {
+          // A partial first line can contain a credential without its URL prefix.
+          const firstLineEnd = tail.indexOf(0x0a);
+          tail = tail.subarray(firstLineEnd === -1 ? tail.length : firstLineEnd + 1);
+        }
+        // Strip OSC strings before the general VT cleanup, including titles with spaces.
+        const withoutOsc = tail.toString('utf8').replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)/g, '');
+        const sanitized = stripVTControlCharacters(withoutOsc)
+          .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')
+          .replace(/\b[a-z][a-z\d+.-]*:\/\/[^\s<>"'`]+/gi, url => url
+            .replace(/^([^:]+:\/\/)[^/?#]*@/, '$1***@')
+            .replace(/^(.*?)\?[^#]*/, '$1?***'));
+        const bytes = Buffer.from(sanitized);
+        let end = Math.min(bytes.length, outputLimit);
+        if (end < bytes.length) {
+          truncated = true;
+          while ((bytes[end] & 0xc0) === 0x80) end--;
+        }
+        if (truncated || end) {
+          message += '\nnpm output (last 4 KB):\n';
+          if (truncated) message += end ? '…(truncated)\n' : '…(truncated)';
+          message += bytes.toString('utf8', 0, end);
+        }
+      }
       throw Object.assign(new Error(message), { code: 'npm_install_failed', ...(blockedDomains.length && { blockedDomains }) });
     }
   } finally {

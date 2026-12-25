@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { DEFAULT_GATEWAY_RPC_LIMIT } from '../sandbox/limits.js';
@@ -45,6 +46,7 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
     import { mock } from 'node:test';
     import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
     import { EventEmitter } from 'node:events';
+    import { PassThrough } from 'node:stream';
     import path from 'node:path';
     const idle = () => {};
     mock.module(${JSON.stringify(at('../sandbox/probe.js'))}, { namedExports: {
@@ -68,6 +70,7 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
         return staging.installStagedDependencies(options, {
           run() {
             const child = new EventEmitter();
+            child.stderr = new PassThrough();
             process.nextTick(() => {
               const sandboxDir = path.join(options.root, 'sandbox');
               mkdirSync(sandboxDir, { recursive: true, mode: 0o700 });
@@ -79,6 +82,7 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
                 { ...row, target: 'other-component.example.org', source: 'component:other' },
                 { ...row, target: 'unrelated.example.org', reasonCode: 'NON_PUBLIC_ADDRESS' },
               ] }));
+              child.stderr.end('npm diagnostic for denied download');
               child.emit('close', 1, null);
             });
             return child;
@@ -138,6 +142,7 @@ test('sandbox add stages only approved domains and reports new dependency denial
   assert.equal(failure.error, 'npm_install_failed');
   assert.deepEqual(failure.blockedDomains, [blockedDomain]);
   assert.ok(failure.message.includes(blockedDomain));
+  assert.match(failure.message, /Blocked domains[^\n]+\nnpm output \(last 4 KB\):\nnpm diagnostic for denied download/);
   assert.doesNotMatch(failure.message, /stale|unrelated|other-component/);
   assert.ok(failure.reply.includes(blockedDomain));
   assert.equal(fs.existsSync(path.join(zylos, installedSkill)), false);
@@ -592,6 +597,154 @@ test('staging caps npm connections below the default gateway limit with or witho
       },
     });
   }
+});
+
+function npmFixture(t) {
+  const root = fixture(t);
+  const staging = 'test-install';
+  const directory = path.join(root, '.zylos/staging', staging);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'package.json'), '{}');
+  return { root, name: 'test', staging };
+}
+
+function npmOutput({ stdout = '', stderr = '', code = 1 } = {}) {
+  return () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    process.nextTick(() => {
+      child.stdout.end(stdout);
+      child.stderr.end(stderr);
+      child.emit('close', code, null);
+    });
+    return child;
+  };
+}
+
+test('staging drains both npm pipes continuously and retains at most 4096 output bytes', async t => {
+  const npm = npmFixture(t);
+  const script = `
+    process.exitCode = 1;
+    process.stdout.write('stdout-start\\n' + 'a'.repeat(160 * 1024) + '\\n', () => {
+      process.stderr.write('stderr-start\\n' + ('stderr line\\n').repeat(16 * 1024) + 'last npm line');
+    });
+  `;
+  await assert.rejects(installStagedDependencies(npm, {
+    timeout: 5000,
+    run(_options, { stdio }) {
+      const child = spawn(process.execPath, ['-e', script], { stdio });
+      t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+      return child;
+    },
+  }), error => {
+    assert.equal(error.code, 'npm_install_failed');
+    assert.match(error.message, /^Staged npm install failed \(1\)\nnpm output \(last 4 KB\):\n…\(truncated\)\n/);
+    const output = error.message.split('…(truncated)\n')[1];
+    assert.ok(Buffer.byteLength(output) <= 4096);
+    assert.doesNotMatch(output, /stdout-start|stderr-start/);
+    assert.ok(output.includes('last npm line'));
+    return true;
+  });
+});
+
+test('staging includes the npm stderr diagnostic in quiet CLI failures', async t => {
+  const stdio = ['ignore', 'ignore', 'ignore'];
+  const run = npmOutput({ stderr: 'curl: (56) Proxy CONNECT aborted' });
+  await assert.rejects(installStagedDependencies(npmFixture(t), {
+    stdio,
+    run(options, spawnOptions) {
+      assert.deepEqual(spawnOptions.stdio, ['ignore', 'pipe', 'pipe']);
+      return run(options);
+    },
+  }), {
+    code: 'npm_install_failed',
+    message: 'Staged npm install failed (1)\nnpm output (last 4 KB):\ncurl: (56) Proxy CONNECT aborted',
+  });
+  assert.deepEqual(stdio, ['ignore', 'ignore', 'ignore']);
+});
+
+test('staging removes npm output controls and redacts URL userinfo and query strings', async t => {
+  const run = npmOutput({
+    stdout: '\x1b[31mnpm warning\x1b[0m\n',
+    stderr: '\x00\x7f\x1b]0;hidden title\x07npm\tERR https://user:secret@h/p?token=abc\r\n',
+  });
+  await assert.rejects(installStagedDependencies(npmFixture(t), { run }), {
+    code: 'npm_install_failed',
+    message: 'Staged npm install failed (1)\nnpm output (last 4 KB):\nnpm warning\nnpm\tERR https://***@h/p?***\n',
+  });
+});
+
+test('staging truncates npm output without publishing a partial UTF-8 character', async t => {
+  const stderr = '😀\n' + 'a'.repeat(4091) + '终';
+  await assert.rejects(installStagedDependencies(npmFixture(t), { run: npmOutput({ stderr }) }), error => {
+    assert.match(error.message, /…\(truncated\)\n/);
+    assert.match(error.message, /终$/);
+    assert.doesNotMatch(error.message, /\uFFFD/);
+    return true;
+  });
+});
+
+test('staging discards a truncated URL line before sanitizing the captured output', async t => {
+  const url = 'https://user:secret@h/p?token=abc';
+  for (const fragment of ['er:secret@h/p?token=abc', 'bc']) {
+    const diagnostic = '\nnpm error proxy disconnected\nnpm error download failed\n';
+    const filler = 'x'.repeat(4096 - Buffer.byteLength(fragment + diagnostic));
+    const stderr = 'npm error ' + url + diagnostic + filler;
+    const expected = 'Staged npm install failed (1)\nnpm output (last 4 KB):\n…(truncated)\n' +
+      diagnostic.slice(1) + filler;
+    await assert.rejects(installStagedDependencies(npmFixture(t), { run: npmOutput({ stderr }) }), {
+      code: 'npm_install_failed', message: expected,
+    });
+  }
+});
+
+test('staging reports only the truncation marker when the npm output tail contains no newline', async t => {
+  const stderr = 'a'.repeat(5000);
+  await assert.rejects(installStagedDependencies(npmFixture(t), { run: npmOutput({ stderr }) }), {
+    code: 'npm_install_failed',
+    message: 'Staged npm install failed (1)\nnpm output (last 4 KB):\n…(truncated)',
+  });
+});
+
+test('staging discards buffered npm output on success', async t => {
+  const result = await installStagedDependencies(npmFixture(t), {
+    run: npmOutput({ stdout: 'npm progress', stderr: 'npm warning', code: 0 }),
+  });
+  assert.equal(result, undefined);
+});
+
+test('staging terminates a timed out npm child and includes captured output', async t => {
+  await assert.rejects(installStagedDependencies(npmFixture(t), {
+    timeout: 1,
+    run() {
+      const child = new EventEmitter();
+      child.stderr = new PassThrough();
+      process.nextTick(() => child.stderr.write('npm retrying'));
+      child.kill = signal => {
+        assert.equal(signal, 'SIGTERM');
+        child.stderr.end();
+        child.emit('close', null, signal);
+      };
+      return child;
+    },
+  }), {
+    code: 'npm_install_failed',
+    message: 'Staged npm install timed out\nnpm output (last 4 KB):\nnpm retrying',
+  });
+});
+
+test('staging passes inherited npm output through without capturing it', async t => {
+  await assert.rejects(installStagedDependencies(npmFixture(t), {
+    stdio: 'inherit',
+    run(_options, { stdio }) {
+      assert.equal(stdio, 'inherit');
+      const child = new EventEmitter();
+      Object.defineProperty(child, 'stdout', { get() { assert.fail('Inherited output cannot be captured'); } });
+      process.nextTick(() => child.emit('close', 1, null));
+      return child;
+    },
+  }), { code: 'npm_install_failed', message: 'Staged npm install failed (1)' });
 });
 
 test('staging exposes only its candidate as a writable host mount and uses a disposable npm cache', async t => {
