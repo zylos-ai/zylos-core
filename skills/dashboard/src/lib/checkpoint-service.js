@@ -5,6 +5,10 @@ import { DEFAULT_AUTO_CHECKPOINT, WAL_SIZE_BUDGET_BYTES } from './wal-settings.j
 
 const INTERVAL_MS = 5_000;
 const FAILURE_LIMIT = 3;
+const WAL_REUSE_HIGH_WATERMARK_MULTIPLIER = 4;
+const WAL_ALERT_DELAY_MS = 60_000;
+const DISK_ALERT_INTERVAL_MS = 10 * 60_000;
+const LOW_DISK_BYTES = 1024 ** 3;
 const WAL_ALERT_BYTES = 256 * 1024 ** 2;
 const NO_PROGRESS_MS = 5 * 60_000;
 const ALERT_INTERVAL_MS = 60_000;
@@ -13,6 +17,7 @@ export class CheckpointFallback {
   failures = 0;
   workerFailure = false;
   backlog = false;
+  walNotReused = false;
   stalledRounds = 0;
   previous = null;
   noProgressSince = null;
@@ -38,6 +43,12 @@ export class CheckpointFallback {
     const previousPending = this.previous && this.previous.log - this.previous.checkpointed;
     const advanced = !this.previous || sample.log < this.previous.log ||
       sample.checkpointed > this.previous.checkpointed || pending < previousPending;
+    if (this.walNotReused) {
+      if (sample.log < this.highFrames) this.walNotReused = false;
+    } else if (this.previous && sample.log >= WAL_REUSE_HIGH_WATERMARK_MULTIPLIER * this.highFrames &&
+        sample.log >= this.previous.log) {
+      this.walNotReused = true;
+    }
     this.previous = sample;
     this.stalledRounds = pending && !advanced ? this.stalledRounds + 1 : 0;
 
@@ -55,9 +66,10 @@ export class CheckpointFallback {
 
   snapshot() {
     return {
-      auto_checkpoint: this.workerFailure || this.backlog ? DEFAULT_AUTO_CHECKPOINT : 0,
+      auto_checkpoint: this.workerFailure || this.backlog || this.walNotReused ? DEFAULT_AUTO_CHECKPOINT : 0,
       worker_failure: this.workerFailure,
       backlog: this.backlog,
+      wal_not_reused: this.walNotReused,
     };
   }
 }
@@ -65,6 +77,7 @@ export class CheckpointFallback {
 export function createCheckpointService({
   store, dbPath, options = {}, clock = Date.now, onEvent,
   createClient = createWorkerClient, intervalMs = INTERVAL_MS,
+  readStat = stat, readStatfs = statfs,
 }) {
   if (!store.checkpointWorkerEnabled) {
     return {
@@ -89,18 +102,37 @@ export function createCheckpointService({
   let timer;
   let inFlight;
   let retryAt = 0;
-  let nextAlertAt = 0;
+  let diskCheck;
+  let walOverLimitSince = null;
+  let nextWalAlertAt = 0;
+  let nextLowDiskAlertAt = 0;
+  let nextStalledAlertAt = 0;
   let closed = false;
   let lastCheckpoint;
 
   async function checkDisk(now) {
-    if (now < nextAlertAt) return;
-    const walBytes = await stat(dbPath + '-wal').then(file => file.size, () => null);
+    const [walBytes, freeBytes] = await Promise.all([
+      readStat(dbPath + '-wal').then(file => file.size, () => null),
+      readStatfs(path.dirname(dbPath)).then(stats => stats.bavail * stats.bsize, () => null),
+    ]);
+    if (closed) return;
+
+    if (walBytes > WAL_ALERT_BYTES) walOverLimitSince ??= now;
+    else walOverLimitSince = null;
+
     const stalledMs = state.noProgressSince === null ? 0 : now - state.noProgressSince;
-    if (!(walBytes > WAL_ALERT_BYTES) && stalledMs < NO_PROGRESS_MS) return;
-    nextAlertAt = now + ALERT_INTERVAL_MS;
-    const freeBytes = await statfs(path.dirname(dbPath)).then(stats => stats.bavail * stats.bsize, () => null);
-    if (!closed) onEvent?.('warning', { wal_bytes: walBytes, stalled_ms: stalledMs, free_bytes: freeBytes });
+    const walLarge = walOverLimitSince !== null && now - walOverLimitSince >= WAL_ALERT_DELAY_MS && now >= nextWalAlertAt;
+    const lowDisk = freeBytes !== null && freeBytes < LOW_DISK_BYTES && now >= nextLowDiskAlertAt;
+    const stalled = stalledMs >= NO_PROGRESS_MS && now >= nextStalledAlertAt;
+    if (walLarge) nextWalAlertAt = now + DISK_ALERT_INTERVAL_MS;
+    if (lowDisk) nextLowDiskAlertAt = now + DISK_ALERT_INTERVAL_MS;
+    if (stalled) nextStalledAlertAt = now + ALERT_INTERVAL_MS;
+    if (walLarge || lowDisk || stalled) onEvent?.('warning', { wal_bytes: walBytes, stalled_ms: stalledMs, free_bytes: freeBytes });
+  }
+
+  function sampleDisk() {
+    diskCheck ??= checkDisk(clock()).finally(() => { diskCheck = undefined; });
+    return diskCheck;
   }
 
   async function run() {
@@ -124,7 +156,8 @@ export function createCheckpointService({
     if (after.auto_checkpoint !== before.auto_checkpoint) {
       store.db.pragma('wal_autocheckpoint = ' + after.auto_checkpoint);
     }
-    if (after.worker_failure !== before.worker_failure || after.backlog !== before.backlog) {
+    if (after.worker_failure !== before.worker_failure || after.backlog !== before.backlog ||
+        after.wal_not_reused !== before.wal_not_reused) {
       onEvent?.('transition', after);
     }
   }
@@ -135,7 +168,7 @@ export function createCheckpointService({
     const now = clock();
     inFlight = (async () => {
       if (now >= retryAt) await run();
-      if (!closed) await checkDisk(clock());
+      if (!closed) await sampleDisk();
     })().finally(() => { inFlight = undefined; });
     return inFlight;
   }
@@ -145,7 +178,8 @@ export function createCheckpointService({
     start() {
       if (timer || closed) return;
       timer = setInterval(() => {
-        if (!inFlight) void request().catch(error => onEvent?.('error', { message: error.message }));
+        const pending = inFlight ? sampleDisk() : request();
+        void pending.catch(error => onEvent?.('error', { message: error.message }));
       }, intervalMs);
       timer.unref();
     },
@@ -153,7 +187,7 @@ export function createCheckpointService({
       closed = true;
       clearInterval(timer);
       await client.close();
-      await inFlight;
+      await Promise.all([inFlight, diskCheck]);
     },
     snapshot: () => ({ enabled: true, ...state.snapshot(), last_checkpoint: lastCheckpoint ?? null }),
   };

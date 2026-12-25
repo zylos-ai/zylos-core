@@ -15,7 +15,7 @@ for (const first of ['worker', 'backlog']) {
     const state = new CheckpointFallback(100, 50);
     state.recordFrames(sample(120, 10), 0);
     for (let i = 0; i < 3; i++) state.recordFailure();
-    assert.deepEqual(state.snapshot(), { auto_checkpoint: 1000, worker_failure: true, backlog: true });
+    assert.deepEqual(state.snapshot(), { auto_checkpoint: 1000, worker_failure: true, backlog: true, wal_not_reused: false });
 
     const clearWorker = () => state.recordWorkerSuccess();
     const clearBacklog = () => state.recordFrames(sample(90, 41), 5_000);
@@ -24,7 +24,7 @@ for (const first of ['worker', 'backlog']) {
     if (first === 'worker') clearWorker();
     else clearBacklog();
     assert.deepEqual(state.snapshot(), {
-      auto_checkpoint: 1000, worker_failure: first === 'backlog', backlog: first === 'worker',
+      auto_checkpoint: 1000, worker_failure: first === 'backlog', backlog: first === 'worker', wal_not_reused: false,
     });
     if (first === 'worker') clearBacklog();
     else clearWorker();
@@ -130,4 +130,138 @@ test('production coordinator freezes backlog on busy and clears both reasons in 
   assert.equal(service.snapshot().backlog, false);
   assert.deepEqual(pragmas, ['wal_autocheckpoint = 1000', 'wal_autocheckpoint = 0']);
   await service.close();
+});
+
+function coordinatorFixture(t, { results = [], highFrames = 100 } = {}) {
+  let now = 0;
+  let walBytes = 0;
+  let freeBytes = 2 * 1024 ** 3;
+  const pragmas = [];
+  const warnings = [];
+  const transitions = [];
+  const service = createCheckpointService({
+    store: {
+      checkpointWorkerEnabled: true,
+      db: { pragma(command) { if (command === 'page_size') return 4096; pragmas.push(command); } },
+    },
+    dbPath: path.join(tmpdir(), 'checkpoint-coordinator.db'),
+    options: { highFrames },
+    clock: () => now,
+    readStat: async () => ({ size: walBytes }),
+    readStatfs: async () => ({ bavail: freeBytes / 4096, bsize: 4096 }),
+    createClient: () => ({ run: async () => results.shift() ?? null, close() {} }),
+    onEvent(event, details) {
+      if (event === 'warning') warnings.push(details);
+      if (event === 'transition') transitions.push(details);
+    },
+  });
+  t.after(() => service.close());
+  return {
+    service, pragmas, warnings, transitions,
+    setDisk: (size, free = freeBytes) => { walBytes = size; freeBytes = free; },
+    tick: async time => { now = time; await service.request(); },
+  };
+}
+
+test('backlog can hand off to WAL reuse fallback without changing the main pragma', async t => {
+  const { tick, pragmas, transitions } = coordinatorFixture(t, {
+    results: [sample(398, 298), sample(400, 400), sample(99, 99)],
+  });
+  await tick(0);
+  await tick(5_000);
+  assert.deepEqual(pragmas, ['wal_autocheckpoint = 1000']);
+  assert.deepEqual(transitions, [
+    { auto_checkpoint: 1000, backlog: true, worker_failure: false, wal_not_reused: false },
+    { auto_checkpoint: 1000, backlog: false, worker_failure: false, wal_not_reused: true },
+  ]);
+  await tick(10_000);
+  assert.deepEqual(pragmas, ['wal_autocheckpoint = 1000', 'wal_autocheckpoint = 0']);
+});
+
+test('WAL reuse fallback compares valid samples and persists until below the high watermark', () => {
+  const state = new CheckpointFallback(16_288, 8_144);
+  state.recordFrames(sample(160_000, 160_000), 0);
+  assert.equal(threshold(state), 0);
+  state.recordFrames(sample(150_000, 150_000), 5_000);
+  assert.equal(threshold(state), 0);
+  state.recordFrames(sample(150_000, 150_000), 10_000);
+  assert.equal(threshold(state), 1000);
+  for (const [index, value] of [sample(0, 0, 1), sample(-1, 0), sample(0, -1)].entries()) {
+    assert.equal(state.recordFrames(value, 11_000 + index), false);
+    assert.equal(state.previous.log, 150_000);
+    assert.equal(threshold(state), 1000);
+  }
+  state.recordFrames(sample(140_000, 140_000), 15_000);
+  assert.equal(threshold(state), 1000);
+  state.recordFrames(sample(16_288, 16_288), 20_000);
+  assert.equal(threshold(state), 1000);
+  state.recordFrames(sample(14_000, 14_000), 25_000);
+  assert.equal(threshold(state), 0);
+});
+
+for (const first of ['worker', 'WAL reuse']) {
+  test(`auto-checkpoint stays on when ${first} recovers ahead of the other cause`, () => {
+    const state = new CheckpointFallback(100, 50);
+    state.recordFrames(sample(398, 398), 0);
+    state.recordFrames(sample(399, 399), 2_500);
+    assert.equal(threshold(state), 0);
+    state.recordFrames(sample(400, 400), 5_000);
+    for (let i = 0; i < 3; i++) state.recordFailure();
+    assert.equal(state.snapshot().wal_not_reused, true);
+    const clearWorker = () => state.recordWorkerSuccess();
+    const clearWal = () => state.recordFrames(sample(99, 99), 10_000);
+    if (first === 'worker') clearWorker();
+    else clearWal();
+    assert.equal(threshold(state), 1000);
+    if (first === 'worker') clearWal();
+    else clearWorker();
+    assert.equal(threshold(state), 0);
+  });
+}
+
+test('oversized WAL alert requires a continuous minute and repeats at most every ten minutes without worker samples', async t => {
+  const { service, setDisk, tick, warnings } = coordinatorFixture(t);
+  const overLimit = 256 * 1024 ** 2 + 1;
+  setDisk(overLimit);
+  await tick(0);
+  await tick(59_999);
+  assert.equal(warnings.length, 0);
+  setDisk(overLimit - 1);
+  await tick(60_000);
+  setDisk(overLimit);
+  await tick(65_000);
+  await tick(124_999);
+  assert.equal(warnings.length, 0);
+  await tick(125_000);
+  assert.equal(service.snapshot().last_checkpoint, null);
+  assert.equal(service.snapshot().worker_failure, true);
+  assert.deepEqual(warnings, [{ wal_bytes: overLimit, free_bytes: 2 * 1024 ** 3, stalled_ms: 0 }]);
+  await tick(724_999);
+  assert.equal(warnings.length, 1);
+  await tick(725_000);
+  assert.equal(warnings.length, 2);
+});
+
+test('low disk space alerts immediately even when the WAL is below its size threshold', async t => {
+  const { setDisk, tick, warnings } = coordinatorFixture(t);
+  const gibibyte = 1024 ** 3;
+  setDisk(4096, gibibyte);
+  await tick(0);
+  assert.equal(warnings.length, 0);
+  setDisk(4096, gibibyte - 4096);
+  await tick(5_000);
+  assert.deepEqual(warnings, [{ wal_bytes: 4096, free_bytes: gibibyte - 4096, stalled_ms: 0 }]);
+});
+
+test('stalled backfill keeps its five-minute threshold and one-minute alert interval', async t => {
+  const { tick, warnings } = coordinatorFixture(t, { results: [sample(16, 0)] });
+  await tick(0);
+  await tick(299_999);
+  assert.equal(warnings.length, 0);
+  await tick(300_000);
+  assert.equal(warnings.length, 1);
+  await tick(359_999);
+  assert.equal(warnings.length, 1);
+  await tick(360_000);
+  assert.equal(warnings.length, 2);
 });
