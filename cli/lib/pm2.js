@@ -61,6 +61,9 @@ export function filteredComponentServices(ecosystemPath) {
 }
 
 export function componentServiceNames(ecosystemPath) {
+  // Look for component markers. Host apps carry an identity or the legacy
+  // filter. Core apps may have an empty or absent identity, and sandbox apps
+  // omit it, so use the sandbox runner argument to identify the wrapper.
   const runner = 'cli/lib/sandbox/runner.js';
   return ecosystemAppNames(ecosystemPath, app => {
     const identity = app.env?.ZYLOS_COMPONENT;

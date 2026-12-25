@@ -4,6 +4,7 @@ const pm2Command = shellTool('pm2');
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const { restartServicesWithDeps } = await import('../../commands/service.js');
 
 it('zylos start deletes the host and sandbox PM2 records before starting the ecosystem', t => {
-  const root = fs.mkdtempSync('/tmp/zylos-service-start-');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-service-start-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const log = path.join(root, 'pm2.log');
   const pm2 = path.join(root, 'pm2');
