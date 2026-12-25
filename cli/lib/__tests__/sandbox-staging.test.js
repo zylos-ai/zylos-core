@@ -685,6 +685,29 @@ test('staging truncates npm output without publishing a partial UTF-8 character'
   });
 });
 
+test('staging preserves the final diagnostic when URL redaction expands the npm output tail', async t => {
+  const urls = '\nhttps://a@h/p?b\nhttps://c@h/p\n';
+  const lastLine = '\nnpm error dependency download failed';
+  const prefix = '😀😀';
+  const filler = 'x'.repeat(4096 - Buffer.byteLength(prefix + urls + lastLine));
+  const stderr = prefix + filler + urls + lastLine;
+  const sanitizedTail = filler + '\nhttps://***@h/p?***\nhttps://***@h/p\n' + lastLine;
+  // Redaction adds six bytes. The new boundary falls inside the second emoji.
+  assert.equal(Buffer.byteLength(stderr), 4096);
+  assert.equal(Buffer.byteLength(sanitizedTail), 4094);
+  await assert.rejects(installStagedDependencies(npmFixture(t), { run: npmOutput({ stderr }) }), error => {
+    assert.equal(error.code, 'npm_install_failed');
+    const header = 'Staged npm install failed (1)\nnpm output (last 4 KB):\n…(truncated)\n';
+    assert.ok(error.message.startsWith(header));
+    const diagnostic = error.message.slice(header.length);
+    assert.ok(diagnostic.endsWith(lastLine));
+    assert.ok(Buffer.byteLength(diagnostic) <= 4096);
+    assert.doesNotMatch(diagnostic, /\uFFFD/);
+    assert.equal(diagnostic, sanitizedTail);
+    return true;
+  });
+});
+
 test('staging discards a truncated URL line before sanitizing the captured output', async t => {
   const url = 'https://user:secret@h/p?token=abc';
   for (const fragment of ['er:secret@h/p?token=abc', 'bc']) {

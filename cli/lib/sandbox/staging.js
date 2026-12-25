@@ -236,15 +236,16 @@ export async function installStagedDependencies({ root, name, staging, domains =
             .replace(/^([^:]+:\/\/)[^/?#]*@/, '$1***@')
             .replace(/^(.*?)\?[^#]*/, '$1?***'));
         const bytes = Buffer.from(sanitized);
-        let end = Math.min(bytes.length, outputLimit);
-        if (end < bytes.length) {
+        let start = Math.max(0, bytes.length - outputLimit);
+        if (start > 0) {
           truncated = true;
-          while ((bytes[end] & 0xc0) === 0x80) end--;
+          while ((bytes[start] & 0xc0) === 0x80) start++;
         }
-        if (truncated || end) {
+        const diagnostic = bytes.toString('utf8', start);
+        if (truncated || diagnostic) {
           message += '\nnpm output (last 4 KB):\n';
-          if (truncated) message += end ? '…(truncated)\n' : '…(truncated)';
-          message += bytes.toString('utf8', 0, end);
+          if (truncated) message += diagnostic ? '…(truncated)\n' : '…(truncated)';
+          message += diagnostic;
         }
       }
       throw Object.assign(new Error(message), { code: 'npm_install_failed', ...(blockedDomains.length && { blockedDomains }) });
