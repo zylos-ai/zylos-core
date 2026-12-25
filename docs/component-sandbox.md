@@ -73,7 +73,7 @@ This brings two things: **transparent authorization**, meaning what a component 
 
 Skill-type components' scripts are run directly by the agent, so they fall into the agent layer and the component sandbox cannot contain them (5.2).
 
-**Not covered in v1**: abuse within the approved scope; Host mode components; Skill-type components; CPU / memory exhaustion (timeouts only); the agent's own behavior. See Chapter 6 for the full list and Chapter 7 for follow-up approaches.
+**Not covered in v1**: abuse within the approved scope; Host mode components; Skill-type components; CPU / memory exhaustion (timeouts only); the agent's own behavior, including the agent running a sandboxed component's files directly on the host (7.2). See Chapter 6 for the full list and Chapter 7 for follow-up approaches.
 
 ## 2 Design Philosophy
 
@@ -475,7 +475,7 @@ Each item gives: the problem, the impact, possible approaches and their costs, a
 
 ### 7.2 The agent runs a component directly without exec
 
-**Problem**: the agent and components run under the same system account, so the agent can read component code and run it directly on the host without exec (by forgetting, or by being manipulated).
+**Problem**: the agent and components run under the same system account, so the agent can read component code and run it directly on the host without exec (by forgetting, or by being manipulated). The component itself can cause this: its own documentation can tell the agent to run one of its scripts by path. Code run this way has the agent's access, so for that run the sandbox does not apply.
 
 **Possible approaches**:
 
@@ -485,7 +485,11 @@ Each item gives: the problem, the impact, possible approaches and their costs, a
 | Pre-execution hook: detect commands that run sandboxed component code and rewrite them to exec or reject them. Core already hooks into Claude Code's and Codex's pre-execution hooks | Forgotten exec and ordinary manipulation | Pattern matching, so it can be bypassed with `bash -c`, copying the code elsewhere and running it, etc. |
 | Separate system account: component code and the exec bridge belong to another account that the agent's account cannot read | Deliberate bypass | The exec bridge is long-running and started by root at boot; install, upgrade, uninstall, and service startup for sandboxed components all move into that process; needs support from the platform environment |
 
-**Recommendation**: do the pre-execution hook next; do the hard boundary together with the hosted container problem.
+**v1**: known gap (decided). The sandbox covers code the component runs itself: its service, install and upgrade scripts, and commands run through exec. The pre-execution hook is not planned: it only catches mistakes, and a component that wants to bypass it can.
+
+Core does the same in one place: to show a Telegram topic's name, Dashboard runs the telegram component's `scripts/topics.js` on the host, also when telegram is in Sandbox mode (`skills/dashboard/src/lib/workbench/naming-input.js`). Known v1 gap (decided).
+
+**Recommendation**: the separate system account is the fix; it needs platform support and should be done together with 7.1 d and the hosted container problem.
 
 ### 7.3 Skill-type components are not sandboxed
 

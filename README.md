@@ -297,6 +297,11 @@ artifact, its source tree, and the resulting component profile. The npm stage
 uses `https://registry.npmjs.org/` by default. Set `npm_registry` with
 `zylos config set npm_registry <https-url>` to use a different registry.
 
+The sandbox limits code a component runs itself: its service, install and
+upgrade scripts, and commands run through `zylos component exec`. The agent
+runs under the same system account and can still run a sandboxed component's
+files directly on the host; see `docs/component-sandbox.md` 7.2.
+
 ### More for operators
 
 - Install and upgrade components from any Git server (GitLab, self-hosted, SSH): [Git component sources](docs/git-component-sources.md).
