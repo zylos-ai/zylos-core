@@ -26,6 +26,7 @@ const input = fs.readFileSync(0, 'utf8');
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({url,args,input})+'\\n');
 const response = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(dir, 'routes.json'))}, 'utf8'))[url];
 if (!response) { console.error('UNEXPECTED NETWORK '+url); process.exit(2); }
+if (response.delayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, response.delayMs);
 if (response.exit) { console.error(response.stderr); process.exit(response.exit); }
 const status = response.status || 200;
 if (args.includes('-D')) fs.writeFileSync(args[args.indexOf('-D')+1], 'HTTP/1.1 '+status+' Result\\r\\n'+(response.location ? 'Location: '+response.location+'\\r\\n' : '')+'\\r\\n');
@@ -198,7 +199,8 @@ for (const [mode, request] of [['sync', githubRequestSync], ['async', githubRequ
     test(`${mode}: low-speed timeout ${name}`, async t => {
       const origin = await serveDownloads(t);
       await assert.rejects(async () => request(origin + route, {
-        output: outputPath(t), snapshot: { allowHttp: true }, timeout: 2600,
+        output: outputPath(t), snapshot: { allowHttp: true },
+        timeout: 2600, // Watchdog for the old implementation, which lacks download timeouts.
         downloadTimeouts: { speedTime: 1, totalMs: 4000 },
       }), {
         message: 'GitHub download stalled: transfer rate stayed below 1 KiB/s for 60 seconds',
@@ -210,13 +212,48 @@ for (const [mode, request] of [['sync', githubRequestSync], ['async', githubRequ
     test(`${mode}: total download budget covers ${name}`, async t => {
       const origin = await serveDownloads(t);
       await assert.rejects(async () => request(origin + route, {
-        output: outputPath(t), snapshot: { allowHttp: true }, timeout: 2600,
+        output: outputPath(t), snapshot: { allowHttp: true },
+        timeout: 2600, // Watchdog for the old implementation, which lacks download timeouts.
         downloadTimeouts: { speedTime: 3, totalMs: 1500 },
       }), {
         message: 'GitHub download did not finish within 30 minutes',
       });
     });
   }
+
+  test(`${mode}: expired download budget prevents the next redirect request`, async t => {
+    const url = 'https://mirror.test/slow-hop';
+    const next = 'https://mirror.test/next';
+    const calls = fixture(t, {
+      [url]: { status: 302, location: next, delayMs: 400 },
+      [next]: { body: 'asset' },
+    });
+
+    await assert.rejects(async () => request(url, {
+      output: outputPath(t), snapshot: {},
+      downloadTimeouts: { totalMs: 200, processGraceMs: 5000 },
+    }), { message: 'GitHub download did not finish within 30 minutes' });
+    assert.equal(calls().length, 1);
+  });
+
+  test(`${mode}: process timeout reports the download deadline`, async t => {
+    const url = 'https://mirror.test/unresponsive-curl';
+    const delayMs = 60000;
+    fixture(t, { [url]: { delayMs } });
+    const output = outputPath(t);
+    const start = performance.now();
+
+    await assert.rejects(async () => request(url, {
+      output, snapshot: {},
+      downloadTimeouts: { totalMs: 200, processGraceMs: 100 },
+    }), err => {
+      assert.equal(err.message, 'GitHub download did not finish within 30 minutes');
+      assert.equal(err.stderr, undefined);
+      assert.equal(err.cause, undefined);
+      return true;
+    });
+    assert(performance.now() - start < 5000);
+  });
 
   test(`${mode}: API requests keep the explicit process timeout and omit download flags`, async t => {
     const origin = await serveDownloads(t);
@@ -237,7 +274,8 @@ for (const [mode, request] of [['sync', githubRequestSync], ['async', githubRequ
     const origin = await serveDownloads(t);
     const output = outputPath(t);
     await request(origin + '/complete', {
-      output, snapshot: { allowHttp: true }, timeout: 400,
+      output, snapshot: { allowHttp: true },
+      timeout: 400, // The old process timeout cuts off this otherwise healthy transfer.
       downloadTimeouts: { speedTime: 1, totalMs: 4000 },
     });
     assert.deepEqual(fs.readFileSync(output), Buffer.alloc(8192, 97));
