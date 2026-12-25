@@ -231,6 +231,7 @@ test('uninstall --purge removes component sandbox state and keeps the admission 
 
 test('uninstall --purge removes a malformed sandbox profile and its state', linux, t => {
   const { cli, root } = fixture(t);
+  // Failed rollback skips the profile read that can block uninstall during admission for other completed operations.
   const { profile, profileLock, record } = sandboxState(root, 'example', { phase: 'failed', rollback: 'failed' });
   fs.writeFileSync(profile, '{invalid');
   uninstall(cli, '--purge');
