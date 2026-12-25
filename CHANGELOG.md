@@ -20,7 +20,8 @@ for seconds. The components page shows how long an online service has run.
 - **better-sqlite3 12.11.1 (#2314).** Core and the comm-bridge skill move from
   better-sqlite3 12.6.2 to 12.11.1, which bundles SQLite 3.53.2. It is a
   native module: npm installs its prebuilt binary for the instance's Node.js
-  version and platform, and builds it from source if that fails.
+  version and platform, and builds it from source if that fails, which needs
+  Python 3, make and a C++ compiler. If neither works, the upgrade fails.
 - **Schemas.** C4 schema 9, Dashboard schema 34 and scheduler schema 4 are
   unchanged.
 
@@ -53,9 +54,19 @@ for seconds. The components page shows how long an online service has run.
 - **Component running time (#2302, #2303).** The components page shows how
   long an online service has run when its start time is valid, instead of
   "None". A missing or invalid start time still shows "None".
-- **Session release test (#2305, #2307).** The TTL fallback case of the
-  session release integration test no longer fails when a clock second
-  boundary falls inside its setup. Test-only change.
+
+### Known limitations
+
+- Under sustained heavy writes, Dashboard's longest single stall can be
+  longer than in 1.3.0: Runner measurements showed 3.3–4.2 s against
+  1.8–3.2 s. The longest stalls came from ordinary main-thread writes slowed
+  by disk writeback and from main-thread checkpoints while automatic
+  checkpoints were turned back on. Moving writes off the main thread is tracked in #2315. (#2314)
+
+### Internal
+
+- Stabilize the TTL fallback case of the session release integration test
+  when a clock second boundary falls inside its setup. (#2305, #2307)
 
 ## [1.3.0] - 2026-12-25
 
