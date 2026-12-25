@@ -132,24 +132,28 @@ test('production coordinator freezes backlog on busy and clears both reasons in 
   await service.close();
 });
 
-function coordinatorFixture(t, { results = [], highFrames = 100 } = {}) {
+function coordinatorFixture(t, { results = [], highFrames = 100, lowFrames } = {}) {
   let now = 0;
   let walBytes = 0;
   let freeBytes = 2 * 1024 ** 3;
   const pragmas = [];
   const warnings = [];
   const transitions = [];
+  const workerRequests = [];
   const service = createCheckpointService({
     store: {
       checkpointWorkerEnabled: true,
       db: { pragma(command) { if (command === 'page_size') return 4096; pragmas.push(command); } },
     },
     dbPath: path.join(tmpdir(), 'checkpoint-coordinator.db'),
-    options: { highFrames },
+    options: { highFrames, lowFrames },
     clock: () => now,
     readStat: async () => ({ size: walBytes }),
     readStatfs: async () => ({ bavail: freeBytes / 4096, bsize: 4096 }),
-    createClient: () => ({ run: async () => results.shift() ?? null, close() {} }),
+    createClient: () => ({
+      async run() { workerRequests.push(now); return results.shift() ?? null; },
+      close() {},
+    }),
     onEvent(event, details) {
       if (event === 'warning') warnings.push(details);
       if (event === 'transition') transitions.push(details);
@@ -157,7 +161,7 @@ function coordinatorFixture(t, { results = [], highFrames = 100 } = {}) {
   });
   t.after(() => service.close());
   return {
-    service, pragmas, warnings, transitions,
+    service, pragmas, warnings, transitions, workerRequests,
     setDisk: (size, free = freeBytes) => { walBytes = size; freeBytes = free; },
     tick: async time => { now = time; await service.request(); },
   };
@@ -250,18 +254,98 @@ test('low disk space alerts immediately even when the WAL is below its size thre
   assert.equal(warnings.length, 0);
   setDisk(4096, gibibyte - 4096);
   await tick(5_000);
-  assert.deepEqual(warnings, [{ wal_bytes: 4096, free_bytes: gibibyte - 4096, stalled_ms: 0 }]);
+  const warning = { wal_bytes: 4096, free_bytes: gibibyte - 4096, stalled_ms: 0 };
+  assert.deepEqual(warnings, [warning]);
+  await tick(604_999);
+  assert.equal(warnings.length, 1);
+  await tick(605_000);
+  assert.deepEqual(warnings, [warning, warning]);
 });
 
 test('stalled backfill keeps its five-minute threshold and one-minute alert interval', async t => {
-  const { tick, warnings } = coordinatorFixture(t, { results: [sample(16, 0)] });
-  await tick(0);
+  const unchanged = sample(16, 0);
+  const { tick, warnings } = coordinatorFixture(t, { results: Array(73).fill(unchanged) });
+  for (let time = 0; time < 295_000; time += 5_000) await tick(time);
   await tick(299_999);
   assert.equal(warnings.length, 0);
   await tick(300_000);
-  assert.equal(warnings.length, 1);
+  assert.deepEqual(warnings.map(warning => warning.stalled_ms), [300_000]);
+  for (let time = 305_000; time < 355_000; time += 5_000) await tick(time);
   await tick(359_999);
   assert.equal(warnings.length, 1);
   await tick(360_000);
   assert.equal(warnings.length, 2);
+});
+
+test('stalled partial backfill below the high watermark leaves auto-checkpoint off', () => {
+  const state = new CheckpointFallback(100, 50);
+  for (const now of [0, 5_000, 10_000]) state.recordFrames(sample(99, 40), now);
+  assert.equal(state.snapshot().backlog, false);
+  assert.equal(threshold(state), 0);
+});
+
+test('WAL reuse fallback emits its own entry and exit transitions', async t => {
+  const { tick, transitions } = coordinatorFixture(t, {
+    results: [sample(399, 399), sample(400, 400), sample(99, 99)],
+  });
+  for (const now of [0, 5_000, 10_000]) await tick(now);
+  assert.deepEqual(transitions, [
+    { auto_checkpoint: 1000, worker_failure: false, backlog: false, wal_not_reused: true },
+    { auto_checkpoint: 0, worker_failure: false, backlog: false, wal_not_reused: false },
+  ]);
+});
+
+test('worker retry backoff doubles to a one-minute cap', async t => {
+  const { tick, workerRequests } = coordinatorFixture(t);
+  let retryAt = 0;
+  const expected = [retryAt];
+  await tick(retryAt);
+  for (const delay of [5, 10, 20, 40, 60, 60]) {
+    retryAt += delay * 1000;
+    await tick(retryAt - 1);
+    assert.deepEqual(workerRequests, expected);
+    await tick(retryAt);
+    expected.push(retryAt);
+    assert.deepEqual(workerRequests, expected);
+  }
+});
+
+test('a configured low watermark at or above the high watermark uses half the high watermark', async t => {
+  const { tick, pragmas } = coordinatorFixture(t, {
+    lowFrames: 100,
+    results: [sample(120, 20), sample(120, 69), sample(120, 71)],
+  });
+  await tick(0);
+  await tick(5_000);
+  assert.deepEqual(pragmas, ['wal_autocheckpoint = 1000']);
+  await tick(10_000);
+  assert.deepEqual(pragmas, ['wal_autocheckpoint = 1000', 'wal_autocheckpoint = 0']);
+});
+
+test('checkpoint worker backfills while an older read snapshot stays open', { timeout: 8_000 }, async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'dashboard-checkpoint-reader-'));
+  const dbPath = path.join(dir, 'dashboard.db');
+  const store = new Store(dbPath);
+  const service = createCheckpointService({ store, dbPath });
+  let reader;
+  t.after(async () => {
+    reader?.close();
+    await service.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  store.db.exec('CREATE TABLE checkpoint_fixture (value); INSERT INTO checkpoint_fixture VALUES (1)');
+  reader = openDashboardDatabase(dbPath, { readonly: true, fileMustExist: true });
+  reader.exec('BEGIN');
+  const read = reader.prepare('SELECT value FROM checkpoint_fixture').pluck();
+  assert.equal(read.get(), 1);
+  store.db.exec('UPDATE checkpoint_fixture SET value = 2');
+
+  await service.request();
+  const result = service.snapshot().last_checkpoint;
+  assert.equal(result.busy, 0);
+  assert.ok(result.checkpointed > 0 && result.checkpointed < result.log, JSON.stringify(result));
+  assert.equal(read.get(), 1);
+  assert.equal(reader.inTransaction, true);
 });

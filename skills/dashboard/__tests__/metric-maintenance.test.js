@@ -47,7 +47,9 @@ test('hourly retention uses rolling ISO cutoffs and exact metric names', async (
   }
   store.insertMetric({ metric_name: 'systemXsummary', timestamp: timestamp(14, -1), metric_value: 1, source: 'collector' });
 
+  const checkpoint = t.mock.method(store, 'walCheckpoint');
   await runMetricMaintenance(store, { now: retentionAnchor });
+  assert.equal(checkpoint.mock.callCount(), 1);
 
   assert.deepEqual(store.eventsSince(0).map(row => row.id), ['event-0', 'event-1']);
   for (const name of ['usage_event', 'system_summary', 'ttft_legacy']) {

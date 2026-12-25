@@ -164,6 +164,24 @@ for (const failure of [null, 'missing', 'long', 'state']) test(failure === 'stat
     else assert.equal(fs.readdirSync(temporary).length, 0);
     return;
   }
+  // Run for changes to the production checkpoint startup or authenticated health
+  // response. Rendering-only changes may skip this case. The enclosing fixture
+  // owns the isolated server, database and child process cleanup.
+  await t.test('authenticated health reports the scheduled WAL checkpoint', async () => {
+    const deadline = Date.now() + 7_000;
+    let checkpoint;
+    do {
+      const response = await request('/api/health', { headers });
+      assert.equal(response.status, 200);
+      checkpoint = (await response.json()).checkpoint;
+      assert.equal(checkpoint?.enabled, true);
+      if (checkpoint.last_checkpoint != null) break;
+      assert.equal(child.exitCode, null);
+      assert.equal(child.signalCode, null);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    assert.ok(checkpoint.last_checkpoint, 'a scheduled checkpoint completes within the first interval plus startup allowance');
+  });
   assert.equal(fs.statSync(lockPath).ino, lockInode);
   await owner.close();
   const recovered = await request('/api/observer/disable', { method: 'POST', headers });
