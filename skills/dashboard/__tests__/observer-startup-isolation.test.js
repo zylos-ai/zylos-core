@@ -109,7 +109,10 @@ for (const failure of [null, 'missing', 'long', 'state']) test(failure === 'stat
     pm2Command: path.join(bin, 'pm2'), tmuxCommand: path.join(bin, 'tmux'), tmux: 'stubbed; no server' }));
   const entry = fileURLToPath(new URL('../src/index.js', import.meta.url));
   const script = `console.log(JSON.stringify({testEnvironment:Object.fromEntries(${JSON.stringify(keys)}.map(key=>[key,process.env[key]]))}));process.argv=[process.execPath,${JSON.stringify(entry)}];await import(${JSON.stringify(new URL('../src/index.js', import.meta.url).href)});`;
-  child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+  // Workers inherit execArgv, so start from a module file like the service does.
+  const launcher = path.join(root, 'start-dashboard.mjs');
+  fs.writeFileSync(launcher, script, { mode: 0o600 });
+  child = spawn(process.execPath, [launcher], {
     env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, killSignal: 'SIGKILL',
   });
   let logs = '', overflow = false;
@@ -180,7 +183,7 @@ for (const failure of [null, 'missing', 'long', 'state']) test(failure === 'stat
       assert.equal(child.signalCode, null);
       await new Promise(resolve => setTimeout(resolve, 100));
     } while (Date.now() < deadline);
-    assert.ok(checkpoint.last_checkpoint, 'a scheduled checkpoint completes within the first interval plus startup allowance');
+    assert.ok(checkpoint.last_checkpoint, `a scheduled checkpoint completes within the first interval plus startup allowance\n${logs}`);
   });
   assert.equal(fs.statSync(lockPath).ino, lockInode);
   await owner.close();
