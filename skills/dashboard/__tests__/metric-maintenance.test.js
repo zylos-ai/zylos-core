@@ -47,7 +47,9 @@ test('hourly retention uses rolling ISO cutoffs and exact metric names', async (
   }
   store.insertMetric({ metric_name: 'systemXsummary', timestamp: timestamp(14, -1), metric_value: 1, source: 'collector' });
 
+  const checkpoint = t.mock.method(store, 'walCheckpoint');
   await runMetricMaintenance(store, { now: retentionAnchor });
+  assert.equal(checkpoint.mock.callCount(), 1);
 
   assert.deepEqual(store.eventsSince(0).map(row => row.id), ['event-0', 'event-1']);
   for (const name of ['usage_event', 'system_summary', 'ttft_legacy']) {
@@ -98,7 +100,13 @@ test('hourly incremental vacuum frees pages in chunks of at most 50 pages', asyn
   const freePages = store.spaceUsage().freePages;
   assert.ok(freePages > 100, `expected more than two chunks of free pages, got ${freePages}`);
 
-  const result = await runMetricMaintenance(store, { now: retentionAnchor });
+  store.walCheckpoint = () => assert.fail('retention checkpoint must use the worker');
+  let checkpointRequests = 0;
+  const result = await runMetricMaintenance(store, {
+    now: retentionAnchor,
+    requestCheckpoint: () => { checkpointRequests++; },
+  });
+  assert.equal(checkpointRequests, 2);
 
   assert.equal(result.pagesFreed, freePages);
   assert.equal(result.chunks, Math.ceil(freePages / 50));

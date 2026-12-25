@@ -12,6 +12,6 @@
   "author": "Zylos AI",
   "license": "Apache-2.0",
   "dependencies": {
-    "better-sqlite3": "^12.6.2"
+    "better-sqlite3": "12.11.1"
   }
 }

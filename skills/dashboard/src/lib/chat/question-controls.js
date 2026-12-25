@@ -1,5 +1,5 @@
 import { dashboardConversationId } from '../../../../comm-bridge/scripts/dashboard-endpoint.js';
-import Database from '../../../../comm-bridge/scripts/sqlite-driver.js';
+import { openDashboardDatabase } from '../wal-settings.js';
 import os from 'node:os';
 import path from 'node:path';
 import { inspectDatabase, TARGET_SCHEMA_VERSION } from '../schema.js';
@@ -18,7 +18,7 @@ export function recordQuestionControl(row, { env = process.env } = {}) {
   try {
     try {
       try {
-        db = new Database(file, { fileMustExist: true });
+        db = openDashboardDatabase(file, { fileMustExist: true });
         db.pragma('busy_timeout = 5000');
         if (inspectDatabase(db).currentVersion !== TARGET_SCHEMA_VERSION) {
           throw new Error('Dashboard database version does not match the code');
