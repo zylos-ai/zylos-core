@@ -700,19 +700,11 @@ test('staging includes the npm stderr diagnostic in quiet CLI failures', async t
 test('staging removes npm output controls and redacts URL userinfo and query strings', async t => {
   const run = npmOutput({
     stdout: '\x1b[31mnpm warning\x1b[0m\n',
-    stderr: '\x00\x7f\x1b]0;hidden title\x07npm\tERR https://user:secret@h/p?token=abc\r\n',
+    stderr: '\x00\x7f\x1b]0;hidden title\x07npm notice \x1b]0;unfinished title\nnpm\tERR https://user:secret@h/p?token=abc\r\n',
   });
   await assert.rejects(installStagedDependencies(npmFixture(t), { run }), {
     code: 'npm_install_failed',
-    message: 'Staged npm install failed (1)\nnpm output (last 4 KB):\nnpm warning\nnpm\tERR https://***@h/p?***\n',
-  });
-});
-
-test('staging preserves npm error lines after an unterminated OSC sequence', async t => {
-  const stderr = 'npm notice \x1b]0;unfinished title\nnpm error dependency download failed\nnpm error proxy disconnected\n';
-  await assert.rejects(installStagedDependencies(npmFixture(t), { run: npmOutput({ stderr }) }), {
-    code: 'npm_install_failed',
-    message: 'Staged npm install failed (1)\nnpm output (last 4 KB):\nnpm notice \nnpm error dependency download failed\nnpm error proxy disconnected\n',
+    message: 'Staged npm install failed (1)\nnpm output (last 4 KB):\nnpm warning\nnpm notice \nnpm\tERR https://***@h/p?***\n',
   });
 });
 
