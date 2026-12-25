@@ -4,7 +4,7 @@ zylos-core#2036 | Design final; implemented on the `feat/2036-component-sandbox`
 
 > **In one sentence**: The author requests permissions in SKILL.md, the user approves them one by one at install time, and Core, from outside the sandbox, allows only what was approved (the profile) and denies everything else.
 
-> **The agent only needs to remember two rules**: always run component commands with `zylos component exec <component> --`; put files meant for a component in `~/zylos/workspace/share/<component>/`, refer to them by filename only in the command, and find outputs there too. Both rules are the same in Host mode and Sandbox mode.
+> **The agent only needs to remember two rules**: always run component commands with `zylos component exec <component> --`; put files meant for a component in `~/zylos/workspace/share/<component>/`, refer to them by filename only in the command, and find outputs there too. Both rules are the same in Host mode and Sandbox mode. To run a Sandbox component's script by path, pass the in-sandbox path `/zylos/component/<path>` to exec (7.2).
 
 > **References**: Flatpak (manifest + bubblewrap), Chrome extensions (upgrades only confirm newly added permissions), Claude Code / Codex (no network + host proxy that allows by domain).
 
@@ -45,7 +45,7 @@ Runtime environment: self-hosted Linux hosts need bwrap installed and unprivileg
 | Poisoned dependency | One of lark's npm dependencies reads `~/zylos/.env` in its install script and sends it to an external address | All secrets leak | The install sandbox has no `.env`; the external address is not in the manifest, so the gateway refuses it |
 | Vulnerable component | Webhook handler code is hit by command injection via a crafted request | Arbitrary commands run as the user | Commands run only inside the lark sandbox and cannot read user data or other components |
 | Buggy component | A script deletes a directory by mistake, or `npm -g` overwrites global packages | The runtime environment is damaged | It can only write its own directories |
-| Agent is manipulated | A chat message tricks the agent into using lark-cli to access some URL | No limit | Capped at lark's profile; domains not in the manifest are blocked |
+| Agent is manipulated | A chat message tricks the agent into using lark-cli to access some URL | No limit | Through `zylos component exec`: capped at lark's profile, which limits network access to approved domains (running the component's files directly on the host bypasses this, see 7.2) |
 
 ### 1.4 Goals and boundaries
 
@@ -59,7 +59,7 @@ The component sandbox protects against **third-party component code**: if a comp
 | Data | Read `.env` secrets, memory, chat history, or workspace files, and send them out | Only approved variables are passed in; of the workspace only `share/<component>/` is mounted; network access only to approved domains |
 | Internal network and local machine | Access internal services, local ports, or cloud metadata addresses | The sandbox has no network of its own and can only reach the gateway through the proxy; the gateway resolves domains on the host and connects only to public addresses |
 
-This brings two things: **transparent authorization**, meaning what a component can do is written in its manifest and the user confirms each item at install time; and **a cap on what the agent can do through a component**, meaning if the agent is tricked into using a component, it can do at most what that component was approved for.
+This brings two things: **transparent authorization**, meaning what a component can do is written in its manifest and the user confirms each item at install time; and **a cap on what the agent can do through a component**, meaning if the agent is tricked into using a component through `zylos component exec`, it can do at most what that component was approved for (running the component's files directly on the host is not covered, see 7.2).
 
 **The component sandbox and the agent sandbox** are two separate layers and can be stacked:
 
@@ -82,10 +82,10 @@ Skill-type components' scripts are run directly by the agent, so they fall into 
 | ① Deny by default | The sandbox starts with no network, no user files, and no secrets; each manifest item opens one specific capability | A capability not written in the manifest does not exist; we do not rely on the component behaving |
 | ② Separate request from authorization | The author writes the manifest (request); after user approval a profile is generated (authorization); enforcement points read only the profile | The author can change the manifest but not the authorization; the user can approve only part of it, and can add more later |
 | ③ Enforcement points are outside the sandbox | The runner, gateway, and exec bridge all run on the host; nothing inside the sandbox can read or write the profile | The party being checked cannot change the rules it is checked against |
-| ④ Permissions follow the component | When the agent calls a component command, the command enters that component's sandbox and uses that component's profile | The agent itself has broad permissions; component code must not run under the agent's identity. What the agent can do through a component = what the user granted the component |
+| ④ Permissions follow the component | When the agent calls a Sandbox component through `zylos component exec`, the command enters that component's sandbox and uses its profile | The profile limits commands routed through the Sandbox component's exec entry point (7.2) |
 | ⑤ Network by domain, decided on the host | The sandbox has no routes and no DNS; requests go through the proxy to the gateway; the gateway checks the domain, resolves it on the host, and connects only to public addresses | Authors and users only know domain names; resolving on the host prevents an allowed domain from pointing into the internal network |
 | ⑥ Processes are ephemeral, state is persistent | A sandbox can be destroyed and rebuilt at any time; code, dependencies, data, and HOME all live in host directories | Restarts, upgrades, and deleting temporary sandboxes after use never lose logins or data |
-| ⑦ Keep the complexity in Core | The agent has only two rules (see the top); commands are written the same way in both modes; mounting, path translation, and validation are all done by Core | The agent may be Claude Code or Codex, and fewer rules mean fewer mistakes; commands in component docs do not need to change |
+| ⑦ Keep the complexity in Core | The agent has only two rules (see the top); commands are written the same way in both modes; mounting, path translation, and validation are all done by Core | The agent may be Claude Code or Codex, and fewer rules mean fewer mistakes; commands listed under `bin` in component docs do not need to change (a script run by path needs the in-sandbox path, 7.2) |
 
 ![](component-sandbox/fig05.svg)
 
@@ -432,7 +432,7 @@ No code, so the sandbox does not apply.
 - Cannot access user files, secrets, memory, the chat database, or other components
 - Can only connect to approved domains; the internal network, the local machine, and cloud metadata addresses are unreachable
 - Cannot modify its own code or install global software
-- What the agent can do through a component does not exceed that component's profile
+- What the agent can do through a component with `zylos component exec` does not exceed that component's profile (running its files directly on the host is not covered, 7.2)
 
 **Not covered**:
 
@@ -482,18 +482,18 @@ Each item gives: the problem, the impact, possible approaches and their costs, a
 | Approach | What it blocks | Cost |
 |---|---|---|
 | Skill rules (v1) | Most normal cases | Relies on the agent following them; no alert when exec is forgotten |
-| Pre-execution hook: detect commands that run sandboxed component code and rewrite them to exec or reject them. Core already hooks into Claude Code's and Codex's pre-execution hooks | Forgotten exec and ordinary manipulation | Pattern matching, so it can be bypassed with `bash -c`, copying the code elsewhere and running it, etc. |
+| Pre-execution hook: detect commands that run sandboxed component code and rewrite them to exec or reject them. Core already hooks into Claude Code's and Codex's pre-execution hooks | Forgotten exec and simple manipulation | Pattern matching can catch accidental host execution. It cannot enforce the sandbox boundary. |
 | Separate system account: component code and the exec bridge belong to another account that the agent's account cannot read | Deliberate bypass | The exec bridge is long-running and started by root at boot; install, upgrade, uninstall, and service startup for sandboxed components all move into that process; needs support from the platform environment |
 
-**v1**: known gap (decided). The sandbox covers code the component runs itself: its service, install and upgrade scripts, and commands run through exec. The pre-execution hook is not planned: it only catches mistakes, and a component that wants to bypass it can.
+**v1**: known gap. The sandbox covers code the component runs itself: its service, lifecycle scripts and C4 hooks, dependency installation, and commands run through exec. The pre-execution hook is not planned: it catches mistakes and simple manipulation, but a component that wants to bypass it can.
 
-Core does the same in one place: to show a Telegram topic's name, Dashboard runs the telegram component's `scripts/topics.js` on the host, also when telegram is in Sandbox mode (`skills/dashboard/src/lib/workbench/naming-input.js`). Known v1 gap (decided).
+Core does the same in one place: to name a Dashboard conversation after its Telegram topic, Dashboard runs the telegram component's `scripts/topics.js` on the host, also when telegram is in Sandbox mode (`skills/dashboard/src/lib/workbench/naming-input.js`). This is also a known v1 gap.
 
-**Recommendation**: the separate system account is the fix; it needs platform support and should be done together with 7.1 d and the hosted container problem.
+**Recommendation**: the separate system account is the fix; it needs platform support and should be done together with 7.1 d and the hosted container problem (7.4).
 
 ### 7.3 Skill-type components are not sandboxed
 
-**Approach**: exec changes to run each command in a temporary sandbox, with permissions from the profile, a persistent HOME, and files via the shared directory; the exec bridge rewrites host paths of this component's directory in arguments to in-sandbox paths, so component docs do not need to change; combined with the pre-execution hook from 7.2 to catch commands that skip exec.
+**Approach**: exec changes to run each command in a temporary sandbox, with permissions from the profile, a persistent HOME, and files via the shared directory; the exec bridge rewrites host paths of this component's directory in arguments to in-sandbox paths, so component docs do not need to change; a pre-execution hook (7.2, not planned) would be needed to catch commands that skip exec.
 
 **Cost**: every command pays a sandbox startup cost (not measured); without the hook, it only protects against agents that follow the rules.
 
@@ -595,7 +595,8 @@ Sources: [Flatpak](https://docs.flatpak.org/en/latest/sandbox-permissions.html) 
 | Default install mode | Environment supports it + service type (`lifecycle.service`) + SKILL.md has a `sandbox` section (even empty) → sandbox, otherwise host; `zylos add` with no flags follows this too; `--host` / `--sandbox` force a mode; when the default is sandbox, `--yes` accepts the default permissions | 3.3 |
 | Declaration field | None; writing a `sandbox` section is the request | 3.3 |
 | Already-installed components | Not switched automatically even if they meet the conditions after upgrade; the Dashboard switch button becomes available and the owner switches | 3.4 |
-| Command entry point | Both modes use `zylos component exec`, and the agent always adds it; Host mode runs directly; component docs do not change | 3.7 |
+| Command entry point | Both modes use `zylos component exec`, and the agent always adds it; Host mode runs directly; component docs do not change for commands listed under `bin`; a script run by path in Sandbox mode is passed as `/zylos/component/<path>` | 3.7, 7.2 |
+| Agent running component files on the host | Known v1 gap, documented; no pre-execution hook; the fix is a separate system account, which needs platform support; Dashboard's telegram `topics.js` call is not changed in v1 | 7.2 |
 | Where commands run | In the service sandbox; while the service is restarting / stopped, wait / error, no new sandbox, no `--fresh`; no limit and no queue for concurrent commands | 3.7 |
 | Stopping the service | Wait ≤5 seconds for in-flight commands, then stop | 3.5 |
 | File exchange | One `share/<component>/` per component, same path, used by exec as the working directory; arguments are not inspected, nothing is copied; no cleanup in v1 | 4.3 |

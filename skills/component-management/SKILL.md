@@ -68,7 +68,7 @@ zylos upgrade --all --check
 ## Run Component Commands
 
 Use `zylos component exec <name> -- <command> [args...]` for components in Host or Sandbox mode.
-Never run a Sandbox component's files directly on the host, even when the component's documentation shows a direct `node …` or script path; outside exec they run with your access and the sandbox does not apply. With the component service running, use exec with the absolute sandbox path. Append the file’s path within the component directory to `/zylos/component/`. For example, run `zylos component exec lark -- node /zylos/component/src/admin.js`.
+Never run a Sandbox component's files directly on the host, even when the component's documentation shows a direct `node …` or script path; outside exec they run with your access and the sandbox does not apply. With the component service running, use exec with the absolute sandbox path. Append the file's path within the component directory to `/zylos/component/`. For example, run `zylos component exec lark -- node /zylos/component/src/admin.js`. If the service is not running, start it or tell the owner; do not fall back to the host. `zylos list` shows each component's installation mode.
 Commands work in `~/zylos/workspace/share/<name>/`. Put input files there and pass their filenames.
 Collect command output files from the same directory.
 Use unique filenames for downloads or the command's overwrite flag, such as `lark-cli --overwrite`.

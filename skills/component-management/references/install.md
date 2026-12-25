@@ -32,7 +32,7 @@ Show one approval card with the component name, version, source, installation mo
 
 When the card offers Sandbox mode, also include this sentence.
 
-> Sandbox mode limits the code this component runs itself. It does not stop the component's files from being run directly on the host.
+> Sandbox mode limits the code this component runs itself. It does not stop the agent from running the component's files directly on the host.
 
 Use the component, source flags, and installation mode from the confirmed card throughout the remaining steps.
 
