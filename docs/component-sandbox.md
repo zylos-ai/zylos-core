@@ -415,7 +415,7 @@ No code, so the sandbox does not apply.
 5. Host to sandbox: validate by the same rules, confirm, reinstall dependencies, fall back on failure
 6. Exec bridge: `zylos component exec` (both modes), the shared directory mount and working directory, waiting when stopping a service (depends on #2043)
 7. Inbound attachment path translation (4.4)
-8. `zylos list` shows each component's install mode, for people to check; the agent does not depend on it
+8. `zylos list` shows each component's install mode, for people to check and for the agent to tell which components need the in-sandbox path for scripts run by path (7.2)
 
 **Release gate**: under the new rules, every service-type component that has a `sandbox` section will be installed into the sandbox by default in sandbox-capable environments once released, so every one of them must run in the sandbox before release, with no exceptions. Currently these are telegram, lark, feishu, and openmax.
 
@@ -483,7 +483,7 @@ Each item gives: the problem, the impact, possible approaches and their costs, a
 
 | Approach | What it blocks | Cost |
 |---|---|---|
-| Skill rules (v1) | Most normal cases | Relies on the agent following them; no alert when exec is forgotten |
+| Skill rules (v1): always use exec; for a Sandbox component's script run by path, pass the in-sandbox path `/zylos/component/<path>` (exec does not rewrite paths in arguments, 3.7) | Most normal cases | Relies on the agent following them; no alert when exec is forgotten |
 | Pre-execution hook: detect commands that run sandboxed component code and rewrite them to exec or reject them. Core already hooks into Claude Code's and Codex's pre-execution hooks | Forgotten exec and simple manipulation | Pattern matching, so it can be bypassed with `bash -c`, copying the code elsewhere and running it, etc. |
 | Separate system account: component code and the exec bridge belong to another account that the agent's account cannot read | Deliberate bypass | The exec bridge is long-running and started by root at boot; install, upgrade, uninstall, and service startup for sandboxed components all move into that process; needs support from the platform environment |
 
