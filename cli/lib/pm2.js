@@ -46,12 +46,29 @@ export function componentPm2Environment(env = process.env) {
   return childEnv;
 }
 
-export function filteredComponentServices(ecosystemPath) {
+function hasComponentEnvFilter(app) {
+  return Array.isArray(app.filter_env) && SENSITIVE_COMPONENT_ENV.every(key => app.filter_env.includes(key));
+}
+
+function ecosystemAppNames(ecosystemPath, matches) {
   if (!fs.existsSync(ecosystemPath)) return [];
   delete require.cache[require.resolve(ecosystemPath)];
-  return require(ecosystemPath).apps
-    .filter(app => Array.isArray(app.filter_env) && SENSITIVE_COMPONENT_ENV.every(key => app.filter_env.includes(key)))
-    .map(app => app.name);
+  return require(ecosystemPath).apps.filter(matches).map(app => app.name);
+}
+
+export function filteredComponentServices(ecosystemPath) {
+  return ecosystemAppNames(ecosystemPath, hasComponentEnvFilter);
+}
+
+export function componentServiceNames(ecosystemPath) {
+  const runner = 'cli/lib/sandbox/runner.js';
+  return ecosystemAppNames(ecosystemPath, app => {
+    const identity = app.env?.ZYLOS_COMPONENT;
+    return (typeof identity === 'string' && identity.length > 0) ||
+      hasComponentEnvFilter(app) ||
+      (app.interpreter === 'none' && Array.isArray(app.args) &&
+        app.args.some(arg => typeof arg === 'string' && (arg === runner || arg.endsWith('/' + runner))));
+  });
 }
 
 /**

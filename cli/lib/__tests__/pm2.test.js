@@ -2,9 +2,13 @@ import './helpers/pm2-path.js';
 import { shellTool } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 const pm2Command = shellTool('pm2');
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 
-import { componentPm2Environment, createPm2Helpers } from '../pm2.js';
+import * as pm2 from '../pm2.js';
+const { componentPm2Environment, createPm2Helpers } = pm2;
 
 function recordCall(calls, cmd, opts) {
   if (cmd.startsWith(`${pm2Command} start `)) {
@@ -16,6 +20,33 @@ function recordCall(calls, cmd, opts) {
 }
 
 describe('PM2 ecosystem restart helpers', () => {
+  it('identifies component services by host identity, legacy host filter, or sandbox wrapper', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pm2-ecosystem-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const ecosystem = path.join(dir, 'ecosystem.config.cjs');
+    const runner = path.join(dir, 'cli/lib/sandbox/runner.js');
+    const apps = [
+      { name: 'host', env: { ZYLOS_COMPONENT: 'sample' } },
+      { name: 'legacy-host', filter_env: [
+        'ANTHROPIC_', 'CLAUDE_', 'CLAUDECODE', 'OPENAI_', 'CODEX_', 'GEMINI_',
+        'ANTIGRAVITY_', 'AGY_', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'SSH_AUTH_SOCK',
+      ] },
+      { name: 'sandbox', script: process.execPath, interpreter: 'none', args: ['--disable-sigusr1', runner, '{}'] },
+      { name: 'legacy-sandbox', script: process.execPath, interpreter: 'none', args: [runner, '{}'] },
+      { name: 'scheduler', env: { ZYLOS_COMPONENT: '' } },
+      { name: 'legacy-core' },
+      { name: 'partial-filter', filter_env: ['OPENAI_'] },
+      { name: 'other-interpreter', interpreter: 'node', args: [runner] },
+      { name: 'other-script', interpreter: 'none', args: [runner + '.bak'] },
+      { name: 'other-path', interpreter: 'none', args: [path.join(dir, 'other-cli/lib/sandbox/runner.js')] },
+    ];
+    fs.writeFileSync(ecosystem, `module.exports = { apps: ${JSON.stringify(apps)} };`);
+    assert.deepEqual(pm2.componentServiceNames(ecosystem), ['host', 'legacy-host', 'sandbox', 'legacy-sandbox']);
+    assert.deepEqual(pm2.componentServiceNames(path.join(dir, 'missing.cjs')), []);
+    fs.writeFileSync(ecosystem, 'throw new Error("broken ecosystem");');
+    assert.throws(() => pm2.componentServiceNames(ecosystem), /broken ecosystem/);
+  });
+
   it('matches PM2 environment filter patterns without changing the parent or ordinary component environment', () => {
     const hostEnv = {
       ANTHROPIC_AUTH_TOKEN: 'synthetic',
