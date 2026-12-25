@@ -132,7 +132,7 @@ test('production coordinator freezes backlog on busy and clears both reasons in 
   await service.close();
 });
 
-function coordinatorFixture(t, { results = [], highFrames = 100, lowFrames } = {}) {
+function coordinatorFixture(t, { results = [], highFrames = 100 } = {}) {
   let now = 0;
   let walBytes = 0;
   let freeBytes = 2 * 1024 ** 3;
@@ -146,7 +146,7 @@ function coordinatorFixture(t, { results = [], highFrames = 100, lowFrames } = {
       db: { pragma(command) { if (command === 'page_size') return 4096; pragmas.push(command); } },
     },
     dbPath: path.join(tmpdir(), 'checkpoint-coordinator.db'),
-    options: { highFrames, lowFrames },
+    options: { highFrames },
     clock: () => now,
     readStat: async () => ({ size: walBytes }),
     readStatfs: async () => ({ bavail: freeBytes / 4096, bsize: 4096 }),
@@ -308,18 +308,6 @@ test('worker retry backoff doubles to a one-minute cap', async t => {
     expected.push(retryAt);
     assert.deepEqual(workerRequests, expected);
   }
-});
-
-test('a configured low watermark at or above the high watermark uses half the high watermark', async t => {
-  const { tick, pragmas } = coordinatorFixture(t, {
-    lowFrames: 100,
-    results: [sample(120, 20), sample(120, 69), sample(120, 71)],
-  });
-  await tick(0);
-  await tick(5_000);
-  assert.deepEqual(pragmas, ['wal_autocheckpoint = 1000']);
-  await tick(10_000);
-  assert.deepEqual(pragmas, ['wal_autocheckpoint = 1000', 'wal_autocheckpoint = 0']);
 });
 
 test('checkpoint worker backfills while an older read snapshot stays open', { timeout: 8_000 }, async t => {

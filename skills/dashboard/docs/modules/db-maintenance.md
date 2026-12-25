@@ -30,6 +30,26 @@ Existing databases are **not converted during startup**. During hourly maintenan
 
 The automatic conversion is transactional at SQLite's file-rewrite boundary: a failed `VACUUM` leaves the original database usable, and maintenance logs the error. The attempt date is retained even on failure, so it retries on a later Sunday rather than every hourly tick in the same process. Keep normal database backups; for a planned manual conversion, take the backup below first.
 
+## WAL Checkpoint
+
+When the bundled SQLite is 3.51.3 or newer, the dashboard sets `wal_autocheckpoint=0` and `journal_size_limit` to 64 MiB on its main connection. A worker thread runs `PRAGMA wal_checkpoint(PASSIVE)` on its own connection every 5 seconds, so in normal operation commits on the main connection do not run checkpoints and their fsyncs. PASSIVE never waits for readers or writers. Hourly retention also requests its checkpoints through the worker. Two cases still checkpoint on the main thread: while one of the fallback conditions below holds, a commit can run an automatic checkpoint; and the one-time Sunday `auto_vacuum` conversion runs `wal_checkpoint(TRUNCATE)` after its `VACUUM`. With an older SQLite the worker stays off and the main connection keeps SQLite's default threshold of 1000 frames.
+
+The main connection temporarily restores automatic checkpointing at 1000 frames while any of these holds, and returns to 0 once all have cleared:
+
+- **Worker failure**: 3 consecutive worker runs failed or timed out. Retries back off from 5 seconds to at most 60 seconds. The next successful run with frame counts clears it.
+- **Backlog**: the logical WAL size reported by the worker (`log`, in frames) is at least the high watermark (64 MiB expressed in frames) and the frames not yet copied back reach that watermark, or stay above half of it for two rounds without progress. It clears when the pending frames drop to half the watermark or below.
+- **WAL not reused**: `log` is at least 4 times the high watermark and is not smaller than in the previous valid sample (busy results are ignored). Sustained writes can keep SQLite from restarting the WAL from the beginning even though every PASSIVE run copies all frames back. It clears when `log` falls below the high watermark. The `-wal` file size on disk is used only for the warning below.
+
+Messages on stderr, each followed by a JSON object:
+
+- `[checkpoint] checkpoint`: a worker run took 1 second or longer (`busy`, `log`, `checkpointed`, `duration_ms`, `at`).
+- `[checkpoint] transition`: one of the three conditions started or cleared. The object is the new state (`auto_checkpoint`, `worker_failure`, `backlog`, `wal_not_reused`).
+- `[checkpoint] failure`: a worker run failed or timed out (`consecutive`).
+- `[checkpoint] warning`: the `-wal` file has stayed above 256 MiB for one minute, or free space on the database filesystem is below 1 GiB (each repeated at most every 10 minutes), or pending frames have made no progress for 5 minutes (repeated at most every minute). Fields: `wal_bytes`, `stalled_ms`, `free_bytes`.
+- `[checkpoint] error`: an unexpected error in the scheduling timer (`message`).
+
+The current state is in the `checkpoint` field of the authenticated `GET /api/health` response; see [GET /api/health](../api.md#get-apihealth).
+
 ## Manual Compaction For Large Databases
 
 Use this for already-bloated databases after retention has removed old rows.

@@ -88,9 +88,8 @@ export function createCheckpointService({
 
   const pageSize = store.db.pragma('page_size', { simple: true });
   const budgetFrames = Math.floor((WAL_SIZE_BUDGET_BYTES - 32) / (pageSize + 24));
-  const high = Number.isSafeInteger(options?.highFrames) && options.highFrames >= 2 ? options.highFrames : budgetFrames;
-  const low = Number.isSafeInteger(options?.lowFrames) && options.lowFrames >= 0 && options.lowFrames < high
-    ? options.lowFrames : Math.floor(high / 2);
+  const high = options.highFrames ?? budgetFrames;
+  const low = options.lowFrames ?? Math.floor(high / 2);
   const state = new CheckpointFallback(high, low);
   const client = createClient({
     workerURL: new URL('./checkpoint-worker.js', import.meta.url),
