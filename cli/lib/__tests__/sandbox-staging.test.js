@@ -648,6 +648,39 @@ test('staging drains both npm pipes continuously and retains at most 4096 output
   });
 });
 
+test('staging preserves the exact npm tail across many small writes to both pipes', async t => {
+  const lines = Array.from({ length: 300 }, (_, index) => {
+    const stream = index % 2 === 0 ? 'stdout' : 'stderr';
+    return { stream, text: `npm ${stream} line ${index} with diagnostic details\n` };
+  });
+  const tail = Buffer.from(lines.map(line => line.text).join('')).subarray(-4096);
+  const expected = tail.subarray(tail.indexOf(0x0a) + 1).toString('utf8');
+  await assert.rejects(installStagedDependencies(npmFixture(t), {
+    run() {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      let index = 0;
+      function writeLine() {
+        const { stream, text } = lines[index++];
+        child[stream].write(text);
+        if (index < lines.length) {
+          setImmediate(writeLine);
+        } else {
+          child.stdout.end();
+          child.stderr.end();
+          child.emit('close', 1, null);
+        }
+      }
+      setImmediate(writeLine);
+      return child;
+    },
+  }), {
+    code: 'npm_install_failed',
+    message: 'Staged npm install failed (1)\nnpm output (last 4 KB):\n…(truncated)\n' + expected,
+  });
+});
+
 test('staging includes the npm stderr diagnostic in quiet CLI failures', async t => {
   const stdio = ['ignore', 'ignore', 'ignore'];
   const run = npmOutput({ stderr: 'curl: (56) Proxy CONNECT aborted' });
