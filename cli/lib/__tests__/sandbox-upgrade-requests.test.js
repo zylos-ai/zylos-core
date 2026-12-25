@@ -509,6 +509,32 @@ test('an approved upgrade starts a newly declared service on a component that ha
   assert.deepEqual(events, ['probed', 'zylos-channel']);
 });
 
+test('a switch at commit defers upgrade notices and staging cleanup', async t => {
+  const notices = [], logs = [];
+  const { root, jobs, status } = fixture(t, {
+    beforeCommit: () => begin(root, name, {
+      kind: 'switch', opId: 'switch-active', initiator: 'cli', phase: 'preparing', request: {},
+    }),
+    transaction: {
+      stopService: async () => {},
+      drain: async () => {},
+      reload: async () => ({ status: 200, ok: true }),
+      reconcile: async () => ({ success: true }),
+      alert: () => {},
+    },
+    notifyFailure: info => notices.push(info),
+    log: message => logs.push(message),
+  });
+
+  const { opId } = jobs.request(name, { automatic: true });
+  assert.equal((await status('failed')).failure, 'operation_in_progress');
+  assert.equal(fs.existsSync(path.join(root, '.zylos/staging', name + '-' + opId)), true);
+  assert.deepEqual({ notices, logs }, {
+    notices: [],
+    logs: ['Component upgrade deferred for ' + name + ' (operation_in_progress)'],
+  });
+});
+
 test('a failed download is visible in status without sending notices', async t => {
   let calls = 0;
   const { jobs, status } = fixture(t, {

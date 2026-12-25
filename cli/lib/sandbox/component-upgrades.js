@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isLocked } from '../lock.js';
 import { formatUpgradeField } from '../upgrade-failure.js';
 import { Worker } from 'node:worker_threads';
-import { assertComponentAdmission } from './admission.js';
+import { assertComponentAdmission, isComponentBusy } from './admission.js';
 import { rpcError } from './gateway-http.js';
 import { addedPermissions, applyPermissions, permissionGroups } from './permission-items.js';
 import { hashUpgradeProfile, previewComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
@@ -227,7 +227,7 @@ export function createComponentUpgrades(root, {
         assertComponentAdmission(root, name);
         removeComponentStaging(root, name, basename);
       } catch (error) {
-        if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress'].includes(error.code)) throw error;
+        if (!isComponentBusy(error.code)) throw error;
       }
     }
   }
@@ -258,7 +258,7 @@ export function createComponentUpgrades(root, {
       assertComponentAdmission(root, job.name);
       removeComponentStaging(root, job.name, job.staged.staging);
     } catch (error) {
-      if (error.code !== 'UPGRADE_IN_PROGRESS') log('Component staging cleanup failed for ' + job.name);
+      if (!isComponentBusy(error.code)) log('Component staging cleanup failed for ' + job.name);
     }
     job.staged = undefined;
   }
@@ -293,9 +293,10 @@ export function createComponentUpgrades(root, {
 
   function fail(job, error, recovery) {
     const code = error.code || 'COMPONENT_UPGRADE_FAILED';
-    log('Component upgrade failed for ' + job.name + ' (' + code + ')');
+    const busy = isComponentBusy(code);
+    log('Component upgrade ' + (busy ? 'deferred' : 'failed') + ' for ' + job.name + ' (' + code + ')');
     finish(job, 'failed', code);
-    if (!recovery || !notifyFailure || code === 'UPGRADE_IN_PROGRESS') return;
+    if (!recovery || !notifyFailure || busy) return;
     const { rollback = 'none', rollbackDetail } = recovery;
     const failureCode = error.code || error.errors?.[0]?.code || code;
     const { name, current, latest } = job;

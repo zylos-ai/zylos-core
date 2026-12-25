@@ -3,7 +3,7 @@ import { registerProvider } from '../lib/providers.js';
 import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { ensureSandboxGateway, stopSandboxGatewayIfIdle } from '../lib/sandbox/gateway-lifecycle.js';
 import { resetUninstalledProfile, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
-import { assertComponentAdmission, UPGRADE_IN_PROGRESS, withComponentAdmission } from '../lib/sandbox/admission.js';
+import { assertComponentAdmission, isComponentBusy, withComponentAdmission } from '../lib/sandbox/admission.js';
 import { recordPath as componentOperationPath } from '../lib/sandbox/component-operation.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
 /**
@@ -1641,8 +1641,9 @@ export async function uninstallComponent(args, deps = {}) {
       force, jsonOutput, syncRuntimeHooks: deps.syncRuntimeHooks });
     if (!ok) process.exitCode = 1;
   } catch (error) {
-    if (error.code !== UPGRADE_IN_PROGRESS) throw error;
-    reportComponentFailure('uninstall', target, { error: error.code, message: error.message }, jsonOutput);
+    if (!isComponentBusy(error.code)) throw error;
+    const result = reportComponentFailure('uninstall', target, { error: error.code, message: error.message }, jsonOutput);
+    if (jsonOutput) console.log(JSON.stringify(result, null, 2));
     process.exitCode = 1;
   }
 }
