@@ -366,8 +366,6 @@ The install card defaults to sandbox with every item checked by default; uncheck
 > ☑ Receive external requests: &lt;our domain&gt;/lark/webhook
 >
 > Once approved, the agent can also use these permissions through lark.
->
-> Sandbox mode limits the code this component runs itself. It does not stop the agent from running the component's files directly on the host.
 
 | Scenario | User side | System side |
 |---|---|---|
