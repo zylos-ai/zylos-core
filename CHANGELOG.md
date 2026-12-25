@@ -18,33 +18,41 @@ for seconds. The components page shows how long an online service has run.
 
 - Run `zylos upgrade --self`. In Docker, run it inside the container.
 - **better-sqlite3 12.11.1 (#2314).** Core and the comm-bridge skill move from
-  better-sqlite3 12.6.2 to 12.11.1. It is a native module: npm installs its
-  prebuilt binary for the instance's Node.js version and platform, and builds
-  it from source only when no prebuilt binary can be downloaded.
+  better-sqlite3 12.6.2 to 12.11.1, which bundles SQLite 3.53.2. It is a
+  native module: npm installs its prebuilt binary for the instance's Node.js
+  version and platform, and builds it from source if that fails.
 - **Schemas.** C4 schema 9, Dashboard schema 34 and scheduler schema 4 are
   unchanged.
 
 ### Changed
 
 - **Dashboard WAL checkpoints in a worker (#2314).** With SQLite 3.51.3 or
-  newer (bundled with better-sqlite3 12.11.1), Dashboard checkpoints its
-  database from a separate worker every five seconds instead of inside a
+  newer, Dashboard checkpoints its database from a separate worker, normally
+  every five seconds and with backoff after failures, instead of inside a
   write on the main thread, so a routine checkpoint no longer holds up HTTP
-  requests; other slow writes can still do so (#2315). Dashboard falls back
-  to checkpointing on the main thread while the worker fails, the WAL backlog
-  stays high or the WAL is not being reused, and logs a warning when the WAL
-  stays above 256 MiB for a minute, free disk space drops below 1 GiB or
-  backfill stalls. Authenticated `/api/health` responses add a
-  `checkpoint` field. See `skills/dashboard/docs/modules/db-maintenance.md`.
+  requests; other slow writes can still do so (#2315). With older SQLite the
+  worker stays off and SQLite's default automatic checkpoint (1,000 frames)
+  is used. The main thread turns automatic checkpoints back on after three
+  failed or timed-out worker runs in a row, while the WAL has a high backlog,
+  or when the WAL reaches four times its 64 MiB high watermark without
+  shrinking, until the condition clears. Dashboard logs a warning when the
+  WAL file stays above 256 MiB for 60 seconds, free disk space drops below
+  1 GiB, or pending frames see no backfill progress for five minutes.
+  `/api/health` adds a `checkpoint` field for callers that receive health
+  details, also when the worker is off. See
+  `skills/dashboard/docs/modules/db-maintenance.md`.
 
 ### Fixed
 
 - **Dashboard startup without a snapshot (#2263, #2324).** When startup cannot
   restore a matching Origin snapshot, Dashboard skips replaying the retained
-  event history, which could block it for several seconds, and starts from
-  the latest event. A failed restore leaves no partial state.
+  event history, which could block it for several seconds. It moves its
+  cursor to the newest stored event and builds state from the events that
+  arrive after it. A failed restore leaves no partial state. With a restored
+  snapshot, events after the snapshot's cursor are still replayed.
 - **Component running time (#2302, #2303).** The components page shows how
-  long an online service has run instead of "None".
+  long an online service has run when its start time is valid, instead of
+  "None". A missing or invalid start time still shows "None".
 - **Session release test (#2305, #2307).** The TTL fallback case of the
   session release integration test no longer fails when a clock second
   boundary falls inside its setup. Test-only change.
