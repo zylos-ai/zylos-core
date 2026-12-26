@@ -7,6 +7,7 @@ import { detectConfigLockCapability, configLockArgs } from '../../config-lock.js
 import { ZYLOS_DIR } from '../../config.js';
 import { buildKickPrompt } from '../kick-prompt.js';
 import { context, projectModelConfigPath, rootModelEntry } from './context.js';
+import { instructions } from './instructions.js';
 import { adapterError, launchEnvironment, runtimeExecutable } from '../session-command.js';
 
 export const env = Object.freeze({
@@ -18,7 +19,7 @@ export const helpProbe = 'always';
 export const promptPlacement = 'kick';
 export const efforts = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 export const overrideHelpFlags = Object.freeze(['--model']);
-export const PROJECT_DOC_MAX_BYTES = 65_536;
+const PROJECT_DOC_MAX_BYTES = 65_536;
 
 export function buildArgs(config, { help = '', bypassPermissions = true, env: sessionEnv }) {
   const args = ['-c', 'tools.experimental_request_user_input.enabled=false',
@@ -105,17 +106,18 @@ export async function prepare(options = {}) {
     throw adapterError('LAUNCH_FAILED', message, cause);
   }
 
+  const instructionFile = instructions.output;
   let size;
   try {
-    ({ size } = await fs.promises.stat(path.join(root, 'AGENTS.md')));
+    ({ size } = await fs.promises.stat(path.join(root, instructionFile)));
   } catch (error) {
     if (error.code !== 'ENOENT') {
-      process.stderr.write(`Warning: Could not check AGENTS.md size (${error.code ?? 'unknown error'}). Codex will still start.\n`);
+      process.stderr.write(`Warning: Could not check ${instructionFile} size (${error.code ?? 'unknown error'}). Codex will still start.\n`);
     }
     return;
   }
   if (size > PROJECT_DOC_MAX_BYTES) {
-    process.stderr.write(`Warning: AGENTS.md is ${size} bytes and exceeds the Codex project document limit of ${PROJECT_DOC_MAX_BYTES} bytes. Codex will not read the excess, including any user rules in that part.\n`);
+    process.stderr.write(`Warning: ${instructionFile} is ${size} bytes and exceeds the Codex project document limit of ${PROJECT_DOC_MAX_BYTES} bytes. Codex will not read the excess, including any user rules in that part.\n`);
   }
 }
 
