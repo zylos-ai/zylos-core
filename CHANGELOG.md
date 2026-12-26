@@ -11,9 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Patch release on top of 1.3.1. Automatic memory dreaming now runs at 08:00
 by default, can be switched off from the Dashboard or `zylos config`, and
-catches up missed weekly steps and, later the same day, a missed daily memory
-snapshot. GitHub downloads no longer fail on slow connections because of a
-fixed 60-second limit. Core-managed Codex launches raise the project
+catches up missed weekly steps. The daily memory snapshot, scheduled
+separately, now catches up later the same day when its 03:00 hour is missed.
+GitHub downloads no longer fail on slow connections because of a fixed
+60-second limit. Core-managed Codex launches raise the project
 instruction budget from 32 to 64 KiB, and a sandboxed component can be
 installed again after it was uninstalled.
 
@@ -30,8 +31,9 @@ installed again after it was uninstalled.
   workspace time zone. A saved `memory_dream_hour` is kept. An automatic
   dream that already ran on the upgrade day does not run automatically again
   that day; `zylos dream` can still retry a failed or interrupted round.
-  Because the round now runs after the 03:00 daily memory snapshot, its
-  memory changes are first committed by the next day's snapshot.
+  With the default 08:00, a round runs after the 03:00 daily memory
+  snapshot, so its memory changes are first committed by the next successful
+  snapshot, usually the next day's.
 - **First weekly steps after upgrade (#2333, #2335).** 1.3.2 records the
   weekly rules review and page tidy separately and starts with no completion
   dates, so both are due in the first round that reaches the weekly stage.
