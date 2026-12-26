@@ -12,9 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Patch release on top of 1.3.1. Automatic memory dreaming now runs at 08:00
 by default, can be switched off from the Dashboard or `zylos config`, and
 catches up missed weekly steps and daily memory snapshots. GitHub downloads no
-longer fail on slow connections because of a fixed 60-second limit. Codex
-sessions read up to 64 KiB of project instructions, and a sandboxed component
-can be installed again after it was uninstalled.
+longer fail on slow connections because of a fixed 60-second limit.
+Core-managed Codex launches raise the project instruction budget from 32 to
+64 KiB, and a sandboxed component can be installed again after it was
+uninstalled.
 
 ### Upgrade notes
 
@@ -26,8 +27,14 @@ can be installed again after it was uninstalled.
   mirror.
 - **Dream time (#2333, #2335).** An instance that has not set
   `memory_dream_hour` moves its automatic dream from 02:00 to 08:00 in the
-  workspace time zone. A saved `memory_dream_hour` is kept. A dream that
-  already ran on the upgrade day does not run again that day.
+  workspace time zone. A saved `memory_dream_hour` is kept. An automatic
+  dream that already ran on the upgrade day does not run automatically again
+  that day; `zylos dream` can still retry a failed or interrupted round.
+- **First weekly steps after upgrade (#2333, #2335).** 1.3.2 records the
+  weekly rules review and page tidy separately and starts with no completion
+  dates, so both are due in the first round that reaches the weekly stage.
+  That round can fall on a day other than `memory_tidy_weekday`, and it can
+  repeat steps that already ran under 1.3.1 in the same week.
 - **Codex project document budget (#2339, #2340).** Core-managed Codex
   launches pass `-c project_doc_max_bytes=65536`, which takes precedence over
   `project_doc_max_bytes` in user and project `config.toml` files. A larger
@@ -44,32 +51,38 @@ can be installed again after it was uninstalled.
   Defaults, which asks for confirmation. While it is off, a running round
   finishes, daily memory snapshots continue, `zylos dream` still works, and
   the Dashboard memory backlog card marks no group as late. When it is turned
-  back on, the next round processes the whole waiting backlog in one diary,
-  which can use more model tokens after a long pause. `GET /api/instance`
-  reports `dream_enabled`, and `PUT /api/instance/defaults` accepts
-  `kind: "dream-enabled"`.
+  back on, the next round processes the eligible backlog together in one diary
+  under the same midnight cutoff, which can use more model tokens after a long
+  pause. `GET /api/instance` reports `dream_enabled`, and
+  `PUT /api/instance/defaults` accepts `kind: "dream-enabled"`.
 
 ### Changed
 
 - **Dream schedule and input (#2333, #2335).** Automatic dreaming defaults to
-  08:00. Each round reads messages up to, not including, the first one at or
-  after local midnight of the run date, so a day's messages go into the next
-  day's diary. The weekly global rules review and page tidy record their
-  completion separately: if either has not completed since the latest
-  configured `memory_tidy_weekday`, it runs in the next round that reaches the
-  weekly stage, instead of only on that weekday. The daily memory snapshot
-  runs at the first scheduler tick at or after 03:00, instead of only during
-  the 03:00 hour, and a failed snapshot is retried the next day.
+  08:00. For each group, a round reads the delivered, not yet summarized
+  messages in ID order and stops before the first one stamped at or after
+  local midnight of the run date. Later messages in that group wait for a
+  later round, even if one of them has an older timestamp. The weekly global
+  rules review and page tidy record their completion separately: if either has
+  not completed since the latest configured `memory_tidy_weekday`, it runs in
+  the next round that reaches the weekly stage, instead of only on that
+  weekday. The daily memory snapshot runs at the first scheduler tick at or
+  after 03:00, instead of only during the 03:00 hour, and a failed snapshot is
+  retried the next day.
 - **Memory backlog alert (#2333, #2336).** A group on the Dashboard memory
-  backlog card is late one hour after the Dream scheduled to read its oldest
-  pending message has started, instead of after 24 hours. If the time zone or
-  Dream hour cannot be read, the 24-hour rule still applies.
-- **Codex project instructions (#2339, #2340).** Codex reads up to 64 KiB of
-  project instructions instead of its 32 KiB default, so longer `AGENTS.md`
-  files are no longer cut off. At launch, Core logs a warning when the Zylos
-  root `AGENTS.md` is larger than 64 KiB, and Codex still starts. The check
-  covers only that file; parent-directory project documents share the same
-  budget.
+  backlog card is late more than one hour after the scheduled start of the
+  round that should read its oldest pending message, instead of after 24
+  hours. The Dashboard computes that time from the schedule, so the rule also
+  applies when the supervisor is offline or the round is deferred. If the time
+  zone or Dream hour cannot be read, or the schedule cannot be computed, the
+  24-hour rule still applies.
+- **Codex project instructions (#2339, #2340).** For Core-managed launches,
+  the combined budget for the project instruction files Codex discovers rises
+  from Codex's 32 KiB default to 64 KiB. At launch, Core logs a warning when
+  the Zylos root `AGENTS.md` alone is larger than 64 KiB, and Codex still
+  starts. The warning checks only that file's size; other project documents
+  Codex reads first count against the same budget and can use it up without
+  a warning.
 - **Handoff guidance (#2337, #2338).** The Claude, Codex and Antigravity system
   instructions say when to write the scope handoff: when the system asks for
   one, when a commitment or decision must survive an unexpected session end,
@@ -81,30 +94,36 @@ can be installed again after it was uninstalled.
   Caddy downloads from GitHub are no longer killed after a fixed 60 seconds
   (120 seconds for Caddy) while data is still arriving. A download now stops
   when the transfer stays below 1 KiB/s for 60 seconds, when it cannot connect
-  within 30 seconds, or after 30 minutes in total, including redirects. Timeout
-  errors name the reason and do not include URLs or curl output.
+  within 30 seconds, or after 30 minutes in total per download attempt,
+  including redirects. A timeout produces a sanitized message without URLs or
+  curl output: it names the stall, connect or 30-minute reason when known, and
+  is generic otherwise.
 - **Reinstalling a sandboxed component (#2334, #2341).** After uninstall left
   the component's sandbox profile behind, an approved `zylos add --sandbox`
   of the same component failed with `EEXIST`. The install now replaces that
   profile with the one from the approved preview, with default grants and
-  `autoUpgrade` off. If the install fails before the code is published, the
-  previous profile is restored, or the new one is removed when there was no
-  valid previous profile.
+  `autoUpgrade` off. If the install fails before the code is published and
+  the attempt still owns the profile it wrote, it restores the saved bytes of
+  the previous profile, or removes the new profile when no previous profile
+  could be read safely. The saved copy is checked for file safety only; its
+  JSON is not parsed.
 
 ### Known limitations
 
 - On a slow link, `zylos upgrade` and component installs can run for several
   minutes, up to the 30-minute cap; with a GitHub token, the token fallback
-  after a failed public download can double that. The Dashboard upgrade
-  preview still stops after its own 120 seconds and can leave the download it
-  started running in the background (#2329). Git-source component fetches
-  keep their 60-second limit. (#2327)
+  after a failed public download can double that. The Dashboard **component**
+  upgrade preview still stops after its own 120 seconds and can leave the
+  download it started running in the background, along with its temporary
+  directory (#2329). Git-source component fetches keep their 60-second limit.
+  (#2327)
 - Two concurrent failed installs of the same sandboxed component can leave one
   attempt's default profile, which the next approved install replaces. (#2341)
 
 ### Internal
 
-- Move the sandbox reinstall integration tests to `test/`. (#2334, #2344)
+- Move the sandbox reinstall integration tests to `test/`, and adjust one
+  test's fixture and description. (#2334, #2344)
 
 ## [1.3.1] - 2026-12-26
 
