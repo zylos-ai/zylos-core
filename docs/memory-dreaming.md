@@ -96,8 +96,9 @@ meanwhile.
 
 ## Weekly tidy: global rules review
 
-If the global rules review call or its inputs fail, the round reports a warning
-and continues the reference-page tidy. A workspace with no global rules file
-has nothing to review. On a legacy workspace with a global rules file, the
-system portion becomes available to this review after split instruction
-migration.
+If the global rules review call or its inputs fail, the round reports a warning,
+continues the reference-page tidy, and retries the review in the next eligible
+round. A workspace with no global rules file has nothing to review. A pending
+split instruction migration produces a warning and records the rules step as
+complete for the current weekly period. Once the migration finishes, the
+system portion is available for review at the next weekly anchor.

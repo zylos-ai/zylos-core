@@ -99,7 +99,7 @@ describe('daily memory commit', () => {
     assert.equal(process.env.HOME, path.join(root, 'home'));
   });
 
-  it('commits in the first round of the hour and not again that day', async t => {
+  it('commits on the first available tick at or after 03:00, once that day', async t => {
     const run = machine(t, 10);
     await run.round();
     assert.equal(commits(), '1');
