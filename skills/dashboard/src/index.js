@@ -443,11 +443,10 @@ const groupRuns = createRuns({ store, getSnapshot: getDetailSnapshot });
 const groupConfig = createGroupConfig({ zylosDir: config.zylosDir });
 const groupBacklog = createGroupBacklog({ c4Reader,
   readConfig: () => readConfigStrict(path.join(config.zylosDir, '.zylos', 'config.json')) });
-const { readWorkspaceTimezone } = await loadCoreModule('env.js');
-// The supervisor's Dream schedule: the workspace time zone and memory_dream_hour (default 08:00).
+// The supervisor's Dream schedule: the instance time zone and memory_dream_hour (default 08:00). Unknown zone: none.
 const memoryBacklog = createMemoryBacklog({ zylosDir: config.zylosDir, getSnapshot: at => workbench.getSnapshot(at), groupBacklog,
-  dreamSchedule: () => ({ timeZone: readWorkspaceTimezone(config.zylosDir),
-    hour: Number(loadZylosConfig(config.zylosDir).memory_dream_hour ?? 8) }) });
+  dreamSchedule: () => { const timeZone = instanceTz();
+    return timeZone ? { timeZone, hour: Number(loadZylosConfig(config.zylosDir).memory_dream_hour ?? 8) } : null; } });
 function recordDashboardInterrupt(record) {
   recordGroupInterrupt(store, record);
 }
