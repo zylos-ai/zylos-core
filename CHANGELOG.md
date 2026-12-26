@@ -7,6 +7,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-27
+
+Patch release on top of 1.3.1. Automatic memory dreaming now runs at 08:00
+by default, can be switched off from the Dashboard or `zylos config`, and
+catches up missed weekly steps and daily memory snapshots. GitHub downloads no
+longer fail on slow connections because of a fixed 60-second limit. Codex
+sessions read up to 64 KiB of project instructions, and a sandboxed component
+can be installed again after it was uninstalled.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Slow connections (#2325, #2327).** The download fix takes effect with the
+  1.3.2 CLI. The upgrade to 1.3.2 itself still runs the 1.3.1 download code,
+  which stops each GitHub download after 60 seconds. If the upgrade fails
+  that way, use another network or pass `--upstream-config` with a faster
+  mirror.
+- **Dream time (#2333, #2335).** An instance that has not set
+  `memory_dream_hour` moves its automatic dream from 02:00 to 08:00 in the
+  workspace time zone. A saved `memory_dream_hour` is kept. A dream that
+  already ran on the upgrade day does not run again that day.
+- **Codex project document budget (#2339, #2340).** Core-managed Codex
+  launches pass `-c project_doc_max_bytes=65536`, which takes precedence over
+  `project_doc_max_bytes` in user and project `config.toml` files. A larger
+  custom value is reduced to 64 KiB and a smaller one is raised to 64 KiB.
+- **Schemas.** C4 schema 9, Dashboard schema 34 and scheduler schema 4 are
+  unchanged.
+
+### Added
+
+- **Automatic dreaming switch (#2333, #2335, #2336).** `memory_dream_enabled`
+  (default `true`) turns automatic daily dreaming and its weekly steps on or
+  off. Set it with `zylos config set memory_dream_enabled true|false` or with
+  the new switch on the Dashboard **Memory dreaming** card under Settings >
+  Defaults, which asks for confirmation. While it is off, a running round
+  finishes, daily memory snapshots continue, `zylos dream` still works, and
+  the Dashboard memory backlog card marks no group as late. When it is turned
+  back on, the next round processes the whole waiting backlog in one diary,
+  which can use more model tokens after a long pause. `GET /api/instance`
+  reports `dream_enabled`, and `PUT /api/instance/defaults` accepts
+  `kind: "dream-enabled"`.
+
+### Changed
+
+- **Dream schedule and input (#2333, #2335).** Automatic dreaming defaults to
+  08:00. Each round reads messages up to, not including, the first one at or
+  after local midnight of the run date, so a day's messages go into the next
+  day's diary. The weekly global rules review and page tidy record their
+  completion separately: if either has not completed since the latest
+  configured `memory_tidy_weekday`, it runs in the next round that reaches the
+  weekly stage, instead of only on that weekday. The daily memory snapshot
+  runs at the first scheduler tick at or after 03:00, instead of only during
+  the 03:00 hour, and a failed snapshot is retried the next day.
+- **Memory backlog alert (#2333, #2336).** A group on the Dashboard memory
+  backlog card is late one hour after the Dream scheduled to read its oldest
+  pending message has started, instead of after 24 hours. If the time zone or
+  Dream hour cannot be read, the 24-hour rule still applies.
+- **Codex project instructions (#2339, #2340).** Codex reads up to 64 KiB of
+  project instructions instead of its 32 KiB default, so longer `AGENTS.md`
+  files are no longer cut off. At launch, Core logs a warning when the Zylos
+  root `AGENTS.md` is larger than 64 KiB, and Codex still starts. The check
+  covers only that file; parent-directory project documents share the same
+  budget.
+- **Handoff guidance (#2337, #2338).** The Claude, Codex and Antigravity system
+  instructions say when to write the scope handoff: when the system asks for
+  one, when a commitment or decision must survive an unexpected session end,
+  or when a listed item is finished, and not after every step.
+
+### Fixed
+
+- **GitHub downloads on slow connections (#2325, #2327).** Core, component and
+  Caddy downloads from GitHub are no longer killed after a fixed 60 seconds
+  (120 seconds for Caddy) while data is still arriving. A download now stops
+  when the transfer stays below 1 KiB/s for 60 seconds, when it cannot connect
+  within 30 seconds, or after 30 minutes in total, including redirects. Timeout
+  errors name the reason and do not include URLs or curl output.
+- **Reinstalling a sandboxed component (#2334, #2341).** After uninstall left
+  the component's sandbox profile behind, an approved `zylos add --sandbox`
+  of the same component failed with `EEXIST`. The install now replaces that
+  profile with the one from the approved preview, with default grants and
+  `autoUpgrade` off. If the install fails before the code is published, the
+  previous profile is restored, or the new one is removed when there was no
+  valid previous profile.
+
+### Known limitations
+
+- On a slow link, `zylos upgrade` and component installs can run for several
+  minutes, up to the 30-minute cap; with a GitHub token, the token fallback
+  after a failed public download can double that. The Dashboard upgrade
+  preview still stops after its own 120 seconds and can leave the download it
+  started running in the background (#2329). Git-source component fetches
+  keep their 60-second limit. (#2327)
+- Two concurrent failed installs of the same sandboxed component can leave one
+  attempt's default profile, which the next approved install replaces. (#2341)
+
+### Internal
+
+- Move the sandbox reinstall integration tests to `test/`. (#2334, #2344)
+
 ## [1.3.1] - 2026-12-26
 
 Patch release on top of 1.3.0. Dashboard runs routine SQLite WAL checkpoints
