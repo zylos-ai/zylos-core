@@ -14,8 +14,8 @@ import { LEGACY_CORE_DATABASES, createCoreDbSnapshot, prepareRecoveryDependencie
 import { installUpgradeTarget } from '../upgrade-entry.js';
 import { prepareProtectedInstall } from '../upgrade-protection.js';
 import { prepareUpgradeRuntime } from '../upgrade-runtime-preparation.js';
-import { preparePostCutoff } from '../upgrade-post-cutoff.js';
-import { commitCutoff } from '../upgrade-cutoff.js';
+import { loadPostUpgradeSync, preparePostCutoff } from '../upgrade-post-cutoff.js';
+import { classifyCutoff, commitCutoff } from '../upgrade-cutoff.js';
 import { canonicalAssemblerEntry } from '../sync-runtime-hooks.js';
 import { loadInstructionCatalog } from '../instruction-migration.js';
 import { resumeFinalize } from '../upgrade-resume.js';
@@ -369,19 +369,21 @@ for (const mode of ['forward', 'resume', 'rollback', 'gateway-timeout']) {
     const gateway = 'sandbox-gateway';
     const service = 'zylos-sample';
     const ecosystem = path.join(f.root, 'pm2/ecosystem.config.cjs');
-    const runnerArgs = [path.join(packageRoot, 'cli/lib/sandbox/runner.js'),
-      JSON.stringify({ root: f.root, name: 'sample', role: 'service' })];
+    const runnerArgs = name => ['--disable-sigusr1', path.join(packageRoot, 'cli/lib/sandbox/runner.js'),
+      JSON.stringify({ root: f.root, name, command: '/zylos/runtime/bin/node',
+        args: ['--disable-sigusr1', '/zylos/component/service.js'] })];
     f.write('pm2/ecosystem.config.cjs', `module.exports={apps:${JSON.stringify([
       { name: gateway, script: path.join(packageRoot, 'cli/lib/sandbox/gateway-service.js') },
-      { name: service, script: process.execPath, interpreter: 'none', args: runnerArgs },
+      { name: service, script: process.execPath, interpreter: 'none', args: runnerArgs('sample') },
     ])}};\n`);
     const state = path.join(f.home, 'pm2-state.json');
     const calls = () => fs.readFileSync(f.pm2Calls, 'utf8').trim().split('\n').map(JSON.parse);
     fs.writeFileSync(state, JSON.stringify([
       { name: gateway, pid: 40, pm2_env: { status: 'online', pm_exec_path: path.join(packageRoot, 'cli/lib/sandbox/gateway-service.js') } },
-      { name: service, pid: 42, pm2_env: { status: 'online', pm_exec_path: process.execPath, exec_interpreter: 'none', args: runnerArgs } },
+      { name: service, pid: 42, pm2_env: { status: 'online', pm_exec_path: process.execPath, exec_interpreter: 'none',
+        args: runnerArgs('sample') } },
       { name: 'zylos-stopped', pid: 0, pm2_env: { status: 'stopped', pm_exec_path: process.execPath, exec_interpreter: 'none',
-        args: [runnerArgs[0], JSON.stringify({ root: f.root, name: 'stopped', role: 'service' })] } },
+        args: runnerArgs('stopped') } },
     ]));
     fs.writeFileSync(path.join(f.home, 'bin/pm2'), `#!${process.execPath}
 const fs = require('node:fs');
@@ -483,6 +485,10 @@ switch (args[0]) {
     assert.deepEqual(context.journal.originalServices.map(row => [row.name, row.sandboxComponent]), [[service, 'sample']]);
     if (mode === 'resume') {
       assert.equal(result.recovery_required, true, JSON.stringify(result));
+      const interrupted = context.maintenance.transaction(f.root, context.transactionDir);
+      assert.equal(interrupted.phase, 'recovery_required');
+      assert.equal(interrupted.resumePhase, 'compensation_closed');
+      assert.equal(classifyCutoff(interrupted), 'closed');
       // Simulate a wrapper brought online between the failed finalizer and
       // explicit recovery. Forward resume must quiesce it again.
       const rows = JSON.parse(fs.readFileSync(state));

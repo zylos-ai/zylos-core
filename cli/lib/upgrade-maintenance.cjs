@@ -857,7 +857,6 @@ function services(j, list = pm2Processes()) {
   const managed = [];
   for (const p of list) {
     const script = String(p.pm2_env?.pm_exec_path || '');
-    if (p.name === 'sandbox-gateway') continue;
     const sandboxComponent = j.zylosDir && pm2SandboxServiceComponent(p, j.zylosDir);
     if (sandboxComponent || underRoot(script, roots) || (path.isAbsolute(script) && underRoot(realOrRaw(script), roots))) {
       managed.push({
@@ -1070,7 +1069,7 @@ function systemSendEnvironment() {
 function restartService(name) {
   command('pm2', ['restart', name, '--update-env'], {env: systemSendEnvironment()});
 }
-function serviceRequirements(j, {ecosystemPath, allowUpdatedEcosystem = false} = {}) {
+function serviceRequirements(j, {ecosystemPath, ecosystemNames, allowUpdatedEcosystem = false} = {}) {
   const original = j.originalServices || [];
   let ecosystem = ecosystemPath || path.join(j.zylosDir, 'pm2', 'ecosystem.config.cjs');
   const originalHash = j.initialIdentity?.ecosystemHash;
@@ -1084,7 +1083,7 @@ function serviceRequirements(j, {ecosystemPath, allowUpdatedEcosystem = false} =
   // new template. Recovery must instead retain the verified original bytes.
   const published = allowUpdatedEcosystem && classifyCutoff(j) === 'closed' && j.postCutoff?.items?.hooks?.state === 'done';
   if (!published && j.phase !== 'upgrade_complete' && hash(ecosystem) !== originalHash) throw Error('original ecosystem identity changed');
-  const names = new Set(ecosystemServiceNames(ecosystem));
+  const names = ecosystemNames ?? new Set(ecosystemServiceNames(ecosystem));
   return {required: original.filter(service => names.has(service.name)), external: original.filter(service => !names.has(service.name))};
 }
 async function waitForSandboxGateway(root, health, {now = () => performance.now(), sleep = require('node:timers/promises').setTimeout} = {}) {

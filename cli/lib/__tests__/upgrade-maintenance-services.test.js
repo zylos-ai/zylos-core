@@ -18,8 +18,10 @@ function sandboxRow(f, name, { status = 'online', legacy = false, ...options } =
       status,
       pm_exec_path: process.execPath,
       exec_interpreter: 'none',
-      args: [...(legacy ? [] : ['--disable-sigusr1']), runner,
-        JSON.stringify({ root: f.j.zylosDir, name, role: 'service', ...options })],
+      args: ['--disable-sigusr1', runner,
+        JSON.stringify({ root: f.j.zylosDir, name, command: '/zylos/runtime/bin/node',
+          args: ['--disable-sigusr1', '/zylos/component/service.js'],
+          ...(legacy ? {} : { role: 'service' }), ...options })],
     },
   };
 }

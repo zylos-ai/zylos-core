@@ -69,6 +69,26 @@ test('initial metadata error publishes no transaction and leaves ordinary databa
   assert.doesNotThrow(() => m.assertCoreDatabaseAvailable(f.root));
 });
 
+for (const databaseMode of ['migrate', 'unchanged']) {
+  test(`initial snapshot records restarting Sandbox services in ${databaseMode} mode`, t => {
+    const f = fixture(t);
+    const services = [
+      { name: 'sandbox-ready', status: 'online', script: process.execPath, sandboxComponent: 'ready' },
+      { name: 'sandbox-backoff', status: 'waiting restart', script: process.execPath, sandboxComponent: 'backoff' },
+      { name: 'sandbox-launching', status: 'launching', script: process.execPath, sandboxComponent: 'launching' },
+      { name: 'sandbox-errored', status: 'errored', script: process.execPath, sandboxComponent: 'errored' },
+      { name: 'sandbox-stopped', status: 'stopped', script: process.execPath, sandboxComponent: 'stopped' },
+      { name: 'host-errored', status: 'errored', script: path.join(f.skillsDir, 'core/service.js') },
+    ];
+    f.ctx.databaseMode = databaseMode;
+    m.services = () => services;
+    beginUpgrade(f.ctx, { zylosDir: f.root, skillsDir: f.skillsDir });
+    assert.deepEqual(f.ctx.journal.originalServices, [services[0]]);
+    assert.deepEqual(f.ctx.journal.erroredServices, databaseMode === 'migrate'
+      ? ['sandbox-backoff', 'sandbox-launching', 'sandbox-errored', 'host-errored'] : []);
+  });
+}
+
 test('protected success finishes through the staging-loaded controller and clears its active marker', t => {
   const f=fixture(t);
   beginUpgrade(f.ctx,{zylosDir:f.root,skillsDir:f.skillsDir});

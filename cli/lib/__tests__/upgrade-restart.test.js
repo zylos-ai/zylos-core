@@ -6,12 +6,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { describe, it, test } from 'node:test';
 import {serviceRestartFixture} from './helpers/service-restart-fixture.js';
 import { generateManifest, saveMergeBaseline } from '../manifest.js';
 
 const { rollback, step1_stopService, step7_runPostUpgradeHook, step8_startService } = await import('../upgrade.js');
-const { step11_startCoreServices, step12_verifyServices } = await import('../self-upgrade.js');
+const { restartErroredServices, step11_startCoreServices, step12_verifyServices } = await import('../self-upgrade.js');
 
 function makeSkillDir(frontmatter) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upgrade-hook-'));
@@ -500,15 +501,19 @@ describe('step11_startCoreServices', () => {
   function sandboxRestartFixture(t) {
     const f = serviceRestartFixture(t);
     const gateway = 'sandbox-gateway';
-    fs.writeFileSync(f.file, `module.exports = { apps: ${JSON.stringify([
+    const evaluations = path.join(f.root, 'ecosystem-loads');
+    fs.writeFileSync(f.file, `require('node:fs').appendFileSync(${JSON.stringify(evaluations)}, 'loaded\\n');
+    module.exports = { apps: ${JSON.stringify([
       { name: 'scheduler', script: f.scripts.scheduler },
       { name: gateway, script: path.join(f.root, 'gateway-service.js') },
       { name: 'sample', script: process.execPath, interpreter: 'none',
         args: [path.join(f.root, 'cli/lib/sandbox/runner.js'),
           JSON.stringify({ root: f.env.ZYLOS_DIR, name: 'sample', role: 'service' })] },
     ])} };`);
+    f.j.initialIdentity.ecosystemHash = createHash('sha256').update(fs.readFileSync(f.file)).digest('hex');
     return {
-      ctx: { servicesWereRunning: ['scheduler', 'sample'] },
+      ctx: { journal: f.j, servicesWereRunning: ['scheduler', 'sample'] },
+      evaluations,
       deps: {
         zylosDir: f.env.ZYLOS_DIR,
         ecosystemPath: f.file,
@@ -518,7 +523,7 @@ describe('step11_startCoreServices', () => {
   }
 
   it('replaces a sandbox component PM2 record and starts the Core service normally', async t => {
-    const { ctx, deps } = sandboxRestartFixture(t);
+    const { ctx, deps, evaluations } = sandboxRestartFixture(t);
     const calls = [];
     let checks = 0;
     const result = await step11_startCoreServices(ctx, {
@@ -533,6 +538,7 @@ describe('step11_startCoreServices', () => {
     });
     assert.equal(result.status, 'done');
     assert.deepEqual(calls, [['sandbox-gateway', undefined], 'health', 'health', ['scheduler', undefined], ['sample', true]]);
+    assert.equal(fs.readFileSync(evaluations, 'utf8'), 'loaded\n');
   });
 
   it('keeps all saved services stopped if the gateway does not become ready', async t => {
@@ -549,6 +555,30 @@ describe('step11_startCoreServices', () => {
     assert.match(result.error, /Sandbox gateway did not become ready/);
     assert.deepEqual(starts, ['sandbox-gateway']);
   });
+
+  for (const fail of [false, true]) {
+    it(`replaces an errored sandbox service after migration (${fail ? 'warns on restart failure' : 'saves the successful restart'})`, t => {
+      const { ctx, deps } = sandboxRestartFixture(t);
+      ctx.servicesWereRunning = [];
+      ctx.serviceEcosystemPath = deps.ecosystemPath;
+      ctx.journal.databaseMode = 'migrate';
+      ctx.journal.erroredServices = ['scheduler', 'sample'];
+      ctx.maintenance = { services: () => ['scheduler', 'sample'].map(name => ({ name, status: 'online', pid: 123 })) };
+      const attempts = [], commands = [];
+      const result = restartErroredServices(ctx, {
+        ...deps,
+        restartManagedProcess(name, options) {
+          attempts.push([name, options.replace]);
+          if (name === 'sample' && fail) throw Error('fixture restart failed');
+        },
+        execSync(command) { commands.push(command); },
+      });
+      assert.equal(result.status, 'done');
+      assert.deepEqual(attempts, [['scheduler', undefined], ['sample', true]]);
+      assert.deepEqual(commands, [`${pm2Command} save 2>/dev/null`]);
+      assert.deepEqual(ctx.journal.serviceWarnings || [], fail ? ['Service sample is not online; restart it manually.'] : []);
+    });
+  }
 
   it('fails a sandbox component replacement without accepting an online PM2 record', async t => {
     const { ctx, deps } = sandboxRestartFixture(t);

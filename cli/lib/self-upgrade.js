@@ -21,7 +21,7 @@ import { copyTree } from './fs-utils.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
 import { parseSemver, compareSemver } from './semver.js';
 import { getAllowedTmpRoots } from './upgrade.js';
-import { getCoreEcosystemPath, createPm2Helpers, deletePm2Process, componentServiceNames, sandboxServiceNames } from './pm2.js';
+import { getCoreEcosystemPath, createPm2Helpers, deletePm2Process, ecosystemServiceGroups } from './pm2.js';
 import { collectPm2Snapshot } from './pm2-snapshot.js';
 import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning } from './pm2-logrotate.js';
 import { assertDashboardUninstalled as assertIndependentDashboardUninstalled, probeCoreDbVersions, inspectCoreManagesDashboardDb } from './core-db-backup.js';
@@ -637,9 +637,9 @@ export async function step11_startCoreServices(ctx, deps = {}) {
   try {
     // Forward startup has already admitted/published its configuration above.
     // Preserve its routing and concise loading errors independently of recovery.
-    ecosystemNames = new Set(fsApi.existsSync(ecosystemPath) ? maintenance.ecosystemServiceNames(ecosystemPath) : []);
-    componentNames = new Set(componentServiceNames(ecosystemPath));
-    const ecosystemSandbox = new Set(sandboxServiceNames(ecosystemPath, zylosDir));
+    const groups = ecosystemServiceGroups(ecosystemPath, zylosDir);
+    ecosystemNames = groups.names;
+    componentNames = groups.components;
     const saved = ctx.journal?.originalServices;
     const selected = ctx.serviceNamesToVerify.map(name => {
       if (!saved || ecosystemNames.has(name)) return {name};
@@ -648,7 +648,7 @@ export async function step11_startCoreServices(ctx, deps = {}) {
       return records[0];
     });
     const outside = selected.filter(service => !ecosystemNames.has(service.name));
-    hasSandbox = namesToStart.some(name => ecosystemSandbox.has(name)) ||
+    hasSandbox = namesToStart.some(name => groups.sandbox.has(name)) ||
       outside.some(service => service.sandboxComponent);
     needsGateway = hasSandbox || await sandboxGatewayNeeded(zylosDir);
     ctx.gatewayNeeded = needsGateway;
@@ -660,7 +660,7 @@ export async function step11_startCoreServices(ctx, deps = {}) {
     // newly generated members still need their new env/args/script applied.
     if (ctx.journal?.initialIdentity?.ecosystemHash != null) {
       const requirements = maintenance.serviceRequirements({...ctx.journal, originalServices:selected}, {
-        ecosystemPath, allowUpdatedEcosystem:true,
+        ecosystemPath, ecosystemNames, allowUpdatedEcosystem:true,
       });
       externalNames = new Set(requirements.external.map(service => service.name));
     }
@@ -862,14 +862,17 @@ export function restartErroredServices(ctx, deps = {}) {
   // Only Core ecosystem members are restarted; other errored services belong
   // to components and keep their state. Without a readable ecosystem the
   // Core members are unknown, so every candidate is reported instead.
-  let core;
-  try { core = new Set(fs.existsSync(ecosystemPath) ? maintenance.ecosystemServiceNames(ecosystemPath) : []); }
+  let groups;
+  try { groups = ecosystemServiceGroups(ecosystemPath, zylosDir); }
   catch { return finish(pending.map(warning), [], pending); }
   const skipped = [];
   for (const name of pending) {
-    if (!core.has(name)) continue;
+    if (!groups.names.has(name)) continue;
     try {
-      restartFn(name, {ecosystemPath, stdio:'pipe', fallbackToPlainRestartOnError:false});
+      restartFn(name, {
+        ecosystemPath, stdio:'pipe', fallbackToPlainRestartOnError:false,
+        ...(groups.sandbox.has(name) ? { replace: true } : {}),
+      });
       started.push(name);
     } catch { warnings.push(warning(name)); skipped.push(name); }
   }

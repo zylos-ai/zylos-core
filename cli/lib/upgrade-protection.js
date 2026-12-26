@@ -124,7 +124,7 @@ export function beginUpgrade(ctx, {
     // leaves them errored (or still cycling) until the migration has run.
     // Forward completion restarts them; recovery never does.
     erroredServices: databaseMode === 'migrate' ?
-      [...new Set(managedServices.filter(s => !s.sandboxComponent && ['errored', 'waiting restart', 'launching'].includes(s.status)).map(s => s.name))] : [],
+      [...new Set(managedServices.filter(s => ['errored', 'waiting restart', 'launching'].includes(s.status)).map(s => s.name))] : [],
     knownProcesses: [],
     initialIdentity: {
       cliRoot: path.join(ctx.coreDir, 'cli'),

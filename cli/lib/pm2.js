@@ -51,10 +51,21 @@ function hasComponentEnvFilter(app) {
   return Array.isArray(app.filter_env) && SENSITIVE_COMPONENT_ENV.every(key => app.filter_env.includes(key));
 }
 
-function ecosystemAppNames(ecosystemPath, matches) {
+function isHostComponentApp(app) {
+  const identity = app.env?.ZYLOS_COMPONENT;
+  return (typeof identity === 'string' && identity.length > 0) || hasComponentEnvFilter(app);
+}
+
+function ecosystemApps(ecosystemPath) {
   if (!fs.existsSync(ecosystemPath)) return [];
   delete require.cache[require.resolve(ecosystemPath)];
-  return require(ecosystemPath).apps.filter(matches).map(app => app.name);
+  const config = require(ecosystemPath);
+  if (!Array.isArray(config?.apps)) throw Error('invalid ecosystem apps');
+  return config.apps;
+}
+
+function ecosystemAppNames(ecosystemPath, matches) {
+  return ecosystemApps(ecosystemPath).filter(matches).map(app => app.name);
 }
 
 export function filteredComponentServices(ecosystemPath) {
@@ -62,16 +73,19 @@ export function filteredComponentServices(ecosystemPath) {
 }
 
 export function componentServiceNames(ecosystemPath) {
-  return ecosystemAppNames(ecosystemPath, app => {
-    const identity = app.env?.ZYLOS_COMPONENT;
-    return (typeof identity === 'string' && identity.length > 0) ||
-      hasComponentEnvFilter(app) ||
-      maintenance.sandboxServiceComponent(app);
-  });
+  return ecosystemAppNames(ecosystemPath, app => isHostComponentApp(app) || maintenance.sandboxServiceComponent(app));
 }
 
-export function sandboxServiceNames(ecosystemPath, root) {
-  return ecosystemAppNames(ecosystemPath, app => maintenance.sandboxServiceComponent(app, root));
+export function ecosystemServiceGroups(ecosystemPath, root) {
+  const names = new Set(), components = new Set(), sandbox = new Set();
+  for (const app of ecosystemApps(ecosystemPath)) {
+    if (typeof app?.name !== 'string') continue;
+    names.add(app.name);
+    const sandboxComponent = maintenance.sandboxServiceComponent(app, root);
+    if (sandboxComponent) sandbox.add(app.name);
+    if (sandboxComponent || isHostComponentApp(app)) components.add(app.name);
+  }
+  return { names, components, sandbox };
 }
 
 /**
