@@ -29,7 +29,7 @@ import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/c
 import { assertComponentAdmission, withComponentAdmission } from '../lib/sandbox/admission.js';
 import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
-import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile } from '../lib/sandbox/profile.js';
+import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, readComponentProfileBytes } from '../lib/sandbox/profile.js';
 import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
 import { assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, removeComponentStaging } from '../lib/sandbox/staging.js';
 import { execFileSync } from 'node:child_process';
@@ -497,7 +497,7 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
   const name = resolved.name;
   const skillDir = path.join(SKILLS_DIR, name);
   const profileFile = componentProfilePath(ZYLOS_DIR, name);
-  let staged, failure, releaseGateway;
+  let staged, failure, releaseGateway, restoreProfile;
   try {
     staged = await prepareComponentStaging({
       root: ZYLOS_DIR, name, opId: randomUUID(), source: resolved.acquisition || resolved.source,
@@ -544,20 +544,7 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
     withComponentAdmission(ZYLOS_DIR, name, () => {
       assertNotInstalled();
       assertStagedSourceHash(staged.directory, sourceTreeSha256);
-      for (const dir of ['sandbox/profiles', 'sandbox/profiles/components']) {
-        ensurePrivateDirectory(path.join(ZYLOS_DIR, dir));
-      }
-      const temporary = profileFile + '.' + randomUUID() + '.tmp';
-      try {
-        fs.writeFileSync(temporary, JSON.stringify(preview.profile, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-        fs.linkSync(temporary, profileFile);
-      } finally {
-        try {
-          fs.unlinkSync(temporary);
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
-        }
-      }
+      restoreProfile = replaceInstallProfile(name, profileFile, preview.profile);
     });
 
     // Publish the profile to the gateway before making installed code visible.
@@ -582,8 +569,7 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
       const removed = withComponentAdmission(ZYLOS_DIR, name, () => {
         assertComponentAdmission(ZYLOS_DIR, name);
         if (!profileStillApproved() || Object.hasOwn(loadComponents(), name) || fs.existsSync(skillDir)) return false;
-        fs.unlinkSync(profileFile);
-        return true;
+        return restoreProfile();
       });
       if (removed) await reloadSandboxGateway(ZYLOS_DIR, 'component:' + name);
       throw cause;
@@ -606,6 +592,38 @@ async function addSandboxedComponent(resolved, { branch, jsonOutput, checkOnly, 
     }
   }
   if (failure) fileFlagError(failure.code || 'sandbox_install_failed', failure.message);
+}
+
+function replaceInstallProfile(name, profileFile, profile) {
+  let previous;
+  try { previous = readComponentProfileBytes(ZYLOS_DIR, name); }
+  catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'INVALID_SANDBOX_PROFILE') throw error;
+  }
+  const written = writeInstallProfile(profileFile, JSON.stringify(profile, null, 2) + '\n');
+  return () => {
+    const current = fs.lstatSync(profileFile, { throwIfNoEntry: false });
+    if (current?.ino !== written.ino || current.dev !== written.dev) return false;
+    if (previous) writeInstallProfile(profileFile, previous);
+    else fs.unlinkSync(profileFile);
+    return true;
+  };
+}
+
+function writeInstallProfile(profileFile, contents) {
+  for (const dir of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
+    ensurePrivateDirectory(path.join(ZYLOS_DIR, dir));
+  }
+  const temporary = profileFile + '.' + randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(temporary, contents, { flag: 'wx', mode: 0o600 });
+    const written = fs.lstatSync(temporary);
+    fs.renameSync(temporary, profileFile);
+    return written;
+  } finally {
+    try { fs.unlinkSync(temporary); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
 }
 
 /**
