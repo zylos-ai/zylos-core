@@ -13,10 +13,10 @@ export const DREAM_READ_TOOLS = [
   tool('read_memory', 'Read up to 200 numbered lines from a file in the memory directory.', {
     path: string, start_line: positive, lines: positive,
   }, ['path']),
-  tool('grep_memory', 'Find a literal phrase in memory files and return matching paths and line numbers.', {
+  tool('grep_memory', 'Find a literal phrase in memory files and return up to 100 matching lines with paths and line numbers. A cut result says so and starts with the match count of every matching file.', {
     query: string, path: string,
   }, ['query']),
-  tool('glob_memory', 'List memory files matching a path glob such as reference/**/*.md.', {
+  tool('glob_memory', 'List up to 100 memory files matching a path glob such as reference/**/*.md. A cut result says so.', {
     pattern: string,
   }, ['pattern']),
 ];
@@ -52,16 +52,28 @@ export function readDreamTool(root, name, input) {
   if (name === 'glob_memory' && typeof input.pattern !== 'string') throw new Error('A glob pattern is required');
   if (name === 'grep_memory' && (typeof input.query !== 'string' || !input.query)) throw new Error('A search phrase is required');
   const results = [];
+  const counts = new Map();
+  let total = 0;
   for (const target of files(name === 'glob_memory' ? base : resolve(input.path ?? '.'))) {
     if (name === 'glob_memory') {
-      if (path.matchesGlob(relative(target), input.pattern)) results.push(relative(target));
+      if (!path.matchesGlob(relative(target), input.pattern)) continue;
+      if (++total > maxMatches) break;
+      results.push(relative(target));
     } else {
       const lines = fs.readFileSync(target, 'utf8').split(/\r?\n/);
-      for (let index = 0; index < lines.length && results.length < maxMatches; index++) {
-        if (lines[index].toLowerCase().includes(input.query.toLowerCase())) results.push(`${relative(target)}:${numbered(lines, index)}`);
+      for (let index = 0; index < lines.length; index++) {
+        if (!lines[index].toLowerCase().includes(input.query.toLowerCase())) continue;
+        counts.set(relative(target), (counts.get(relative(target)) ?? 0) + 1);
+        if (++total <= maxMatches) results.push(`${relative(target)}:${numbered(lines, index)}`);
       }
     }
-    if (results.length === maxMatches) break;
+  }
+  if (total > maxMatches && name === 'glob_memory') results.push(`[stopped at ${maxMatches} files; narrow the pattern]`);
+  else if (total > maxMatches) {
+    // Name every matching file first, so one with many matches cannot hide the others.
+    results.unshift(`[${total} matches in ${counts.size} files; matches per file:]`,
+      ...[...counts].map(([file, count]) => `${file} (${count})`));
+    results.push(`[stopped at ${maxMatches} matches; narrow the query or path]`);
   }
   return results.join('\n');
 }
