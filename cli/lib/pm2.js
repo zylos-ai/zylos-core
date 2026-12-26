@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { ZYLOS_DIR } from './config.js';
 import { savePm2ProcessList } from './pm2-save.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
+import maintenance from './upgrade-maintenance.cjs';
 
 const require = createRequire(import.meta.url);
 const SENSITIVE_COMPONENT_ENV = [
@@ -61,17 +62,16 @@ export function filteredComponentServices(ecosystemPath) {
 }
 
 export function componentServiceNames(ecosystemPath) {
-  // Look for component markers. Host apps carry an identity or the legacy
-  // filter. Core apps may have an empty or absent identity, and sandbox apps
-  // omit it, so use the sandbox runner argument to identify the wrapper.
-  const runner = 'cli/lib/sandbox/runner.js';
   return ecosystemAppNames(ecosystemPath, app => {
     const identity = app.env?.ZYLOS_COMPONENT;
     return (typeof identity === 'string' && identity.length > 0) ||
       hasComponentEnvFilter(app) ||
-      (app.interpreter === 'none' && Array.isArray(app.args) &&
-        app.args.some(arg => typeof arg === 'string' && (arg === runner || arg.endsWith('/' + runner))));
+      maintenance.sandboxServiceComponent(app);
   });
+}
+
+export function sandboxServiceNames(ecosystemPath, root) {
+  return ecosystemAppNames(ecosystemPath, app => maintenance.sandboxServiceComponent(app, root));
 }
 
 /**

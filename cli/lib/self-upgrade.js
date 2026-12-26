@@ -21,7 +21,7 @@ import { copyTree } from './fs-utils.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
 import { parseSemver, compareSemver } from './semver.js';
 import { getAllowedTmpRoots } from './upgrade.js';
-import { getCoreEcosystemPath, createPm2Helpers, deletePm2Process, componentServiceNames } from './pm2.js';
+import { getCoreEcosystemPath, createPm2Helpers, deletePm2Process, componentServiceNames, sandboxServiceNames } from './pm2.js';
 import { collectPm2Snapshot } from './pm2-snapshot.js';
 import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning } from './pm2-logrotate.js';
 import { assertDashboardUninstalled as assertIndependentDashboardUninstalled, probeCoreDbVersions, inspectCoreManagesDashboardDb } from './core-db-backup.js';
@@ -47,6 +47,7 @@ export { getCurrentVersion } from './core-version.js';
 
 const REPO = 'zylos-ai/zylos-core';
 const SANDBOX_GATEWAY = 'sandbox-gateway';
+const { waitForSandboxGateway } = maintenance;
 
 // ---------------------------------------------------------------------------
 // Version helpers
@@ -629,16 +630,16 @@ export async function step11_startCoreServices(ctx, deps = {}) {
 
   const started = [];
   const failed = [];
-  const needsGateway = await sandboxGatewayNeeded(zylosDir);
   const namesToStart = ctx.servicesWereRunning.filter(name => name !== SANDBOX_GATEWAY);
-  ctx.gatewayNeeded = needsGateway;
   ctx.serviceNamesToVerify = namesToStart.slice();
   let ecosystemNames, componentNames, externalNames = new Set();
+  let hasSandbox, needsGateway;
   try {
     // Forward startup has already admitted/published its configuration above.
     // Preserve its routing and concise loading errors independently of recovery.
     ecosystemNames = new Set(fsApi.existsSync(ecosystemPath) ? maintenance.ecosystemServiceNames(ecosystemPath) : []);
     componentNames = new Set(componentServiceNames(ecosystemPath));
+    const ecosystemSandbox = new Set(sandboxServiceNames(ecosystemPath, zylosDir));
     const saved = ctx.journal?.originalServices;
     const selected = ctx.serviceNamesToVerify.map(name => {
       if (!saved || ecosystemNames.has(name)) return {name};
@@ -647,6 +648,10 @@ export async function step11_startCoreServices(ctx, deps = {}) {
       return records[0];
     });
     const outside = selected.filter(service => !ecosystemNames.has(service.name));
+    hasSandbox = namesToStart.some(name => ecosystemSandbox.has(name)) ||
+      outside.some(service => service.sandboxComponent);
+    needsGateway = hasSandbox || await sandboxGatewayNeeded(zylosDir);
+    ctx.gatewayNeeded = needsGateway;
     if (outside.length) {
       if (!saved) throw Error('original PM2 service record missing or changed: ' + outside[0].name);
       maintenance.validateSavedServices(ctx.journal, outside);
@@ -697,6 +702,14 @@ export async function step11_startCoreServices(ctx, deps = {}) {
         if(processes.some(item=>item.name===name && item.pm2_env?.status==='online')) started.push(name);
         else failed.push(name);
       } catch { failed.push(name); }
+    }
+    if (name === SANDBOX_GATEWAY && hasSandbox) {
+      try {
+        if (failed.includes(name)) throw Error('Failed to restart: ' + name);
+        await waitForSandboxGateway(zylosDir, deps.gatewayHealth ?? sandboxGatewayHealth, deps.gatewayWait);
+      } catch (error) {
+        return {step:11,name:'start_core_services',status:'failed',error:error.message,duration:Date.now()-startTime};
+      }
     }
   }
 

@@ -100,7 +100,7 @@ export function beginUpgrade(ctx, {
     ecosystem = path.join(zylosDir, 'pm2', 'ecosystem.config.cjs');
   const databaseMode = ctx.databaseMode === 'unchanged' ? 'unchanged' : 'migrate';
   const managedServices = maintenance.services({
-    skillsDir
+    skillsDir, zylosDir
   });
   const j = {
     formatVersion: 1,
@@ -124,7 +124,7 @@ export function beginUpgrade(ctx, {
     // leaves them errored (or still cycling) until the migration has run.
     // Forward completion restarts them; recovery never does.
     erroredServices: databaseMode === 'migrate' ?
-      [...new Set(managedServices.filter(s => ['errored', 'waiting restart', 'launching'].includes(s.status)).map(s => s.name))] : [],
+      [...new Set(managedServices.filter(s => !s.sandboxComponent && ['errored', 'waiting restart', 'launching'].includes(s.status)).map(s => s.name))] : [],
     knownProcesses: [],
     initialIdentity: {
       cliRoot: path.join(ctx.coreDir, 'cli'),

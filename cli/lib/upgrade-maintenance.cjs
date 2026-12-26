@@ -86,6 +86,7 @@ function originalDatabasePaths(j, {completedHistory = false} = {}) {
   return expected;
 }
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/;
+const SANDBOX_COMPONENT = /^[a-z0-9][a-z0-9._-]{0,95}$/;
 function classifyCutoff(j) {
   const present = Object.prototype.hasOwnProperty.call(j, 'compensationCutoff');
   const closedPhase = j.phase === 'compensation_closed' || j.phase === 'recovery_required' && j.resumePhase === 'compensation_closed';
@@ -206,6 +207,10 @@ function validateOriginalJournal(j, {
     members.add(e.name);
   }
   if (!Array.isArray(j.originalServices) || j.originalServices.some(s => !s || typeof s.name !== 'string' || !s.name || typeof s.script !== 'string' || !path.isAbsolute(s.script))) throw Error('invalid data-ready original service set');
+  if (j.originalServices.some(s => s.sandboxComponent !== undefined &&
+      (typeof s.sandboxComponent !== 'string' || !SANDBOX_COMPONENT.test(s.sandboxComponent)))) {
+    throw Error('invalid sandbox component in original service set');
+  }
 }
 function validateReadyJournal(j, {completedHistory = false} = {}) {
   // data_ready releases normal business writers. Check durable records, never
@@ -814,6 +819,32 @@ function pm2Processes() {
   if (!Array.isArray(list)) throw Error('invalid PM2 list');
   return list;
 }
+function sandboxRunnerComponent(args, root) {
+  if (!Array.isArray(args)) return;
+  const [runner, input] = args[0] === '--disable-sigusr1' ? args.slice(1) : args;
+  if (typeof runner !== 'string' || !path.isAbsolute(runner) || !runner.endsWith('/cli/lib/sandbox/runner.js') ||
+      typeof input !== 'string') return;
+  let options;
+  try { options = JSON.parse(input); } catch { return; }
+  if (typeof options?.name !== 'string' || !SANDBOX_COMPONENT.test(options.name) ||
+      typeof options.root !== 'string' || !path.isAbsolute(options.root) ||
+      (root && realOrRaw(options.root) !== realOrRaw(root)) ||
+      (options.role !== undefined && options.role !== 'service') ||
+      options.staging || options.hook || options.opId !== undefined) return;
+  return options.name;
+}
+
+function sandboxServiceComponent({script, interpreter, args}, root) {
+  if (typeof script !== 'string' || interpreter !== 'none' ||
+      !['node', 'nodejs'].includes(path.basename(script))) return;
+  return sandboxRunnerComponent(args, root);
+}
+
+function pm2SandboxServiceComponent(process, root) {
+  const env = process.pm2_env || {};
+  return sandboxServiceComponent({script: env.pm_exec_path, interpreter: env.exec_interpreter, args: env.args}, root);
+}
+
 function services(j, list = pm2Processes()) {
   const roots = [j.skillsDir, path.resolve(j.skillsDir)];
   try {
@@ -823,15 +854,22 @@ function services(j, list = pm2Processes()) {
   // symlinked HOME or ZYLOS_DIR while the journal records the real path. Only
   // absolute paths are resolved: a missing or relative path would otherwise
   // resolve against the current directory of the upgrade command.
-  return list.filter(p => {
+  const managed = [];
+  for (const p of list) {
     const script = String(p.pm2_env?.pm_exec_path || '');
-    return underRoot(script, roots) || (path.isAbsolute(script) && underRoot(realOrRaw(script), roots));
-  }).map(p => ({
-    name: p.name,
-    status: p.pm2_env?.status,
-    pid: p.pid,
-    script: p.pm2_env.pm_exec_path
-  }));
+    if (p.name === 'sandbox-gateway') continue;
+    const sandboxComponent = j.zylosDir && pm2SandboxServiceComponent(p, j.zylosDir);
+    if (sandboxComponent || underRoot(script, roots) || (path.isAbsolute(script) && underRoot(realOrRaw(script), roots))) {
+      managed.push({
+        name: p.name,
+        status: p.pm2_env?.status,
+        pid: p.pid,
+        script,
+        ...(sandboxComponent ? {sandboxComponent} : {}),
+      });
+    }
+  }
+  return managed;
 }
 
 function tcpListenerInodes(port) {
@@ -994,7 +1032,8 @@ function validateSavedServices(j, saved) {
   const current = services(j), names = new Set();
   for (const service of saved) {
     const matching = current.filter(item => item.name === service?.name);
-    if (!service?.name || names.has(service.name) || matching.length !== 1 || matching[0].script !== service.script) {
+    if (!service?.name || names.has(service.name) || matching.length !== 1 || matching[0].script !== service.script ||
+        matching[0].sandboxComponent !== service.sandboxComponent) {
       throw Error('original PM2 service record missing or changed: ' + service?.name);
     }
     names.add(service.name);
@@ -1048,6 +1087,47 @@ function serviceRequirements(j, {ecosystemPath, allowUpdatedEcosystem = false} =
   const names = new Set(ecosystemServiceNames(ecosystem));
   return {required: original.filter(service => names.has(service.name)), external: original.filter(service => !names.has(service.name))};
 }
+async function waitForSandboxGateway(root, health, {now = () => performance.now(), sleep = require('node:timers/promises').setTimeout} = {}) {
+  const deadline = now() + 10000;
+  do {
+    if ((await health(root)).status === 200) return;
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(250, remaining));
+  } while (now() < deadline);
+  throw Error('Sandbox gateway did not become ready');
+}
+
+// The frozen recovery worker is synchronous and can run with Core absent.
+// Probe the same Unix-socket HTTP endpoint and response as Step 12 in a child.
+function waitForRecoveryGateway(j) {
+  command(j.nodePath, ['-e', `
+    const http = require('node:http');
+    const socketPath = require('node:path').join(process.argv[1], 'sandbox/admin.sock');
+    const health = () => new Promise(resolve => {
+      const request = http.get({socketPath, path:'/admin/health', agent:false, signal:AbortSignal.timeout(500)}, response => {
+        let body = '';
+        response.setEncoding('utf8');
+        response.on('data', chunk => {
+          body += chunk;
+          if (body.length > 4096) request.destroy();
+        });
+        response.on('error', () => resolve({}));
+        response.on('end', () => {
+          try { resolve({status:JSON.parse(body)?.ok === true ? response.statusCode : 503}); }
+          catch { resolve({}); }
+        });
+      });
+      request.on('error', () => resolve({}));
+      request.on('close', () => resolve({}));
+    });
+    (${waitForSandboxGateway.toString()})(process.argv[1], health).catch(error => {
+      console.error(error.message);
+      process.exitCode = 1;
+    });
+  `, j.zylosDir], {timeout:12000});
+}
+
 function start(j) {
   const original = j.originalServices || [];
   if (!original.length) return;
@@ -1056,6 +1136,15 @@ function start(j) {
   const optional = new Set(external.map(service => service.name));
   if (j.initialIdentity?.ecosystemHash === null) validateSavedServices(j, original);
   const ecosystem = path.join(j.zylosDir, 'pm2', 'ecosystem.config.cjs');
+  if (original.some(service => service.sandboxComponent)) {
+    if (!j.initialIdentity?.ecosystemHash || hash(ecosystem) !== j.initialIdentity.ecosystemHash) {
+      throw Error('Cannot restore the sandbox gateway without the verified original ecosystem');
+    }
+    command('pm2', ['startOrRestart', ecosystem, '--only', 'sandbox-gateway', '--update-env'], {
+      env: systemSendEnvironment(),
+    });
+    waitForRecoveryGateway(j);
+  }
   for (const saved of original) {
     if (optional.has(saved.name)) {
       try { restartService(saved.name); } catch { /* Final verification decides whether to warn. */ }
@@ -1617,6 +1706,9 @@ module.exports = {
   marker,
   unmark,
   services,
+  sandboxServiceComponent,
+  sandboxRunnerComponent,
+  waitForSandboxGateway,
   stop,
   stopObserved,
   installWriter,

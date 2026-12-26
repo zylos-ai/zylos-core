@@ -13,6 +13,7 @@ import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readZylosConfigOrThrow } from '../config.js';
 import { ecosystemStartEnvironment } from '../pm2.js';
+import maintenance from '../upgrade-maintenance.cjs';
 import { applyBinLinkChanges, ownedBinLinks } from '../bin.js';
 import { recordedSource } from '../components.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
@@ -116,11 +117,9 @@ export async function findService(root, service, name, runPm2 = (root, ...args) 
   const [match] = matches;
   const args = Array.isArray(match.pm2_env?.args) ? match.pm2_env.args : [];
   const runnerIndex = args[0] === '--disable-sigusr1' ? 1 : 0;
-  const [script, options] = args.slice(runnerIndex);
-  let command;
-  try { command = JSON.parse(options); } catch { /* Reject an unrelated service below. */ }
+  const script = args[runnerIndex];
   const usesRunner = typeof script === 'string' && script.endsWith('/cli/lib/sandbox/runner.js');
-  const isSandbox = usesRunner && command?.name === name && command.root === root && command.opId === undefined;
+  const isSandbox = maintenance.sandboxRunnerComponent(args, root) === name;
   const directory = path.join(root, '.claude/skills', name);
   const executable = match.pm2_env?.pm_exec_path;
   const isHost = !usesRunner && (match.pm2_env?.ZYLOS_COMPONENT === name ||
