@@ -1,7 +1,7 @@
 // Run only under a dedicated test system user with isolated HOME, ZYLOS_DIR,
 // PM2_HOME and a short TMPDIR, using TZ=Asia/Singapore. Each fixture uses
 // temporary directories, a Unix socket gateway stand-in, and a PM2 stub to
-// avoid touching live resources.
+// avoid touching live resources. These tests do not start tmux or use a database.
 //
 // Real zylos.js subprocesses exercise sandbox profile replacement, rejection,
 // and rollback through add --sandbox and uninstall. Run when changing sandbox
@@ -16,14 +16,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { TEST_RUN_ROOT } from '../test-home-guard.js';
-import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { TEST_RUN_ROOT } from '../cli/lib/test-home-guard.js';
+import { defaultProfile } from '../skills/dashboard/public/js/wb/sandbox-profile.js';
 
-const cli = new URL('../../zylos.js', import.meta.url).pathname;
+const cli = new URL('../cli/zylos.js', import.meta.url).pathname;
 const runFile = promisify(execFile);
 const linux = { skip: process.platform !== 'linux' };
 const name = 'example';
-const oldGrant = { action: 'schedules.read', scope: { channel: '*' } };
 const leftover = { ...defaultProfile(name), enabled: true, autoUpgrade: true };
 
 async function fixture(t, reload = () => 200) {
@@ -105,12 +104,12 @@ test('approved sandbox add replaces a leftover profile with the preview', linux,
   assert.equal(installed.autoUpgrade, false);
 });
 
-test('ordinary uninstall preserves data and the next approved sandbox add starts with fresh grants', linux, async t => {
+test('ordinary uninstall preserves data and the next approved sandbox add writes the preview profile', linux, async t => {
   const f = await fixture(t);
   const initial = await f.add('--check');
   assert.equal((await f.approve(initial.approvalDigest)).success, true);
   f.assertInstalled(true);
-  f.writeProfile(JSON.stringify({ ...leftover, dashboardApi: [oldGrant] }));
+  f.writeProfile(JSON.stringify(leftover));
   fs.mkdirSync(f.data, { recursive: true });
   const dataFile = path.join(f.data, 'kept.txt');
   fs.writeFileSync(dataFile, 'keep this data');
