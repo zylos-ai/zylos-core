@@ -1,3 +1,12 @@
+// Run only under a dedicated test system user with isolated HOME, ZYLOS_DIR,
+// PM2_HOME and a short TMPDIR, using TZ=Asia/Singapore. Each fixture uses
+// temporary directories, a Unix socket gateway stand-in, and a PM2 stub to
+// avoid touching live resources.
+//
+// Real zylos.js subprocesses exercise sandbox profile replacement, rejection,
+// and rollback through add --sandbox and uninstall. Run when changing sandbox
+// install in cli/commands/add.js, profile reads in cli/lib/sandbox/profile.js,
+// or uninstall profile handling. Skip on non-Linux or for unrelated changes.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
@@ -61,6 +70,7 @@ async function fixture(t, reload = () => 200) {
     };
     const result = await runFile(process.execPath, [cli, ...args, '--yes', '--json'],
       { cwd: root, env, timeout: 10000 }).catch(error => error);
+    assert.ok(!result.signal, 'CLI terminated by signal ' + result.signal);
     assert.equal(result.code ?? 0, expected, result.stdout + result.stderr || result.message);
     return JSON.parse(result.stdout);
   }
