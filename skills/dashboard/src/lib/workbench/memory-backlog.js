@@ -55,10 +55,10 @@ const listed = row => (known(row.count) && row.count > 0) || Boolean(row.reason)
 /**
  * A group is late once the Dream that should have read its oldest pending message started more than an hour ago.
  * When the time zone, the Dream hour (0-23) or the time helpers cannot be read, or the Dream time cannot be worked
- * out, it is late after a day instead.
+ * out, it is late after a day instead. With daily dreaming turned off no Dream is scheduled, so no group is late.
  */
 export function createMemoryBacklog({ zylosDir, getSnapshot, groupBacklog, dreamSchedule = () => null,
-  loadBudgets = budgetModule, loadTime = timeModule, now = Date.now } = {}) {
+  dreamEnabled = () => true, loadBudgets = budgetModule, loadTime = timeModule, now = Date.now } = {}) {
   async function budgets() {
     try {
       const { BUDGETS, WARN_THRESHOLDS, measureMemoryText } = await loadBudgets();
@@ -78,6 +78,8 @@ export function createMemoryBacklog({ zylosDir, getSnapshot, groupBacklog, dream
       .filter(([key]) => key !== null));
     const keys = [...rows.keys()];
     const reads = await readAll(groupBacklog, keys);
+    let dreaming = true;
+    try { dreaming = dreamEnabled() !== false; } catch {}
     let schedule = null;
     try {
       const { timeZone, hour } = dreamSchedule() ?? {};
@@ -99,7 +101,7 @@ export function createMemoryBacklog({ zylosDir, getSnapshot, groupBacklog, dream
         sessionGroup, displayName: row.name?.displayName ?? null,
         c4: { componentName: row.c4?.componentName ?? null },
         count: backlog.count ?? null, firstAt,
-        aged: parseSessionGroup(sessionGroup) !== null && Number.isFinite(firstMillis) && at > lateAfter(firstMillis),
+        aged: dreaming && parseSessionGroup(sessionGroup) !== null && Number.isFinite(firstMillis) && at > lateAfter(firstMillis),
         ...(backlog.reason ? { reason: backlog.reason } : {}),
       };
     }).filter(listed);

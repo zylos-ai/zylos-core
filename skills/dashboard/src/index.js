@@ -444,9 +444,11 @@ const groupConfig = createGroupConfig({ zylosDir: config.zylosDir });
 const groupBacklog = createGroupBacklog({ c4Reader,
   readConfig: () => readConfigStrict(path.join(config.zylosDir, '.zylos', 'config.json')) });
 // The supervisor's Dream schedule: the instance time zone and memory_dream_hour (default 08:00). Unknown zone: none.
+// It schedules no Dream while daily dreaming is turned off.
 const memoryBacklog = createMemoryBacklog({ zylosDir: config.zylosDir, getSnapshot: at => workbench.getSnapshot(at), groupBacklog,
   dreamSchedule: () => { const timeZone = instanceTz();
-    return timeZone ? { timeZone, hour: Number(loadZylosConfig(config.zylosDir).memory_dream_hour ?? 8) } : null; } });
+    return timeZone ? { timeZone, hour: Number(loadZylosConfig(config.zylosDir).memory_dream_hour ?? 8) } : null; },
+  dreamEnabled: () => dreamEnabledSetting(loadZylosConfig(config.zylosDir)) });
 function recordDashboardInterrupt(record) {
   recordGroupInterrupt(store, record);
 }
