@@ -66,3 +66,14 @@ test('a backlog is late after a day when the Dream time cannot be worked out', a
     assert.equal(await lateAt(input, '2026-11-21T17:01:00Z'), true, name);
   }
 });
+
+test('groups whose oldest messages fall on different local dates wait for different Dreams', async () => {
+  const firsts = { origin: '2026-11-20 17:00:00', 'chat:later': '2026-11-21 17:00:00' }; // 01:00 on 11-21 and 11-22
+  const { groups } = await createMemoryBacklog({
+    getSnapshot: async () => ({ view: 'multi', rows: Object.keys(firsts).map(sessionGroup => ({ sessionGroup })) }),
+    groupBacklog: { many: async keys => keys.map(key => ({ count: 1, firstAt: firsts[key] })) },
+    dreamSchedule: () => ({ timeZone: 'Asia/Singapore', hour: 8 }),
+    loadBudgets: async () => { throw new Error('not read'); },
+  })(Date.parse('2026-11-22T01:01:00Z'));
+  assert.deepEqual(Object.fromEntries(groups.map(row => [row.sessionGroup, row.aged])), { origin: true, 'chat:later': false });
+});
