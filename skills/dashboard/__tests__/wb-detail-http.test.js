@@ -297,4 +297,32 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.equal(result.evictExempt, true);
     assert.equal(startStore.listSlotOccupancy().find(row => row.sessionGroup === group)?.evictExempt, true);
   });
+
+  // Run when the automatic dreaming switch's instance field or defaults route changes.
+  // Uses the real Core config reader and lock on this fixture's private config file.
+  await t.test('the automatic dreaming switch is read from and saved through the instance routes', async () => {
+    const configFile = path.join(root, '.zylos/config.json');
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify({ memory_dream_enabled: 'false' }));
+    const readSwitch = async () => {
+      const response = await request('/api/instance');
+      assert.equal(response.status, 200);
+      return (await response.json()).dream_enabled;
+    };
+    const save = enabled => fetch(origin + '/api/instance/defaults', {
+      method: 'PUT', signal: AbortSignal.timeout(3000),
+      headers: { Authorization: `Bearer ${tokens.admin}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'dream-enabled', enabled }),
+    });
+    assert.equal(await readSwitch(), false, 'a saved "false" string means automatic dreaming is off');
+    const invalid = await save('no');
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).error.code, 'invalid_dream_enabled');
+    assert.deepEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')), { memory_dream_enabled: 'false' });
+    const saved = await save(true);
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).dream_enabled, true);
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).memory_dream_enabled, true);
+    assert.equal(await readSwitch(), true);
+  });
 });
