@@ -841,7 +841,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     redrawEngine();
     showObservedSwitch(next);
   }
-  // ─── Nightly dreaming model and effort of the current engine ───
+  // ─── Daily dreaming model and effort of the current engine ───
   dream = renderDream(root, { instance, runtimeOptions: runtime => metadata[runtime], document, t, execute, confirm, technical,
     loadCatalog: runtime => rows[runtime]?.loadCatalog(),
     writable: () => !destroyed && writable() });

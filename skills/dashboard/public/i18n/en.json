@@ -234,6 +234,7 @@
   "result.hot_ttl_set": "Idle reclaim time set to {minutes} minutes. It applies at the next reclaim check.",
   "result.threshold_set": "Rotation threshold set to {value}% of the model window",
   "result.dream_saved": "Memory dreaming setting saved",
+  "result.invalid_dream_enabled": "Automatic dreaming must be turned on or off",
   "result.unknown_action": "Unknown action",
   "result.upgrade_state_unreadable": "Core upgrade state is unreadable. Retry when the state is readable.",
   "result.upgrade_saved": "Changes were saved. Restart sessions after the Core upgrade finishes.",

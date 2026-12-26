@@ -309,3 +309,60 @@ test('the dream card loads the catalog of a runtime the model editor is not show
   await tick();
   assert.deepEqual(values(byId(root, 'settings-dream-model')), ['', 'gemini-helium', 'gemini-4-carbon', 'gemini-pro-orchestrator']);
 });
+
+// ─── Automatic dreaming switch (workspace-wide `instance.dream_enabled`) ───
+
+const codexDream = { model: null, effort: null, default_model: 'gpt-a', default_effort: null, efforts: [] };
+function switchCard(dreamEnabled, extra = {}) {
+  const document = selectDocument(), root = document.createElement('div');
+  const instance = { default_runtime: 'codex', defaults: { codex: { dream: codexDream }, agy: { dream: agyDream() } },
+    ...(dreamEnabled !== undefined && { dream_enabled: dreamEnabled }) };
+  const api = renderDream(root, { document, t, runtimeOptions: () => ({ runtime: 'codex', models: [{ id: 'gpt-a' }] }), instance, ...extra });
+  const node = id => byId(root, 'settings-dream-enabled' + id);
+  const row = () => allNodes(root).find(item => item.contains?.(node('')) && item.className?.includes('wb-dream-enabled'));
+  return { root, api, instance, toggle: () => node(''), note: () => node('-note'), result: () => node('-result'), row };
+}
+const flip = (toggle, checked) => { toggle.checked = checked; toggle.dispatch('change'); };
+
+test('the dream switch shows the workspace value and keeps it when the runtime changes', () => {
+  const view = switchCard(false);
+  assert.equal(view.row().hidden, false);
+  assert.equal(view.toggle().checked, false);
+  assert.equal(view.toggle().disabled, false);
+  assert.equal(view.note().textContent, 'wb.settings.dream.enabledOff');
+  const toggle = view.toggle();
+  view.api.apply({ ...view.instance, default_runtime: 'agy' });
+  assert.equal(view.toggle(), toggle, 'the switch is not redrawn with the runtime fields');
+  assert.equal(view.toggle().checked, false);
+  view.api.apply({ ...view.instance, default_runtime: 'agy', dream_enabled: true });
+  assert.equal(view.toggle().checked, true, 'a value saved elsewhere replaces the shown one');
+  assert.equal(view.note().textContent, 'wb.settings.dream.enabledOn');
+});
+
+test('turning the dream switch off asks first, then sends a strict boolean and shows the saved value', async () => {
+  const sent = [], asked = [];
+  let answer = false;
+  const execute = async (action, body, options) => { sent.push([action, body, options]); return { ok: true, dream_enabled: false }; };
+  const view = switchCard(true, { execute, confirm: async (text, options) => { asked.push([text, options.title]); return answer; } });
+  flip(view.toggle(), false);
+  await tick(); await tick();
+  assert.deepEqual(sent, [], 'a cancelled confirmation sends nothing');
+  assert.equal(view.toggle().checked, true);
+  answer = true;
+  flip(view.toggle(), false);
+  assert.equal(view.toggle().checked, true, 'the saved value stays shown until the server accepts the change');
+  await tick(); await tick();
+  assert.deepEqual(asked, [['wb.settings.dream.confirmOff', 'wb.settings.confirm.dream'], ['wb.settings.dream.confirmOff', 'wb.settings.confirm.dream']]);
+  assert.deepEqual(sent, [['set-dream-enabled', { enabled: false }, { confirmed: true }]]);
+  assert.equal(view.toggle().checked, false);
+  assert.equal(view.note().textContent, 'wb.settings.dream.enabledOff');
+  assert.equal(view.result().textContent, 'wb.settings.dream.enabledSaved');
+  view.api.apply(null, 'codex');
+  assert.equal(view.toggle().checked, false, 'a later redraw keeps the accepted value');
+});
+
+test('the dream switch is saved through the instance defaults resource', async () => {
+  const { instanceActionRequest } = await import('../public/js/wb/group-data.js');
+  assert.deepEqual(instanceActionRequest('set-dream-enabled', { enabled: false }),
+    { method: 'PUT', path: '/api/instance/defaults', body: { enabled: false, kind: 'dream-enabled' } });
+});
