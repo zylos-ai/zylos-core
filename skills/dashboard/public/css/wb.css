@@ -2465,3 +2465,6 @@ main:has(> #tab-components.active) { padding: 0; }
   .cs-sbx-cmdbox { flex-direction: column; align-items: stretch; }
   .cs-sbx-save { bottom: 0; }
 }
+.wb-dream-enabled { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--wb-line); }
+.wb-dream-enabled[hidden] { display: none; }
+.wb-dream-enabled > .wb-note { margin: 0; }

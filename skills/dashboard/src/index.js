@@ -131,7 +131,7 @@ import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
 import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-requests.js';
 import { notifySettingsRequest } from './lib/settings-request-notice.js';
-import { handleAction } from './lib/actions.js';
+import { dreamEnabledSetting, handleAction } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
 import { groupRuntimeInfo } from './lib/group-model-state.js';
 import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runtimeDefaults, handleRuntimeOptions } from './lib/runtime-api.js';
@@ -523,6 +523,7 @@ function buildInstancePayload() {
   const { avatar, ...identity } = config.agent;
   return { agent: { ...identity, ...agentColor(identity.name), avatar_version: avatarFileInfo(avatar)?.version ?? null },
     tz: instanceTz(), public_address: publicAddress(zylosConfig),
+    dream_enabled: dreamEnabledSetting(zylosConfig),
     session_mode: observed.sessionModeStatus ?? { sessionMode: readFleetSessionMode(), transition: null, globalGate: null, blocked: null, supervisor: 'unknown', lastCompleted: null, lastEvents: [] }, default_runtime: defaultRuntime(zylosConfig), defaults,
     operation_in_progress: runtimeOperation,
     versions: Object.fromEntries(['zylos', ...DASHBOARD_RUNTIMES].map(runtime => [runtime, runtimeVersionRecord(runtime)])),
@@ -1699,8 +1700,9 @@ export function createServer() {
         const body = await readJsonBody(req, 4096, { allowEmpty: Boolean(instanceAction) });
         const action = instanceAction ? (instanceAction[1] === 'upgrade-runtime' ? 'upgrade-cc' : instanceAction[1])
           : ({ model: 'switch-model', effort: 'switch-effort', threshold: 'set-threshold', 'session-hot-ttl': 'set-session-hot-ttl',
-            'dream-model': 'set-dream-model', 'dream-effort': 'set-dream-effort', 'notice-language': 'set-notice-language' }[body?.kind]);
-        if (!action) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_DEFAULT', message: 'Choose model, effort, threshold, session-hot-ttl, dream-model, dream-effort or notice-language' } }); return; }
+            'dream-model': 'set-dream-model', 'dream-effort': 'set-dream-effort', 'dream-enabled': 'set-dream-enabled',
+            'notice-language': 'set-notice-language' }[body?.kind]);
+        if (!action) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_DEFAULT', message: 'Choose model, effort, threshold, session-hot-ttl, dream-model, dream-effort, dream-enabled or notice-language' } }); return; }
         const operation = ['switch-runtime', 'upgrade-runtime'].includes(instanceAction?.[1]) ? instanceAction[1] : null;
         if (operation && runtimeOperation) {
           sendCommandJson(res, 409, { ok: false, error: 'operation_in_progress', messageKey: 'result.operation_in_progress', operation: runtimeOperation });

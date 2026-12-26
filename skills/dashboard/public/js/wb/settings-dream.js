@@ -6,7 +6,8 @@ const effortText = (value, t) => { const key = 'effort.' + value, label = t(key)
 const KINDS = ['model', 'effort'];
 
 /**
- * The nightly dreaming model and effort of the instance's current runtime. `instance.defaults[runtime].dream`
+ * Whether dreaming runs automatically, for the whole workspace (`instance.dream_enabled`, the same under every
+ * runtime; a machine that does not report it shows no switch), then the daily dreaming model and effort of the instance's current runtime. `instance.defaults[runtime].dream`
  * carries what is saved (`model`/`effort`, null meaning the runtime default), the defaults and the efforts the
  * runtime accepts for the effective model; the model list and the efforts of other models come from that runtime's
  * current options (`runtimeOptions(runtime)`), whose catalog may arrive after the card is drawn: `loadCatalog(runtime)`
@@ -15,14 +16,54 @@ const KINDS = ['model', 'effort'];
 export function renderDream(root, { instance, runtimeOptions = () => null, loadCatalog = () => {}, document = root.ownerDocument,
   t = key => key, execute, confirm = async () => false, writable = () => true, technical = () => false } = {}) {
   const { card } = settingsCard(document, { icon: 'moon', title: t('wb.settings.dream.title'),
-    sub: technical() ? 'zylos config memory_dream_model / memory_dream_effort' : '' });
+    sub: technical() ? 'zylos config memory_dream_enabled / memory_dream_model / memory_dream_effort' : '' });
   card.id = 'settings-dream';
   const body = element(document, 'div', undefined, 'wb-pref-c');
   const result = element(document, 'span', '', 'wb-note wb-action-result');
   result.id = 'settings-dream-result'; result.setAttribute('role', 'status');
-  card.append(body);
+  // Automatic dreaming: one switch for the workspace, kept outside the runtime's fields so a runtime change leaves it.
+  const toggleRow = element(document, 'div', undefined, 'wb-pref-c wb-dream-enabled');
+  const toggleLabel = element(document, 'label', undefined, 'wb-switch-l');
+  const toggle = element(document, 'input', undefined, 'wb-switch');
+  toggle.id = 'settings-dream-enabled'; toggle.type = 'checkbox'; toggle.setAttribute('role', 'switch');
+  toggleLabel.append(toggle, element(document, 'span', t('wb.settings.dream.enabled')));
+  const toggleNote = element(document, 'p', '', 'wb-note'); toggleNote.id = 'settings-dream-enabled-note';
+  toggle.setAttribute('aria-describedby', toggleNote.id);
+  const toggleResult = element(document, 'span', '', 'wb-note wb-action-result');
+  toggleResult.id = 'settings-dream-enabled-result'; toggleResult.setAttribute('role', 'status');
+  toggleRow.append(toggleLabel, toggleNote, toggleResult);
+  card.append(toggleRow, body);
   root.append(card);
-  let runtime = instance?.default_runtime ?? null, saved = null, busy = false, view = null;
+  let runtime = instance?.default_runtime ?? null, saved = null, busy = false, view = null, enabled = null, switching = false;
+
+  function drawEnabled() {
+    enabled = typeof instance?.dream_enabled === 'boolean' ? instance.dream_enabled : null;
+    toggleRow.hidden = enabled === null;
+    toggle.checked = enabled === true;
+    toggleNote.textContent = enabled === null ? '' : t(enabled ? 'wb.settings.dream.enabledOn' : 'wb.settings.dream.enabledOff');
+  }
+  // The switch shows the saved value until the server accepts a new one; a cancel or failure puts it back.
+  async function setEnabled(next) {
+    toggle.checked = enabled === true;
+    if (busy || switching || enabled === null || next === enabled || !writable()) return;
+    if (!(await confirm(t(next ? 'wb.settings.dream.confirmOn' : 'wb.settings.dream.confirmOff'),
+      { title: t('wb.settings.confirm.dream'), danger: false }))) return;
+    if (busy || switching || !writable()) return;
+    switching = true; toggleResult.textContent = ''; refresh();
+    let message = t('wb.settings.saveFailed'), accepted = null;
+    try {
+      const reply = await execute('set-dream-enabled', { enabled: next }, { confirmed: true });
+      if (typeof reply?.dream_enabled === 'boolean') { accepted = reply.dream_enabled; message = t('wb.settings.dream.enabledSaved'); }
+    } catch (error) { message = error.message; }
+    finally {
+      switching = false;
+      if (accepted !== null) instance = { ...instance, dream_enabled: accepted };
+      drawEnabled();
+      toggleResult.textContent = message;
+      refresh();
+    }
+  }
+  toggle.addEventListener('change', () => { void setEnabled(toggle.checked); });
 
   const defaultText = kind => t('wb.settings.dream.default', { value: kind === 'model' ? saved.default_model : effortText(saved.default_effort, t) });
   function option(select, value, text, disabled = false) {
@@ -144,13 +185,13 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
   }
 
   async function submit(pending) {
-    if (busy || !pending.length || !writable()) return;
+    if (busy || switching || !pending.length || !writable()) return;
     const target = runtime;
     const describe = ({ kind, value }) => t('wb.settings.dream.change.' + kind,
       { value: value == null ? defaultText(kind) : kind === 'effort' ? effortText(value, t) : value });
     if (!(await confirm([t('wb.settings.dream.confirm', { runtime: runtimeName(target) }), ...pending.map(describe)].join('\n'),
       { title: t('wb.settings.confirm.dream'), danger: false }))) return;
-    if (busy || target !== runtime || !writable()) return;
+    if (busy || switching || target !== runtime || !writable()) return;
     busy = true; refresh();
     let message = t('wb.settings.saveFailed'), latest = null;
     try {
@@ -173,8 +214,9 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
   }
 
   function refresh() {
+    const locked = busy || switching || !writable();
+    toggle.disabled = locked || enabled === null;
     if (!view) return;
-    const locked = busy || !writable();
     for (const node of [view.model, view.custom, view.effort]) node.disabled = locked;
     view.save.disabled = locked || !view.changes().length || (view.model.value === '__custom__' && !view.custom.value.trim());
     view.reset.disabled = locked || (saved.model == null && saved.effort == null);
@@ -186,7 +228,9 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
     if (view) restore(next, chosen);
   }
 
+  drawEnabled();
   draw();
+  refresh();
   return {
     refresh,
     /** A runtime's options changed (its catalog arrived or failed): redraw this one's lists, keeping any edit. */
@@ -197,6 +241,7 @@ export function renderDream(root, { instance, runtimeOptions = () => null, loadC
     /** Newer instance data, or the runtime that is now current: the card follows the instance's current runtime. */
     apply(next, current = next?.default_runtime) {
       if (next) instance = next;
+      if (!switching) { drawEnabled(); refresh(); }
       if (!current || busy) return;
       if (current !== runtime) { runtime = current; result.textContent = ''; draw(); return; }
       // Instance pushes repeat; a value saved elsewhere replaces the shown one unless it is being edited.
