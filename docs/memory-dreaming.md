@@ -8,8 +8,10 @@ review tasks.
 
 ## Pipeline
 
-Dreaming reads full delivered conversations and outgoing replies from C4,
-between each group's checkpoint and delivered frontier.
+Dreaming reads delivered conversations and outgoing replies from C4 in ID
+order after each group's checkpoint and within its delivered frontier. It
+takes the contiguous prefix before the first eligible message timestamped
+at or after midnight on the run date in the workspace time zone.
 
 1. **Extraction.** Up to three parallel calls run without tools. Each receives
    up to 150 KiB of cleaned conversation text. Outbound system notices advance
@@ -28,6 +30,13 @@ Checkpoint rules:
   second-stage input and checkpoint coverage.
 - A completed second stage with invalid result JSON still advances coverage,
   and its unparsed reply is recorded for inspection.
+
+The weekly global rules review and page tidy record completion separately in
+`activity-monitor/memory-dreaming/weekly-tidy.json`. If either step has not
+completed since the most recent configured tidy weekday, it runs the next
+time a round reaches the weekly stage. See the
+[dreaming reference](../skills/zylos-memory/references/dreaming.md) for configuration
+and completion rules.
 
 ## Lease and limits
 
@@ -87,8 +96,9 @@ meanwhile.
 
 ## Weekly tidy: global rules review
 
-If the global rules review call or its inputs fail, the round reports a warning
-and continues the reference-page tidy. A workspace with no global rules file
-has nothing to review. On a legacy workspace with a global rules file, the
-system portion becomes available to this review after split instruction
-migration.
+If the global rules review call or its inputs fail, the round reports a warning,
+continues the reference-page tidy, and retries the review in the next eligible
+round. A workspace with no global rules file has nothing to review. A pending
+split instruction migration produces a warning and records the rules step as
+complete for the current weekly period. Once the migration finishes, the
+system portion is available for review at the next weekly anchor.

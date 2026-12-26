@@ -353,5 +353,5 @@ export async function tidyReference({ root, date, call, condense, repair, mutate
     }
     if (outcome) warn(outcome);
   }
-  return errors;
+  return { completed: result !== undefined, warnings: errors };
 }

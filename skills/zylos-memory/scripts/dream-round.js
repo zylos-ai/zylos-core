@@ -98,10 +98,10 @@ function publishDiary(root, date, text) {
 }
 
 /** One independent run. Opening a model call and publishing effects are separate operations. */
-export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday, runtime, db, model, directory, token, mutate, enqueue, send, alertTarget, skipOwnerApproval, signal, stats }) {
+export async function runDreamRound({ root, date, timezone, beforeTimestamp, weekly, runtime, db, model, directory, token, mutate, enqueue, send, alertTarget, skipOwnerApproval, signal, stats }) {
   const corrections = readCorrections(root);
   const variables = promptVariables(root, timezone, corrections);
-  const conversations = db.getDreamConversations();
+  const conversations = db.getDreamConversations({ beforeTimestamp });
   const { batches, noticeOnly } = makeDreamBatches(conversations, date, timezone);
   stats.stage1.batches = batches.length;
   const results = new Array(batches.length);
@@ -173,17 +173,21 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
     candidates = result?.rule_candidates ?? [];
   }
   signal?.throwIfAborted();
-  const weekly = weekday === tidyWeekday;
   let cleanupCandidates = [];
-  if (weekly) {
+  if (weekly?.rulesDue) {
+    let reviewed = false;
     try {
       cleanupCandidates = await reviewGlobalRules({ root, runtime, date, invoke: options => invoke('ruleCleanup', options) });
+      reviewed = true;
     } catch (error) {
+      // A pending migration requires operator action. Remind once per weekly period.
+      reviewed = error.code === 'SPLIT_INSTRUCTIONS_PENDING';
       warnings.push({
         zh: `每周全局规则审查未能完成：${error.message}`,
         en: `Weekly global rule review could not finish: ${error.message}`,
       });
     }
+    if (reviewed && !cleanupCandidates.length) await weekly.markDone('rules_last_date');
   }
   signal?.throwIfAborted();
   let review = candidates.length || cleanupCandidates.length;
@@ -212,34 +216,41 @@ export async function runDreamRound({ root, date, timezone, weekday, tidyWeekday
       ? " For Who I Am, propose a change only if it still has template wording, is clearly outdated, or the agent's name, environment, or core responsibilities have changed for the long term. Temporary assignments do not qualify."
       : '';
     const content = `Memory dreaming found ${candidates.length} rule candidate(s) and ${personalityCandidates.length} identity candidate(s)${cleanupCount}. Read ${file} and follow references/${reference} in the zylos-memory skill.${identityCheck}`;
+    let enqueued = false;
     try {
       const queued = await enqueue(['enqueue', '--content', content, '--no-ack-suffix']);
       if (!queued.ok) throw new Error(queued.output);
+      enqueued = true;
     } catch {
       warnings.push({
         zh: `记忆做梦未能将候选项加入审查队列。审查材料：${file}`,
         en: `Memory dreaming could not queue the candidate review. Review material: ${file}`,
       });
     }
+    if (enqueued && cleanupCandidates.length) await weekly.markDone('rules_last_date');
   }
   if (thinkingBefore) {
     const summary = thinkingPatternsSummary(thinkingBefore.entries, readThinkingPatterns(root, thinkingPath).entries);
     if (summary) await send(summary);
   }
   signal?.throwIfAborted();
-  if (weekly) {
+  if (weekly?.tidyDue) {
+    let tidyCompleted = false;
     try {
-      warnings.push(...await tidyReference({ root, date, repair, mutate, stats: stats.tidy,
+      const tidy = await tidyReference({ root, date, repair, mutate, stats: stats.tidy,
         call: input => retry(input => invoke('tidy', { input }), input, answer => parseDreamResult('tidy', answer)),
         condense: (input, check) => retry(input => invoke('condense', { input }), input,
           answer => check(parseDreamResult('condense', answer).body)),
-      }));
+      });
+      tidyCompleted = tidy.completed;
+      warnings.push(...tidy.warnings);
     } catch (error) {
       warnings.push({
         zh: `每周记忆整理未能完成：${error.message}`,
         en: `Weekly memory tidy could not finish: ${error.message}`,
       });
     }
+    if (tidyCompleted) await weekly.markDone('tidy_last_date');
   }
   return { failedBatches, failed: failedBatches.length > 0, warnings };
 }

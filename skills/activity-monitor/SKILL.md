@@ -118,7 +118,7 @@ Handoff threshold: see [guardian-internals](references/guardian-internals.md#con
 
 ## Memory Dream
 
-The supervisor starts Memory Dream in a separate process (02:00 by default).
+The supervisor starts Memory Dream in a separate process (08:00 by default).
 See [Memory Dream](../zylos-memory/SKILL.md) for its schedule settings, the
 process and diagnostics.
 
@@ -126,7 +126,7 @@ process and diagnostics.
 
 The activity monitor runs a daily git commit of the `memory/` directory.
 
-- **Schedule**: During the 3:00 AM local hour, including during a mode transition; it does not catch up after that hour
+- **Schedule**: On the first available tick at or after 3:00 AM local time, including during a mode transition. A failed run is retried the next day.
 - **Persisted state**: `~/zylos/activity-monitor/daily-memory-commit-state.json`
 
 Timezone, script, deduplication and file rules: see [guardian-internals](references/guardian-internals.md#daily-memory-commit).

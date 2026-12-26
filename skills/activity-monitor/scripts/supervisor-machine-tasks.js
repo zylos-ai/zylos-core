@@ -15,6 +15,7 @@ const { readSessionMode, readZylosConfigOrThrow } = await loadCoreModule('config
 const { readRuntimeHealth, readAccountUsage } = await loadCoreModule('session-state-reader.js');
 const { zylosRoot } = await loadCoreModule('session-group-paths.js');
 const { refreshCatalog } = await loadCoreModule('model-catalog.js');
+const { dreamEnabled } = await loadCoreModule('dream-settings.js');
 const { readWorkspaceTimezone } = await loadCoreModule('env.js');
 const number = (value, fallback) => Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : fallback;
 const enabled = (value, fallback) => value === undefined ? fallback : value === true || value === 'true';
@@ -92,14 +93,14 @@ export class SupervisorMachineTasks {
     this.daily('daily-memory-commit-state',3,parts,async()=>{
       const output=String(await this.execute(fileURLToPath(new URL('../../zylos-memory/scripts/daily-commit.js',import.meta.url)),30000)??'').trim();
       if(output)this.log(`daily-memory-commit-state: ${output}`);
-    },{recordFailure:true});
+    },{catchUp:true,recordFailure:true});
     this.daily('model-catalog-refresh-state', 1, parts, async () => {
       const { status, revision, reason } = await this.refresh({ zylosDir: this.zylosDir });
       if (status === 'failed') throw new Error(`Model catalog refresh failed: ${reason}`);
       this.log(`model-catalog-refresh-state: ${status} (revision ${revision})`);
     }, { catchUp: true, recordFailure: true });
-    if (!context.transition) {
-      this.daily('daily-memory-dream-state', Number(config.memory_dream_hour ?? 2), parts, async () => {
+    if (!context.transition && dreamEnabled(config)) {
+      this.daily('daily-memory-dream-state', Number(config.memory_dream_hour ?? 8), parts, async () => {
         const output = await this.execute(fileURLToPath(new URL('../../zylos-memory/scripts/dream.js', import.meta.url)), undefined, {
           args: [parts.date], signal: this.dreamAbort.signal, env: systemSendEnvironment({ ...process.env, ZYLOS_DIR: this.zylosDir }),
         });

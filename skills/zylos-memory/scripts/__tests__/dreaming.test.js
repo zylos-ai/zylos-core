@@ -12,6 +12,8 @@ import { parseDreamResult } from '../dream-results.js';
 import { ruleReviewMaterial } from '../dream-rule-review.js';
 import { DREAM_BATCH_BYTES, makeDreamBatches } from '../dream-history.js';
 import { instructionPaths } from '../../../../cli/lib/runtime/instruction-builder.js';
+import { fixture as c4Fixture } from '../../../comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
+import * as shared from '../shared.js';
 import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } from '../../../../cli/lib/runtime/index.js';
 
 function fixture(t) {
@@ -31,6 +33,8 @@ const responses = groups => JSON.stringify({ groups: groups.map(group => ({ grou
 const empty = { diary: '', rule_candidates: [], pages_changed: [], pages_created: [], skipped: [] };
 const ruleItem = (text, source, c4_ids) => ({ about: 'work', matter: 'Fixtures', facets: ['lesson'], reusable: true, from: 'owner', text, source, c4_ids });
 const ruleCandidate = (text, source, c4_ids) => ({ text, source, c4_ids, owner_stated: true, destination: 'rules' });
+const weeklyState = 'activity-monitor/memory-dreaming/weekly-tidy.json';
+const weeklyDone = date => ({ rules_last_date: date, tidy_last_date: date });
 const tidy = { merged: [], uncertain: [], read_not_merged: [], status_changes: [] };
 
 function fakeDatabase(conversations) {
@@ -66,7 +70,8 @@ test('run records keep the stats contract on success and failure', async t => {
   const tools = { toolCalls: 2, toolResultBytes: 17, maxToolResultBytes: 11 };
 
   for (const failed of [false, true]) {
-    const { root, read } = fixture(t);
+    const { root, read, write } = fixture(t);
+    write(weeklyState, JSON.stringify(weeklyDone('2026-11-22')));
     await runDream({ root, config: {}, date: '2026-11-23', timezone: 'Asia/Singapore',
       database: () => fakeDatabase([raw('origin', [message(1, 'message')])]), send: () => {},
       newModel: () => ({ stage, reportToolStats }) => {
@@ -239,6 +244,7 @@ test('merge process failure keeps all coverage and alerts once during consecutiv
 
 test('a completed dream queues the rule review for Origin and publishes the diary and repaired pages', async t => {
   const { root, read, write } = fixture(t);
+  write(weeklyState, JSON.stringify(weeklyDone('2026-11-29')));
   const db = fakeDatabase([raw('origin', [
     message(96383, '<smart-mode>omit this</smart-mode>Owner message about fixtures'),
     message(96384, 'Another source ' + '😀'.repeat(4000)),
@@ -341,7 +347,8 @@ test('rule citations require integer arrays and are restricted to the extracted 
 });
 
 test('system notices advance coverage without reaching models or prompting a same-date rerun', async t => {
-  const { root } = fixture(t);
+  const { root, write } = fixture(t);
+  write(weeklyState, JSON.stringify(weeklyDone('2026-11-22')));
   const systemNotice = id => ({ ...message(id, 'system-only text'), delivery_action: 'system_notice' });
   const rows = [message(1, 'first'), systemNotice(2)];
   const db = fakeDatabase([raw('origin', rows), raw('chat:notice-only', [systemNotice(3)])]);
@@ -407,7 +414,7 @@ test('weekly tidy reviews once, archives by refreshed status, then condenses eac
   }
   rebuild(root);
   const reviews = [], condensed = [];
-  const errors = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [],
+  const { completed, warnings: errors } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [],
     call: async input => {
       reviews.push(input);
       assert.doesNotMatch(input, /## Large pages/);
@@ -429,6 +436,7 @@ test('weekly tidy reviews once, archives by refreshed status, then condenses eac
       return check(`## Current\nCondensed ${file}`);
     },
   });
+  assert.equal(completed, true);
   assert.equal(reviews.length, 1);
   assert.deepEqual(condensed, ['large-3', 'large-2', 'large-1', 'large-0'].map(ref));
   assert.deepEqual(errors.map(error => error.en.match(/reference\/\S+\.md/)[0]), [ref('large-2'), ref('large-1')]);
@@ -451,7 +459,7 @@ test('a body too long for one call is condensed from notes on parts cut at entry
   rebuild(root);
   const rounds = [[]];
   let final;
-  const errors = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], call: async () => tidy,
+  const { completed, warnings: errors } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], call: async () => tidy,
     condense: async (input, check) => {
       const part = input.match(/^## (Body|Notes) part (\d+) of (\d+)\n([\s\S]*)$/m);
       if (!part) { final = input; return check('## Current\nFrom notes'); }
@@ -463,6 +471,7 @@ test('a body too long for one call is condensed from notes on parts cut at entry
       return check(rounds.length === 1 ? `## Notes ${part[2]}\n${'- n\n'.repeat(20000)}` : `## Notes\nround 2 notes ${part[2]}`);
     },
   });
+  assert.equal(completed, true);
   assert.deepEqual(errors, []);
   assert.equal(rounds.length, 2);
   assert.ok(rounds[0].length > 1);
@@ -482,7 +491,7 @@ test('notes that do not shorten the text stop condensing the page and leave it u
   rebuild(root);
   const original = read(`memory/${ref}`);
   const labels = [];
-  const errors = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], call: async () => tidy,
+  const { completed, warnings: errors } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], call: async () => tidy,
     condense: async (input, check) => {
       const part = input.match(/^## (Body|Notes|Notes on the body)\b.*\n([\s\S]*)$/m);
       labels.push(part[1]);
@@ -491,6 +500,7 @@ test('notes that do not shorten the text stop condensing the page and leave it u
       return check(`## Notes\n${part[2]}`);
     },
   });
+  assert.equal(completed, true);
   assert.deepEqual(errors.map(error => error.en.match(/reference\/\S+\.md/)[0]), [ref]);
   assert.ok(labels.length > 1);
   assert.ok(labels.every(label => label === 'Body'));
@@ -540,6 +550,7 @@ test('stage two receives reusable work lessons and the full text of available ru
 
 test('corrections commit after coverage, prune older dates and review types observed on a new second date', async t => {
   const { root, read, write } = fixture(t);
+  write(weeklyState, JSON.stringify(weeklyDone('2026-11-24')));
   const ledger = 'memory/reference/corrections.jsonl';
   const patterns = 'users/howard/thinking-patterns.md';
   const recurring = { type: 'Verify writes', date: '2026-11-25', text: '“Read it back”', source: 'C4 #91' };
@@ -653,7 +664,7 @@ const cleanupRows = [
     owner_prediction: 'Approve because the verification stays required.' },
 ];
 
-function weeklyFixture(t) {
+function weeklyFixture(t, { split = true } = {}) {
   const { root, read, write } = fixture(t);
   const pathsFor = runtime => instructionPaths(runtime, { zylosDir: root });
   const defaultSystem = pathsFor(DEFAULT_RUNTIME).systemPath;
@@ -669,16 +680,16 @@ function weeklyFixture(t) {
     'memory/references.md': '# References\n\nFixture migration completed on November 1.\n',
   };
   for (const [file, body] of Object.entries(docs)) write(file, body);
-  write(relative(markerPath), '{}');
+  if (split) write(relative(markerPath), '{}');
   write(relative(defaultSystem), 'Wrong system instruction fixture');
   write('memory/session-groups/origin/rules.md', 'Excluded group rule fixture');
   const calls = [], controls = [], notices = [];
-  const run = ({ date = '2026-11-22', config = {}, db = fakeDatabase([]),
+  const run = ({ date = '2026-11-22', config = {}, db = fakeDatabase([]), queueResult = { ok: true },
     model = ({ stage }) => JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: cleanupRows } : tidy),
   } = {}) => runDream({
     root, config: { runtime, ...config }, date, timezone: 'Asia/Singapore', database: () => db,
     send: notice => notices.push(notice),
-    enqueue: args => { controls.push(args); return { ok: true }; },
+    enqueue: args => { controls.push(args); return queueResult; },
     newModel: () => options => { calls.push(options); return model(options); },
   });
   const materialPath = (date = '2026-11-21') => `activity-monitor/memory-dreaming/${date}/rule-review.json`;
@@ -714,8 +725,9 @@ test('weekly cleanup reviews the full current instructions without tools or grou
   assert.equal(fx.read(fx.destination), fx.rules);
 });
 
-test('global rule cleanup makes no model call on a non-tidy date', async t => {
+test('the completed weekly steps make no model call on a later date in the same week', async t => {
   const fx = weeklyFixture(t);
+  fx.write(weeklyState, JSON.stringify(weeklyDone('2026-11-22')));
   assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
   assert.deepEqual(fx.calls, []);
   assert.deepEqual(fx.controls, []);
@@ -755,6 +767,25 @@ test('weekly cleanup and new rule candidates share one control, with deletion ap
   assert.deepEqual(shorteningOnly.cleanup_candidates, [{ ...cleanupRows[2], destination: fx.destination }]);
 });
 
+test('pending split instruction migration warns once per weekly period', async t => {
+  const fx = weeklyFixture(t, { split: false });
+  const warning = 'Weekly global rule review could not finish: Cannot identify the system-only instructions before split instruction migration';
+  for (const date of ['2026-11-22', '2026-11-29']) {
+    fx.calls.length = 0;
+    const result = await fx.run({ date });
+    assert.equal(result.failed, false);
+    assert.deepEqual(result.warnings, [warning]);
+    assert.deepEqual(fx.calls.map(call => call.stage), ['tidy']);
+    assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone(date));
+    if (date === '2026-11-22') {
+      fx.calls.length = 0;
+      assert.deepEqual((await fx.run({ date: '2026-11-23' })).warnings, []);
+      assert.deepEqual(fx.calls, []);
+    }
+  }
+  assert.deepEqual(fx.notices, [warning, warning]);
+});
+
 test('failed global rule review warns once and reference tidy still archives completed work', async t => {
   const fx = weeklyFixture(t);
   const archived = 'reference/projects/finished.md';
@@ -776,6 +807,11 @@ test('failed global rule review warns once and reference tidy still archives com
   assert.deepEqual(fx.controls, []);
   assert.equal(fs.existsSync(path.join(fx.root, fx.materialPath)), false);
   assert.equal(fx.read(fx.destination), fx.rules);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), { tidy_last_date: '2026-11-22' });
+  fx.calls.length = 0;
+  assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup']);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), { tidy_last_date: '2026-11-22', rules_last_date: '2026-11-23' });
 });
 
 test('an empty weekly cleanup result creates no review material or control', async t => {
@@ -788,6 +824,11 @@ test('an empty weekly cleanup result creates no review material or control', asy
   assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
   assert.deepEqual(fx.controls, []);
   assert.equal(fs.existsSync(path.join(fx.root, fx.materialPath)), false);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone('2026-11-22'));
+  fx.calls.length = 0;
+  assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
+  assert.deepEqual(fx.calls, []);
+  assert.deepEqual(fx.controls, []);
 });
 
 test('cleanup output requires deletion and shortening rows to have matching edit semantics', () => {
@@ -796,4 +837,145 @@ test('cleanup output requires deletion and shortening rows to have matching edit
   assert.throws(() => parse({ ...cleanupRows[2], replacement: '  ' }), /shorter nonempty rewrite/);
   assert.throws(() => parse({ ...cleanupRows[2], replacement: cleanupRows[2].original }), /shorter nonempty rewrite/);
   assert.throws(() => parse({ ...cleanupRows[2], owner_prediction: '' }), /owner_prediction.*invalid length/);
+});
+
+test('a Monday dream makes up both weekly steps and the next anchor stays on Sunday', async t => {
+  const fx = weeklyFixture(t);
+  assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone('2026-11-23'));
+  assert.equal((await fx.run({ date: '2026-11-29' })).failed, false);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone('2026-11-29'));
+});
+
+test('a weekday stored as a string uses the same weekly anchor as a number', async t => {
+  for (const weekday of [2, '2']) {
+    const fx = weeklyFixture(t);
+    const config = { memory_tidy_weekday: weekday };
+    fx.write(weeklyState, JSON.stringify(weeklyDone('2026-11-17')));
+
+    // Monday is still covered by the previous Tuesday. Wednesday makes up
+    // the missed Tuesday, and the next Tuesday is due despite the late run.
+    assert.deepEqual((await fx.run({ date: '2026-11-23', config })).warnings, []);
+    assert.deepEqual(fx.calls, []);
+    assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone('2026-11-17'));
+    for (const date of ['2026-11-25', '2026-12-01']) {
+      fx.calls.length = 0;
+      const result = await fx.run({ date, config });
+      assert.equal(result.failed, false);
+      assert.deepEqual(result.warnings, []);
+      assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
+      assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone(date));
+    }
+    assert.deepEqual(fx.notices, []);
+  }
+});
+
+test('a failed main tidy call leaves only page tidy due for the next dream', async t => {
+  const fx = weeklyFixture(t);
+  const result = await fx.run({ model: ({ stage }) => {
+    if (stage === 'tidy') throw new Error('tidy model unavailable');
+    return JSON.stringify({ cleanup_candidates: cleanupRows });
+  } });
+  assert.match(result.warnings[0], /Weekly memory tidy failed: tidy model unavailable/);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), { rules_last_date: '2026-11-22' });
+  assert.equal(fx.controls.length, 1);
+  fx.calls.length = 0;
+  assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['tidy']);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), { rules_last_date: '2026-11-22', tidy_last_date: '2026-11-23' });
+  assert.equal(fx.controls.length, 1);
+});
+
+test('failed weekly review enqueue leaves only rule review due for the next dream', async t => {
+  const fx = weeklyFixture(t);
+  const result = await fx.run({ queueResult: { ok: false, output: 'queue unavailable' } });
+  assert.match(result.warnings[0], /could not queue/);
+  assert.equal(fx.material().cleanup_candidates.length, 3);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), { tidy_last_date: '2026-11-22' });
+  fx.calls.length = 0;
+  assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup']);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), { tidy_last_date: '2026-11-22', rules_last_date: '2026-11-23' });
+});
+
+for (const { name, state, config, reason } of [
+  { name: 'invalid weekly state', state: '{"rules_last_date":"2026-02-30"}',
+    config: {}, reason: 'Invalid weekly tidy state' },
+  { name: 'invalid weekday', state: JSON.stringify(weeklyDone('2026-11-15')),
+    config: { memory_tidy_weekday: 'x' }, reason: 'memory_tidy_weekday must be an integer from 0 to 6' },
+]) {
+  test(`${name} warns and skips weekly work while the diary and coverage advance`, async t => {
+    const fx = weeklyFixture(t);
+    fx.write(weeklyState, state);
+    const db = fakeDatabase([raw('origin', [message(1, 'Daily message')])]);
+    const diary = 'Daily fixture diary.';
+    const result = await fx.run({ config, db, model: ({ stage }) =>
+      stage === 'stage1' ? responses(['origin']) : JSON.stringify({ ...empty, diary }),
+    });
+    assert.equal(result.failed, false);
+    assert.deepEqual(fx.calls.map(call => call.stage), ['stage1', 'stage2']);
+    assert.equal(db.getCoverageEnd('origin'), 1);
+    assert.match(fx.read('memory/sessions/2026-11-21.md'), /Daily fixture diary/);
+    const warning = `Weekly memory tidy skipped (${path.join(fx.root, weeklyState)}). Reason: ${reason}`;
+    assert.deepEqual(result.warnings, [warning]);
+    assert.deepEqual(fx.notices, [warning]);
+    assert.equal(fx.read(weeklyState), state);
+  });
+}
+
+test('workspace midnight handles offset changes and a skipped midnight', () => {
+  const { midnightInTimeZone } = shared;
+  assert.equal(midnightInTimeZone('2026-03-08', 'America/New_York'), '2026-03-08T05:00:00.000Z');
+  assert.equal(midnightInTimeZone('2026-03-09', 'America/New_York'), '2026-03-09T04:00:00.000Z');
+  assert.equal(midnightInTimeZone('2018-11-04', 'America/Sao_Paulo'), '2018-11-04T03:00:00.000Z');
+  assert.equal(midnightInTimeZone('2026-11-01', 'America/Havana'), '2026-11-01T04:00:00.000Z');
+});
+
+test('two dreams keep a contiguous midnight prefix through the native single-session frontier', async t => {
+  const { root, write } = fixture(t);
+  write(weeklyState, JSON.stringify(weeklyDone('2026-11-22')));
+  const { db, store } = c4Fixture(t, { readConfig: () => ({ state: 'ok', config: { session_mode: 'single' } }) });
+  function seed(id, group, timestamp, { direction = 'out', status = 'delivered', action = null } = {}) {
+    db.prepare(`INSERT INTO conversations(id, session_group, direction, channel, status, timestamp, content, delivery_action)
+      VALUES (?, ?, ?, 'chat', ?, ?, ?, ?)`).run(id, group, direction, status, timestamp, `fixture ${id}`, action);
+    db.prepare(`INSERT INTO group_heads(session_group, head_id) VALUES (?, ?)
+      ON CONFLICT(session_group) DO UPDATE SET head_id=max(head_id, excluded.head_id)`).run(group, id);
+  }
+  const before = '2026-11-22 15:59:59';
+  const midnight = Date.parse('2026-11-22T16:00:00Z') / 1000;
+  seed(1, 'origin', before);
+  seed(2, 'origin', midnight);
+  seed(3, 'origin', before);
+  seed(4, 'chat:notices', before, { action: 'system_notice' });
+  seed(5, 'chat:notices', midnight, { action: 'system_notice' });
+  seed(6, 'chat:notices', before, { action: 'system_notice' });
+  seed(7, 'chat:old', before, { direction: 'in', status: 'pending' });
+  seed(8, 'origin', before);
+  assert.equal(store.getDeliveredFrontier('origin'), 6);
+  // The global gap also bounds Origin with tomorrow's cutoff, where ID 2
+  // no longer masks the gap.
+  assert.deepEqual(store.getDreamConversations({ beforeTimestamp: '2026-11-23T16:00:00Z' })
+    .find(group => group.group === 'origin').rows.map(row => row.id), [1, 2, 3]);
+  const inputs = [];
+  const run = date => runDream({ root, config: {}, date, timezone: 'Asia/Singapore',
+    database: () => store, send: () => {},
+    newModel: () => ({ stage, input }) => {
+      if (stage === 'stage2') return JSON.stringify(empty);
+      assert.equal(stage, 'stage1');
+      inputs.push(Array.from(input.matchAll(/\(C4 #(\d+)\)/g), match => Number(match[1])));
+      return responses(['origin']);
+    },
+  });
+  assert.equal((await run('2026-11-23')).failed, false);
+  assert.deepEqual(inputs, [[1]]);
+  assert.equal(store.getCoverageEnd('origin'), 1);
+  assert.equal(store.getCoverageEnd('chat:notices'), 4);
+  assert.ok(store.claimConversation(7, { sessionMode: 'single' }));
+  assert.ok(store.markDelivered(7, { sessionId: 'fixture', sessionGroup: 'origin' }));
+  assert.equal((await run('2026-11-24')).failed, false);
+  assert.deepEqual(inputs, [[1], [2, 3, 7, 8]]);
+  assert.equal(store.getCoverageEnd('origin'), 8);
+  assert.equal(store.getCoverageEnd('chat:notices'), 6);
+  assert.deepEqual(store.getDreamConversations(), []);
 });

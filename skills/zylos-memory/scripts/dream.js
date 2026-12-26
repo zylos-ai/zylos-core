@@ -10,12 +10,44 @@ import { dreamLock, dreamRunDirectory, DREAM_HEARTBEAT_MS } from './dream-lock.j
 import { createDreamModel } from './dream-model.js';
 import { runDreamRound } from './dream-round.js';
 import { isMainModule } from './is-main-module.js';
+import { midnightInTimeZone } from './shared.js';
 
 const ALERT = { scope: '*', kind: 'global', type: 'dream_consecutive_failure' };
 
-function readRecord(file) {
+function readRecord(file, missing = null) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+  catch (error) { if (error.code !== 'ENOENT') throw error; return missing; }
+}
+
+function calendarDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const day = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(day.valueOf()) && day.toISOString().slice(0, 10) === value ? day : null;
+}
+
+function weeklyTidy(file, runDate, configuredWeekday, mutate) {
+  const tidyWeekday = typeof configuredWeekday === 'string' && /^\d+$/.test(configuredWeekday)
+    ? Number(configuredWeekday) : configuredWeekday;
+  if (!Number.isInteger(tidyWeekday) || tidyWeekday < 0 || tidyWeekday > 6) {
+    throw new Error('memory_tidy_weekday must be an integer from 0 to 6');
+  }
+  const anchor = calendarDate(runDate);
+  anchor.setUTCDate(anchor.getUTCDate() - (anchor.getUTCDay() - tidyWeekday + 7) % 7);
+  const since = anchor.toISOString().slice(0, 10);
+  const fields = ['rules_last_date', 'tidy_last_date'];
+  const state = readRecord(file, {});
+  if (!state || typeof state !== 'object' || Array.isArray(state) ||
+      Object.entries(state).some(([key, value]) => !fields.includes(key) || !calendarDate(value))) {
+    throw new Error('Invalid weekly tidy state');
+  }
+  return {
+    rulesDue: !state.rules_last_date || state.rules_last_date < since,
+    tidyDue: !state.tidy_last_date || state.tidy_last_date < since,
+    markDone: field => mutate(() => {
+      state[field] = runDate;
+      durableJson(file, state);
+    }),
+  };
 }
 
 function claimFailureAlert(file, ongoing) {
@@ -45,11 +77,8 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
   enqueue = enqueueMachineControl,
   lock = dreamLock(root),
 }) {
-  const day = new Date(`${runDate}T00:00:00Z`);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(runDate) || !Number.isFinite(day.valueOf()) || day.toISOString().slice(0, 10) !== runDate) {
-    throw new Error('Expected the dream calendar date (YYYY-MM-DD)');
-  }
-  const weekday = day.getUTCDay();
+  const day = calendarDate(runDate);
+  if (!day) throw new Error('Expected the dream calendar date (YYYY-MM-DD)');
   // The supervisor supplies the workspace calendar date. Subtract a day without a local DST shift.
   day.setUTCDate(day.getUTCDate() - 1);
   const date = day.toISOString().slice(0, 10);
@@ -78,7 +107,17 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
       durableJson(record, { status: 'started', date });
     });
-    const tidyWeekday = Number(config.memory_tidy_weekday ?? 0);
+    const weeklyFile = path.join(dreamRunDirectory(root), 'weekly-tidy.json');
+    const { memory_tidy_weekday: tidyWeekday = 0 } = config;
+    let weekly, weeklyWarning;
+    try {
+      weekly = weeklyTidy(weeklyFile, runDate, tidyWeekday, mutate);
+    } catch (error) {
+      weeklyWarning = {
+        zh: `已跳过每周记忆整理（${weeklyFile}）。原因：${error.message}`,
+        en: `Weekly memory tidy skipped (${weeklyFile}). Reason: ${error.message}`,
+      };
+    }
     const stats = {
       calls: [],
       stage1: { batches: 0, failedBatches: 0, extracted: 0 },
@@ -110,13 +149,15 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
           attempt.durationMs = Math.round(performance.now() - started);
         }
       };
-      result = await runDreamRound({ root, date, timezone, weekday, tidyWeekday, runtime: config.runtime, db: await database(),
+      const beforeTimestamp = midnightInTimeZone(runDate, timezone);
+      result = await runDreamRound({ root, date, timezone, beforeTimestamp, weekly, runtime: config.runtime, db: await database(),
         model: call, directory, token, mutate, enqueue, send, alertTarget: config.alert_target,
         skipOwnerApproval: config.memory_dream_skip_owner_approval === true, signal, stats });
     } catch (error) {
       result = { failed: true, warnings: [], error: error.message };
       if (controller.signal.aborted) throw error;
     }
+    if (weeklyWarning) result.warnings.unshift(weeklyWarning);
     const status = result.failed ? 'failed' : 'ok';
     await lock.guard(token, () => durableJson(record, { status, date, ...result, warnings: result.warnings.map(text => text.en), stats }));
     const calls = {};
