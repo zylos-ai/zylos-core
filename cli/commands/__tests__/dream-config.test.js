@@ -1,3 +1,7 @@
+// CLI integration covers boolean config validation and the manual dream command's
+// child launch with a fixture script. Run through scripts/run-node-tests.js with
+// isolated HOME and ZYLOS_DIR. Run for dream config or manual command changes.
+// Skip for changes confined to the scheduler, model processing, or Dashboard.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

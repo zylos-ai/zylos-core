@@ -664,7 +664,7 @@ const cleanupRows = [
     owner_prediction: 'Approve because the verification stays required.' },
 ];
 
-function weeklyFixture(t) {
+function weeklyFixture(t, { split = true } = {}) {
   const { root, read, write } = fixture(t);
   const pathsFor = runtime => instructionPaths(runtime, { zylosDir: root });
   const defaultSystem = pathsFor(DEFAULT_RUNTIME).systemPath;
@@ -680,7 +680,7 @@ function weeklyFixture(t) {
     'memory/references.md': '# References\n\nFixture migration completed on November 1.\n',
   };
   for (const [file, body] of Object.entries(docs)) write(file, body);
-  write(relative(markerPath), '{}');
+  if (split) write(relative(markerPath), '{}');
   write(relative(defaultSystem), 'Wrong system instruction fixture');
   write('memory/session-groups/origin/rules.md', 'Excluded group rule fixture');
   const calls = [], controls = [], notices = [];
@@ -765,6 +765,25 @@ test('weekly cleanup and new rule candidates share one control, with deletion ap
   assert.equal(Object.hasOwn(shorteningOnly, 'askOwnerVia'), false);
   assert.deepEqual(shorteningOnly.notifyOwnerVia, route);
   assert.deepEqual(shorteningOnly.cleanup_candidates, [{ ...cleanupRows[2], destination: fx.destination }]);
+});
+
+test('pending split instruction migration warns once per weekly period', async t => {
+  const fx = weeklyFixture(t, { split: false });
+  const warning = 'Weekly global rule review could not finish: Cannot identify the system-only instructions before split instruction migration';
+  for (const date of ['2026-11-22', '2026-11-29']) {
+    fx.calls.length = 0;
+    const result = await fx.run({ date });
+    assert.equal(result.failed, false);
+    assert.deepEqual(result.warnings, [warning]);
+    assert.deepEqual(fx.calls.map(call => call.stage), ['tidy']);
+    assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone(date));
+    if (date === '2026-11-22') {
+      fx.calls.length = 0;
+      assert.deepEqual((await fx.run({ date: '2026-11-23' })).warnings, []);
+      assert.deepEqual(fx.calls, []);
+    }
+  }
+  assert.deepEqual(fx.notices, [warning, warning]);
 });
 
 test('failed global rule review warns once and reference tidy still archives completed work', async t => {

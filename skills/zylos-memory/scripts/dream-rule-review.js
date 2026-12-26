@@ -63,7 +63,8 @@ export async function reviewGlobalRules({ root, runtime, date, invoke }) {
   const { instructionPaths, isSplitInstructionsActive } = await loadCoreModule('runtime/instruction-builder.js');
   const options = { zylosDir: root };
   if (!isSplitInstructionsActive(options)) {
-    throw new Error('Cannot identify the system-only instructions before split instruction migration');
+    throw Object.assign(new Error('Cannot identify the system-only instructions before split instruction migration'),
+      { code: 'SPLIT_INSTRUCTIONS_PENDING' });
   }
   const { systemPath } = instructionPaths(runtime ?? DEFAULT_RUNTIME, options);
   const documents = [

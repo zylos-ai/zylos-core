@@ -180,6 +180,8 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
       cleanupCandidates = await reviewGlobalRules({ root, runtime, date, invoke: options => invoke('ruleCleanup', options) });
       reviewed = true;
     } catch (error) {
+      // A pending migration requires operator action. Remind once per weekly period.
+      reviewed = error.code === 'SPLIT_INSTRUCTIONS_PENDING';
       warnings.push({
         zh: `每周全局规则审查未能完成：${error.message}`,
         en: `Weekly global rule review could not finish: ${error.message}`,
@@ -233,14 +235,14 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
   }
   signal?.throwIfAborted();
   if (weekly?.tidyDue) {
-    let completed = false;
+    let tidyCompleted = false;
     try {
       const tidy = await tidyReference({ root, date, repair, mutate, stats: stats.tidy,
         call: input => retry(input => invoke('tidy', { input }), input, answer => parseDreamResult('tidy', answer)),
         condense: (input, check) => retry(input => invoke('condense', { input }), input,
           answer => check(parseDreamResult('condense', answer).body)),
       });
-      completed = tidy.completed;
+      tidyCompleted = tidy.completed;
       warnings.push(...tidy.warnings);
     } catch (error) {
       warnings.push({
@@ -248,7 +250,7 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
         en: `Weekly memory tidy could not finish: ${error.message}`,
       });
     }
-    if (completed) await weekly.markDone('tidy_last_date');
+    if (tidyCompleted) await weekly.markDone('tidy_last_date');
   }
   return { failedBatches, failed: failedBatches.length > 0, warnings };
 }
