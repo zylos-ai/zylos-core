@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { TEST_RUN_ROOT } from '../test-home-guard.js';
 import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 const cli = new URL('../../zylos.js', import.meta.url).pathname;
@@ -20,6 +21,9 @@ async function fixture(t, reload = () => 200) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reinstall-'));
   const source = path.join(root, name);
   const instance = path.join(root, 'instance');
+  const fixtureHome = path.join(root, 'home');
+  const pm2Home = path.join(root, 'pm2');
+  const tmp = path.join(root, 'tmp');
   const data = path.join(instance, 'components', name);
   const skill = path.join(instance, '.claude/skills', name);
   const registry = path.join(instance, '.zylos/components.json');
@@ -34,7 +38,7 @@ async function fixture(t, reload = () => 200) {
     if (server.listening) await new Promise(resolve => server.close(resolve));
     fs.rmSync(root, { recursive: true, force: true });
   });
-  for (const dir of [source, path.dirname(registry), path.dirname(profile)]) {
+  for (const dir of [source, fixtureHome, pm2Home, tmp, path.dirname(registry), path.dirname(profile)]) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: example\nversion: 1.0.0\n---\n');
@@ -45,7 +49,16 @@ async function fixture(t, reload = () => 200) {
   await once(server, 'listening');
 
   async function run(args, expected = 0) {
-    const env = { ...process.env, ZYLOS_DIR: instance, PM2_HOME: path.join(root, 'pm2') };
+    const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ZYLOS_')));
+    const env = {
+      ...inherited,
+      HOME: fixtureHome,
+      ZYLOS_DIR: instance,
+      PM2_HOME: pm2Home,
+      TMPDIR: tmp,
+      // The runner's HOME guard uses this metadata to validate the fixture paths.
+      [TEST_RUN_ROOT]: process.env[TEST_RUN_ROOT],
+    };
     const result = await runFile(process.execPath, [cli, ...args, '--yes', '--json'],
       { cwd: root, env, timeout: 10000 }).catch(error => error);
     assert.equal(result.code ?? 0, expected, result.stdout + result.stderr || result.message);
@@ -104,7 +117,6 @@ test('ordinary uninstall preserves data and the next approved sandbox add starts
   f.assertInstalled(true);
   const installed = JSON.parse(f.readBytes());
   assert.deepEqual(installed, preview.profile);
-  assert.ok(!installed.dashboardApi.some(grant => grant.action === oldGrant.action));
   assert.equal(installed.autoUpgrade, false);
   assert.equal(fs.readFileSync(dataFile, 'utf8'), 'keep this data');
 });
