@@ -1085,6 +1085,7 @@ function serviceRequirements(j, {ecosystemPath, ecosystemNames, allowUpdatedEcos
   const names = ecosystemNames ?? new Set(ecosystemServiceNames(ecosystem));
   return {required: original.filter(service => names.has(service.name)), external: original.filter(service => !names.has(service.name))};
 }
+// waitForRecoveryGateway embeds this function via toString(). Keep it self-contained for the recovery subprocess.
 async function waitForSandboxGateway(root, health, {now = () => performance.now(), sleep = require('node:timers/promises').setTimeout} = {}) {
   const deadline = now() + 10000;
   do {

@@ -25,20 +25,21 @@ describe('PM2 ecosystem restart helpers', () => {
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const ecosystem = path.join(dir, 'ecosystem.config.cjs');
     const runner = path.join(dir, 'cli/lib/sandbox/runner.js');
+    const options = JSON.stringify({ root: dir, name: 'sandbox', role: 'service' });
     const apps = [
       { name: 'host', env: { ZYLOS_COMPONENT: 'sample' } },
       { name: 'legacy-host', filter_env: [
         'ANTHROPIC_', 'CLAUDE_', 'CLAUDECODE', 'OPENAI_', 'CODEX_', 'GEMINI_',
         'ANTIGRAVITY_', 'AGY_', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'SSH_AUTH_SOCK',
       ] },
-      { name: 'sandbox', script: process.execPath, interpreter: 'none', args: ['--disable-sigusr1', runner, JSON.stringify({ root: dir, name: 'sandbox', role: 'service' })] },
+      { name: 'sandbox', script: process.execPath, interpreter: 'none', args: ['--disable-sigusr1', runner, options] },
       { name: 'legacy-sandbox', script: process.execPath, interpreter: 'none', args: [runner, JSON.stringify({ root: dir, name: 'legacy-sandbox' })] },
       { name: 'scheduler', env: { ZYLOS_COMPONENT: '' } },
       { name: 'legacy-core' },
       { name: 'partial-filter', filter_env: ['OPENAI_'] },
-      { name: 'other-interpreter', interpreter: 'node', args: [runner] },
-      { name: 'other-script', interpreter: 'none', args: [runner + '.bak'] },
-      { name: 'other-path', interpreter: 'none', args: [path.join(dir, 'other-cli/lib/sandbox/runner.js')] },
+      { name: 'other-interpreter', script: process.execPath, interpreter: 'node', args: ['--disable-sigusr1', runner, options] },
+      { name: 'other-script', script: process.execPath, interpreter: 'none', args: ['--disable-sigusr1', runner + '.bak', options] },
+      { name: 'other-path', script: process.execPath, interpreter: 'none', args: ['--disable-sigusr1', path.join(dir, 'other-cli/lib/sandbox/runner.js'), options] },
     ];
     fs.writeFileSync(ecosystem, `module.exports = { apps: ${JSON.stringify(apps)} };`);
     assert.deepEqual(pm2.componentServiceNames(ecosystem), ['host', 'legacy-host', 'sandbox', 'legacy-sandbox']);
