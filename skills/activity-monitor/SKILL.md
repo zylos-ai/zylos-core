@@ -118,7 +118,7 @@ Handoff threshold: see [guardian-internals](references/guardian-internals.md#con
 
 ## Memory Dream
 
-The supervisor starts Memory Dream in a separate process (02:00 by default).
+The supervisor starts Memory Dream in a separate process (08:00 by default).
 See [Memory Dream](../zylos-memory/SKILL.md) for its schedule settings, the
 process and diagnostics.
 

@@ -1,6 +1,8 @@
 import { dataError, requireGroup } from './c4-session-group.js';
 import { dashboardConversationIdSql } from './dashboard-endpoint.js';
 export function progressFunctions({ read, write, snapshot, get, all, run, dependencies }) {
+  // C4 stores UTC text today. Imported history can also contain Unix seconds.
+  const clock = "CASE WHEN typeof(timestamp) IN ('integer','real') THEN julianday(timestamp,'unixepoch') ELSE julianday(timestamp) END";
   const loadable = "((direction='in' AND status='delivered') OR direction='out')";
   const scope = group => group === '*' ? { sql: '', args: [] } : { sql: ' AND session_group=?', args: [requireGroup(group)] };
   const baseline = c => get(c, "SELECT COALESCE(end_conversation_id,0) AS n FROM checkpoints WHERE session_group='*' ORDER BY id DESC LIMIT 1")?.n ?? 0;
@@ -65,8 +67,6 @@ export function progressFunctions({ read, write, snapshot, get, all, run, depend
     if (afterTimestamp !== undefined && (typeof afterTimestamp !== 'string' || !Number.isFinite(Date.parse(afterTimestamp)))) {
       throw dataError('INVALID_ARGS', 'afterTimestamp must be a timestamp');
     }
-    // C4 stores UTC text today. Imported history can also contain Unix seconds.
-    const clock = "CASE WHEN typeof(timestamp) IN ('integer','real') THEN julianday(timestamp,'unixepoch') ELSE julianday(timestamp) END";
     const after = afterTimestamp === undefined ? [] : [afterTimestamp];
     const filter = `${loadable}${f.sql}${after.length ? ` AND ${clock}>julianday(?)` : ''}`;
     const rows = all(c, `SELECT * FROM conversations WHERE ${filter} ORDER BY ${clock} DESC, id DESC${l.sql}`,
@@ -122,10 +122,17 @@ export function progressFunctions({ read, write, snapshot, get, all, run, depend
     getGlobalUnsummarizedRange: () => snapshot(c => range(c, '*')),
     getUnsummarizedConversations: (group, options) => groupRead(group, c => unsummarized(c, group, options)),
     getGlobalUnsummarizedConversations: options => snapshot(c => unsummarized(c, '*', options)),
-    getDreamConversations: () => snapshot(c => all(c, 'SELECT session_group FROM group_heads ORDER BY session_group')
+    getDreamConversations: ({ beforeTimestamp } = {}) => snapshot(c => all(c, 'SELECT session_group FROM group_heads ORDER BY session_group')
       .map(({ session_group: group }) => {
         const after = coverage(c, group);
-        const upTo = frontier(c, group, after);
+        let upTo = frontier(c, group, after);
+        if (beforeTimestamp !== undefined) {
+          // Coverage advances by ID, so even older timestamps beyond this row must wait.
+          const firstDeferred = get(c, `SELECT MIN(id) AS n FROM conversations
+            WHERE session_group=? AND id>? AND id<=? AND ${loadable} AND ${clock}>=julianday(?)`,
+            group, after, upTo, beforeTimestamp).n;
+          if (firstDeferred !== null) upTo = firstDeferred - 1;
+        }
         return { group, rows: all(c, `SELECT * FROM conversations WHERE session_group=? AND id>? AND id<=? AND ${loadable} ORDER BY id`, group, after, upTo) };
       }).filter(({ rows }) => rows.length)),
     getContentCheckpointsSince: (group, afterEnd) => { requireGroup(group, { global: true }); return snapshot(c => all(c, 'SELECT * FROM checkpoints WHERE session_group=? AND end_conversation_id>? AND no_content=0 ORDER BY id', group, Math.max(afterEnd, group === '*' ? 0 : baseline(c)))); },

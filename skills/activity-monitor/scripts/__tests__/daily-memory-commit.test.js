@@ -1,6 +1,6 @@
 // Integration boundary: the daily memory commit through SupervisorMachineTasks.tick() with its real script
 // runner, which runs the real zylos-memory/scripts/daily-commit.js and git in a temporary memory repository.
-// Covers: a commit in the first round of the hour and none after it; a failed run recorded for the day with
+// Covers: a commit on the first tick from 03:00 and no repeat that day; a failed run recorded for the day with
 // git's error in the log, not retried later that day, retried the next day; files over 50 MB left out of the
 // commit and logged (untracked, tracked, and one staged before the run) while small files whose names their paths
 // would match as globs are committed, a long error kept to 500 characters in the log and the state, a file over
@@ -64,8 +64,8 @@ const commits = () => git('rev-list', '--count', 'HEAD').trim();
 const committed = () => git('ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n');
 const packFiles = () => fs.readdirSync(path.join(memory, '.git', 'objects', 'pack'));
 
-/** Machine tasks with everything but the daily memory commit disabled, at 03:05 local time on `day`. */
-function machine(t, day) {
+/** Machine tasks with everything but the daily memory commit disabled, at `hour`:05 on `day`. */
+function machine(t, day, hour = 3) {
   const logs = [];
   const clock = { day };
   const tasks = new SupervisorMachineTasks({
@@ -75,7 +75,7 @@ function machine(t, day) {
       usage_monitor_enabled: false, usage_alert_enabled: false, memory_dream_hour: 23 }),
     resolveTargetRuntime: () => { throw new Error('nothing else is due'); },
     readHealth: () => { throw new Error('nothing else is due'); },
-    now: () => new Date(2026, 10, clock.day, 3, 5).getTime(),
+    now: () => new Date(2026, 10, clock.day, hour, 5).getTime(),
     refresh: async () => ({ status: 'unchanged', revision: 1 }),
     enqueue: async () => { throw new Error('no control may be enqueued'); },
     log: line => logs.push(String(line)),
@@ -113,6 +113,16 @@ describe('daily memory commit', () => {
     fs.writeFileSync(path.join(memory, 'state.md'), '# State\nchanged\n');
     await run.round();
     assert.equal(commits(), '1', 'no second commit the same day');
+    assert.equal(run.attempts(), 1);
+  });
+
+  it('catches up on the first available 09:05 tick and records success', async t => {
+    const run = machine(t, 10, 9);
+    await run.round();
+    assert.equal(run.state()?.last_status, 'ok');
+    assert.equal(run.state().last_date, '2026-11-10');
+    assert.equal(commits(), '1');
+    await run.round();
     assert.equal(run.attempts(), 1);
   });
 

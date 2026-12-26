@@ -1,13 +1,18 @@
 # Memory dreaming
 
 The supervisor starts an independent process once per calendar day. Set
-`memory_dream_hour` with `zylos config set memory_dream_hour <0–23>` (default 02:00).
-Use an early-morning hour. A daytime setting can assign messages from two calendar days to one diary date.
-If a whole night is missed, its messages carry over and are recorded under the day before the next run.
+`memory_dream_hour` with `zylos config set memory_dream_hour <0–23>` (default 08:00).
 The process catches up later the same day after downtime. A mode transition
 defers the launch. The schedule, dates and weekly day use the workspace's
-`.env` timezone. The memory snapshot remains scheduled at 03:00. Results from
-a late dream enter the following snapshot.
+`.env` timezone. The daily memory snapshot runs on the first available scheduler
+tick at or after 03:00. A failure is retried the next day. Dream writes appear
+in the next snapshot taken after they are written.
+
+Automatic dreaming is enabled by default. Run
+`zylos config set memory_dream_enabled false` to pause automatic daily rounds
+and their weekly steps. Any active round finishes, and daily snapshots continue.
+Set it to `true` to resume the schedule. The next round reads eligible backlog
+using the same midnight cutoff. Manual runs remain available while paused.
 
 Run `zylos dream` to start today's round manually using the workspace's calendar date.
 Use it after an interrupted or failed round, or to verify a fix. If a round is
@@ -29,7 +34,10 @@ kept but not used until the instance runs on that runtime again. Dashboard
 settings edit the same values.
 
 Dreaming reads delivered conversations and outgoing replies from C4 for each
-group since its last checkpoint. Writes already published by a round are kept
+group since its last checkpoint, stopping before the first eligible message
+at or after local midnight of the run date. Messages deferred by downtime or a
+delivery gap can still bring older conversations into the same diary. Writes
+already published by a round are kept
 even if a later step fails. A header that could not be repaired is reported
 once per night and checked again on a later run.
 
@@ -61,8 +69,11 @@ verified or the owner explicitly rejects it.
 Thinking patterns are written independently. If enqueue fails, the owner alert
 includes the path to the saved material.
 
-Weekly tidy runs after a successful dream. Set the weekday with
-`zylos config set memory_tidy_weekday <0–6>` (default 0, Sunday). It checks for
+Set the weekly tidy weekday with `zylos config set memory_tidy_weekday <0–6>`
+(default 0, Sunday). If rule review or page tidy has not completed since the
+most recent configured weekday, it runs the next time dreaming reaches the
+weekly stage. With no saved completion dates, both steps are due. The page
+tidy checks for
 duplicate pages and reviews active pages unchanged for over 30 days. After
 that review, the script archives completed and abandoned pages over 30 days
 old. Then each page over 24 KiB is condensed to fit that limit; the original is

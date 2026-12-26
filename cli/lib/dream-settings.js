@@ -8,6 +8,13 @@ import { effectiveEffort, effortsFor, modelEntry, modelSelectionError } from './
 import { UNSUPPORTED } from './runtime/contract.js';
 import { runtimeDisplayName } from './runtime/descriptors.js';
 
+export const DREAM_ENABLED_KEY = 'memory_dream_enabled';
+
+export function dreamEnabled(config) {
+  const value = config?.[DREAM_ENABLED_KEY];
+  return value !== false && value !== 'false';
+}
+
 export const DREAM_SETTING_KEYS = Object.freeze({ model: 'memory_dream_model', effort: 'memory_dream_effort' });
 
 function stored(config, kind, id) {
