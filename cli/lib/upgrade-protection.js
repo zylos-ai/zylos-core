@@ -100,7 +100,7 @@ export function beginUpgrade(ctx, {
     ecosystem = path.join(zylosDir, 'pm2', 'ecosystem.config.cjs');
   const databaseMode = ctx.databaseMode === 'unchanged' ? 'unchanged' : 'migrate';
   const managedServices = maintenance.services({
-    skillsDir
+    skillsDir, zylosDir
   });
   const j = {
     formatVersion: 1,

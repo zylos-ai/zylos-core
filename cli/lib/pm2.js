@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { ZYLOS_DIR } from './config.js';
 import { savePm2ProcessList } from './pm2-save.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
+import maintenance from './upgrade-maintenance.cjs';
 
 const require = createRequire(import.meta.url);
 const SENSITIVE_COMPONENT_ENV = [
@@ -50,10 +51,21 @@ function hasComponentEnvFilter(app) {
   return Array.isArray(app.filter_env) && SENSITIVE_COMPONENT_ENV.every(key => app.filter_env.includes(key));
 }
 
-function ecosystemAppNames(ecosystemPath, matches) {
+function isHostComponentApp(app) {
+  const identity = app.env?.ZYLOS_COMPONENT;
+  return (typeof identity === 'string' && identity.length > 0) || hasComponentEnvFilter(app);
+}
+
+function ecosystemApps(ecosystemPath) {
   if (!fs.existsSync(ecosystemPath)) return [];
   delete require.cache[require.resolve(ecosystemPath)];
-  return require(ecosystemPath).apps.filter(matches).map(app => app.name);
+  const config = require(ecosystemPath);
+  if (!Array.isArray(config?.apps)) throw Error('invalid ecosystem apps');
+  return config.apps;
+}
+
+function ecosystemAppNames(ecosystemPath, matches) {
+  return ecosystemApps(ecosystemPath).filter(matches).map(app => app.name);
 }
 
 export function filteredComponentServices(ecosystemPath) {
@@ -61,17 +73,19 @@ export function filteredComponentServices(ecosystemPath) {
 }
 
 export function componentServiceNames(ecosystemPath) {
-  // Look for component markers. Host apps carry an identity or the legacy
-  // filter. Core apps may have an empty or absent identity, and sandbox apps
-  // omit it, so use the sandbox runner argument to identify the wrapper.
-  const runner = 'cli/lib/sandbox/runner.js';
-  return ecosystemAppNames(ecosystemPath, app => {
-    const identity = app.env?.ZYLOS_COMPONENT;
-    return (typeof identity === 'string' && identity.length > 0) ||
-      hasComponentEnvFilter(app) ||
-      (app.interpreter === 'none' && Array.isArray(app.args) &&
-        app.args.some(arg => typeof arg === 'string' && (arg === runner || arg.endsWith('/' + runner))));
-  });
+  return ecosystemAppNames(ecosystemPath, app => isHostComponentApp(app) || maintenance.sandboxServiceComponent(app));
+}
+
+export function ecosystemServiceGroups(ecosystemPath, root) {
+  const names = new Set(), components = new Set(), sandbox = new Set();
+  for (const app of ecosystemApps(ecosystemPath)) {
+    if (typeof app?.name !== 'string') continue;
+    names.add(app.name);
+    const sandboxComponent = maintenance.sandboxServiceComponent(app, root);
+    if (sandboxComponent) sandbox.add(app.name);
+    if (sandboxComponent || isHostComponentApp(app)) components.add(app.name);
+  }
+  return { names, components, sandbox };
 }
 
 /**
