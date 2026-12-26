@@ -30,7 +30,7 @@ export function scheduledDreamAt(millis, timeZone, hour, { calendarInTimeZone, m
   if (cache.has(next)) return cache.get(next);
   const reached = time => {
     const parts = calendarInTimeZone(new Date(time), timeZone);
-    return parts.date > next || (parts.date === next && parts.hour >= hour);
+    return parts.date >= next && parts.hour >= hour;
   };
   const start = Date.parse(midnightInTimeZone(next, timeZone)), end = start + 26 * HOUR_MS;
   let found = end;

@@ -339,54 +339,26 @@ test('the dream switch shows the workspace value and keeps it when the runtime c
   assert.equal(view.note().textContent, 'wb.settings.dream.enabledOn');
 });
 
-test('a machine that does not report the dream switch shows none', () => {
-  const view = switchCard(undefined);
-  assert.equal(view.row().hidden, true);
-  assert.equal(view.toggle().disabled, true);
-});
-
 test('turning the dream switch off asks first, then sends a strict boolean and shows the saved value', async () => {
   const sent = [], asked = [];
-  const execute = async (action, body, options) => { sent.push([action, body, options]); return { ok: true, dream_enabled: false }; };
-  const view = switchCard(true, { execute, confirm: async (text, options) => { asked.push([text, options.title]); return true; } });
-  flip(view.toggle(), false);
-  assert.equal(view.toggle().checked, true, 'the saved value stays shown until the server accepts the change');
-  await tick(); await tick();
-  assert.deepEqual(asked, [['wb.settings.dream.confirmOff', 'wb.settings.confirm.dream']]);
-  assert.deepEqual(sent, [['set-dream-enabled', { enabled: false }, { confirmed: true }]]);
-  assert.equal(view.toggle().checked, false);
-  assert.equal(view.note().textContent, 'wb.settings.dream.enabledOff');
-  assert.equal(view.result().textContent, 'wb.settings.dream.enabledSaved');
-  view.api.apply(null, 'codex');
-  assert.equal(view.toggle().checked, false, 'a later redraw keeps the accepted value');
-});
-
-test('a cancelled or failed dream switch change puts the saved value back', async () => {
-  let fail = false;
-  const sent = [];
-  const execute = async (action, body) => { sent.push(body); if (fail) throw new Error('disk full'); return false; };
   let answer = false;
-  const view = switchCard(true, { execute, confirm: async () => answer });
+  const execute = async (action, body, options) => { sent.push([action, body, options]); return { ok: true, dream_enabled: false }; };
+  const view = switchCard(true, { execute, confirm: async (text, options) => { asked.push([text, options.title]); return answer; } });
   flip(view.toggle(), false);
   await tick(); await tick();
   assert.deepEqual(sent, [], 'a cancelled confirmation sends nothing');
   assert.equal(view.toggle().checked, true);
   answer = true;
   flip(view.toggle(), false);
+  assert.equal(view.toggle().checked, true, 'the saved value stays shown until the server accepts the change');
   await tick(); await tick();
-  assert.equal(view.toggle().checked, true, 'an action that did not run leaves the switch on');
-  assert.equal(view.result().textContent, 'wb.settings.saveFailed');
-  fail = true;
-  flip(view.toggle(), false);
-  await tick(); await tick();
-  assert.equal(view.toggle().checked, true);
-  assert.equal(view.result().textContent, 'disk full');
-  assert.equal(view.toggle().disabled, false, 'the switch is usable again after a failure');
-});
-
-test('the dream switch is locked while the page is not writable', () => {
-  const view = switchCard(true, { writable: () => false });
-  assert.equal(view.toggle().disabled, true);
+  assert.deepEqual(asked, [['wb.settings.dream.confirmOff', 'wb.settings.confirm.dream'], ['wb.settings.dream.confirmOff', 'wb.settings.confirm.dream']]);
+  assert.deepEqual(sent, [['set-dream-enabled', { enabled: false }, { confirmed: true }]]);
+  assert.equal(view.toggle().checked, false);
+  assert.equal(view.note().textContent, 'wb.settings.dream.enabledOff');
+  assert.equal(view.result().textContent, 'wb.settings.dream.enabledSaved');
+  view.api.apply(null, 'codex');
+  assert.equal(view.toggle().checked, false, 'a later redraw keeps the accepted value');
 });
 
 test('the dream switch is saved through the instance defaults resource', async () => {

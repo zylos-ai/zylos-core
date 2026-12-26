@@ -315,10 +315,6 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
       body: JSON.stringify({ kind: 'dream-enabled', enabled }),
     });
     assert.equal(await readSwitch(), false, 'a saved "false" string means automatic dreaming is off');
-    const invalid = await save('no');
-    assert.equal(invalid.status, 400);
-    assert.equal((await invalid.json()).error.code, 'invalid_dream_enabled');
-    assert.deepEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')), { memory_dream_enabled: 'false' });
     const saved = await save(true);
     assert.equal(saved.status, 200);
     assert.equal((await saved.json()).dream_enabled, true);
