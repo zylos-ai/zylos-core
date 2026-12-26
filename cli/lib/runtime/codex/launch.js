@@ -18,6 +18,7 @@ export const helpProbe = 'always';
 export const promptPlacement = 'kick';
 export const efforts = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 export const overrideHelpFlags = Object.freeze(['--model']);
+export const PROJECT_DOC_MAX_BYTES = 65_536;
 
 export function buildArgs(config, { help = '', bypassPermissions = true, env: sessionEnv }) {
   const args = ['-c', 'tools.experimental_request_user_input.enabled=false',
@@ -31,7 +32,7 @@ export function buildArgs(config, { help = '', bypassPermissions = true, env: se
     args.push('--model', config.model);
     if (config.effort !== null) args.push('-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`);
   }
-  args.push(buildKickPrompt());
+  args.push('-c', `project_doc_max_bytes=${PROJECT_DOC_MAX_BYTES}`, buildKickPrompt());
   return args;
 }
 
@@ -102,6 +103,19 @@ export async function prepare(options = {}) {
       'run `zylos init` to retry it now and see the result.';
     process.stderr.write(`${message}\n`);
     throw adapterError('LAUNCH_FAILED', message, cause);
+  }
+
+  let size;
+  try {
+    ({ size } = await fs.promises.stat(path.join(root, 'AGENTS.md')));
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      process.stderr.write(`Warning: Could not check AGENTS.md size (${error.code ?? 'unknown error'}). Codex will still start.\n`);
+    }
+    return;
+  }
+  if (size > PROJECT_DOC_MAX_BYTES) {
+    process.stderr.write(`Warning: AGENTS.md is ${size} bytes and exceeds the Codex project document limit of ${PROJECT_DOC_MAX_BYTES} bytes. Codex will not read the excess, including any user rules in that part.\n`);
   }
 }
 
