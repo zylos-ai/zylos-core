@@ -1,6 +1,6 @@
 # Memory Dreaming Internals
 
-This page describes how the nightly memory dreaming process
+This page describes how the daily memory dreaming process
 (`skills/zylos-memory/scripts/dream*.js`) works inside. It is for maintainers
 and reviewers. Agents use `skills/zylos-memory/references/dreaming.md` for the
 schedule, configuration commands, where results are written and how to handle

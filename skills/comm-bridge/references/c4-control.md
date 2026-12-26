@@ -54,7 +54,7 @@ Content starting with `[KEYSTROKE]` sends a raw key to the session instead of
 text. It is reserved for Core's own hooks and services; do not enqueue it in
 normal work.
 
-A notice that should become part of the agent's conversation history (and so feed nightly memory dreaming) is not a control: send it as an ordinary message with [c4-receive](c4-receive.md). Memory dreaming reads conversations, so controls are excluded.
+A notice that should become part of the agent's conversation history (and so feed daily memory dreaming) is not a control: send it as an ordinary message with [c4-receive](c4-receive.md). Memory dreaming reads conversations, so controls are excluded.
 
 ### get
 
