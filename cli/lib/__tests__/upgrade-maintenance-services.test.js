@@ -9,14 +9,14 @@ import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 const require = createRequire(import.meta.url);
 const m = require('../upgrade-maintenance.cjs');
 
-function sandboxRow(f, name, { status = 'online', legacy = false, ...options } = {}) {
+function sandboxRow(f, name, { status = 'online', legacy = false, executable = process.execPath, ...options } = {}) {
   const runner = path.join(f.root, legacy ? 'original' : 'installed', 'cli/lib/sandbox/runner.js');
   return {
     name,
     pid: status === 'online' ? 123 : 0,
     pm2_env: {
       status,
-      pm_exec_path: process.execPath,
+      pm_exec_path: executable,
       exec_interpreter: 'none',
       args: ['--disable-sigusr1', runner,
         JSON.stringify({ root: f.j.zylosDir, name, command: '/zylos/runtime/bin/node',
@@ -30,7 +30,8 @@ test('managed services include both sandbox wrapper forms and retain their PM2 s
   const f = serviceRestartFixture(t);
   const rows = [
     f.record('scheduler', 'online'), sandboxRow(f, 'old-service', { legacy: true }),
-    sandboxRow(f, 'new-service'), sandboxRow(f, 'stopped-service', { status: 'stopped' }),
+    sandboxRow(f, 'new-service', { executable: path.join(f.root, 'runtime', 'zylos-node') }),
+    sandboxRow(f, 'stopped-service', { status: 'stopped' }),
     sandboxRow(f, 'helper', { role: 'helper' }), sandboxRow(f, 'stage', { staging: 'test' }),
     sandboxRow(f, 'transaction', { opId: 'test' }), sandboxRow(f, 'foreign', { root: f.root }),
     sandboxRow(f, 'unrelated', { name: 'INVALID' }),

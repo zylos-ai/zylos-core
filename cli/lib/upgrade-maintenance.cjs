@@ -834,15 +834,14 @@ function sandboxRunnerComponent(args, root) {
   return options.name;
 }
 
-function sandboxServiceComponent({script, interpreter, args}, root) {
-  if (typeof script !== 'string' || interpreter !== 'none' ||
-      !['node', 'nodejs'].includes(path.basename(script))) return;
+function sandboxServiceComponent({interpreter, args}, root) {
+  if (interpreter !== 'none') return;
   return sandboxRunnerComponent(args, root);
 }
 
 function pm2SandboxServiceComponent(process, root) {
   const env = process.pm2_env || {};
-  return sandboxServiceComponent({script: env.pm_exec_path, interpreter: env.exec_interpreter, args: env.args}, root);
+  return sandboxServiceComponent({interpreter: env.exec_interpreter, args: env.args}, root);
 }
 
 function services(j, list = pm2Processes()) {
