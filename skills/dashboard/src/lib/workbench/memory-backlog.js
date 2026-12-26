@@ -3,7 +3,9 @@ import path from 'node:path';
 import { parseSessionGroup } from '../../../../comm-bridge/scripts/c4-session-group.js';
 import { listFailure, parseListQuery } from '../list-query.js';
 
-const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const QUARTER_MS = 15 * MINUTE_MS;
+const HOUR_MS = 60 * MINUTE_MS;
 const ONE_DAY_MS = 24 * HOUR_MS;
 const known = value => Number.isSafeInteger(value) && value >= 0;
 const budgetModule = () => import('../../../../zylos-memory/scripts/memory-budget.js');
@@ -18,25 +20,28 @@ function timestampMillis(value) {
 
 /**
  * When the supervisor starts the Dream that reads a message sent at `millis`: Dream reads up to local midnight, so it
- * is the first instant of the next local day whose local hour reaches the Dream hour (the supervisor's catch-up test).
+ * is the first instant on the next local date (or later) whose local hour reaches the Dream hour, the supervisor's
+ * catch-up test. A clock set back can leave that hour again, so the day is scanned forward, not bisected: in
+ * 15-minute steps, then by the minute. `cache` keeps one answer per local date.
  */
-export function scheduledDreamAt(millis, timeZone, hour, { calendarInTimeZone, midnightInTimeZone }) {
+export function scheduledDreamAt(millis, timeZone, hour, { calendarInTimeZone, midnightInTimeZone }, cache = new Map()) {
   const { date } = calendarInTimeZone(new Date(millis), timeZone);
   const next = new Date(Date.parse(`${date}T00:00:00Z`) + ONE_DAY_MS).toISOString().slice(0, 10);
+  if (cache.has(next)) return cache.get(next);
   const reached = time => {
     const parts = calendarInTimeZone(new Date(time), timeZone);
-    return parts.date > next || parts.hour >= hour;
+    return parts.date > next || (parts.date === next && parts.hour >= hour);
   };
-  let low = Date.parse(midnightInTimeZone(next, timeZone));
-  if (reached(low)) return low;
-  let high = low + 26 * HOUR_MS;
-  if (!reached(high)) return high;
-  while (high - low > 1000) {
-    const middle = Math.floor((low + high) / 2);
-    if (reached(middle)) high = middle;
-    else low = middle;
+  const start = Date.parse(midnightInTimeZone(next, timeZone)), end = start + 26 * HOUR_MS;
+  let found = end;
+  for (let step = start; step < end; step += QUARTER_MS) {
+    if (!reached(step)) continue;
+    found = Math.max(start, step - QUARTER_MS);
+    while (found < step && !reached(found)) found += MINUTE_MS;
+    break;
   }
-  return high;
+  cache.set(next, found);
+  return found;
 }
 
 /** Reads every key at once; when the reader fails, each group is unreadable. */
@@ -49,10 +54,11 @@ const listed = row => (known(row.count) && row.count > 0) || Boolean(row.reason)
 
 /**
  * A group is late once the Dream that should have read its oldest pending message started more than an hour ago.
- * Without a readable time zone, Dream hour or time helpers, it is late after a day.
+ * When the time zone, the Dream hour (0-23) or the time helpers cannot be read, or the Dream time cannot be worked
+ * out, it is late after a day instead.
  */
 export function createMemoryBacklog({ zylosDir, getSnapshot, groupBacklog, dreamSchedule = () => null,
-  loadBudgets = budgetModule, now = Date.now } = {}) {
+  loadBudgets = budgetModule, loadTime = timeModule, now = Date.now } = {}) {
   async function budgets() {
     try {
       const { BUDGETS, WARN_THRESHOLDS, measureMemoryText } = await loadBudgets();
@@ -74,11 +80,17 @@ export function createMemoryBacklog({ zylosDir, getSnapshot, groupBacklog, dream
     const reads = await readAll(groupBacklog, keys);
     let schedule = null;
     try {
-      const configured = dreamSchedule();
-      if (configured) schedule = { ...configured, time: await timeModule() };
+      const { timeZone, hour } = dreamSchedule() ?? {};
+      if (timeZone && Number.isInteger(hour) && hour >= 0 && hour <= 23) {
+        schedule = { timeZone, hour, time: await loadTime(), cache: new Map() };
+      }
     } catch {}
-    const lateAfter = millis => schedule
-      ? scheduledDreamAt(millis, schedule.timeZone, schedule.hour, schedule.time) + HOUR_MS : millis + ONE_DAY_MS;
+    const lateAfter = millis => {
+      try {
+        if (schedule) return scheduledDreamAt(millis, schedule.timeZone, schedule.hour, schedule.time, schedule.cache) + HOUR_MS;
+      } catch {}
+      return millis + ONE_DAY_MS;
+    };
     const groups = reads.map((read, index) => {
       const sessionGroup = keys[index], row = rows.get(sessionGroup);
       const backlog = read ?? { count: null, firstAt: null, reason: 'backlog_failed' };
