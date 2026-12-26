@@ -829,6 +829,29 @@ test('a Monday dream makes up both weekly steps and the next anchor stays on Sun
   assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone('2026-11-29'));
 });
 
+test('a weekday stored as a string uses the same weekly anchor as a number', async t => {
+  for (const weekday of [2, '2']) {
+    const fx = weeklyFixture(t);
+    const config = { memory_tidy_weekday: weekday };
+    fx.write(weeklyState, JSON.stringify(weeklyDone('2026-11-17')));
+
+    // Monday is still covered by the previous Tuesday. Wednesday makes up
+    // the missed Tuesday, and the next Tuesday is due despite the late run.
+    assert.deepEqual((await fx.run({ date: '2026-11-23', config })).warnings, []);
+    assert.deepEqual(fx.calls, []);
+    assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone('2026-11-17'));
+    for (const date of ['2026-11-25', '2026-12-01']) {
+      fx.calls.length = 0;
+      const result = await fx.run({ date, config });
+      assert.equal(result.failed, false);
+      assert.deepEqual(result.warnings, []);
+      assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
+      assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone(date));
+    }
+    assert.deepEqual(fx.notices, []);
+  }
+});
+
 test('a failed main tidy call leaves only page tidy due for the next dream', async t => {
   const fx = weeklyFixture(t);
   const result = await fx.run({ model: ({ stage }) => {
