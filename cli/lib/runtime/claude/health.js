@@ -13,6 +13,7 @@ const AUTH_FAILURE_PATTERNS = [
   /auth(?:entication)? failed/i,
   /invalid api key/i,
   /unauthorized/i,
+  /not logged in/i,
 ];
 
 /** Pure screen facts; recovery priority and cooldown belong to the supervisor. */
