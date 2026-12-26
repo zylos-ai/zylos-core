@@ -1,0 +1,291 @@
+{
+  "version": 1,
+  "fallback": "general-triage",
+  "entries": [
+    {
+      "id": "services-down",
+      "title": "Core services are down or the agent is not responding",
+      "summary": "Check service health, read logs, restart the core services, then verify the agent responds.",
+      "keywords": [
+        "not responding",
+        "no response",
+        "agent silent",
+        "bot down",
+        "bot offline",
+        "service down",
+        "services stopped",
+        "offline",
+        "not replying",
+        "restart",
+        "pm2",
+        "crashed"
+      ],
+      "steps": [
+        "Run `zylos status` and note which services are not online. The expected core services are activity-monitor, scheduler, c4-dispatcher and zylos-dashboard. caddy is optional.",
+        "Run `zylos logs activity` (or `zylos logs` for another service) and look for the first error, not only the last line.",
+        "If the agent session is stuck, run `zylos attach` to inspect it, then exit the session without killing work in progress.",
+        "Restart the core services with `zylos restart` and check `zylos status` again.",
+        "If a service keeps exiting, inspect `pm2 list` and the service log before restarting again."
+      ],
+      "commands": [
+        "zylos status",
+        "zylos logs activity",
+        "zylos attach",
+        "zylos restart",
+        "pm2 list"
+      ],
+      "escalate": "If services stay down after a restart, or the logs show missing dependencies or a Node.js version error, collect `zylos --version`, `node --version` and the first error line and escalate.",
+      "see": "docs/status-json.md"
+    },
+    {
+      "id": "dashboard-access",
+      "title": "Dashboard does not load or the owner cannot sign in",
+      "summary": "Confirm the Dashboard service and route, then reset the owner password if login fails.",
+      "keywords": [
+        "dashboard",
+        "login",
+        "sign in",
+        "password",
+        "locked out",
+        "web ui",
+        "web console",
+        "401",
+        "403",
+        "page not found",
+        "https"
+      ],
+      "steps": [
+        "Run `zylos status` and confirm zylos-dashboard is online. With Caddy the route is usually https://<domain>/dashboard/; without Caddy use the local http://127.0.0.1:<port>/ address.",
+        "If the service is online but the page fails, check whether the caddy service is online. Caddy is optional but required for the public HTTPS route.",
+        "Read `zylos logs` for the dashboard service and look for startup or database errors.",
+        "If only authentication fails, run `zylos dashboard reset-password` and use the one-time password it prints.",
+        "Retry login in a private browser window to rule out stale credentials."
+      ],
+      "commands": [
+        "zylos status",
+        "zylos logs",
+        "zylos dashboard reset-password"
+      ],
+      "escalate": "If the Dashboard database reports an unsupported schema version, follow the database schema guide and run `zylos upgrade --self`.",
+      "see": "skills/dashboard/SKILL.md"
+    },
+    {
+      "id": "messaging-delivery",
+      "title": "Messages do not arrive or replies never reach the chat",
+      "summary": "Check the channel component, dispatcher and credentials before retrying delivery.",
+      "keywords": [
+        "telegram",
+        "lark",
+        "feishu",
+        "wechat",
+        "channel",
+        "dispatcher",
+        "c4",
+        "message not delivered",
+        "messages not arriving",
+        "no reply in chat",
+        "webhook",
+        "token invalid"
+      ],
+      "steps": [
+        "Run `zylos status` and confirm c4-dispatcher is online.",
+        "Run `zylos list` and confirm the channel component is installed, for example telegram or lark.",
+        "Read `zylos logs` and look for delivery, authentication or rate-limit errors.",
+        "Check the channel credentials in the component configuration. Do not paste tokens into chat; only confirm whether they are present and valid.",
+        "Send one test message from the user's own account and watch the log for an incoming record and a delivery attempt.",
+        "If the dispatcher keeps rejecting input, restart core services with `zylos restart` and test again."
+      ],
+      "commands": [
+        "zylos status",
+        "zylos list",
+        "zylos logs",
+        "zylos restart"
+      ],
+      "escalate": "If messages arrive but never get a reply, include the conversation channel, the approximate time and the matching log lines.",
+      "see": "docs/c4-content-protocol.md"
+    },
+    {
+      "id": "install-health",
+      "title": "Installation looks broken or a command is missing",
+      "summary": "Run the built-in diagnosis first, then check Node.js, tmux and package links.",
+      "keywords": [
+        "install",
+        "installation",
+        "doctor",
+        "broken install",
+        "missing dependency",
+        "command not found",
+        "node version",
+        "node.js",
+        "tmux not found",
+        "permission denied"
+      ],
+      "steps": [
+        "Run `zylos doctor --check` to diagnose without changes.",
+        "Read the reported problems and their hints before applying any fix.",
+        "Confirm Node.js meets the minimum with `node --version` (22.21.0 or newer).",
+        "Confirm tmux is installed and supported with `tmux -V` (3.2a or newer).",
+        "If the diagnosis lists safe repairs, run `zylos doctor` and let it repair the installation.",
+        "Re-run `zylos doctor --check` and `zylos status` to confirm the repair."
+      ],
+      "commands": [
+        "zylos doctor --check",
+        "node --version",
+        "tmux -V",
+        "zylos doctor",
+        "zylos status"
+      ],
+      "escalate": "If `zylos` itself is not on PATH, reinstall from the official instructions, then run `zylos init`.",
+      "see": "README.md"
+    },
+    {
+      "id": "upgrade-recovery",
+      "title": "An upgrade is stuck or was interrupted",
+      "summary": "Inspect the recovery state before retrying. Do not delete recovery files.",
+      "keywords": [
+        "upgrade",
+        "self-upgrade",
+        "upgrade stuck",
+        "interrupted",
+        "recovery",
+        "rollback",
+        "snapshot",
+        "upgrade failed",
+        "upgrade pending"
+      ],
+      "steps": [
+        "Run `zylos recovery status` to inspect the file-only recovery state.",
+        "Run `zylos upgrade --self --check` to see the current and target versions without changing anything.",
+        "If the recovery status reports an unfinished transaction where automatic resume is supported, run `zylos recovery resume`.",
+        "If the status says manual recovery is required, follow the manual forward repair guide linked below instead of deleting files.",
+        "After recovery completes, run `zylos status` and `zylos doctor --check` before starting a new upgrade.",
+        "If a new upgrade is needed, run it in the same environment and keep the output."
+      ],
+      "commands": [
+        "zylos recovery status",
+        "zylos upgrade --self --check",
+        "zylos recovery resume",
+        "zylos status",
+        "zylos doctor --check"
+      ],
+      "escalate": "If recovery is ambiguous, reports a changed file hash, or asks for manual completion, stop and escalate with the full `zylos recovery status` output.",
+      "see": "docs/self-upgrade-recovery.md"
+    },
+    {
+      "id": "database-schema",
+      "title": "A database reports an unsupported schema version",
+      "summary": "Only the upgrade command migrates core databases. Run it instead of editing the database file.",
+      "keywords": [
+        "schema",
+        "database",
+        "sqlite",
+        "schema_upgrade_required",
+        "migration",
+        "c4.db",
+        "scheduler.db",
+        "dashboard.db",
+        "unsupported schema"
+      ],
+      "steps": [
+        "Read the error and note which database and version it names.",
+        "Do not delete or edit the database. Commands and services intentionally refuse to migrate it.",
+        "Run `zylos upgrade --self`. When the installed code is already current, it reports pending database migrations and asks for confirmation.",
+        "Confirm the migration and wait for the protected upgrade to finish.",
+        "Run `zylos status` and re-launch the affected service."
+      ],
+      "commands": [
+        "zylos upgrade --self",
+        "zylos status"
+      ],
+      "escalate": "If the migration fails, keep the backup files created by the upgrade and escalate with the error output. Do not retry after deleting the database.",
+      "see": "docs/sqlite-migrations.md"
+    },
+    {
+      "id": "runtime-auth",
+      "title": "The runtime fails to start or reports an authentication error",
+      "summary": "Check the selected runtime and its credentials, then re-authenticate the affected runtime.",
+      "keywords": [
+        "auth",
+        "authentication",
+        "unauthorized",
+        "401",
+        "api key",
+        "token expired",
+        "runtime",
+        "claude",
+        "codex",
+        "agy",
+        "antigravity",
+        "model error"
+      ],
+      "steps": [
+        "Run `zylos runtime status` to see which runtime is selected.",
+        "Run `zylos status` and read the runtime health in the output.",
+        "For an expired session or missing credential, run `zylos auth <runtime>` and follow the prompts. Never paste the credential into a shared chat.",
+        "If the wrong runtime is selected, switch with `zylos runtime claude`, `zylos runtime codex` or `zylos runtime agy`.",
+        "Run `zylos restart` and confirm the runtime becomes healthy with `zylos status`."
+      ],
+      "commands": [
+        "zylos runtime status",
+        "zylos status",
+        "zylos auth",
+        "zylos runtime status",
+        "zylos restart"
+      ],
+      "escalate": "If authentication succeeds but the runtime still exits, collect the runtime name, `zylos --version` and the first startup error.",
+      "see": "docs/status-notices.md"
+    },
+    {
+      "id": "session-attach",
+      "title": "The agent session cannot be reached or tmux looks stuck",
+      "summary": "Inspect the managed session without killing it, then use supported tmux commands to recover.",
+      "keywords": [
+        "tmux",
+        "attach",
+        "session",
+        "terminal",
+        "stuck session",
+        "cannot attach",
+        "pane",
+        "detached",
+        "frozen"
+      ],
+      "steps": [
+        "Run `zylos status` and check whether the agent session is reported as running, asleep or unavailable.",
+        "Run `zylos attach` to inspect the managed session. Do not run arbitrary kill commands from inside it.",
+        "If tmux itself is missing or too old, install a supported version (3.2a or newer) and run `zylos doctor`.",
+        "Return to the normal flow with the tmux detach key sequence, usually Ctrl-b then d.",
+        "Restart only when needed with `zylos restart`, then verify with `zylos status`."
+      ],
+      "commands": [
+        "zylos status",
+        "zylos attach",
+        "tmux -V",
+        "zylos doctor",
+        "zylos restart"
+      ],
+      "escalate": "If the session stays unavailable after a restart, include the tmux version and the status output.",
+      "see": "docs/tmux-matrix.md"
+    },
+    {
+      "id": "general-triage",
+      "title": "General troubleshooting when no specific guide matches",
+      "summary": "Collect basic facts, run the safe diagnostics, then choose a specific guide.",
+      "keywords": [],
+      "steps": [
+        "Ask what stopped working, when it started and whether anything changed (install, upgrade, runtime switch, channel change).",
+        "Ask for the exact error text or a screenshot of the first error.",
+        "Have the user run `zylos --version`, `zylos status` and `zylos doctor --check` and share the output with secrets removed.",
+        "Use the output to pick a specific guide: services, Dashboard, messaging, install, upgrade, database, runtime or sessions.",
+        "If no guide fits, escalate with the collected facts and the first error line."
+      ],
+      "commands": [
+        "zylos --version",
+        "zylos status",
+        "zylos doctor --check"
+      ],
+      "escalate": "Escalate when there is data loss, a failed recovery state, repeated failures after a restart, or a problem outside the documented guides.",
+      "see": "README.md"
+    }
+  ]
+}

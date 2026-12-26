@@ -1227,6 +1227,7 @@ become owner-only.
   from custom API keys in Settings before downgrading so the keys keep working.
 
 ### Added
+- **Public support bot skill**: Adds a `support-bot` skill with a deterministic troubleshooting lookup and a knowledge base for services, Dashboard access, channel delivery, installation, upgrades, database schema checks, runtime authentication and session recovery. A shared support instance can use it without access to the user's own agent (#268).
 - **Component Dashboard access (#1932).** Owners can grant selected Dashboard actions across all
   channels from Components or `zylos component access`, inspect recent use and revoke access.
   Grant task and memory writes individually. Removing a component clears its grants even when
