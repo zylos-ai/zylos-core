@@ -11,8 +11,9 @@ in the next snapshot taken after they are written.
 Automatic dreaming is enabled by default. Run
 `zylos config set memory_dream_enabled false` to pause automatic daily rounds
 and their weekly steps. Any active round finishes, and daily snapshots continue.
-Set it to `true` to resume the schedule. The next round reads eligible backlog
-using the same midnight cutoff. Manual runs remain available while paused.
+Set it to `true` to resume the schedule. The next round processes the eligible
+backlog together in one diary using the same midnight cutoff. A longer pause
+can increase that round's model usage. Manual runs remain available while paused.
 
 Run `zylos dream` to start today's round manually using the workspace's calendar date.
 Use it after an interrupted or failed round, or to verify a fix. If a round is
@@ -72,9 +73,16 @@ includes the path to the saved material.
 Set the weekly tidy weekday with `zylos config set memory_tidy_weekday <0–6>`
 (default 0, Sunday). If rule review or page tidy has not completed since the
 most recent configured weekday, it runs the next time dreaming reaches the
-weekly stage. With no saved completion dates, both steps are due. The page
-tidy checks for
-duplicate pages and reviews active pages unchanged for over 30 days. After
+weekly stage. A round with no new messages or partial Stage 1 failures can
+reach that stage. If every Stage 1 batch fails or the Stage 2 model call
+fails, the weekly steps wait until a later round.
+
+With no saved completion dates, both steps are due. If the state file is
+invalid or unreadable, or the configured weekday is invalid, the round reports
+the path and reason in a warning and skips both weekly steps. Diary and
+checkpoint processing continue, and the state file stays intact.
+
+Page tidy checks for duplicate pages and reviews active pages unchanged for over 30 days. After
 that review, the script archives completed and abandoned pages over 30 days
 old. Then each page over 24 KiB is condensed to fit that limit; the original is
 saved in the archive and the page header is kept. A project page is rewritten

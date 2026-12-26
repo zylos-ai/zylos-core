@@ -25,7 +25,12 @@ function calendarDate(value) {
   return Number.isFinite(day.valueOf()) && day.toISOString().slice(0, 10) === value ? day : null;
 }
 
-function weeklyTidy(file, runDate, tidyWeekday, mutate) {
+function weeklyTidy(file, runDate, configuredWeekday, mutate) {
+  const tidyWeekday = typeof configuredWeekday === 'string' && /^\d+$/.test(configuredWeekday)
+    ? Number(configuredWeekday) : configuredWeekday;
+  if (!Number.isInteger(tidyWeekday) || tidyWeekday < 0 || tidyWeekday > 6) {
+    throw new Error('memory_tidy_weekday must be an integer from 0 to 6');
+  }
   const anchor = calendarDate(runDate);
   anchor.setUTCDate(anchor.getUTCDate() - (anchor.getUTCDay() - tidyWeekday + 7) % 7);
   const since = anchor.toISOString().slice(0, 10);
@@ -102,7 +107,17 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
       durableJson(record, { status: 'started', date });
     });
-    const tidyWeekday = Number(config.memory_tidy_weekday ?? 0);
+    const weeklyFile = path.join(dreamRunDirectory(root), 'weekly-tidy.json');
+    const { memory_tidy_weekday: tidyWeekday = 0 } = config;
+    let weekly, weeklyWarning;
+    try {
+      weekly = weeklyTidy(weeklyFile, runDate, tidyWeekday, mutate);
+    } catch (error) {
+      weeklyWarning = {
+        zh: `已跳过每周记忆整理（${weeklyFile}）。原因：${error.message}`,
+        en: `Weekly memory tidy skipped (${weeklyFile}). Reason: ${error.message}`,
+      };
+    }
     const stats = {
       calls: [],
       stage1: { batches: 0, failedBatches: 0, extracted: 0 },
@@ -134,7 +149,6 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
           attempt.durationMs = Math.round(performance.now() - started);
         }
       };
-      const weekly = weeklyTidy(path.join(dreamRunDirectory(root), 'weekly-tidy.json'), runDate, tidyWeekday, mutate);
       const beforeTimestamp = midnightInTimeZone(runDate, timezone);
       result = await runDreamRound({ root, date, timezone, beforeTimestamp, weekly, runtime: config.runtime, db: await database(),
         model: call, directory, token, mutate, enqueue, send, alertTarget: config.alert_target,
@@ -143,6 +157,7 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
       result = { failed: true, warnings: [], error: error.message };
       if (controller.signal.aborted) throw error;
     }
+    if (weeklyWarning) result.warnings.unshift(weeklyWarning);
     const status = result.failed ? 'failed' : 'ok';
     await lock.guard(token, () => durableJson(record, { status, date, ...result, warnings: result.warnings.map(text => text.en), stats }));
     const calls = {};

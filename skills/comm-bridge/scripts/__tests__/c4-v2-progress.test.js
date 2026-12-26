@@ -1,7 +1,9 @@
 import { fixture as storeFixture } from './c4-v2-test-helpers.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guardDatabase } from '../sqlite-schema.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 // Existing layouts are migrated only by the explicit upgrade path, with the
 // options ordinary openers used before they became check-only.
 
@@ -103,4 +105,22 @@ test('dream export samples coverage through each delivered frontier and leaves o
   assert.deepEqual(exportIds(), [['bar', [6]], ['foo', [2]]]);
   db.prepare("UPDATE conversations SET status='delivered' WHERE id=4").run();
   assert.deepEqual(exportIds(), [['bar', [6]], ['foo', [2, 4, 5]]]);
+});
+
+test('the C4 module passes the dream cutoff to the store', async t => {
+  const root = fs.realpathSync(process.env.ZYLOS_DIR);
+  const liveHome = fs.realpathSync(os.userInfo().homedir);
+  assert.ok(root !== liveHome && !root.startsWith(liveHome + path.sep));
+  const { getDb, getDreamConversations, close } = await import('../c4-db.js');
+  t.after(close);
+  const db = getDb();
+  assert.equal(db.name, path.join(root, 'comm-bridge', 'c4.db'));
+  db.exec(`INSERT INTO conversations(timestamp, direction, channel, status, session_group, content) VALUES
+    ('2026-01-31 23:59:59', 'out', 'fixture', 'delivered', 'origin', 'before'),
+    ('2026-02-01 00:00:00', 'out', 'fixture', 'delivered', 'origin', 'at cutoff');
+    INSERT INTO group_heads(session_group, head_id)
+      SELECT 'origin', MAX(id) FROM conversations WHERE session_group='origin';`);
+  const messages = options => getDreamConversations(options).flatMap(group => group.rows.map(row => row.content));
+  assert.deepEqual(messages(), ['before', 'at cutoff']);
+  assert.deepEqual(messages({ beforeTimestamp: '2026-02-01T00:00:00Z' }), ['before']);
 });

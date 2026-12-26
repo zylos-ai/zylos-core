@@ -1,5 +1,5 @@
 /**
- * Nightly dreaming model and effort, configured per runtime in the instance configuration:
+ * Daily dreaming model and effort, configured per runtime in the instance configuration:
  * `memory_dream_model` and `memory_dream_effort` each map a runtime id to its value, for example
  * {"claude":"claude-opus-5-5"}. A runtime without a value uses its dream adapter's default, so
  * switching runtimes never hands one runtime's model name to another, and switching back keeps it.

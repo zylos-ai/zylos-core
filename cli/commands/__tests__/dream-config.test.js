@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { configCommand } from '../config.js';
@@ -7,6 +8,10 @@ import { dreamCommand } from '../dream.js';
 
 test('the dream setting validates booleans and leaves manual dreaming available', async () => {
   const root = process.env.ZYLOS_DIR;
+  const liveHome = os.userInfo().homedir;
+  assert.ok(root && root !== liveHome && !root.startsWith(liveHome + path.sep));
+  const testRoot = fs.realpathSync(root);
+  assert.ok(testRoot !== liveHome && !testRoot.startsWith(liveHome + path.sep));
   const file = path.join(root, '.zylos', 'config.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, '{}\n');

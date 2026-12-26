@@ -788,6 +788,11 @@ test('failed global rule review warns once and reference tidy still archives com
   assert.deepEqual(fx.controls, []);
   assert.equal(fs.existsSync(path.join(fx.root, fx.materialPath)), false);
   assert.equal(fx.read(fx.destination), fx.rules);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), { tidy_last_date: '2026-11-22' });
+  fx.calls.length = 0;
+  assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
+  assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup']);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), { tidy_last_date: '2026-11-22', rules_last_date: '2026-11-23' });
 });
 
 test('an empty weekly cleanup result creates no review material or control', async t => {
@@ -800,6 +805,11 @@ test('an empty weekly cleanup result creates no review material or control', asy
   assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
   assert.deepEqual(fx.controls, []);
   assert.equal(fs.existsSync(path.join(fx.root, fx.materialPath)), false);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone('2026-11-22'));
+  fx.calls.length = 0;
+  assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
+  assert.deepEqual(fx.calls, []);
+  assert.deepEqual(fx.controls, []);
 });
 
 test('cleanup output requires deletion and shortening rows to have matching edit semantics', () => {
@@ -847,15 +857,30 @@ test('failed weekly review enqueue leaves only rule review due for the next drea
   assert.deepEqual(JSON.parse(fx.read(weeklyState)), { tidy_last_date: '2026-11-22', rules_last_date: '2026-11-23' });
 });
 
-test('invalid weekly completion state fails explicitly', async t => {
-  const fx = weeklyFixture(t);
-  fx.write(weeklyState, '{"rules_last_date":"2026-02-30"}');
-  const result = await fx.run();
-  assert.equal(result.failed, true);
-  assert.equal(result.error, 'Invalid weekly tidy state');
-  assert.deepEqual(fx.calls, []);
-  assert.equal(fx.read(weeklyState), '{"rules_last_date":"2026-02-30"}');
-});
+for (const { name, state, config, reason } of [
+  { name: 'invalid weekly state', state: '{"rules_last_date":"2026-02-30"}',
+    config: {}, reason: 'Invalid weekly tidy state' },
+  { name: 'invalid weekday', state: JSON.stringify(weeklyDone('2026-11-15')),
+    config: { memory_tidy_weekday: 'x' }, reason: 'memory_tidy_weekday must be an integer from 0 to 6' },
+]) {
+  test(`${name} warns and skips weekly work while the diary and coverage advance`, async t => {
+    const fx = weeklyFixture(t);
+    fx.write(weeklyState, state);
+    const db = fakeDatabase([raw('origin', [message(1, 'Daily message')])]);
+    const diary = 'Daily fixture diary.';
+    const result = await fx.run({ config, db, model: ({ stage }) =>
+      stage === 'stage1' ? responses(['origin']) : JSON.stringify({ ...empty, diary }),
+    });
+    assert.equal(result.failed, false);
+    assert.deepEqual(fx.calls.map(call => call.stage), ['stage1', 'stage2']);
+    assert.equal(db.getCoverageEnd('origin'), 1);
+    assert.match(fx.read('memory/sessions/2026-11-21.md'), /Daily fixture diary/);
+    const warning = `Weekly memory tidy skipped (${path.join(fx.root, weeklyState)}). Reason: ${reason}`;
+    assert.deepEqual(result.warnings, [warning]);
+    assert.deepEqual(fx.notices, [warning]);
+    assert.equal(fx.read(weeklyState), state);
+  });
+}
 
 test('workspace midnight handles offset changes and a skipped midnight', () => {
   const { midnightInTimeZone } = shared;

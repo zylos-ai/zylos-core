@@ -37,6 +37,10 @@ async function runWithEvidence(t, hookInput) {
     'GEMINI_API_KEY=fixture',
     '',
   ].join('\n'));
+  const stateDir = path.join(root, 'activity-monitor', 'memory-dreaming');
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(path.join(stateDir, 'weekly-tidy.json'),
+    JSON.stringify({ rules_last_date: '2026-11-22', tidy_last_date: '2026-11-22' }));
   const group = 'origin';
   let coverage = 1;
   const row = { id: 2, content: 'Unprocessed message', direction: 'out', timestamp: '2026-11-23 00:00:00' };

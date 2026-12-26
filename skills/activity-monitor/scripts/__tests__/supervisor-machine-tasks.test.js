@@ -43,6 +43,7 @@ test('dream uses the configured local calendar, catches up once, and waits throu
   await tick('2026-11-09T22:59:00Z');
   assert.deepEqual(calls.filter(call => call.script === 'dream.js'), []);
   await tick('2026-11-09T23:00:00Z');
+  assert.deepEqual(calls.filter(call => call.script === 'dream.js'), [{ script: 'dream.js', date: '2026-11-10' }]);
   await tick('2026-11-10T02:00:00Z');
   assert.deepEqual(calls.filter(call => call.script === 'dream.js'), [{ script: 'dream.js', date: '2026-11-10' }]);
 

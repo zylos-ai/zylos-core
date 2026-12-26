@@ -174,7 +174,7 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
   }
   signal?.throwIfAborted();
   let cleanupCandidates = [];
-  if (weekly.rulesDue) {
+  if (weekly?.rulesDue) {
     let reviewed = false;
     try {
       cleanupCandidates = await reviewGlobalRules({ root, runtime, date, invoke: options => invoke('ruleCleanup', options) });
@@ -232,7 +232,7 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
     if (summary) await send(summary);
   }
   signal?.throwIfAborted();
-  if (weekly.tidyDue) {
+  if (weekly?.tidyDue) {
     let completed = false;
     try {
       const tidy = await tidyReference({ root, date, repair, mutate, stats: stats.tidy,
