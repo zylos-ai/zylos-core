@@ -104,6 +104,12 @@ export function readCaddySandboxProfile(root, name) {
 }
 
 export function readStoredComponentProfile(root, name) {
+  const contents = readComponentProfileBytes(root, name);
+  try { return JSON.parse(contents.toString('utf8')); }
+  catch (error) { throw Object.assign(new Error('Could not parse component sandbox profile'), { code: 'INVALID_SANDBOX_PROFILE', cause: error }); }
+}
+
+export function readComponentProfileBytes(root, name) {
   const dir = path.join(root, 'sandbox/profiles/components');
   const stat = fs.lstatSync(dir);
   if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700) {
@@ -114,10 +120,7 @@ export function readStoredComponentProfile(root, name) {
   try {
     const info = fs.fstatSync(fd);
     if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o022) !== 0 || info.size > 1024 * 1024) invalid('profile file');
-    let profile;
-    try { profile = JSON.parse(fs.readFileSync(fd, 'utf8')); }
-    catch (error) { throw Object.assign(new Error('Could not parse component sandbox profile'), { code: 'INVALID_SANDBOX_PROFILE', cause: error }); }
-    return profile;
+    return fs.readFileSync(fd);
   } finally {
     fs.closeSync(fd);
   }
