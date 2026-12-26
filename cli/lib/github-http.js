@@ -10,6 +10,34 @@ const OFFICIAL_ORIGINS = new Set([
   'https://api.github.com', 'https://raw.githubusercontent.com', 'https://github.com',
 ]);
 
+const DOWNLOAD_TIMEOUTS = Object.freeze({
+  speedLimit: 1024,
+  speedTime: 60,
+  connectTime: 30,
+  totalMs: 30 * 60 * 1000,
+  processGraceMs: 5000,
+});
+
+const DOWNLOAD_DEADLINE_MESSAGE = `GitHub download did not finish within ${DOWNLOAD_TIMEOUTS.totalMs / 60000} minutes`;
+
+function normalizeDownloadTimeout(error, deadline) {
+  const curlTimedOut = (error.status ?? error.code) === 28;
+  const processTimedOut = error.code === 'ETIMEDOUT' || (error.killed && error.signal === 'SIGTERM');
+  if (!curlTimedOut && !processTimedOut) return error;
+  if (performance.now() >= deadline) return new Error(DOWNLOAD_DEADLINE_MESSAGE);
+
+  if (curlTimedOut) {
+    const diagnostic = error.stderr?.toString() ?? '';
+    if (/^curl: \(28\) Operation too slow\./im.test(diagnostic)) {
+      return new Error(`GitHub download stalled: transfer rate stayed below ${DOWNLOAD_TIMEOUTS.speedLimit / 1024} KiB/s for ${DOWNLOAD_TIMEOUTS.speedTime} seconds`);
+    }
+    if (/^curl: \(28\) (?:Connection time-out|(?:Connection|Resolving|Failed to connect[^\r\n]*) timed out)/im.test(diagnostic)) {
+      return new Error(`Could not connect to GitHub within ${DOWNLOAD_TIMEOUTS.connectTime} seconds`);
+    }
+  }
+  return new Error('GitHub download timed out');
+}
+
 export const UPSTREAM_PRIVATE_REPO_UNREACHABLE = 'upstream_private_repo_unreachable';
 
 export class UpstreamPrivateRepoError extends Error {
@@ -49,7 +77,11 @@ function validateRedirect(url, allowHttp = false) {
   return target.href;
 }
 
-function* request(url, { token, headers = [], output, timeout = 10000, snapshot = getUpstreamSnapshot() } = {}) {
+function* request(url, {
+  token, headers = [], output, timeout = 10000, snapshot = getUpstreamSnapshot(), downloadTimeouts,
+} = {}) {
+  const limits = output ? { ...DOWNLOAD_TIMEOUTS, ...downloadTimeouts } : null;
+  const deadline = limits ? performance.now() + limits.totalMs : null;
   const initialUrl = url;
   const direct = OFFICIAL_ORIGINS.has(new URL(url).origin);
   const temp = direct ? null : fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'zylos-github-http-'));
@@ -65,14 +97,30 @@ function* request(url, { token, headers = [], output, timeout = 10000, snapshot 
       if (output) args.push('-o', output);
       const headerPath = temp && path.join(temp, 'headers');
       if (headerPath) args.push('-D', headerPath);
+      let processTimeout = timeout;
+      if (limits) {
+        const remainingMs = Math.ceil(deadline - performance.now());
+        if (remainingMs <= 0) throw new Error(DOWNLOAD_DEADLINE_MESSAGE);
+        args.push(
+          '--speed-limit', String(limits.speedLimit),
+          '--speed-time', String(limits.speedTime),
+          '--connect-timeout', String(limits.connectTime),
+          '--max-time', String(remainingMs / 1000),
+        );
+        processTimeout = remainingMs + limits.processGraceMs;
+      }
       args.push(url);
       const { stdout, error } = yield {
         args,
         options: {
-          encoding: 'utf8', timeout, stdio: ['pipe', 'pipe', 'pipe'],
+          encoding: 'utf8', timeout: processTimeout, stdio: ['pipe', 'pipe', 'pipe'],
           ...(lines.length ? { input: lines.join('\n') + '\n' } : {}),
         },
       };
+      if (limits && error) {
+        const failure = normalizeDownloadTimeout(error, deadline);
+        if (failure !== error) throw failure;
+      }
       if (direct) {
         if (error) throw error;
         return stdout;

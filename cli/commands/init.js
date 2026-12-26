@@ -1203,7 +1203,7 @@ export function downloadCaddy() {
 
   try {
     console.log(`  ${cyan('Downloading Caddy...')}`);
-    githubRequestSync(url, { output: tarballPath, timeout: 120000 });
+    githubRequestSync(url, { output: tarballPath });
 
     // Extract just the caddy binary
     execFileSync('tar', ['xzf', tarballPath, '-C', tmpDir, 'caddy'], {
