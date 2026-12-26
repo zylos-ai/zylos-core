@@ -5,6 +5,16 @@ const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/de
 
 const PAGE = 100;
 
+export function runAffected(record, change) {
+  const { runtime, runtimeSource, mode, model, effort } = record;
+  if (!SUPPORTED_RUNTIMES.includes(runtime) || !['override', 'default'].includes(runtimeSource) ||
+      !(mode === 'default' || (mode === 'override' && model && effort))) return true;
+  if (change.kind === 'runtime-default') return runtimeSource === 'default' && runtime !== change.runtime;
+  if (change.kind === 'model-default') return runtime === change.runtime && mode === 'default';
+  const next = change.launchConfig;
+  return runtime !== next.runtime || mode !== next.mode || (mode === 'override' && (model !== next.model || effort !== next.effort));
+}
+
 export function configFunctions({ read, write, snapshot, get, all, run, knownGroup, dependencies }) {
   function runtime(value) {
     if (typeof value !== 'string' || !value) throw dataError('INVALID_ARGS', 'runtime is required');
@@ -33,6 +43,15 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
     return row ? { mode: 'override', runtime: row.runtime } : { mode: 'inherit' };
   };
   const effectiveRuntime = (c, group) => runtimeValue(c, group).runtime ?? baseline().runtime;
+  function guardRestart(c, group, launchConfig, affectsRunning, beforeRestartingChange) {
+    if (!beforeRestartingChange) return;
+    const table = group === 'origin' ? 'origin_run' : 'slot_occupancy';
+    const state = group === 'origin' ? '' : " AND state='running'";
+    const record = get(c, `SELECT run_id AS runId,phase,launch_runtime AS runtime,launch_runtime_source AS runtimeSource,
+      launch_mode AS mode,launch_model AS model,launch_effort AS effort FROM ${table}
+      WHERE session_group=? AND phase IS NOT NULL${state}`, group);
+    beforeRestartingChange({ launchConfig, record, affectsRunning });
+  }
   function configWrite(operation) {
     try { return write(operation); }
     catch (error) {
@@ -108,7 +127,9 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
           if (beforeRestartingChange) {
             const activeRuntime = effectiveRuntime(c, sessionGroup);
             const affectsRunning = (pinRuntime && activeRuntime !== rt) || (modelChanged && (pinRuntime || activeRuntime === rt));
-            if (affectsRunning) beforeRestartingChange();
+            const next = pinRuntime || activeRuntime === rt
+              ? { runtime: rt, mode: 'override', model, effort } : modelValue(c, sessionGroup, activeRuntime);
+            guardRestart(c, sessionGroup, next, affectsRunning, beforeRestartingChange);
           }
           if (pinRuntime) writeRuntime(c, sessionGroup, rt);
           if (modelChanged) writeModel(c, sessionGroup, rt, model, effort);
@@ -120,7 +141,12 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
       knownGroup(c, sessionGroup);
       const changed = modelValue(c, sessionGroup, rt).mode === 'override';
       if (changed) {
-        if (beforeRestartingChange && effectiveRuntime(c, sessionGroup) === rt) beforeRestartingChange();
+        if (beforeRestartingChange) {
+          const active = effectiveRuntime(c, sessionGroup);
+          const affectsRunning = active === rt;
+          const next = affectsRunning ? { runtime: rt, mode: 'default' } : modelValue(c, sessionGroup, active);
+          guardRestart(c, sessionGroup, next, affectsRunning, beforeRestartingChange);
+        }
         run(c, 'DELETE FROM group_model_overrides WHERE session_group=? AND runtime=?', sessionGroup, rt);
       }
       return { changed, desired: { runtime: rt, mode: 'default' } };
@@ -130,7 +156,9 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
       knownGroup(c, sessionGroup);
       const changed = runtimeValue(c, sessionGroup).runtime !== rt;
       if (changed) {
-        if (beforeRestartingChange && effectiveRuntime(c, sessionGroup) !== rt) beforeRestartingChange();
+        if (beforeRestartingChange) {
+          guardRestart(c, sessionGroup, modelValue(c, sessionGroup, rt), effectiveRuntime(c, sessionGroup) !== rt, beforeRestartingChange);
+        }
         writeRuntime(c, sessionGroup, rt);
       }
       return { changed, desired: { mode: 'override', runtime: rt } };
@@ -144,19 +172,23 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
         const baseRuntime = baseline().runtime;
         const activeBefore = modelValue(c, sessionGroup, previous ?? baseRuntime);
         const affectsRunning = activeBefore.runtime !== baseRuntime || activeBefore.mode !== 'default';
-        if (beforeRestartingChange && affectsRunning) beforeRestartingChange();
+        guardRestart(c, sessionGroup, { runtime: baseRuntime, mode: 'default' }, affectsRunning, beforeRestartingChange);
         if (previous !== undefined) run(c, 'DELETE FROM group_runtime_overrides WHERE session_group=?', sessionGroup);
         if (hasModelOverride) run(c, 'DELETE FROM group_model_overrides WHERE session_group=?', sessionGroup);
       }
       return { changed, desired: { mode: 'inherit' } };
     }),
-    resolveSessionLaunchConfig: ({ sessionGroup, sessionMode }) => {
+    resolveSessionLaunchConfig: args => api.readSessionLaunchConfig(args).launchConfig,
+    readSessionLaunchConfig: ({ sessionGroup, sessionMode }) => snapshot(c => {
       const base = baseline();
-      if (sessionMode === 'single' && (!base.keyPresent || sessionGroup === null)) return { runtime: base.runtime, mode: 'default' };
+      if (sessionMode === 'single' && (!base.keyPresent || sessionGroup === null)) {
+        return { launchConfig: { runtime: base.runtime, mode: 'default' }, runtimeSource: 'default' };
+      }
       if (!['single', 'multi'].includes(sessionMode)) throw dataError('SESSION_GROUP_INVALID', 'Invalid session mode');
       requireGroup(sessionGroup);
-      return snapshot(c => modelValue(c, sessionGroup, runtimeValue(c, sessionGroup).runtime ?? base.runtime));
-    },
+      const override = runtimeValue(c, sessionGroup).runtime;
+      return { launchConfig: modelValue(c, sessionGroup, override ?? base.runtime), runtimeSource: override ? 'override' : 'default' };
+    }),
     listGroupRuntimeOverrides: () => snapshot(c => all(c, 'SELECT session_group AS sessionGroup,runtime FROM group_runtime_overrides ORDER BY session_group COLLATE BINARY')),
     listOverridesForGroups: groups => {
       groups.forEach(group => requireGroup(group));

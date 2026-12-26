@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { fixture } from './c4-v2-test-helpers.js';
+import * as config from '../c4-store-config.js';
 import { createStore } from '../c4-v2-store.js';
 const group = 'chat';
 const pair = (runtime, model, effort) => ({ sessionGroup: group, runtime, model, effort });
@@ -100,4 +101,21 @@ test('markGroupStart model-only config pins runtime and dual-table writes roll b
   db.exec('DROP TRIGGER temp.fail_model_insert;');
   assert.deepEqual(store.getSessionRuntimeConfig({ sessionGroup: group }), { mode: 'inherit' });
   assert.deepEqual(store.getSessionModelConfig({ sessionGroup: group, runtime: 'codex' }), { runtime: 'codex', mode: 'default' });
+});
+
+test('group changes compare the effective launch configuration of a run', () => {
+  assert.equal(typeof config.runAffected, 'function', 'runAffected is introduced with launch reservations');
+  const current = { runtime: 'claude', mode: 'override', model: 'current', effort: 'medium' };
+  const record = { ...current, runtimeSource: 'default' };
+  const cases = [
+    ['runtime differs', record, { ...current, runtime: 'codex' }, true],
+    ['mode differs', { runtime: 'claude', mode: 'default', runtimeSource: 'default' }, current, true],
+    ['model differs', record, { ...current, model: 'next' }, true],
+    ['effort differs', record, { ...current, effort: 'high' }, true],
+    ['effective configuration matches', record, current, false],
+    ['adopted run has no launch configuration', { runtime: null, runtimeSource: null, mode: null, model: null, effort: null }, current, true],
+  ];
+  for (const [label, run, launchConfig, expected] of cases) {
+    assert.equal(config.runAffected(run, { kind: 'group', launchConfig }), expected, label);
+  }
 });

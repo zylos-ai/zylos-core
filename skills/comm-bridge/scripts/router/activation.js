@@ -1,5 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
+import { loadCoreModule } from './core-modules.js';
+
+const { launcherProcess } = await loadCoreModule('launcher-process.js');
+
 const restricted = new Set(['rate_limited', 'unavailable', 'recovering', 'down']);
 const timedCodes = new Set(['rate_limit_cooldown', 'probe_cache', 'attempt_backoff', 'down_retry_interval']);
 const plainCodes = new Set(['invalid_request', 'auth_blocked', 'scene_present', 'probe_inflight', 'health_write_failed']);
@@ -28,6 +32,16 @@ export function validStartAttemptReply(reply, request) {
 
 export function createActivationManager(context) {
   const { deps, options, state, diagnostic, now } = context;
+  const readLaunch = (sessionGroup) => deps.db.readSessionLaunchConfig({ sessionGroup, sessionMode: state.mode });
+  const unchanged = (group, original) => {
+    const current = readLaunch(group);
+    return original.runtimeSource === current.runtimeSource && sameLaunchConfig(original.launchConfig, current.launchConfig);
+  };
+  function identifyLauncher(group) {
+    const identity = (deps.readLauncherIdentity ?? launcherProcess.identity)();
+    if (!identity) diagnostic('launcher_identity_unavailable', { session_group: group });
+    return identity;
+  }
   const requests = new Map();
   const uncertain = new Map();
   const uuid = deps.randomUUID ?? randomUUID;
@@ -78,7 +92,7 @@ export function createActivationManager(context) {
     const resident = group === 'origin';
     if (state.activations.has(group)) return;
     let requestRuntime;
-    let token, slot, runId;
+    let token, slot, runId, originClaim;
     try {
       if (resident) {
         if (deps.db.getDrainFence('*') !== null || deps.db.getDrainFence(group) !== null) {
@@ -88,7 +102,8 @@ export function createActivationManager(context) {
         }
         state.resident.fenced = false;
       }
-      const launchConfig = deps.db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: state.mode });
+      const launch = readLaunch(group);
+      const { launchConfig } = launch;
       if (group === 'origin') {
         const waitHealth = waitOrigin;
         const health = deps.readRuntimeHealth(launchConfig.runtime);
@@ -114,8 +129,10 @@ export function createActivationManager(context) {
         if (before.present || deps.db.getDrainFence(group) !== null || deps.db.getDrainFence('*') !== null) {
           context.capacityWaits?.clear(group); return;
         }
+        const launcher = identifyLauncher(group);
+        if (!launcher) return;
         runId = uuid();
-        slot = deps.db.takeSlot(group, { runId, k: options.poolSize() });
+        slot = deps.db.takeSlot(group, { runId, k: options.poolSize(), launcher, ...launch });
         context.refreshSlots();
         if (!slot.taken) {
           if (slot.reason === 'full') context.capacityWaits?.wait(group, candidate, launchConfig);
@@ -124,7 +141,7 @@ export function createActivationManager(context) {
         context.capacityWaits?.acquired(group);
         // A configured start can commit after the first read but before slot acquisition.
         // After taking the slot, that path can no longer replace these overrides.
-        if (!sameLaunchConfig(launchConfig, deps.db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: state.mode }))) return;
+        if (!unchanged(group, launch)) return;
         if (!health.missing && !health.unreadable && restricted.has(health.health) && !hasRuntime(launchConfig.runtime)) {
           requestRuntime = launchConfig.runtime;
           if (requests.has(requestRuntime) || uncertain.get(requestRuntime) === state.round) return;
@@ -156,14 +173,20 @@ export function createActivationManager(context) {
         if (!current || current.id !== candidate.id) return;
         if (!deps.db.claimConversation(current.id)) return;
       } else {
+        const launcher = identifyLauncher(group);
+        if (!launcher) return;
+        runId ??= uuid();
+        originClaim = deps.db.claimOriginRun({ runId, launcher, ...launch });
+        if (!originClaim.taken || !unchanged(group, launch)) return;
         const live = await deps.readLiveIdentity(group);
         state.live.set(group, live);
         if (live.present) return;
       }
       runId ??= uuid();
       const activation = { group, runId, launchConfig, createdAt: now(), message: candidate ?? null,
-        resident, slotPrior: slot?.prior, slotTaken: slot?.taken === true, launchStarted: false, launchSettled: false, launchError: null };
+        resident, originTaken: originClaim?.taken === true, slotPrior: slot?.prior, slotTaken: slot?.taken === true, launchStarted: false, launchSettled: false, launchError: null };
       state.activations.set(group, activation);
+      originClaim = null;
       slot = null; // The activation now owns release/convergence.
       if (!resident) context.releaseOpportunity(group);
       if (resident) { state.resident.failures++; state.resident.absentSince = null; state.resident.readySince = null; }
@@ -200,6 +223,7 @@ export function createActivationManager(context) {
     } finally {
       if (token && requests.get(requestRuntime) === token) requests.delete(requestRuntime);
       if (!state.activations.get(group)?.launchStarted) context.releaseLaunch(group);
+      if (originClaim?.taken) deps.db.releaseOriginRun(runId);
       if (slot?.taken && !state.activations.has(group)) {
         deps.db.releaseSlot(group, { runId, prior: slot.prior }); context.refreshSlots();
       }
@@ -213,7 +237,8 @@ export function createActivationManager(context) {
     try {
       if (deps.db.getDrainFence(group) !== null || deps.db.getDrainFence('*') !== null) { context.deferOpportunity(group); return; }
       if (!context.continuationRestarts.canStart(group)) { context.deferOpportunity(group); return; }
-      const launchConfig = deps.db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: state.mode });
+      const launch = readLaunch(group);
+      const { launchConfig } = launch;
       const health = deps.readRuntimeHealth(launchConfig.runtime);
       if (!health.missing && !health.unreadable && health.health === 'auth_failed') { wait(group, 'auth_blocked'); context.deferOpportunity(group); return; }
       const live = await deps.readLiveIdentity(group);
@@ -224,8 +249,10 @@ export function createActivationManager(context) {
       if (!current) return;
       opportunity = context.acquireOpportunity(group, { id: group, continuation: true });
       if (!opportunity) return;
+      const launcher = identifyLauncher(group);
+      if (!launcher) return;
       runId = uuid();
-      slot = deps.db.takeSlot(group, { runId, k: options.poolSize() });
+      slot = deps.db.takeSlot(group, { runId, k: options.poolSize(), launcher, ...launch });
       context.refreshSlots();
       if (!slot.taken) {
         if (slot.reason === 'full') context.capacityWaits?.wait(group, null, launchConfig);
@@ -234,7 +261,7 @@ export function createActivationManager(context) {
       context.capacityWaits?.acquired(group);
       // A configured start can commit after the first read but before slot acquisition.
       // After taking the slot, that path can no longer replace these overrides.
-      if (!sameLaunchConfig(launchConfig, deps.db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: state.mode }))) return;
+      if (!unchanged(group, launch)) return;
       activation = { group, runId, launchConfig, createdAt: now(), message: null,
         resident: false, continuation: true, slotTaken: true, slotPrior: slot.prior, launchStarted: false, launchSettled: false, launchError: null };
       state.activations.set(group, activation);
@@ -308,6 +335,10 @@ export function createActivationManager(context) {
   }
 
   function releaseSlot(activation) {
+    if (activation.originTaken) {
+      deps.db.releaseOriginRun(activation.runId);
+      activation.originTaken = false;
+    }
     if (!activation.slotTaken) return;
     deps.db.releaseSlot(activation.group, { runId: activation.runId, prior: activation.slotPrior });
     activation.slotTaken = false; context.refreshSlots();
@@ -366,6 +397,10 @@ export function createActivationManager(context) {
       const live = converging || afterLaunch ? await deps.readLiveIdentity(group) : state.live.get(group);
       if (converging || afterLaunch) state.live.set(group, live);
       if (live?.present && live.runId === activation.runId && live.ready) {
+        if (!activation.runSettled) {
+          deps.db.settleRun(group, activation.runId);
+          activation.runSettled = true;
+        }
         context.releaseLaunch(group);
         context.continuationRestarts.ready(group);
         return;

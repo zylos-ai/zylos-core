@@ -3,6 +3,9 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { loadCoreModule } from './router/core-modules.js';
 
+import { runAffected } from './c4-store-config.js';
+import { observeRestartScope } from './c4-runtime-observer.js';
+
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 function validateRequest(kind, request) {
   if (!['runtime', 'model'].includes(kind) || !request || typeof request !== 'object' || Array.isArray(request)) throw dataError('INVALID_ARGS', 'Invalid configuration request');
@@ -105,22 +108,40 @@ export function createConfigHandler({ store, validateComponent, readSessionMode,
     for (const key of ['runtime', 'model', 'effort']) if (own(request, key)) args[key] = request[key];
     let target;
     if (restart && request.action !== 'get') {
-      let active = true, observation, observationError;
+      let active = true, observed = {}, observationError;
       try {
         const sessionMode = readSessionMode();
         if (![null, 'single', 'multi'].includes(sessionMode)) throw dataError('CONFIG_UNREADABLE', 'Invalid session mode');
         active = sessionMode === 'multi' || sessionMode === 'single' && sessionGroup === 'origin';
-        if (active) observation = await observeRunning({ sessionGroup, sessionMode });
+        if (active) {
+          const scope = await observeRestartScope({ groups: [sessionGroup], sessionMode, observeRunning, listSessionRuns: store.listSessionRuns });
+          observed = scope.get(sessionGroup);
+        }
       } catch (error) { observationError = error; }
-      if (active) args.beforeRestartingChange = () => {
-        if (observation?.hasProcess === false) return;
+      if (active) args.beforeRestartingChange = ({ launchConfig, record, affectsRunning }) => {
+        const change = { kind: 'group', launchConfig };
+        const original = observed.record;
+        const { observation, runId } = observed;
+        const error = observationError ?? observed.error;
+        const affected = record && runAffected(record, change);
+        const plannedRestart = runId && (original ? runAffected(original, change) : affectsRunning);
+        if (affected && (record.phase === 'launching' || !plannedRestart || record.runId !== runId)) {
+          const reason = record.phase === 'launching' ? 'starting' : 'scope_changed';
+          const stateUnverified = Boolean(error || observation?.identityVerified === false ||
+            (observation?.hasProcess === true && typeof observation.ready !== 'boolean'));
+          const detail = reason === 'starting' ? `${sessionGroup} is starting.`
+            : stateUnverified ? `Could not verify the state of ${sessionGroup}.`
+              : `The state of ${sessionGroup} changed after it was checked.`;
+          throw dataError('SESSION_STARTING', `${detail} The ${kind} was not saved. Please retry.`, { reason, sessionGroup, ...(stateUnverified && { stateUnverified }) });
+        }
+        if (!record && !original && !affectsRunning) return;
+        if (!plannedRestart && (record || original || observation?.hasProcess === false)) return;
         if (!request.yes) {
           const message = observation?.hasProcess === true ? `This change will interrupt ${sessionGroup}.`
             : `Could not verify whether ${sessionGroup} is running.`;
           throw dataError('CONFIRMATION_REQUIRED', message);
         }
-        const runId = observation?.identityVerified ? observation.runId : null;
-        target = { sessionGroup, runId, ...(observationError && { error: observationError }) };
+        target = { sessionGroup, runId: plannedRestart ? runId : null, ...(error && { error }) };
       };
     }
     // Store owns group existence recheck and writes atomically; no wrapper retry.
@@ -171,6 +192,8 @@ export function listOverrides({ store, groups, match, after }) {
 
 export function configFailure(error, message = error.message) {
   return { ok: false, error: { code: error.code ?? 'INTERNAL_ERROR', message, persisted: own(error, 'persisted') ? error.persisted : null,
+    ...(error.stateUnverified && { stateUnverified: true }),
+    ...(error.sessionGroup !== undefined && { sessionGroup: error.sessionGroup }), ...(error.reason !== undefined && { reason: error.reason }),
     ...(error.phase !== undefined && { phase: error.phase }), ...(error.waiting !== undefined && { waiting: error.waiting }) } };
 }
 

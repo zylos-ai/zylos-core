@@ -28,6 +28,18 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
   }
   const endingColumns = 'session_group AS sessionGroup,run_id AS runId,reason,ended_at AS endedAt,continuation_pending AS continuationPending';
   const slotColumns = 'session_group AS sessionGroup,run_id AS runId,state,held_until AS heldUntil,created_at AS createdAt';
+  const runColumns = `session_group AS sessionGroup,run_id AS runId,created_at AS createdAt,phase,
+    launcher_boot_id AS bootId,launcher_pid AS pid,launcher_started_at AS startedAt,
+    launch_runtime AS runtime,launch_runtime_source AS runtimeSource,launch_mode AS mode,
+    launch_model AS model,launch_effort AS effort`;
+  const runFields = 'phase,launcher_boot_id,launcher_pid,launcher_started_at,launch_runtime,launch_runtime_source,launch_mode,launch_model,launch_effort';
+  const launchingFields = ({ launcher, launchConfig, runtimeSource }) => [
+    launchConfig ? 'launching' : null, launcher?.bootId ?? null, launcher?.pid ?? null, launcher?.startedAt ?? null,
+    launchConfig?.runtime ?? null, runtimeSource ?? null, launchConfig?.mode ?? null,
+    launchConfig?.model ?? null, launchConfig?.effort ?? null,
+  ];
+  const runTable = group => group === 'origin' ? 'origin_run' : 'slot_occupancy';
+  const running = group => group === 'origin' ? '' : " AND state='running'";
   function slotGroup(group) {
     requireGroup(group);
     if (group === 'origin') throw dataError('INVALID_ARGS', 'Origin does not occupy a pool slot');
@@ -152,14 +164,19 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
         if (skip || ['ttl', 'evict', 'release'].includes(reason)) run(c, 'DELETE FROM slot_occupancy WHERE session_group=? AND run_id=?', sessionGroup, runId);
         else run(c, "UPDATE slot_occupancy SET state='held',held_until=? WHERE session_group=? AND run_id=? AND state='running'", current + 120, sessionGroup, runId);
       }
+      if (sessionGroup === 'origin') run(c, 'DELETE FROM origin_run WHERE run_id=?', runId);
       if (clearFence && reason !== 'delete') clear(c, sessionGroup, clearFence === true ? {} : clearFence, clearFence !== true);
       return { recorded };
     }),
     takeSlot: (sessionGroup, options) => write(c => {
-      slotGroup(sessionGroup); slotOptions(options, ['runId', 'k']);
+      slotGroup(sessionGroup); slotOptions(options, ['runId', 'k', 'launcher', 'launchConfig', 'runtimeSource']);
       const { runId, k } = options; slotRun(runId);
       if (!Number.isSafeInteger(k) || k < 1) throw dataError('INVALID_ARGS', 'Slot capacity must be a positive integer');
       multiSlots();
+      if (get(c, "SELECT 1 FROM drain_fences WHERE session_group=? AND reason='delete'", sessionGroup)) {
+        return { taken: false, reason: 'fenced' };
+      }
+      const fields = launchingFields(options);
       const current = seconds();
       run(c, "DELETE FROM slot_occupancy WHERE state='held' AND held_until<=?", current);
       const prior = get(c, `SELECT ${slotColumns},evict_exempt AS evictExempt,ttl_exempt AS ttlExempt FROM slot_occupancy WHERE session_group=?`, sessionGroup);
@@ -167,11 +184,12 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       const pending = get(c, 'SELECT evict_exempt,ttl_exempt FROM run_endings WHERE session_group=? AND continuation_pending=1', sessionGroup);
       const pendingExemption = pending?.evict_exempt ?? 0, pendingTtlExemption = pending?.ttl_exempt ?? 0;
       if (prior) {
-        run(c, "UPDATE slot_occupancy SET run_id=?,state='running',held_until=NULL,created_at=?,evict_exempt=max(evict_exempt,?),ttl_exempt=max(ttl_exempt,?) WHERE session_group=?", runId, current, pendingExemption, pendingTtlExemption, sessionGroup);
+        run(c, `UPDATE slot_occupancy SET run_id=?,state='running',held_until=NULL,created_at=?,evict_exempt=max(evict_exempt,?),ttl_exempt=max(ttl_exempt,?),(${runFields})=(?,?,?,?,?,?,?,?,?) WHERE session_group=?`, runId, current, pendingExemption, pendingTtlExemption, ...fields, sessionGroup);
         return { taken: true, prior };
       }
       if (get(c, 'SELECT count(*) AS count FROM slot_occupancy').count >= k) return { taken: false, reason: 'full' };
-      run(c, "INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at,evict_exempt,ttl_exempt) VALUES(?,?,'running',NULL,?,?,?)", sessionGroup, runId, current, pendingExemption, pendingTtlExemption);
+      run(c, `INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at,evict_exempt,ttl_exempt,${runFields})
+        VALUES(?,?,'running',NULL,?,?,?,?,?,?,?,?,?,?,?,?)`, sessionGroup, runId, current, pendingExemption, pendingTtlExemption, ...fields);
       return { taken: true, prior: null };
     }),
     releaseSlot: (sessionGroup, options) => write(c => {
@@ -181,10 +199,25 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
         slotOptions(prior, ['sessionGroup', 'runId', 'state', 'heldUntil', 'createdAt', 'evictExempt', 'ttlExempt']);
         slotRun(prior.runId);
         if (prior.sessionGroup !== sessionGroup || prior.state !== 'held' || !Number.isSafeInteger(prior.heldUntil) || !Number.isSafeInteger(prior.createdAt) || [prior.evictExempt, prior.ttlExempt].some(value => value !== undefined && ![0, 1].includes(value))) throw dataError('INVALID_ARGS', 'Invalid prior held slot');
-        return { released: run(c, "UPDATE slot_occupancy SET run_id=?,state='held',held_until=?,created_at=?,evict_exempt=coalesce(?,evict_exempt),ttl_exempt=coalesce(?,ttl_exempt) WHERE session_group=? AND run_id=? AND state='running'", prior.runId, prior.heldUntil, prior.createdAt, prior.evictExempt ?? null, prior.ttlExempt ?? null, sessionGroup, runId).changes > 0 };
+        return { released: run(c, "UPDATE slot_occupancy SET run_id=?,state='held',phase=NULL,held_until=?,created_at=?,evict_exempt=coalesce(?,evict_exempt),ttl_exempt=coalesce(?,ttl_exempt) WHERE session_group=? AND run_id=? AND state='running'", prior.runId, prior.heldUntil, prior.createdAt, prior.evictExempt ?? null, prior.ttlExempt ?? null, sessionGroup, runId).changes > 0 };
       }
       return { released: run(c, "DELETE FROM slot_occupancy WHERE session_group=? AND run_id=? AND state='running'", sessionGroup, runId).changes > 0 };
     }),
+    claimOriginRun: options => write(c => {
+      const { runId } = options;
+      slotRun(runId);
+      const row = run(c, `INSERT INTO origin_run(session_group,run_id,created_at,${runFields})
+        VALUES('origin',?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(session_group) DO NOTHING`, runId, seconds(), ...launchingFields(options));
+      return { taken: row.changes > 0 };
+    }),
+    releaseOriginRun: runId => write(c => run(c, 'DELETE FROM origin_run WHERE run_id=?', runId).changes > 0),
+    settleRun: (group, runId) => write(c => {
+      requireGroup(group); slotRun(runId);
+      return run(c, `UPDATE ${runTable(group)} SET phase='settled'
+        WHERE session_group=? AND run_id=? AND phase='launching'${running(group)}`, group, runId).changes > 0;
+    }),
+    listSessionRuns: () => read(c => all(c, `SELECT ${runColumns} FROM slot_occupancy WHERE state='running' AND phase IS NOT NULL
+      UNION ALL SELECT ${runColumns} FROM origin_run`)),
     adoptSlot: (sessionGroup, options) => write(c => {
       slotGroup(sessionGroup); slotOptions(options, ['runId']);
       const { runId } = options; slotRun(runId); multiSlots();
@@ -193,9 +226,14 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       // the ended run, including when an older Router observation arrives late.
       if (get(c, "SELECT 1 FROM group_deletion_audit WHERE session_group=? AND run_id=? AND status='done'", sessionGroup, runId)) return { adopted: false, reason: 'ended' };
       if (get(c, 'SELECT run_id FROM run_endings WHERE session_group=?', sessionGroup)?.run_id === runId) return { adopted: false, reason: 'ended' };
-      const prior = get(c, 'SELECT run_id,state FROM slot_occupancy WHERE session_group=?', sessionGroup);
+      const prior = get(c, 'SELECT run_id,state,phase FROM slot_occupancy WHERE session_group=?', sessionGroup);
       if (prior?.run_id === runId && prior.state === 'running') return { adopted: false, reason: 'already' };
-      run(c, "INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at) VALUES(?,?,'running',NULL,?) ON CONFLICT(session_group) DO UPDATE SET run_id=excluded.run_id,state='running',held_until=NULL,created_at=excluded.created_at", sessionGroup, runId, seconds());
+      if (prior?.state === 'running' && prior.phase === 'launching') return { adopted: false, reason: 'launching' };
+      run(c, `INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at,phase)
+        VALUES(?,?,'running',NULL,?,'settled') ON CONFLICT(session_group) DO UPDATE SET
+        run_id=excluded.run_id,state='running',held_until=NULL,created_at=excluded.created_at,phase='settled',
+        launcher_boot_id=NULL,launcher_pid=NULL,launcher_started_at=NULL,launch_runtime=NULL,
+        launch_runtime_source=NULL,launch_mode=NULL,launch_model=NULL,launch_effort=NULL`, sessionGroup, runId, seconds());
       return { adopted: true };
     }),
     listSlotOccupancy: () => read(c => all(c, `SELECT ${slotColumns},evict_exempt AS evictExempt,ttl_exempt AS ttlExempt FROM slot_occupancy WHERE state='running' OR held_until>? ORDER BY session_group COLLATE BINARY`, seconds())
@@ -226,13 +264,24 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       slotOptions(options, ['orphans', 'minAgeSeconds']);
       const { orphans, minAgeSeconds } = options;
       if (!Array.isArray(orphans) || !Number.isSafeInteger(minAgeSeconds) || minAgeSeconds < 0) throw dataError('INVALID_ARGS', 'Invalid slot pruning options');
-      for (const row of orphans) { slotOptions(row, ['sessionGroup', 'runId']); slotGroup(row.sessionGroup); slotRun(row.runId); }
+      for (const row of orphans) {
+        slotOptions(row, ['sessionGroup', 'runId', 'phase', 'bootId', 'pid', 'startedAt']);
+        requireGroup(row.sessionGroup); slotRun(row.runId);
+      }
       if (!baseline().keyPresent) throw dataError('INVALID_ARGS', 'Slot pruning requires an active migrated session scope');
       const current = seconds();
       const deletedHeld = run(c, "DELETE FROM slot_occupancy WHERE state='held' AND held_until<=?", current).changes;
       const deletedOrphans = [];
-      for (const { sessionGroup, runId } of orphans) {
-        if (run(c, "DELETE FROM slot_occupancy WHERE session_group=? AND run_id=? AND state='running' AND created_at<=?", sessionGroup, runId, current - minAgeSeconds).changes) deletedOrphans.push({ sessionGroup, runId });
+      for (const { sessionGroup, runId, phase, bootId, pid, startedAt } of orphans) {
+        const launch = phase === 'launching';
+        const phaseGuard = launch
+          ? "phase='launching' AND launcher_boot_id=? AND launcher_pid=? AND launcher_started_at=?"
+          : "(phase IS NULL OR phase='settled')";
+        if (run(c, `DELETE FROM ${runTable(sessionGroup)} WHERE session_group=? AND run_id=?
+          ${running(sessionGroup)} AND created_at<=? AND ${phaseGuard}`, sessionGroup, runId,
+          current - minAgeSeconds, ...(launch ? [bootId, pid, startedAt] : [])).changes) {
+          deletedOrphans.push({ sessionGroup, runId });
+        }
       }
       return { deletedHeld, deletedOrphans };
     }),

@@ -37,7 +37,7 @@ for (const mode of ['single', 'multi']) for (const unreadable of mode === 'singl
     const db = {
       getOriginNeed: () => ({ controls: { count: 0 }, inbound: { oldestAt: null } }),
       getModeTransition: () => null, listDrainFences: () => [], getDrainFence: () => null,
-      listSlotOccupancy: () => [], pruneSlots: () => ({ deletedHeld: 0, deletedOrphans: [] }),
+      listSessionRuns: () => [], listSlotOccupancy: () => [], pruneSlots: () => ({ deletedHeld: 0, deletedOrphans: [] }),
       listPendingContinuations: () => [], listRunEndings: () => [], getLastCompletedModeTransition: () => null,
       listPendingSessionGroups: () => [], getControlById: () => null, getLastActivity: () => null,
       resolveSessionLaunchConfig: () => ({ runtime: 'claude', mode: 'default' }),
