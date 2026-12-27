@@ -21,7 +21,7 @@ function runLaunchScript(t, { root, env, childCode, shellEnv = {} }) {
   t.after(() => script.cleanup());
   const result = JSON.parse(execFileSync('/bin/sh', [script.file], {
     cwd: root,
-    env: { PATH: '/bin', ZYLOS_RUN_ID: 'fixture', ZYLOS_MODEL_CONFIG: '{}', ...shellEnv },
+    env: { PATH: '/usr/bin:/bin', ZYLOS_RUN_ID: 'fixture', ZYLOS_MODEL_CONFIG: '{}', ...shellEnv },
     encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL',
   }));
   assert.equal(fs.existsSync(script.file), false);
@@ -40,8 +40,9 @@ for (const [mode, modeDotenv] of [['clean', ''], ['compat', 'ZYLOS_CLEAN_ENV=fal
       fs.writeFileSync(path.join(root, '.zylos', 'runtime-env.manifest'), '');
       fs.writeFileSync(path.join(root, '.env'), modeDotenv + sourceDotenv);
       const { launch } = await getRuntime('claude');
-      const processEnv = { HOME: root, PATH: '/bin', ...parentEnv };
+      const processEnv = { HOME: root, PATH: '/usr/bin:/bin', LAUNCH_ENV_COMPAT_PROBE: '1', ...parentEnv };
       const env = launchEnvironment(root, processEnv, { runtimeEnv: launch.env });
+      assert.equal(Object.hasOwn(env, 'LAUNCH_ENV_COMPAT_PROBE'), mode === 'compat');
       const child = runLaunchScript(t, {
         root, env, shellEnv: processEnv,
         childCode: 'process.stdout.write(JSON.stringify(process.env.DISABLE_AUTOUPDATER ?? null))',
