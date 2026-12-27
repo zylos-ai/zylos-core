@@ -74,12 +74,16 @@ Model calls have independent wall-clock limits:
 | Extraction | 10 minutes |
 | Merging | 30 minutes |
 | Weekly tidy review | 60 minutes |
+| Weekly global rules review | 10 minutes |
 | Page condensing (per call) | 20 minutes |
 | Header repair | 10 minutes |
 
 Each call can emit up to 64 MiB on stdout, including streamed tool results.
-Repeatable call failures are retried twice, except that header repair makes at
-most two calls. Writes already published by the models are retained.
+Repeatable call failures are retried twice, with two exceptions: header repair
+makes at most two calls, and the weekly global rules review makes one call and
+is not retried within the round (see
+[Weekly tidy: global rules review](#weekly-tidy-global-rules-review)). Writes
+already published by the models are retained.
 A recognized context overflow is not retried; see the checkpoint rules. When the
 runtime exits with an error, the reason recorded in run.json is taken from the
 runtime's own error output, redacted and truncated. The alert for failures on
