@@ -2520,9 +2520,12 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 
 /* Composer: one pill-like field in the input colors, blue focus ring; send is the primary circle. */
 .conversation-page .conversation-composer { border-top-color: var(--border); }
-.conversation-page .conversation-compose-box { padding: 6px; border: 1px solid var(--input-line); border-radius: 26px; background: var(--input-bg); box-shadow: 0 1px 3px color-mix(in srgb, #000 5%, transparent); }
-.conversation-page .conversation-compose-box:has(.conversation-input:focus) { border-color: var(--border-focus); outline: 1px solid var(--border-focus); outline-offset: 0; }
-.conversation-page .conversation-input { padding-inline: 10px; font-size: var(--fs-text); line-height: var(--lh-text); }
+@media (min-width: 761px) {
+  .conversation-page .conversation-compose-box { padding: 6px; border: 1px solid var(--input-line); border-radius: 26px; background: var(--input-bg); box-shadow: 0 1px 3px color-mix(in srgb, #000 5%, transparent); }
+  .conversation-page .conversation-compose-box:has(.conversation-input:focus) { border-color: var(--border-focus); outline: 1px solid var(--border-focus); outline-offset: 0; }
+  .conversation-page .conversation-input { padding-inline: 10px; }
+}
+.conversation-page .conversation-input { font-size: var(--fs-text); line-height: var(--lh-text); }
 .conversation-page .conversation-compose-box > .conversation-attach,
 .conversation-page .conversation-compose-box > .conversation-mic,
 .conversation-page .conversation-compose-box > .conversation-send[data-action=send] { border-radius: 50%; }
@@ -2536,5 +2539,6 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-list-icon { width: 36px; height: 36px; }
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-message-content > .chat-message-text,
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-block-markdown { padding: 0; border: 0; border-radius: 0; background: transparent; }
-  .conversation-page .conversation-compose-box { border-radius: 24px; }
 }
+/* The conversation header's machine avatar letter stays on the type scale. */
+.conversation-page .wb-av-md { font-size: var(--fs-text); }
