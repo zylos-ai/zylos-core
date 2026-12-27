@@ -2719,7 +2719,11 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content > :last-child .conversation-message-fold + .wb-fold-toggle { position: absolute; left: 16px; bottom: 8px; height: 22px; min-height: 22px; }
   /* While the list is shown, its Hide button sits before the list title; the header's Show button appears once it is hidden. */
   .conversation-page:not(.conversation-list-collapsed) .conversation-header .conversation-list-toggle { display: none; }
-  .conversation-page .conversation-list-head .conversation-list-hide { width: 36px; height: 36px; min-height: 36px; flex: none; color: var(--text-dim); }
+  /* Hide, the title, Refresh and New share the 312 px row, so Refresh is the small 28 px icon button and New is tight, as
+     in the mock; the title keeps its full width in English. */
+  .conversation-page .conversation-list-head .conversation-list-hide { width: 34px; height: 34px; min-height: 34px; flex: none; color: var(--text-dim); }
+  .conversation-page .conversation-list-head .conversation-reload { width: 28px; height: 28px; min-height: 28px; }
+  .conversation-page .conversation-list-head .conversation-create { padding: 0 12px 0 8px; }
 }
 /* The owner's messages: the time and delivery line sits inside the bubble at its foot, as in an AI reply's card, so
    it cannot be read as belonging to the next message. A folded message's Show all / Collapse shares that line. */
