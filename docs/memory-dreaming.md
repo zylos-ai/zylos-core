@@ -79,12 +79,13 @@ Model calls have independent wall-clock limits:
 | Header repair | 10 minutes |
 
 Each call can emit up to 64 MiB on stdout, including streamed tool results.
-Repeatable call failures are retried twice, with two exceptions: header repair
-makes at most two calls, and the weekly global rules review makes at most one
-call and is not retried within the round (see
-[Weekly tidy: global rules review](#weekly-tidy-global-rules-review)). Writes
-already published by the models are retained.
-A recognized context overflow is not retried; see the checkpoint rules. When the
+Repeatable call failures are retried twice. Header repair makes at most two
+calls, and the weekly global rules review makes at most one call and is not
+retried within the round (see
+[Weekly tidy: global rules review](#weekly-tidy-global-rules-review)). The
+second stage does not retry a recognized context overflow or an invalid result;
+see the checkpoint rules. Other calls retry a context overflow like any other
+failure. Writes already published by the models are retained. When the
 runtime exits with an error, the reason recorded in run.json is taken from the
 runtime's own error output, redacted and truncated. The alert for failures on
 two consecutive days includes the latest Stage 2 reason.
