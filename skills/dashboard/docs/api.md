@@ -938,7 +938,7 @@ The optional profile field `control.hostedTargets` is a list of up to 200 distin
 
 ### Sandbox internal channel
 
-A sandboxed component reaches Dashboard only through `sandbox-gateway`, which forwards its allowed requests to `~/zylos/sandbox/dashboard-internal.sock` ([internal-channel.js](../src/lib/sandbox/internal-channel.js)). Dashboard creates that socket at startup (directory 0700 and owned by this user, socket 0600; a stale socket is replaced, a live one or a non-socket refuses startup of the channel with a log line, and the rest of Dashboard runs on). The socket is never mounted into a sandbox and has no upgrade path.
+A sandboxed component reaches Dashboard only through `sandbox-gateway`, which forwards its allowed requests to `~/zylos/sandbox/dashboard-internal.sock` ([internal-channel.js](../src/lib/sandbox/internal-channel.js)). Dashboard creates that socket at startup (directory 0700 and owned by this user, socket 0600; a stale socket is replaced, a live one or a non-socket refuses startup of the channel with a log line, and the rest of Dashboard runs on). The socket is never mounted into a sandbox. Its only upgrade route is the [STT stream](#ws-apicapabilitiesv1sttstream). The gateway forwards that route for components with `stt.use`, and Dashboard requires a ticket whose issuing principal matches the gateway's component context.
 
 **Trusted context.** Only requests on this socket carry trusted context, in three headers the gateway sets after dropping the component's own `Authorization`, `Cookie` and every `X-Zylos-*` header:
 
@@ -1007,7 +1007,7 @@ are determined by the hosting platform.
 
 ### Host component socket
 
-A component that runs on the host (not in the sandbox) reaches the same routes on `~/zylos/sock/dashboard.sock`, the path a sandboxed component sees at `/zylos/sock/dashboard.sock`. Dashboard creates it at startup on the same terms as the internal socket (directory 0700 and owned by this user, socket 0600, no upgrade path; if it cannot be created a log line says so and the rest of Dashboard runs on). Core refuses a profile that mounts `~/zylos/sock` or anything under it, so no sandbox reaches this socket.
+A component that runs on the host (not in the sandbox) reaches the same routes on `~/zylos/sock/dashboard.sock`, the path a sandboxed component sees at `/zylos/sock/dashboard.sock`. Dashboard creates it at startup on the same terms as the internal socket (directory 0700 and owned by this user, socket 0600). If it cannot be created, Dashboard logs the failure and continues to run. Its only upgrade route is the [STT stream](#ws-apicapabilitiesv1sttstream), which authenticates using the ticket. The socket closes other upgrade requests. Core refuses a profile that mounts `~/zylos/sock` or anything under it, so no sandbox reaches this socket.
 
 **Identity.** The caller names itself in `X-Zylos-Component: <name>`, the `ZYLOS_COMPONENT` value Core starts host component processes with. The name is not a credential (any process of this user can already read the instance); it decides which grants and channel apply, so a component's bugs and mistakes stay within its own grants. Before anything reads the request, the socket drops every `X-Zylos-Sandbox-*` header the caller sent, and `Authorization` and `Cookie`; trusted context is never taken from the caller. Core resolves the name and its grants on every request:
 
@@ -1610,6 +1610,15 @@ expiry and is tied to the issuing principal.
 Offer the WebSocket protocols `zylos.stt.v1, ticket.<ticket>`. The server
 selects `zylos.stt.v1` and authenticates using the ticket only. The issuing
 principal must retain `stt.use` throughout the connection.
+
+The stream is available on the Dashboard TCP listener and on the component
+`dashboard.sock` in both host and sandbox environments. For sandboxed
+components, the gateway checks the component's `stt.use` grant and forwards
+the upgrade to Dashboard. The ticket must match that component's principal,
+and revoking the grant through the gateway closes the stream. Each sandbox
+stream uses one Dashboard RPC slot until the connection closes. A failed
+upstream handshake over the sandbox socket returns the Dashboard HTTP status
+with an empty response body.
 
 Send a JSON start event. Wait for `ready` before sending audio, `commit` or
 `end`. Send binary 16 kHz mono signed 16-bit little-endian PCM frames

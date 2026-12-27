@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Host and sandbox components with `stt.use` can now open streaming speech-to-text WebSockets over `dashboard.sock` (#2365).
+
 ## [1.3.2] - 2026-12-27
 
 Patch release on top of 1.3.1. Automatic memory dreaming now runs at 08:00
