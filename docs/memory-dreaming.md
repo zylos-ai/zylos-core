@@ -80,8 +80,8 @@ Model calls have independent wall-clock limits:
 
 Each call can emit up to 64 MiB on stdout, including streamed tool results.
 Repeatable call failures are retried twice, with two exceptions: header repair
-makes at most two calls, and the weekly global rules review makes one call and
-is not retried within the round (see
+makes at most two calls, and the weekly global rules review makes at most one
+call and is not retried within the round (see
 [Weekly tidy: global rules review](#weekly-tidy-global-rules-review)). Writes
 already published by the models are retained.
 A recognized context overflow is not retried; see the checkpoint rules. When the
