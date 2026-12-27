@@ -83,6 +83,20 @@ test('a row of only metric tiles keeps two per row on a narrow message; other ro
     await item.click();
     const article = page.locator(`article[data-message-id="${row.id}"]`);
     await article.locator('.conversation-view-columns').first().waitFor({ state: 'visible', timeout: 15_000 });
+    // The stream may still be laying the message out after the first row appears; wait for real geometry.
+    const laidOut = `article[data-message-id="${row.id}"] .conversation-composed-content`;
+    await page.waitForFunction(selector => document.querySelector(selector)?.getBoundingClientRect().width > 0, laidOut, { timeout: 15_000 })
+      .catch(async error => {
+        const hidden = await page.evaluate(selector => {
+          const chain = [];
+          for (let node = document.querySelector(selector); node; node = node.parentElement) {
+            const style = getComputedStyle(node);
+            if (style.display === 'none' || style.visibility === 'hidden' || node.hidden) chain.push(`${node.tagName.toLowerCase()}#${node.id}.${node.className}`);
+          }
+          return chain;
+        }, laidOut);
+        throw new Error(`message never laid out at ${viewport.width} px; hidden ancestors: ${JSON.stringify(hidden)}`, { cause: error });
+      });
     const result = await article.evaluate(measure);
     t.diagnostic(`${viewport.width} px: ${JSON.stringify(result)}`);
     assert.deepEqual(errors, [], 'no page errors');
