@@ -39,3 +39,33 @@ test('filtering preserves timeout, cancellation and nonzero exit failures', asyn
   controller.abort(new Error('cancelled fixture'));
   await assert.rejects(pending, /cancelled fixture/);
 });
+
+test('failure capture is opt-in, keeps full JSON and caps stderr without changing the exit message', async () => {
+  const json = JSON.stringify({ result: 'x'.repeat(18 * 1024), is_error: true });
+  const script = `
+    process.stdout.write(${JSON.stringify(json)});
+    process.stderr.write('old' + 'x'.repeat(8192) + 'recent');
+    process.exitCode = 7;
+  `;
+  await assert.rejects(run(script, {}, { outputLimit: 32 * 1024, captureFailure: true }), error => {
+    assert.equal(error.message, 'fixture exited with 7');
+    assert.equal(error.exitCode, 7);
+    assert.equal(error.stdout, json);
+    assert.equal(Buffer.byteLength(error.stderrTail), 8192);
+    assert.ok(error.stderrTail.endsWith('recent'));
+    assert.ok(!error.stderrTail.includes('old'));
+    return true;
+  });
+  await assert.rejects(run(script, {}, { outputLimit: 32 * 1024 }), error =>
+    error.message === 'fixture exited with 7' && !Object.hasOwn(error, 'stdout'));
+  await assert.rejects(run(script, {}, { captureFailure: true }), /exceeded the output size limit/);
+});
+
+test('failure capture keeps selected error events off the success stream', async () => {
+  const extra = { stdoutLinePrefix: prefix, stdoutFailureLinePrefixes: ['{"type":"turn.failed"', '{"type":"error"'] };
+  const errors = '{"type":"error","message":"event"}\n{"type":"turn.failed","error":{"message":"failed"}}';
+  const script = `process.stdout.write(${JSON.stringify(terminal + '\n' + errors)});`;
+  assert.equal(await run(script, extra, { captureFailure: true }), terminal + '\n');
+  await assert.rejects(run(script + 'process.exitCode = 3;', extra, { captureFailure: true }), error =>
+    error.exitCode === 3 && error.stdout === errors);
+});

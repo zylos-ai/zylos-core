@@ -4,12 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { readOwnerName } from '../../comm-bridge/scripts/dashboard-source.js';
 import { durableJson } from '../../activity-monitor/scripts/runtime-generation.js';
 import { makeDreamBatches } from './dream-history.js';
-import { repairPageHeaders, stageTwoInput, tidyReference, unparsableHeaderWarning, PAGE_SOFT_LIMIT } from './dream-pages.js';
+import { repairPageHeaders, stageTwoRenderer, tidyReference, unparsableHeaderWarning, PAGE_SOFT_LIMIT } from './dream-pages.js';
 import { DREAM_RESULT_SCHEMAS, parseDreamResult, stageOneBatchSchema } from './dream-results.js';
 import { publishReferenceFile } from './reference-index.js';
 import { resolveAllowedMemoryPath } from './self-write.js';
 import { reviewGlobalRules, ruleReviewMaterial } from './dream-rule-review.js';
 import { readCorrections, updateCorrections, publishCorrections } from './dream-corrections.js';
+import { groupCompletedRecords, takeStageTwoBatch, halveStageTwoBatch } from './dream-stage-two-batches.js';
 import { readThinkingPatterns, thinkingPatternsPath, thinkingPatternsSummary } from './dream-thinking-patterns.js';
 
 const TEMPLATE = new URL('../templates/dreaming/', import.meta.url);
@@ -56,20 +57,21 @@ function completedExtractions(batches, results) {
   const completed = [];
   for (const [index, batch] of batches.entries()) {
     const result = results[index];
-    for (const { group, end } of batch.groups) {
+    for (const { group, end, ids } of batch.groups) {
       if (blocked.has(group)) continue;
       if (!result) {
         blocked.add(group);
         incomplete.delete(group);
         continue;
       }
-      const entries = incomplete.get(group) ?? [];
+      const entries = incomplete.get(group)?.entries ?? [];
+      const start = incomplete.get(group)?.start ?? ids[0];
       entries.push(result.groups.find(row => row.group === group));
       if (end === null) {
         // Include earlier fragments only once the complete message can be covered.
-        incomplete.set(group, entries);
+        incomplete.set(group, { start, entries });
       } else {
-        completed.push({ group, end, entries });
+        completed.push({ group, start, end, entries });
         incomplete.delete(group);
       }
     }
@@ -138,43 +140,114 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
   await Promise.all(Array.from({ length: Math.min(PARALLEL_BATCHES, batches.length) }, worker));
   signal?.throwIfAborted();
   const completed = completedExtractions(batches, results);
-  const extracted = completed.flatMap(({ entries }) => entries);
-  if (batches.length && !extracted.length) return { failedBatches, failed: true, warnings };
-  let candidates = [], personalityCandidates = [], thinkingBefore;
+  if (batches.length && !completed.length) return { failedBatches, failed: true, warnings };
+  const pendingCandidates = path.join(directory, 'pending-rule-candidates.json');
+  const personalityTypes = new Set();
   const thinkingPath = thinkingPatternsPath(variables.OWNER_NAME);
+  const thinkingBefore = completed.length ? readThinkingPatterns(root, thinkingPath) : null;
   const failedRepairs = new Set();
   const repair = () => repairPageHeaders(root, options => invoke('repair', options), mutate, failedRepairs);
-  if (extracted.length) {
-    thinkingBefore = readThinkingPatterns(root, thinkingPath);
-    const input = stageTwoInput(root, date, extracted, thinkingPath, thinkingBefore);
-    let result, invocation;
-    try { invocation = await retry(input => invoke('stage2', { input }), input); }
-    catch (error) { return { failedBatches, failed: true, stageTwoError: error.message, warnings }; }
-    signal?.throwIfAborted();
-    const { answer, fail } = invocation;
-    if (invocation.allMemoryToolsDenied) {
-      const error = new Error('All attempted memory tools were denied during Stage 2');
-      fail(error);
-      return { failedBatches, failed: true, stageTwoError: error.message, warnings };
+  const recordsToEntries = records => records.flatMap(({ entries }) => entries);
+  const renderer = () => {
+    const render = stageTwoRenderer(root, date, thinkingPath, readThinkingPatterns(root, thinkingPath));
+    return records => render(recordsToEntries(records));
+  };
+  let stageTwoError, part = 0, hasCandidates = false;
+
+  async function commit(records, result) {
+    const extracted = recordsToEntries(records);
+    await mutate(() => {
+      if (result?.rule_candidates.length) {
+        const { candidates } = ruleReviewMaterial({
+          root, candidates: result.rule_candidates, extracted, conversations, alertTarget, skipOwnerApproval,
+        });
+        const previous = hasCandidates ? JSON.parse(fs.readFileSync(pendingCandidates, 'utf8')) : [];
+        durableJson(pendingCandidates, previous.concat(candidates));
+        hasCandidates = true;
+      }
+      const { records: updated, personality_candidates } = updateCorrections(readCorrections(root), date, extracted);
+      publishCorrections(root, updated);
+      if (result?.diary) publishDiary(root, date, result.diary);
+      advanceDreamCheckpoints(db, records);
+      for (const candidate of personality_candidates) personalityTypes.add(candidate.type);
+    });
+  }
+
+  async function processBatch(records, input, priorToolCalls = false) {
+    const number = ++part;
+    let invocation, error, attempt = 0, usedTools = priorToolCalls;
+    for (; attempt < MAX_ATTEMPTS; attempt++) {
+      signal?.throwIfAborted();
+      try {
+        invocation = await invoke('stage2', { input });
+        if (invocation.allMemoryToolsDenied) {
+          const denied = new Error('All attempted memory tools were denied during Stage 2');
+          invocation.fail(denied);
+          throw denied;
+        }
+        break;
+      } catch (failure) {
+        error = failure;
+        usedTools ||= failure.toolCalls > 0;
+        invocation = undefined;
+        if (failure.contextOverflow) break;
+      }
     }
-    try {
-      result = parseDreamResult('stage2', answer);
-      for (const key of Object.keys(stats.stage2)) stats.stage2[key] = result[key].length;
-    } catch (error) {
-      fail(error);
-      fs.writeFileSync(path.join(directory, 'invalid-stage2-response.txt'), answer, { mode: 0o600 });
+    signal?.throwIfAborted();
+    if (!invocation) {
+      if (!error.contextOverflow) {
+        stageTwoError = error.message;
+        return;
+      }
+      if (records.length > 1) {
+        for (const half of halveStageTwoBatch(records)) {
+          const groups = groupCompletedRecords(half).map(records => ({ records }));
+          await processGroups(groups, usedTools);
+          if (stageTwoError !== undefined) break;
+        }
+        return;
+      }
+      const { group, start, end } = records[0];
+      await commit(records);
+      const toolNotice = usedTools ? 'Memory tools were called, so pages may have been partially edited.' : 'No memory tool calls were recorded.';
+      const zhToolNotice = usedTools ? '曾调用记忆工具，页面可能已被部分修改。' : '未记录到记忆工具调用。';
       warnings.push({
-        zh: `记忆做梦的第二阶段结果无效，已跳过日记和候选规则。 ${error.message}。`,
-        en: `Memory dreaming returned an invalid second-stage result. Diary and rule candidates were skipped. ${error.message}.`,
+        zh: `记忆做梦的第二阶段因超出上下文跳过了会话组 ${group} 的 C4 消息 ${start}–${end}。 ${zhToolNotice}`,
+        en: `Memory dreaming Stage 2 skipped group ${group}, C4 messages ${start}–${end}, after exceeding the context limit. ${toolNotice}`,
+      });
+      return;
+    }
+
+    let result;
+    try {
+      result = parseDreamResult('stage2', invocation.answer);
+    } catch (error) {
+      invocation.fail(error);
+      fs.writeFileSync(path.join(directory, `invalid-stage2-response-${number}-${attempt + 1}.txt`),
+        invocation.answer, { mode: 0o600 });
+      warnings.push({
+        zh: `记忆做梦的第二阶段结果无效，已跳过这一份的日记和候选规则。 ${error.message}。`,
+        en: `Memory dreaming returned an invalid second-stage result. Diary and rule candidates for this batch were skipped. ${error.message}.`,
       });
     }
     warnings.push(...(await repair()).map(unparsableHeaderWarning));
-    if (result?.diary) await mutate(() => publishDiary(root, date, result.diary));
-    candidates = result?.rule_candidates ?? [];
+    await commit(records, result);
+    if (result) for (const key of Object.keys(stats.stage2)) stats.stage2[key] += result[key].length;
   }
+
+  async function processGroups(groups, priorToolCalls) {
+    while (groups.length && stageTwoError === undefined) {
+      const render = renderer();
+      const records = takeStageTwoBatch(groups, render);
+      await processBatch(records, render(records), priorToolCalls);
+    }
+  }
+
+  await processGroups(groupCompletedRecords(completed).map(records => ({ records })));
+  const failed = failedBatches.length > 0 || stageTwoError !== undefined;
   signal?.throwIfAborted();
   let cleanupCandidates = [];
-  if (weekly?.rulesDue) {
+  if (!failed && weekly?.rulesDue) {
     let reviewed = false;
     try {
       cleanupCandidates = await reviewGlobalRules({ root, runtime, date, invoke: options => invoke('ruleCleanup', options) });
@@ -190,24 +263,22 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
     if (reviewed && !cleanupCandidates.length) await weekly.markDone('rules_last_date');
   }
   signal?.throwIfAborted();
-  let review = candidates.length || cleanupCandidates.length;
+  const candidates = hasCandidates ? JSON.parse(fs.readFileSync(pendingCandidates, 'utf8')) : [];
   const file = path.resolve(directory, 'rule-review.json');
-  if (extracted.length || review) await mutate(() => {
-    // Read the ledger under the same lock used to mark review outcomes.
-    const { records, personality_candidates } = extracted.length
-      ? updateCorrections(readCorrections(root), date, extracted)
-      : { personality_candidates: [] };
-    personalityCandidates = personality_candidates;
-    review ||= personalityCandidates.length;
-    if (review) {
-      const material = ruleReviewMaterial({ root, candidates, extracted, conversations, alertTarget,
-        personalityCandidates, cleanupCandidates, skipOwnerApproval });
-      publishReferenceFile(file, JSON.stringify(material, null, 2) + '\n');
-    }
-    if (extracted.length) {
-      advanceDreamCheckpoints(db, completed);
-      publishCorrections(root, records);
-    }
+  let personalityCandidates = [];
+  let review = false;
+  if (candidates.length || cleanupCandidates.length || personalityTypes.size) await mutate(() => {
+    const pending = readCorrections(root).filter(record => !record.review_outcome && personalityTypes.has(record.type));
+    personalityCandidates = [...personalityTypes].map(type => ({
+      type, records: pending.filter(record => record.type === type),
+    })).filter(candidate => new Set(candidate.records.map(record => record.date)).size >= 2);
+    review = Boolean(candidates.length || cleanupCandidates.length || personalityCandidates.length);
+    if (!review) return;
+    const material = ruleReviewMaterial({
+      root, candidates: [], extracted: [], conversations: [], alertTarget, personalityCandidates, cleanupCandidates,
+      skipOwnerApproval,
+    });
+    publishReferenceFile(file, JSON.stringify({ ...material, candidates }, null, 2) + '\n');
   });
   if (review) {
     const reference = skipOwnerApproval ? 'dream-review-automatic.md' : 'dream-rule-review.md';
@@ -234,7 +305,7 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
     if (summary) await send(summary);
   }
   signal?.throwIfAborted();
-  if (weekly?.tidyDue) {
+  if (!failed && weekly?.tidyDue) {
     let tidyCompleted = false;
     try {
       const tidy = await tidyReference({ root, date, repair, mutate, stats: stats.tidy,
@@ -252,5 +323,5 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
     }
     if (tidyCompleted) await weekly.markDone('tidy_last_date');
   }
-  return { failedBatches, failed: failedBatches.length > 0, warnings };
+  return { failedBatches, failed, ...(stageTwoError === undefined ? {} : { stageTwoError }), warnings };
 }

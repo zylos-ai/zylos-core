@@ -10,6 +10,7 @@ import { candidatePages, stageTwoInput, tidyReference, PAGE_SOFT_LIMIT } from '.
 import { createPage, rebuild } from '../reference-index.js';
 import { parseDreamResult } from '../dream-results.js';
 import { ruleReviewMaterial } from '../dream-rule-review.js';
+import { takeStageTwoBatch } from '../dream-stage-two-batches.js';
 import { DREAM_BATCH_BYTES, makeDreamBatches } from '../dream-history.js';
 import { instructionPaths } from '../../../../cli/lib/runtime/instruction-builder.js';
 import { fixture as c4Fixture } from '../../../comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
@@ -197,7 +198,7 @@ test('failed extraction blocks later merge input and coverage in that group, whi
   assert.doesNotMatch(merges[0].input, /Deferred origin batch/);
   assert.deepEqual(db.checkpoints.map(({ group, end }) => [group, end]), [['origin', 1], ['chat:peer', 4]]);
   assert.deepEqual(db.getDreamConversations().map(group => group.rows.map(row => row.id)), [[2, 3]]);
-  assert.equal(read('activity-monitor/memory-dreaming/2026-11-22/invalid-stage2-response.txt'), 'invalid merge result');
+  assert.equal(read('activity-monitor/memory-dreaming/2026-11-22/invalid-stage2-response-1-1.txt'), 'invalid merge result');
   assert.equal(fs.existsSync(path.join(root, 'memory/sessions/2026-11-22.md')), false);
   assert.equal(notices.length, 1);
 });
@@ -548,7 +549,7 @@ test('stage two receives reusable work lessons and the full text of available ru
   assert.doesNotMatch(withRules, /chat:unconfigured|A handoff outside the rules|A preference to search/);
 });
 
-test('corrections commit after coverage, prune older dates and review types observed on a new second date', async t => {
+test('corrections commit before coverage, prune older dates and review types observed on a new second date', async t => {
   const { root, read, write } = fixture(t);
   write(weeklyState, JSON.stringify(weeklyDone('2026-11-24')));
   const ledger = 'memory/reference/corrections.jsonl';
@@ -568,7 +569,7 @@ test('corrections commit after coverage, prune older dates and review types obse
   const db = fakeDatabase([raw('origin', [message(1, 'Correction fixture')])]);
   const checkpoint = db.createCheckpoint;
   db.createCheckpoint = (...args) => {
-    assert.equal(read(ledger), prior, 'coverage advances before the ledger is replaced');
+    assert.match(read(ledger), /Check the published version/, 'coverage advances only after the ledger is replaced');
     return checkpoint(...args);
   };
   const controls = [], notices = [];
@@ -978,4 +979,174 @@ test('two dreams keep a contiguous midnight prefix through the native single-ses
   assert.equal(store.getCoverageEnd('origin'), 8);
   assert.equal(store.getCoverageEnd('chat:notices'), 6);
   assert.deepEqual(store.getDreamConversations(), []);
+});
+
+test('Stage 2 keeps groups whole and sends oversized group parts alone under the rendered byte target', async t => {
+  const { root, write } = fixture(t);
+  write(weeklyState, JSON.stringify(weeklyDone('2026-11-22')));
+  write('memory/ZYLOS.md', '固定规则'.repeat(6500));
+  const sizes = new Map([[1, 280000], [2, 130000], [3, 130000], [4, 300000], [5, 300000], [6, 550000], [7, 100]]);
+  const rows = [...sizes].map(([id]) => message(id, 'raw '.repeat(26000)));
+  const db = fakeDatabase([raw('a', rows.slice(0, 1)), raw('b', rows.slice(1, 3)),
+    raw('c', rows.slice(3, 5)), raw('d', rows.slice(5, 6)), raw('e', rows.slice(6))]);
+  const sent = [];
+  const result = await runDream({ root, date: '2026-11-23', timezone: 'Asia/Singapore', config: {},
+    database: () => db, send: () => {}, newModel: () => ({ stage, input }) => {
+      if (stage === 'stage1') {
+        const [, group] = input.match(/## Group (\S+)/);
+        const id = Number(input.match(/C4 #(\d+)/)[1]);
+        return JSON.stringify({ groups: [{ group, summary: 'fixture',
+          items: [{ ...ruleItem('x'.repeat(sizes.get(id)), 'fixture-' + id, [id]), reusable: false }] }] });
+      }
+      sent.push({ ids: [...input.matchAll(/\(fixture-(\d+)\)/g)].map(match => Number(match[1])),
+        bytes: Buffer.byteLength(input) });
+      return JSON.stringify(empty);
+    },
+  });
+  assert.equal(result.failed, false);
+  assert.deepEqual(sent.map(call => call.ids), [[2, 3], [4], [5], [1], [6], [7]]);
+  for (const { ids, bytes } of sent) assert.equal(bytes > 512 * 1024, ids[0] === 6);
+  assert.deepEqual(db.checkpoints.map(({ end }) => end), [2, 3, 4, 5, 1, 6, 7]);
+});
+
+test('Stage 2 splits by group first, retains a prior page edit on singleton overflow and continues', async t => {
+  const { root, read, write } = fixture(t);
+  write(weeklyState, JSON.stringify(weeklyDone('2026-11-22')));
+  write('memory/reference/preferences.md', 'Original preferences');
+  const db = fakeDatabase([raw('a', [1, 2, 3].map(id => message(id, 'raw '.repeat(26000)))),
+    raw('b', [message(4, 'short')])]);
+  const sent = [], notices = [];
+  const outcome = await runDream({ root, date: '2026-11-23', timezone: 'Asia/Singapore', config: {},
+    database: () => db, send: text => notices.push(text), newModel: () => async ({ stage, input, token, reportToolStats }) => {
+      if (stage === 'stage1') {
+        const [, group] = input.match(/## Group (\S+)/);
+        const id = Number(input.match(/C4 #(\d+)/)[1]);
+        const items = [{ ...ruleItem('Fixture lesson', 'fixture-' + id, [id]), reusable: false }];
+        if (id === 1) items.push({ about: 'agent', matter: '', error_type: 'Fixture correction',
+          from: 'owner', text: 'Check the record', source: 'C4 #1' });
+        return JSON.stringify({ groups: [{ group, summary: 'fixture', items }] });
+      }
+      const ids = [...input.matchAll(/\(fixture-(\d+)\)/g)].map(match => Number(match[1]));
+      sent.push(ids);
+      if (ids.includes(1)) {
+        if (ids.length === 1) {
+          const edit = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_TOKEN: token });
+          assert.equal((await edit({ op: 'edit', path: 'reference/preferences.md', expected: 'Original preferences',
+            replacement: 'Partial page write' })).ok, true);
+          reportToolStats({ toolCalls: 1 });
+        }
+        throw Object.assign(new Error('Fixture context overflow'), { contextOverflow: true });
+      }
+      return JSON.stringify({ ...empty, diary: 'Diary ' + ids.join(', '), pages_changed: ['fixture.md'] });
+    },
+  });
+  assert.equal(outcome.failed, false);
+  assert.deepEqual(sent, [[1, 2, 3, 4], [1, 2, 3], [1, 2], [1], [2], [3], [4]]);
+  assert.deepEqual(db.checkpoints.map(({ end }) => end), [1, 2, 3, 4]);
+  assert.equal(read('memory/reference/preferences.md'), 'Partial page write');
+  const diary = read('memory/sessions/2026-11-22.md');
+  assert.doesNotMatch(diary, /Diary 1/);
+  assert.match(diary, /Diary 2[\s\S]*Diary 4/);
+  assert.match(read('memory/reference/corrections.jsonl'), /Fixture correction/);
+  assert.match(outcome.warnings.join('\n'), /group a, C4 messages 1–1[\s\S]*tools were called/);
+  const log = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-22/run.json'));
+  assert.equal(log.stats.stage2.pages_changed, 3);
+  assert.equal(notices.length, 1);
+});
+
+test('Stage 2 persists review evidence, corrections and diary before even the first checkpoint write', async t => {
+  const { root, read, write } = fixture(t);
+  write(weeklyState, JSON.stringify(weeklyDone('2026-11-22')));
+  const db = fakeDatabase([raw('a', [message(1, 'first conversation')]), raw('b', [message(2, 'second conversation')])]);
+  const advance = db.createCheckpoint;
+  const attempts = [];
+  db.createCheckpoint = (group, end, ...rest) => {
+    const pending = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-22/pending-rule-candidates.json'));
+    assert.equal(pending[0].originalMessages[0].text, 'first conversation');
+    assert.match(read('memory/reference/corrections.jsonl'), /Verified correction/);
+    assert.equal(read('memory/sessions/2026-11-22.md'), 'Fixture diary');
+    attempts.push(group);
+    if (group === 'b') throw new Error('Interrupted after the first checkpoint');
+    advance(group, end, ...rest);
+  };
+  const result = await runDream({ root, date: '2026-11-23', timezone: 'Asia/Singapore', config: {},
+    database: () => db, send: () => {}, newModel: () => ({ stage }) => stage === 'stage1'
+      ? JSON.stringify({ groups: [
+        { group: 'a', summary: 'a', items: [ruleItem('Fixture rule', 'C4 #1', [1]),
+          { about: 'agent', matter: '', error_type: 'Verified correction', from: 'owner', text: 'Fixture', source: 'C4 #1' }] },
+        { group: 'b', summary: 'b', items: [] },
+      ] }) : JSON.stringify({ ...empty, diary: 'Fixture diary', rule_candidates: [ruleCandidate('Fixture rule', 'C4 #1', [1])] }),
+  });
+  assert.equal(result.failed, true);
+  assert.equal(result.error, 'Interrupted after the first checkpoint');
+  assert.deepEqual(attempts, ['a', 'b']);
+  assert.equal(db.getCoverageEnd('a'), 1);
+  assert.equal(db.getCoverageEnd('b'), 0);
+  assert.deepEqual(db.getDreamConversations().map(({ group }) => group), ['b']);
+});
+
+test('batch packing moves an entire fitting group and isolates the tail of an oversized group', () => {
+  const record = (id, size) => ({ id, size });
+  const groups = [
+    { records: [record(1, 320000)] },
+    { records: [record(2, 110000), record(3, 110000)] },
+    { records: [record(4, 490000), record(5, 30000)] },
+    { records: [record(6, 100)] },
+  ];
+  const render = records => 'x'.repeat(40000 + records.reduce((sum, row) => sum + row.size, 0));
+  const parts = [];
+  while (groups.length) parts.push(takeStageTwoBatch(groups, render).map(row => row.id));
+  assert.deepEqual(parts, [[1], [2, 3], [4], [5], [6]]);
+});
+
+test('successful prefix is reviewed once and later groups remain uncovered after a final failure', async t => {
+  const { root, read, write } = fixture(t);
+  write('memory/references.md', '## Active IDs\n- Owner: Fixture owner\n');
+  const patterns = 'users/fixture-owner/thinking-patterns.md';
+  write('memory/' + patterns, '## 1. Initial fixture\n');
+  write('memory/reference/corrections.jsonl', JSON.stringify({
+    type: 'Fixture correction', date: '2026-11-21', source: 'C4 #0', text: 'Earlier evidence',
+  }) + '\n');
+  write('activity-monitor/memory-dreaming/2026-11-21/run.json', JSON.stringify({ status: 'failed' }));
+  const db = fakeDatabase([raw('a', [1, 2, 3, 4].map(id => message(id, 'raw '.repeat(26000))))]);
+  const inputIds = [], notices = [], controls = [];
+  const longError = 'Fixture failure ' + 'x'.repeat(700);
+  const result = await runDream({ root, date: '2026-11-23', timezone: 'Asia/Singapore', config: {},
+    database: () => db, send: text => notices.push(text),
+    enqueue: args => { controls.push(args); return { ok: true }; },
+    newModel: () => ({ stage, input }) => {
+      if (stage === 'stage1') {
+        const id = Number(input.match(/C4 #(\d+)/)[1]);
+        return JSON.stringify({ groups: [{ group: 'a', summary: 'Fixture', items: [
+          { ...ruleItem('x'.repeat(270000), 'fixture-' + id, [id]), reusable: false },
+          { about: 'agent', matter: '', error_type: 'Fixture correction', from: 'owner',
+            text: 'Evidence ' + id, source: 'C4 #' + id },
+          ruleItem('Fixture candidate ' + id, 'C4 #' + id, [id]),
+        ] }] });
+      }
+      assert.equal(stage, 'stage2');
+      const id = Number(input.match(/\(fixture-(\d+)\)/)[1]);
+      inputIds.push(id);
+      if (id === 1) write('memory/' + patterns, '## 1. Initial fixture\n\n## 2. New fixture\n');
+      if (id > 1) assert.match(input, /Last numbered heading .*2\. New fixture/);
+      if (id === 3) throw new Error(longError);
+      return JSON.stringify({ ...empty, diary: 'Diary ' + id, pages_changed: ['fixture-' + id],
+        rule_candidates: [ruleCandidate('Fixture candidate ' + id, 'C4 #' + id, [id])] });
+    },
+  });
+  assert.equal(result.failed, true);
+  assert.deepEqual(inputIds, [1, 2, 3, 3, 3]);
+  assert.equal(db.getCoverageEnd('a'), 2);
+  assert.deepEqual(db.getDreamConversations()[0].rows.map(({ id }) => id), [3, 4]);
+  assert.equal(controls.length, 1);
+  const review = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-22/rule-review.json'));
+  assert.deepEqual(review.candidates.map(({ c4_ids }) => c4_ids), [[1], [2]]);
+  assert.deepEqual(review.personality_candidates[0].records.map(({ text }) => text),
+    ['Earlier evidence', 'Evidence 1', 'Evidence 2']);
+  const log = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-22/run.json'));
+  assert.equal(log.stats.stage2.pages_changed, 2);
+  assert.equal(log.stats.calls.filter(call => !call.ok)[0].error, longError.slice(0, 500));
+  assert.equal(notices.filter(text => text.includes('New fixture')).length, 1);
+  assert.ok(notices.some(text => text.endsWith(longError.slice(0, 200))));
+  assert.ok(notices.every(text => !text.includes(longError.slice(0, 201))));
 });

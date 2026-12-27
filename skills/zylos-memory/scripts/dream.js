@@ -134,7 +134,7 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
         stats.calls.push(attempt);
         const fail = error => {
           attempt.ok = false;
-          attempt.error = String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 240);
+          attempt.error = String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 500);
         };
         try {
           model ??= newModel(root, config);
@@ -144,6 +144,7 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
           return { answer, fail, allMemoryToolsDenied: attempt.allMemoryToolsDenied };
         } catch (error) {
           fail(error);
+          if (error?.contextOverflow) error.toolCalls = attempt.toolCalls;
           throw error;
         } finally {
           attempt.durationMs = Math.round(performance.now() - started);
@@ -176,9 +177,11 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
     const previous = readRecord(path.join(dreamRunDirectory(root), day.toISOString().slice(0, 10), 'run.json'));
     const consecutiveFailure = result.failed && previous && previous.status !== 'ok';
     if (claimFailureAlert(path.join(dreamRunDirectory(root), 'alert-episodes.json'), consecutiveFailure)) {
+      const reason = result.stageTwoError?.replace(/\s+/g, ' ').slice(0, 200);
       result.warnings.push({
-        zh: '记忆做梦已连续两天出现失败。未处理的对话会保留到下一次运行。',
-        en: 'Memory dreaming had failures on two consecutive days. Unprocessed conversations remain available for the next run.',
+        zh: '记忆做梦已连续两天出现失败。未处理的对话会保留到下一次运行。' + (reason ? ` 最近的第二阶段错误：${reason}` : ''),
+        en: 'Memory dreaming had failures on two consecutive days. Unprocessed conversations remain available for the next run.' +
+          (reason ? ` Latest Stage 2 error: ${reason}` : ''),
       });
     }
     if (result.warnings.length) {

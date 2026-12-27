@@ -39,6 +39,20 @@ async function listMcpServerNames(env, cwd, signal) {
 
 export const dream = Object.freeze({
   decodeOutput: UNSUPPORTED,
+  describeFailure({ stdout }) {
+    // codex-rs/protocol/src/error.rs at rust-v0.180.0.
+    const overflow = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
+    let reason;
+    for (const line of stdout.split('\n')) {
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      const message = event?.type === 'turn.failed' ? event.error?.message
+        : event?.type === 'error' ? event.message : undefined;
+      if (message === overflow) return { reason: message, contextOverflow: true };
+      if (typeof message === 'string' && message) reason = message;
+    }
+    return { reason };
+  },
   decodeUsage(stdout, model) {
     if (!stdout.trim()) return null;
     const completed = stdout.trim().split('\n').map(line => JSON.parse(line)).at(-1);
@@ -91,6 +105,7 @@ export const dream = Object.freeze({
     }
     // Large prompts exceed the OS per-argument limit. Write once and close stdin.
     return { args: [...args, '--json', '-'], env, stdin: input, answer,
-      stdoutLinePrefix: '{"type":"turn.completed"' };
+      stdoutLinePrefix: '{"type":"turn.completed"',
+      stdoutFailureLinePrefixes: ['{"type":"turn.failed"', '{"type":"error"'] };
   },
 });
