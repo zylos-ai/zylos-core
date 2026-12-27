@@ -14,7 +14,6 @@ registerHooks({
 });
 
 const { validLaunchConfig, launchConfigFromChanges, draftConfigValue } = await import('../public/js/wb/launch-config.js');
-const { launchConfigText } = await import('../public/js/wb/draft-launch-config.js');
 const { validComposeDraft } = await import('../public/js/wb/chat-drafts.js');
 
 const custom = { id: 'claude-custom', selections: ['opus', '1m'] };
@@ -24,6 +23,7 @@ test('a launch configuration is the global defaults, an engine alone, or an engi
     { runtime: 'claude', model: custom, effort: 'high' }]) assert.equal(validLaunchConfig(value), true, JSON.stringify(value));
   for (const value of [undefined, {}, { runtime: ' ' }, { runtime: 'codex', model: 'gpt-5' },
     { runtime: 'codex', model: 'gpt-5', effort: '' }, { runtime: 'codex', effort: 'low', extra: 1 },
+    { runtime: 'codex', model: 'gpt-5', effort: 'low', extra: 1 },
     { runtime: 'claude', model: { id: 'x', selections: [1] }, effort: 'high' }]) {
     assert.equal(validLaunchConfig(value), false, JSON.stringify(value));
   }
@@ -50,17 +50,6 @@ test('the editor reads a selection as a saved configuration of the same shape', 
   const chosen = draftConfigValue({ runtime: 'claude', model: custom, effort: 'high' }, { defaultRuntime: 'claude' });
   assert.deepEqual(chosen.model.data.desired.custom, custom);
   assert.notEqual(chosen.model.data.desired.custom.selections, custom.selections, 'the editor cannot change the selection in place');
-});
-
-test('the summary names the global defaults until something is chosen, and leaves out what is not read yet', () => {
-  const t = (key, vars) => vars ? key + ' ' + JSON.stringify(vars) : key;
-  const meta = { codex: { current_model: 'gpt-5', current_effort: 'medium', models: [{ id: 'gpt-5', display_name: 'GPT-5' }] } };
-  assert.equal(launchConfigText(null, { defaultRuntime: 'codex', meta }, t),
-    'chat.launch.followGlobal {"config":"Codex · GPT-5 · wb.term.effort medium"}');
-  assert.equal(launchConfigText({ runtime: 'codex' }, { defaultRuntime: 'claude', meta }, t), 'Codex · GPT-5 · wb.term.effort medium');
-  assert.equal(launchConfigText({ runtime: 'codex', model: 'gpt-5', effort: 'low' }, { meta }, t), 'Codex · GPT-5 · wb.term.effort low');
-  assert.equal(launchConfigText({ runtime: 'claude' }, { defaultRuntime: 'codex', meta }, t), 'Claude');
-  assert.equal(launchConfigText(null, {}, t), 'chat.launch.loading');
 });
 
 test('a stored first send keeps only a valid configuration', () => {

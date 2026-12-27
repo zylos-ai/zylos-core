@@ -168,6 +168,20 @@ test('a reloaded open first send stored without its configuration retries with t
   assert.deepEqual(posts(calls)[0], { content: 'hi', launchConfig: { runtime: 'codex' }, retry: true });
 });
 
+test('an open first send with no local copy and no configuration on the server stays at the global defaults', async () => {
+  const { state, calls } = fixture((path, options) => {
+    if (options?.method === 'POST' && path.endsWith('/send')) return { stored: true, conversationId: 'g:41', messageId: 5 };
+    // Another browser made the first send without a configuration; this page has no copy of it.
+    if (path === draftPath) return { conversation: { id: 'd:N', state: 'active', pendingContent: 'hi', pendingLaunchConfig: null },
+      conversationId: 'd:N', stored: null, retryAllowed: true, preserveInput: true };
+  });
+  await state.open(); await state.select('d:N');
+  assert.equal(state.snapshot().launch.frozen, null);
+  assert.equal(state.setLaunchConfig({ runtime: 'codex' }), false, 'the open send keeps the configuration it was made with');
+  await state.send({ retry: true });
+  assert.deepEqual(posts(calls)[0], { content: 'hi', retry: true });
+});
+
 test('a mismatched first send restores the text and configuration the server froze for the retry', async () => {
   let sent = 0;
   const { state, calls } = fixture((path, options) => {

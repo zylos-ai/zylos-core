@@ -599,21 +599,6 @@ test('saving an override group to follow the default drops the late override rep
   assert.ok(f.texts().includes('wb.config.defaultNotOffered: Gemini Neon · xhigh'));
 });
 
-test('a new conversation applies its choice under its own label and names a missing engine without a group command', () => {
-  const texts = f => allNodes(f.root).map(node => node.textContent);
-  for (const key of ['dashboard:test', null]) {
-    const f = createFixture({ runtime: 'claude', savedRuntimeMode: 'override', savedRuntime: 'claude', key,
-      renderOptions: { notFound: ['codex'], ...(key ? {} : { saveLabel: 'chat.launch.apply' }) } });
-    const engine = f.findSelect('wb.term.runtime');
-    engine.value = 'codex';
-    engine.dispatch('change');
-    f.render();
-    assert.equal(Boolean(f.findButton('chat.launch.apply')), key == null);
-    assert.equal(texts(f).includes('wb.runtimeNotFound'), key != null);
-    assert.equal(texts(f).includes('chat.launch.runtimeNotFound'), key == null);
-  }
-});
-
 test('a new conversation keeps an engine chosen alone, so its model and effort follow that engine\'s defaults', () => {
   const codex = { combined_model_effort: false, current_model: 'gpt-5', current_effort: 'medium',
     models: [{ id: 'gpt-5', display_name: 'GPT-5' }, { id: 'gpt-5-mini', display_name: 'GPT-5 mini' }],

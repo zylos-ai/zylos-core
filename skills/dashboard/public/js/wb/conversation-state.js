@@ -1826,7 +1826,8 @@ export function createConversationState({
     /** Chooses a new conversation's AI configuration for its first message; refused while a send is open. */
     setLaunchConfig(value) {
       const current = cell();
-      if (!composeEditable(current) || !selectedId?.startsWith('d:') || !validLaunchConfig(value)) return false;
+      if (!composeEditable(current) || frozenLaunch(current) !== undefined || !selectedId?.startsWith('d:')
+        || !validLaunchConfig(value)) return false;
       current.launchConfig = value;
       emit();
       return true;
