@@ -9,16 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.3.3] - 2026-12-28
 
-Patch release on top of 1.3.2. A new Dashboard conversation can choose its AI
-engine, model and effort before its first message. Host and sandbox components
-can open streaming speech-to-text WebSockets over `dashboard.sock`. Memory
-dreaming processes a large backlog in parts, stops retrying calls that hit a
-recognized context overflow, and picks up rule and identity review candidates
-from interrupted rounds. Core-launched Claude sessions no longer update Claude
-Code on their own, and a blocked sandbox component upgrade no longer alerts the
-owner on every retry. Dashboard line charts spread end labels that collide, and
-rows of metric tiles stay two per row in narrow messages. This release contains
-the 1.3.3-beta.1 changes and three further PRs.
+Patch release on top of 1.3.2. In multi-session mode, a new Dashboard
+conversation can choose its AI engine, model and effort before its first
+message. Host and sandbox components can open streaming speech-to-text
+WebSockets over `dashboard.sock`. Memory dreaming processes a large backlog in
+parts, stops retrying calls that hit a recognized context overflow, and picks
+up rule and identity review candidates from interrupted rounds. Core-launched
+Claude sessions no longer update Claude Code on their own, and a blocked
+sandbox component upgrade no longer alerts the owner on every retry. Dashboard
+line charts spread end labels that collide, and rows of metric tiles stay two
+per row in narrow messages. This release contains the 1.3.3-beta.1 changes and
+three further PRs.
 
 ### Upgrade notes
 
@@ -50,7 +51,7 @@ the 1.3.3-beta.1 changes and three further PRs.
   beside Send. The chosen engine, model and effort are saved as the
   conversation's overrides together with its first message, so its first run
   already uses them. Choosing only an engine uses that engine's current
-  default model and effort. Nothing is saved before the first send, and
+  default model and effort. Nothing is saved until the first send; until then,
   reloading or closing the draft forgets the choice. If the choice can no
   longer be used when the message is sent, the message is not sent and the
   text is kept. API callers pass `launchConfig` on a draft's first send; see
@@ -61,9 +62,7 @@ the 1.3.3-beta.1 changes and three further PRs.
 - **Claude Code auto-updates (#2348, #2349).** Core-launched Claude sessions
   run with `DISABLE_AUTOUPDATER=1`; see Upgrade notes.
 - **AI configuration summary (#2372).** The summary says whether a
-  conversation follows the global default or has an override. For a
-  conversation that is not running and follows its engine's default, it names
-  that engine's current default model instead of the model of the last run.
+  conversation follows the global default or has an override.
 
 ### Fixed
 
