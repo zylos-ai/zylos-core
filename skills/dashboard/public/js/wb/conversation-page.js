@@ -492,7 +492,7 @@ export function mountConversationPage({
   updateInputPlaceholder();
   const send = action('send', () => {}, 'arrow-up', 'wb-btn wb-btn-primary conversation-send');
   send.type = 'submit';
-  const hint = node('p', t('chat.page.sendHint'), 'conversation-compose-hint');
+  const hint = node('p', t('chat.page.sendHintShort'), 'conversation-compose-hint');
   const mobileRetryHint = node('p', undefined, 'conversation-mobile-retry-hint');
   mobileRetryHint.hidden = true;
   const attach = action('attach', () => fileInput.click(), 'paperclip', 'wb-icon-btn conversation-attach');
@@ -2289,7 +2289,7 @@ export function mountConversationPage({
       if (tip) button.title = label(key);
     }
     text(gapLabel, t('chat.page.historyGap'));
-    text(hint, t('chat.page.sendHint'));
+    text(hint, t('chat.page.sendHintShort'));
     text(externalTabLabel, t('chat.external'));
     text(menuDeliveryHint, t('chat.page.sendHint'));
     text(menuGroupSummary, t('chat.page.groupSummary'));
@@ -2677,7 +2677,7 @@ export function mountConversationPage({
     // The default placeholder already names the keys, so the line below repeats them only beside another placeholder.
     const keys = s.retryRequired ? t('chat.page.retryHint')
       : touchFirst(view) || placeholderKey(s.mode) === 'chat.page.placeholder' ? '' : t('chat.page.keyHint');
-    text(hint, [keys, t('chat.upload.pasteDrop'), limits, t('chat.page.sendHint')].filter(Boolean).join(' · '));
+    text(hint, [keys, t('chat.upload.pasteDrop'), limits, t('chat.page.sendHintShort')].filter(Boolean).join(' · '));
     mobileRetryHint.hidden = !s.retryRequired;
     text(mobileRetryHint, s.retryRequired ? t('chat.page.retryHint') : '');
     attach.hidden = !s.canWrite;

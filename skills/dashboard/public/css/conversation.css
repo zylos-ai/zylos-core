@@ -2580,6 +2580,8 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-page .conversation-asleep { flex: none; padding: 0 6px; border-radius: 999px; background: var(--fill); color: var(--text-dim); font-size: var(--fs-support); line-height: var(--lh-support); white-space: nowrap; }
 .conversation-page .conversation-list-item:has(.conversation-asleep:not([hidden])) .conversation-list-title strong { color: var(--text-dim); font-weight: var(--fw-control); }
 .conversation-page .conversation-list-item.selected { box-shadow: 0 0 0 1px var(--sel-line), 0 1px 2px color-mix(in srgb, #000 6%, transparent); }
+/* The agent's avatar beside its replies is the primary circle. */
+.conversation-page :is(.chat-out:not(.conversation-internal, .conversation-side), .conversation-activity-message) > .conversation-avatar { background: var(--primary); color: var(--on-primary); }
 
 @media (min-width: 761px) {
   /* Thread header: title and subtitle on the left; the activity, live state and actions centred on both lines. */
@@ -2630,6 +2632,11 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-own > .conversation-avatar, .conversation-page .conversation-own .chat-message-author { display: none; }
   .conversation-page .conversation-own > .conversation-message-body { max-width: min(620px, 100% - 48px); }
   .conversation-page .conversation-message-status .wb-link-btn { font-size: var(--fs-support); }
+  /* Read aloud, Quote and Copy sit before the time, so the time and author end at the message's right edge. */
+  .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > :is(.conversation-read-button, .conversation-quote-button, .conversation-copy-action) { order: -2; }
+  .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > .conversation-copy-action { flex: none; margin: 0; }
+  .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta .conversation-copy-button { position: static; transform: none; }
+  .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > .conversation-copy-feedback:not(:empty):not(.conversation-copy-feedback-announcement) { order: -2; margin: 0; }
 
   /* Composer: a floating pill, no divider above; the hint is one short centred line. */
   .conversation-page .conversation-composer { padding: 0 48px max(16px, env(safe-area-inset-bottom)); border-top: 0; gap: 8px; }
