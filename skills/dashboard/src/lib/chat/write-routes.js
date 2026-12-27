@@ -11,6 +11,12 @@ const deniedResponse = (res, denied) => {
 };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+function publicConversation(row) {
+  if (!row.lastOutcome) return row;
+  const { attemptId, lowerBound, firstLaunchReceipt, ...lastOutcome } = row.lastOutcome;
+  return { ...row, lastOutcome };
+}
+
 /** Only registered Dashboard conversations can be written; routing never comes from the body. */
 export async function handleChatConversations(req, res, url, { auth, config, conversations, sender, history, readMode }) {
   const draft = url.pathname === '/api/conversations/drafts';
@@ -45,12 +51,7 @@ export async function handleChatConversations(req, res, url, { auth, config, con
         if (error.code !== 'chat_conversation_not_found') throw error;
         row = await sender.resolve(id);
       }
-      let { lastOutcome } = row;
-      if (lastOutcome) {
-        const { attemptId, lowerBound, firstLaunchReceipt, ...publicOutcome } = lastOutcome;
-        lastOutcome = publicOutcome;
-      }
-      sendJson(res, 200, { ...receipt, conversation: { ...row, lastOutcome } });
+      sendJson(res, 200, { ...receipt, conversation: publicConversation(row) });
       return true;
     }
     const body = await readJsonBody(req, 512 * 1024);
@@ -114,7 +115,7 @@ export async function handleChatConversations(req, res, url, { auth, config, con
       const row = await sender.resolve(id);
       const denied = authorize(row);
       if (denied) { deniedResponse(res, denied); return true; }
-      sendJson(res, 200, { conversation: conversations.rename(row.localId, body.displayName) });
+      sendJson(res, 200, { conversation: publicConversation(conversations.rename(row.localId, body.displayName)) });
     }
   } catch (error) {
     if (markRead) {

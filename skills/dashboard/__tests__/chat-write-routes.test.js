@@ -121,7 +121,7 @@ test('configured send requires both permissions and uses the single-session reje
   assert.equal(f.calls(), 2);
 });
 
-test('draft GET exposes the pending selection and omits private attempt bookkeeping', async t => {
+test('draft GET and rename expose the pending selection and omit private attempt bookkeeping', async t => {
   const f = await fixture(t);
   const draft = f.conversations.create();
   const launchConfig = { runtime: 'codex' };
@@ -135,9 +135,20 @@ test('draft GET exposes the pending selection and omits private attempt bookkeep
   assert.equal(Object.hasOwn(pending.body.conversation.lastOutcome, 'attemptId'), false);
   assert.equal(Object.hasOwn(pending.body.conversation.lastOutcome, 'lowerBound'), false);
 
+  const rename = await f.request(route, { method: 'PATCH', body: { displayName: 'Renamed while pending' } });
+  assert.equal(rename.status, 200);
+  assert.equal(rename.body.conversation.displayName, 'Renamed while pending');
+  assert.deepEqual(rename.body.conversation.pendingLaunchConfig, launchConfig);
+  assert.equal(Object.hasOwn(rename.body.conversation.lastOutcome, 'attemptId'), false);
+  assert.equal(Object.hasOwn(rename.body.conversation.lastOutcome, 'lowerBound'), false);
+
   f.conversations.bind(draft.localId, 'owned');
   f.conversations.settleFirstSend(draft.localId, 'fixture-attempt', { id: 124, outcome: { kind: 'committed' } });
   const committed = await f.request(route, { method: 'GET' });
   assert.equal(committed.body.conversation.pendingLaunchConfig, null);
   assert.equal(Object.hasOwn(committed.body.conversation.lastOutcome, 'firstLaunchReceipt'), false);
+  const activeRename = await f.request(route, { method: 'PATCH', body: { displayName: 'Renamed after commit' } });
+  assert.equal(activeRename.status, 200);
+  assert.equal(activeRename.body.conversation.displayName, 'Renamed after commit');
+  assert.equal(Object.hasOwn(activeRename.body.conversation.lastOutcome, 'firstLaunchReceipt'), false);
 });
