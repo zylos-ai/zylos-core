@@ -2,7 +2,7 @@ import { countLabel } from '../count-label.js';
 import { element, fallbackName, icon } from './plain-text.js';
 import { money, systemValues } from './instance-strip.js';
 import { USAGE_WARN_PCT } from './board.js';
-import { formatZoned, zonedDay } from './instance-zone.js';
+import { formatZoned, instanceZone, zonedDay } from './instance-zone.js';
 
 // Three summary cards above the group table: groups by state, today's cost, the host.
 // Every number comes from the same snapshot and cost summary the rest of the overview reads.
@@ -74,27 +74,60 @@ function groupsCard(document, snapshot, { t, onOpen }) {
   });
 }
 
-const zonedHour = at => Number(formatZoned(at, 'en-US', { hour: 'numeric', hourCycle: 'h23' }));
-// Today's 24 hours in the instance time zone: earlier hours in the past shade, the current hour in the current shade,
-// later hours a flat track. Hours without a reading are zero. Null when the hourly read is not available.
-function hourBars(document, hourly, { t, now = Date.now() }) {
+const HOUR = 3600000;
+const hhmm = at => formatZoned(at, 'en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+// The instance zone's UTC offset as on screen: '+08', '+05:30', '-03'.
+export function zoneOffset(at = Date.now(), zone = instanceZone()) {
+  let name = '';
+  try { name = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'shortOffset' }).formatToParts(at).find(part => part.type === 'timeZoneName')?.value ?? ''; }
+  catch { return '+00'; }
+  const match = /GMT([+-])(\d{1,2})(?::(\d{2}))?/.exec(name);
+  return match ? match[1] + match[2].padStart(2, '0') + (match[3] ? ':' + match[3] : '') : '+00';
+}
+// Today's cost hour by hour. The usage series counts whole UTC hours, so the bars are the UTC hours that overlap today
+// in the instance zone (25 or 23 on a daylight-saving day; a half-hour zone gets a part hour at each end).
+// Read hours in the past shade, the current hour in the current shade; later hours and hours with no reading are a
+// flat track. Null when the hourly read is not available.
+export function hourSlots(hourly, now = Date.now()) {
   if (!hourly?.buckets) return null;
-  const day = zonedDay(now), current = zonedHour(now), costs = new Array(24).fill(0);
-  for (const { at, cost } of hourly.buckets) if (zonedDay(at) === day) costs[zonedHour(at)] += cost;
-  const peak = Math.max(...costs.slice(0, current + 1));
+  const day = zonedDay(now), costs = new Map();
+  for (const { at, cost } of hourly.buckets) costs.set(at, (costs.get(at) ?? 0) + cost);
+  const overlaps = start => zonedDay(start) === day || zonedDay(start + HOUR - 1) === day;
+  const current = Math.floor(now / HOUR) * HOUR;
+  let first = current, last = current;
+  while (overlaps(first - HOUR)) first -= HOUR;
+  while (overlaps(last + HOUR)) last += HOUR;
+  const slots = [];
+  for (let start = first; start <= last; start += HOUR) {
+    const kind = start > now ? 'later' : !costs.has(start) ? 'none' : start === current ? 'now' : 'past';
+    slots.push({ start, end: start + HOUR, kind, cost: costs.get(start) ?? 0 });
+  }
+  return slots;
+}
+function hourBars(document, hourly, { t, now = Date.now() }) {
+  const slots = hourSlots(hourly, now);
+  if (!slots) return null;
+  const read = slots.filter(slot => slot.kind === 'past' || slot.kind === 'now');
+  const peak = Math.max(0, ...read.map(slot => slot.cost));
   const bars = element(document, 'span', undefined, 'wb-ov-hours');
   bars.setAttribute('aria-hidden', 'true');
-  costs.forEach((cost, hour) => {
-    const bar = element(document, 'i', undefined, hour === current ? 'wb-now' : hour > current ? 'wb-later' : undefined);
-    if (hour <= current) bar.style.height = peak > 0 ? Math.max(6, Math.round(cost / peak * 100)) + '%' : '6%';
-    bar.title = `${String(hour).padStart(2, '0')}:00 · ${money(cost)}`;
+  for (const slot of slots) {
+    const bar = element(document, 'i', undefined, { now: 'wb-now', later: 'wb-later', none: 'wb-later' }[slot.kind]);
+    if (slot.kind === 'past' || slot.kind === 'now') bar.style.height = peak > 0 ? Math.max(6, Math.round(slot.cost / peak * 100)) + '%' : '6%';
+    const end = hhmm(slot.end) === '00:00' ? '24:00' : hhmm(slot.end);
+    bar.title = `${hhmm(slot.start)}–${end}` + (slot.kind === 'later' ? '' : ' · ' + (slot.kind === 'none' ? t('wb.ov.noReading') : money(slot.cost)));
     bars.append(bar);
-  });
+  }
+  // A plain day is labelled at 00:00, 12:00 and 24:00; any other day only at its first and last hour edges.
   const axis = element(document, 'span', undefined, 'wb-ov-axis');
   axis.setAttribute('aria-hidden', 'true');
-  for (const label of ['00:00', '12:00', '24:00']) axis.append(element(document, 'span', label));
+  const lastEnd = hhmm(slots.at(-1).end);
+  const labels = slots.length === 24 && hhmm(slots[0].start) === '00:00' ? ['00:00', '12:00', '24:00']
+    : [hhmm(slots[0].start), lastEnd === '00:00' ? '24:00' : lastEnd];
+  for (const label of labels) axis.append(element(document, 'span', label));
   const chart = element(document, 'span', undefined, 'wb-ov-chart wb-ov-cost-chart');
-  chart.dataset.fact = t('wb.ov.costThisHour', { cost: money(costs[current]) });
+  const currentSlot = slots.find(slot => slot.kind === 'now');
+  chart.dataset.fact = currentSlot ? t('wb.ov.costThisHour', { cost: money(currentSlot.cost) }) : t('wb.ov.costThisHourUnknown');
   chart.append(bars, axis);
   return chart;
 }
@@ -102,7 +135,8 @@ function hourBars(document, hourly, { t, now = Date.now() }) {
 function costCard(document, costSummary, { t, hourly, onOpen }) {
   const today = money(costSummary?.today?.cost);
   return card(document, 'cost', {
-    title: t('wb.cost'), caption: t('wb.usage.allGroups'), hero: today, chart: hourBars(document, hourly, { t }) ?? element(document, 'span', undefined, 'wb-ov-chart'),
+    title: t('wb.cost'), caption: t('wb.ov.costSince', { offset: zoneOffset() }), hero: today,
+    chart: hourBars(document, hourly, { t }) ?? element(document, 'span', undefined, 'wb-ov-chart'),
     spoken: t('wb.ov.costSpoken', { cost: today }), onOpen,
     footLabel: t('wb.usage.range.7d'), footValue: element(document, 'b', money(costSummary?.sevenDay?.cost)),
   });

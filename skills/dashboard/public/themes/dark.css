@@ -1,7 +1,7 @@
 /* Dark theme: the visual standard's colour roles (docs/visual-design.md section 1.1). */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #141313;
+  --bg: #1d1c1c;
   --bg-secondary: #1a1919;
   --bg-card: #1d1c1c;
   --bg-elevated: #1d1c1c;

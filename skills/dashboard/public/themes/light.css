@@ -1,6 +1,6 @@
 /* Light theme: the visual standard's colour roles (docs/visual-design.md section 1.1). */
 :root[data-theme="light"] {
-  --bg: #f7f7f2;
+  --bg: #ffffff;
   --bg-secondary: #fbfbf9;
   --bg-card: #ffffff;
   --bg-elevated: #ffffff;

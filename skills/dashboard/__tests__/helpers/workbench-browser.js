@@ -852,7 +852,7 @@ export async function runWorkbenchBrowser(t, sandbox) {
       const name = `${language} ${width} ${theme}`, text = words[language];
       const { page, context, errors, shot } = await open(width, height, '/', {}, language);
       if (theme === 'dark') { await page.evaluate(() => localStorage.setItem('zylos-dashboard-theme', 'dark')); await page.reload(); }
-      await page.locator('.wb-group-sides > button').nth(1).click();
+      await page.selectOption('#wb-sides', 'offline');
       await page.locator('#wb-board .wb-row', { hasText: 'Product weekly' }).click();
       await page.locator('.wb-detail-recent .wb-ev').first().waitFor();
       const recent = await page.locator('.wb-detail-recent .wb-ev').evaluateAll(rowsOf);
@@ -1202,7 +1202,7 @@ export async function runWorkbenchBrowser(t, sandbox) {
     try {
       await page.reload();
       await page.locator('#agent-fleet-root .agent-open[data-self="true"]').click();
-      await page.locator('.wb-group-sides > button').nth(1).click();
+      await page.selectOption('#wb-sides', 'offline');
       await page.locator(`#wb-board .wb-row[data-group="${offline}"]`).waitFor();
       for (const index of [1, 2]) {
         await page.locator('#wb-board .wb-older').click();

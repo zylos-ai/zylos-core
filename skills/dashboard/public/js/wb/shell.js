@@ -7,6 +7,7 @@ import { createBoardSearch } from './board-search.js';
 import { instanceStrip, accountRuntimes } from './instance-strip.js';
 import { renderAttention } from './attention-bar.js';
 import { renderOverviewCards } from './overview-cards.js';
+import { ACTIVITY_WORDS } from './activity-strip.js';
 import { confirmDialog, createGroupDetail } from './detail.js';
 import { namePromptResult, renderNameResult, sendNamePrompt } from './auto-name.js';
 import { fetchJson } from './group-config.js';
@@ -34,9 +35,11 @@ export function mountWorkbench({ document = globalThis.document, window = global
   pendingButton.type = 'button';
   pendingButton.hidden = true;
   pendingButton.addEventListener('click', () => refreshFirstPage());
-  const sides = element(document, 'div', undefined, 'wb-seg wb-group-sides');
-  sides.setAttribute('role', 'group'); sides.setAttribute('aria-label', t('wb.board.groupsLabel'));
-  // Running / asleep sits in the All groups filter row between the search field and Auto name.
+  // Running / asleep: a dropdown in the All groups filter row between the search field and Auto name.
+  const sides = element(document, 'span', undefined, 'wb-select-wrap wb-sides-wrap');
+  const sidesInput = element(document, 'select', undefined, 'wb-input wb-select');
+  sidesInput.id = 'wb-sides';
+  sides.append(sidesInput, icon(document, 'chev', 'xs'));
   const filters = document.querySelector('#wb-filters');
   if (filters) filters.insertBefore(sides, document.querySelector('#wb-auto-name'));
   else board.parentNode?.insertBefore(sides, board);
@@ -47,7 +50,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
   const nameButton = document.querySelector('#wb-auto-name');
   const nameDialog = document.querySelector('#wb-auto-name-dialog');
   let locateGeneration = 0, locatedGroup, snapshot = null, error = null, lastSuccess = null, activity = null, activityAt = 0,
-    range = '60m', activityGen = 0, cost = null, hourly = null, hourlyAt = 0, transition = null, owner = identity(), stopped = false;
+    range = '60m', activityGen = 0, cost = null, hourly = null, hourlyAt = 0, hourlyRequest = null, transition = null, owner = identity(), stopped = false;
   let activityRequest = null, activityQueued = false;
   let requestedActivityIds = new Set();
   try {
@@ -96,7 +99,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
       legend.setAttribute('aria-label', t('wb.ov.legendLabel'));
       for (const state of ['busy', 'waiting', 'error']) {
         const item = element(document, 'span', undefined, 'wb-legend-item');
-        item.append(element(document, 'i', undefined, 'wb-dot wb-' + state), element(document, 'span', t('wb.legend.' + state)));
+        item.append(element(document, 'i', undefined, 'wb-dot wb-' + state), element(document, 'span', t(ACTIVITY_WORDS[state])));
         legend.append(item);
       }
       const inbound = element(document, 'span', undefined, 'wb-legend-item');
@@ -120,20 +123,15 @@ export function mountWorkbench({ document = globalThis.document, window = global
     if (caption) caption.textContent = t('wb.ov.tableCaption.' + range);
     const from = document.querySelector('#wb-act-from');
     if (from) from.textContent = t('wb.ov.activityFrom.' + range);
-    sides.replaceChildren();
+    sidesInput.replaceChildren();
+    sidesInput.setAttribute('aria-label', t('wb.board.groupsLabel'));
     for (const side of ['running', 'offline']) {
       const count = snapshot?.groupCounts?.[side]?.total;
-      const button = element(document, 'button', t('wb.groups.' + side) + (count == null ? '' : ' · ' + count));
-      button.type = 'button'; button.setAttribute('aria-pressed', String(groupSide === side));
-      button.addEventListener('click', () => {
-        if (groupSide === side && !search.query() && !locatedRow) return;
-        search.input('');
-        searchInput.value = '';
-        groupSide = side;
-        refreshFirstPage();
-      });
-      sides.append(button);
+      const option = element(document, 'option', t('wb.groups.' + side) + (count == null ? '' : ' · ' + count));
+      option.value = side; option.selected = groupSide === side;
+      sidesInput.append(option);
     }
+    sidesInput.value = groupSide;
     const dist = document.querySelector('#wb-dist');
     if (dist) renderDistribution(dist, snapshot, { document, t, level });
     searchInput.placeholder = t('wb.search');
@@ -162,8 +160,8 @@ export function mountWorkbench({ document = globalThis.document, window = global
     renderOverviewCards(document.querySelector('#wb-cards'), snapshot, { document, t, costSummary: cost, hourly, level,
       onGroups: () => document.querySelector('.wb-board-wrap')?.scrollIntoView({ block: 'start' }), onCost: onUsage,
       onSystem: () => { if (!hostPanel.active) toggleHost('.wb-ov-system'); } });
-    instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, level, hostRoot: document.querySelector('#wb-host-slot'),
-      hostOpen: Boolean(hostPanel?.active), onHost: () => toggleHost('#wb-host-open') });
+    instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, hostRoot: document.querySelector('#wb-host-slot'),
+      error: Boolean(error), lastSuccess, hostOpen: Boolean(hostPanel?.active), onHost: () => toggleHost('#wb-host-open') });
     const rows = locatedRow ? [snapshot.rows.find(row => row.sessionGroup === locatedRow.sessionGroup) ?? locatedRow]
       : searchPage?.rows ?? snapshot.rows;
     const displayedPage = locatedRow ? { ...snapshot, hasOlder: false, nextCursor: null }
@@ -254,7 +252,8 @@ export function mountWorkbench({ document = globalThis.document, window = global
     groupSide = 'running'; groupDepth = 1;
     transition = null;
     error = null;
-    hourly = null; hourlyAt = 0;
+    // A read still in flight for the previous instance no longer holds the slot, and its answer is dropped.
+    hourly = null; hourlyAt = 0; hourlyRequest = null;
     for (const selector of ['#wb-board', '#wb-instance', '#wb-host-slot', '#wb-attention', '#wb-side']) {
       document.querySelector(selector)?.replaceChildren();
     }
@@ -386,7 +385,6 @@ export function mountWorkbench({ document = globalThis.document, window = global
   });
   // Today's hourly cost for the Cost today bars: the last 24 hours read hour by hour, kept to the hours of today in
   // the instance time zone. Read at most once a minute, after a cost summary arrives; a failed read leaves no bars.
-  let hourlyRequest = null;
   async function refreshHourly() {
     if (hourlyRequest || Date.now() - hourlyAt < 60000) return;
     const captured = identity(), request = hourlyRequest = {};
@@ -540,6 +538,15 @@ export function mountWorkbench({ document = globalThis.document, window = global
   const unsubscribe = mode.subscribe(redraw);
   searchInput.addEventListener('input', input);
   const rangeChange = () => changeRange(rangeInput.value);
+  const sideChange = () => {
+    const side = sidesInput.value;
+    if (groupSide === side && !search.query() && !locatedRow) return;
+    search.input('');
+    searchInput.value = '';
+    groupSide = side;
+    refreshFirstPage();
+  };
+  sidesInput.addEventListener('change', sideChange);
   rangeInput?.addEventListener('change', rangeChange);
   document.addEventListener('keydown', keydown);
   document.addEventListener('visibilitychange', visibility);
@@ -574,6 +581,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
     stopped = true;
     moreRequest = null;
     pendingButton.remove();
+    sidesInput.removeEventListener('change', sideChange);
     sides.remove();
     controller.stop();
     costController.stop();
