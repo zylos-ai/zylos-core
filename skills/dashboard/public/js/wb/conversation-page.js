@@ -1357,8 +1357,12 @@ export function mountConversationPage({
       day: 'numeric'
     }, instanceTimeZone) : null;
   }
+  /** AI replies carry the same Z mark as the top bar's logo; other senders keep their icon. */
+  function avatarMark(symbol) {
+    return symbol === 'brand' ? node('span', 'Z', 'conversation-avatar-brand') : icon(document, symbol);
+  }
   function messageAvatar(row, s) {
-    if (row.direction !== 'in') return 'bot';
+    if (row.direction !== 'in') return 'brand';
     return externalRow(row, s)
       ? Object.hasOwn(channelIcons, row.channel) ? channelIcons[row.channel] : 'msg'
       : 'monitor';
@@ -1392,7 +1396,7 @@ export function mountConversationPage({
     article.dataset.messageId = String(row.id);
     const avatar = node('span', undefined, 'conversation-avatar');
     const avatarSymbol = messageAvatar(row, s);
-    avatar.append(icon(document, avatarSymbol));
+    avatar.append(avatarMark(avatarSymbol));
     const body = node('div', undefined, 'conversation-message-body');
     const meta = node('div', undefined, 'conversation-message-meta'),
       author = node('span', messageAuthor(row, s), 'chat-message-author');
@@ -1466,6 +1470,7 @@ export function mountConversationPage({
     status.setAttribute('role', 'status');
     const statusIcon = node('span', undefined, 'conversation-delivery-icon');
     const statusText = node('span');
+    const statusFull = node('span', undefined, 'wb-vh');
     const statusButton = node('button', undefined, 'wb-link-btn');
     statusButton.type = 'button';
     statusButton.dataset.action = 'refreshStatus';
@@ -1474,7 +1479,7 @@ export function mountConversationPage({
     statusButton.addEventListener('click', () => {
       if (!destroyed && !statusButton.disabled) void state.refreshStatus();
     });
-    status.append(statusIcon, statusText, statusButton);
+    status.append(statusIcon, statusText, statusFull, statusButton);
     body.append(meta, content);
     let rawSummary;
     if (typeof row.displayContent === 'string') {
@@ -1492,6 +1497,7 @@ export function mountConversationPage({
       status,
       statusIcon,
       statusText,
+      statusFull,
       statusButton,
       statusButtonLabel,
       author,
@@ -1819,7 +1825,7 @@ export function mountConversationPage({
     renderReadButton(record);
     const avatarSymbol = messageAvatar(row, s);
     if (record.avatarSymbol !== avatarSymbol) {
-      record.avatar.replaceChildren(icon(document, avatarSymbol));
+      record.avatar.replaceChildren(avatarMark(avatarSymbol));
       record.avatarSymbol = avatarSymbol;
     }
     const delivery = s.tab === 'mine' && !externalRow(row, s) && row.direction === 'in' ? messageState(row) : null;
@@ -1830,7 +1836,12 @@ export function mountConversationPage({
     // The owner's own messages: on desktop the bubble alone, with the time and delivery under it (no avatar or name).
     record.node.classList.toggle('conversation-own', ownRow(row, s));
     if (record.rawSummary) text(record.rawSummary, t('chat.external.technicalDetails'));
-    text(record.statusText, status);
+    // Delivered shows one short word; the full wording stays in the tooltip and for screen readers.
+    const shortStatus = delivery === 'delivered' ? t('chat.page.delivery.deliveredShort') : status;
+    text(record.statusText, shortStatus);
+    record.statusText.setAttribute('aria-hidden', shortStatus === status ? 'false' : 'true');
+    text(record.statusFull, shortStatus === status ? '' : status);
+    record.status.title = shortStatus === status ? '' : status;
     record.status.hidden = !delivery;
     record.status.dataset.deliveryState = delivery || '';
     const statusSymbol = delivery === 'cancelled' ? 'x' : ['delivered', 'stored'].includes(delivery) ? 'check' : ['auth_rejected', 'suppressed', 'failed', 'pending_reconciliation'].includes(delivery) ? 'alert' : 'clock';
@@ -2171,7 +2182,7 @@ export function mountConversationPage({
         liveItem = node('div', undefined, 'conversation-activity-message');
         const row = { direction: 'out' };
         const avatar = node('span', undefined, 'conversation-avatar');
-        avatar.append(icon(document, messageAvatar(row, s)));
+        avatar.append(avatarMark(messageAvatar(row, s)));
         const body = node('div', undefined, 'conversation-message-body');
         const meta = node('div', undefined, 'conversation-message-meta');
         meta.append(node('span', messageAuthor(row, s), 'chat-message-author'), node('time'));

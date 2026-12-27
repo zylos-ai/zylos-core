@@ -2703,3 +2703,26 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   /* AI replies: the metadata row starts with the time, the actions follow it (section 6). */
   .conversation-page .chat-out :is(.conversation-copy-action, .conversation-read-button) { order: 2; }
 }
+
+/* ─── User-view review: the time line inside AI cards, short delivery word, Z mark, quiet connection notice. */
+/* AI replies carry the top bar's Z mark (a 28 px rounded square, like the logo). */
+.conversation-page .conversation-avatar:has(> .conversation-avatar-brand) { border-radius: 8px; }
+.conversation-page .conversation-avatar-brand { font-size: var(--fs-text); font-weight: var(--fw-strong); line-height: 1; }
+/* One space either side of the dot between the time and the author. */
+.conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta:has(> time:not(:empty)) > .chat-message-author:not(:empty) { margin-left: -4px; }
+.conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta:has(> time:not(:empty)) > .chat-message-author:not(:empty)::before { content: "·"; margin-right: 4px; }
+@media (min-width: 761px) {
+  .conversation-page .conversation-message-list { gap: 24px; }
+  /* An AI reply's card holds its time line (time · AI, with Read aloud, Quote and Copy before it) at its foot, so the
+     line cannot be read as belonging to the next message. Replies made of a question, chart or other framed block keep
+     the line under that block. */
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff))) { box-sizing: border-box; padding: 12px 16px 8px; border: 1px solid var(--bubble-ai-line); border-radius: 16px; background: var(--bubble-ai); row-gap: 4px; }
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff))) > .chat-message-content > :is(.chat-message-text, .chat-block-markdown) { padding: 0; border: 0; border-radius: 0; background: none; }
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side):has(> .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff)))) > .conversation-avatar { margin-bottom: 0; }
+  /* The owner's messages: the delivery line sits close under the bubble. */
+  .conversation-page .conversation-own > .conversation-message-body { row-gap: 4px; }
+}
+@media (max-width: 760px) {
+  /* The connection notice is one quiet line under the header; the amber dot beside the title already marks it. */
+  .conversation-page .conversation-push-status { margin: 0; padding: 0 16px 6px; border-top: 0; background: none; color: var(--text-muted); font-size: var(--fs-support); line-height: var(--lh-support); }
+}
