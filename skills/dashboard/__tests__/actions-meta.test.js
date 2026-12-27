@@ -272,3 +272,27 @@ test('default model reports upgrade conflict after saving when any restart is re
   assert.equal(result.error?.code, 'UPGRADE_IN_PROGRESS', JSON.stringify(result));
   assert.match(result.error.message, /Configuration was saved/);
 });
+
+test('the automatic dreaming switch saves only strict booleans to the workspace config', async () => {
+  const zylosDir = makeZylosDir();
+  try {
+    const configFile = path.join(zylosDir, '.zylos', 'config.json');
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify({ runtime: 'claude', memory_dream_model: 'keep' }));
+    for (const enabled of ['false', undefined]) {
+      const refused = await handleAction('set-dream-enabled', enabled === undefined ? {} : { enabled }, { zylosDir });
+      assert.equal(refused.ok, false);
+      assert.equal(refused.error, 'invalid_dream_enabled');
+      assert.equal(refused.status, 400);
+    }
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).memory_dream_enabled, undefined, 'a refused value writes nothing');
+    const off = await handleAction('set-dream-enabled', { enabled: false }, { zylosDir });
+    assert.deepEqual([off.ok, off.dream_enabled], [true, false]);
+    const saved = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    assert.equal(saved.memory_dream_enabled, false);
+    assert.equal(saved.memory_dream_model, 'keep', 'other settings are kept');
+    const on = await handleAction('set-dream-enabled', { enabled: true }, { zylosDir });
+    assert.deepEqual([on.ok, on.dream_enabled], [true, true]);
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).memory_dream_enabled, true);
+  } finally { fs.rmSync(zylosDir, { recursive: true, force: true }); }
+});

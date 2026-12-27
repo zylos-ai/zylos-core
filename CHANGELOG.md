@@ -9,8 +9,275 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Blocked sandbox component upgrades no longer send the owner the same alert on every retry.
 - Component services recreated during upgrades and sandbox transitions keep their existing environment and no longer pick up variables set only in the shell running the upgrade. To keep using a proxy, configure it in `.env` for sandboxed components and Host components that read `.env`. For other Host components, use the component's own proxy settings.
   Services keep values they already inherited. To clear unwanted values, run `pm2 kill` followed by `zylos start` from a clean shell.
+
+## [1.3.3-beta.1] - 2026-12-27
+
+First beta of 1.3.3, on top of 1.3.2. Host and sandbox components can open
+streaming speech-to-text WebSockets over `dashboard.sock`. Memory dreaming
+processes a large backlog in parts and splits a part that hits a recognized
+context overflow (Claude Code and Codex). Rule and identity review candidates
+from interrupted rounds are picked up by a later round. Core-launched Claude
+sessions no longer update Claude Code on their own. Dashboard line charts
+spread end labels that collide, and rows of metric tiles stay two per row in
+narrow messages.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.3.3-beta.1`. `zylos upgrade --self
+  --beta` instead picks the newest release, prereleases included, within the
+  installed major version, so it moves to later betas as they are tagged. In
+  Docker, run it inside the container.
+- **Claude Code auto-updates (#2348, #2349).** Core-launched Claude sessions
+  now run with `DISABLE_AUTOUPDATER=1`, which overrides a value set in the
+  parent environment or an allowlisted `.env` entry. Running sessions pick it
+  up when they restart. Core requests a session restart after the upgrade; if
+  it reports that a manual restart is required, restart the session to pick up
+  the setting. Upgrade Claude Code explicitly, for example with the
+  `upgrade-claude` skill or `claude update`.
+- **Dream review material (#2350, #2364).** A round now saves its review
+  material at
+  `activity-monitor/memory-dreaming/reviews/<date>-<uuid>/rule-review.json`
+  instead of the daily record directory; the queued review and the alert for
+  a failed enqueue point there. Recovery of pending candidates starts with
+  rounds that run under 1.3.3-beta.1: rounds that ran under 1.3.2 are not
+  recovered.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Changed
+
+- **Claude Code auto-updates (#2348, #2349).** Core-launched Claude sessions
+  run with `DISABLE_AUTOUPDATER=1`; see Upgrade notes.
+
+### Fixed
+
+- **Streaming speech-to-text over component sockets (#2365, #2367).** Host and
+  sandbox components with `stt.use` can now open the streaming speech-to-text
+  WebSocket over `dashboard.sock`, authenticated by its stream ticket. A
+  sandboxed component needs `stt.use` granted in its sandbox profile. See
+  `skills/dashboard/docs/api.md`.
+- **Dreaming second stage on a large backlog (#2347, #2351).** The second stage
+  sends a large backlog in parts instead of one call, and splits a part that
+  hits a recognized context overflow (Claude Code and Codex); a single record
+  that still overflows is skipped with a warning. A call that still fails after
+  its retries stops the remaining parts and the weekly steps; parts committed
+  earlier keep their coverage. Each part repeats the memory indexes and rules,
+  so a split backlog uses more input tokens. See `docs/memory-dreaming.md`.
+- **No retries on a context overflow (#2361, #2362).** Extraction, the weekly
+  tidy review and page condensing no longer retry a call that failed with a
+  recognized context overflow (Claude Code and Codex). Other failures are
+  still retried.
+- **Pending review candidates (#2350, #2364).** A round saves its rule
+  candidates and the types that triggered identity review before it advances
+  coverage. The next round to reach the review step picks up pending
+  candidates from interrupted rounds, including same-day retries, and retries
+  a failed enqueue. An interrupted or uncertain enqueue can still submit the
+  same review twice.
+- **Dashboard line chart end labels (#2356, #2360).** End-of-line value
+  labels that would overlap are spread apart, with a thin leader in the
+  series colour to the line's end point.
+- **Metric tiles on narrow messages (#2353, #2354).** When the message content
+  container is 560 px wide or less, a columns row that holds only metric tiles
+  keeps two columns instead of stacking every tile. Other rows still collapse
+  to one column.
+
+### Documentation
+
+- `docs/memory-dreaming.md` lists which dreaming calls are retried, adds the
+  10-minute limit of the weekly global rules review, and says that review
+  makes at most one call per round (#2357, #2358).
+
+## [1.3.2] - 2026-12-27
+
+Patch release on top of 1.3.1. Automatic memory dreaming now runs at 08:00
+by default, can be switched off from the Dashboard or `zylos config`, and
+catches up missed weekly steps. The daily memory snapshot, scheduled
+separately, now catches up later the same day when its 03:00 hour is missed.
+GitHub downloads no longer fail on slow connections because of a fixed
+60-second limit. Core-managed Codex launches raise the project
+instruction budget from 32 to 64 KiB, and a sandboxed component can be
+installed again after it was uninstalled.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Slow connections (#2325, #2327).** The download fix takes effect with the
+  1.3.2 CLI. The upgrade to 1.3.2 itself still runs the 1.3.1 download code,
+  which stops each GitHub download after 60 seconds. If the upgrade fails
+  that way, use another network or pass `--upstream-config` with a faster
+  mirror.
+- **Dream time (#2333, #2335).** An instance that has not set
+  `memory_dream_hour` moves its automatic dream from 02:00 to 08:00 in the
+  workspace time zone. A saved `memory_dream_hour` is kept. An automatic
+  dream that already ran on the upgrade day does not run automatically again
+  that day; `zylos dream` can still retry a failed or interrupted round.
+  With the default 08:00, a round runs after the 03:00 daily memory
+  snapshot, so its memory changes are first committed by the next successful
+  snapshot, usually the next day's.
+- **First weekly steps after upgrade (#2333, #2335).** 1.3.2 records the
+  weekly rules review and page tidy separately and starts with no completion
+  dates, so both are due in the first round that reaches the weekly stage.
+  That round can fall on a day other than `memory_tidy_weekday`, and it can
+  repeat steps that already ran under 1.3.1 in the same week.
+- **Codex project document budget (#2339, #2340).** Core-managed Codex
+  launches pass `-c project_doc_max_bytes=65536`, which takes precedence over
+  `project_doc_max_bytes` in user and project `config.toml` files. A larger
+  custom value is reduced to 64 KiB and a smaller one is raised to 64 KiB.
+- **Schemas.** C4 schema 9, Dashboard schema 34 and scheduler schema 4 are
+  unchanged.
+
+### Added
+
+- **Automatic dreaming switch (#2333, #2335, #2336).** `memory_dream_enabled`
+  (default `true`) turns automatic daily dreaming and its weekly steps on or
+  off. Set it with `zylos config set memory_dream_enabled true|false` or with
+  the new switch on the Dashboard **Memory dreaming** card under Settings >
+  AI settings, which asks for confirmation. While it is off, a running round
+  finishes, daily memory snapshots continue, `zylos dream` still works, and
+  the Dashboard memory backlog card marks no group as late. When it is turned
+  back on, the next round processes the eligible backlog together in one diary
+  under the same midnight cutoff, which can use more model tokens after a long
+  pause. `GET /api/instance` reports `dream_enabled`, and
+  `PUT /api/instance/defaults` accepts `kind: "dream-enabled"` with a boolean
+  `enabled`.
+
+### Changed
+
+- **Dream schedule and input (#2333, #2335).** Automatic dreaming defaults to
+  08:00. For each group, a round reads the not yet summarized conversation
+  (delivered incoming messages and outgoing replies) in ID order and stops
+  before the first message stamped at or after local midnight of the run
+  date. Later messages in that group wait for a later round, even if one of
+  them has an older timestamp. The weekly global
+  rules review and page tidy record their completion separately: if either has
+  not completed since the latest configured `memory_tidy_weekday`, it runs in
+  the next round that reaches the weekly stage, instead of only on that
+  weekday. The daily memory snapshot runs at the first scheduler tick at or
+  after 03:00 on the same day, instead of only during the 03:00 hour; as
+  before, a failed snapshot is not retried until the next day.
+- **Memory backlog alert (#2333, #2336).** A group on the Dashboard memory
+  backlog card is late more than one hour after the scheduled start of the
+  round that should read its oldest pending message, instead of after 24
+  hours. The Dashboard computes that time from the schedule, so the rule also
+  applies when the supervisor is offline or the round is deferred. If the time
+  zone or Dream hour cannot be read, or the schedule cannot be computed, the
+  24-hour rule still applies.
+- **Codex project instructions (#2339, #2340).** For Core-managed launches,
+  the combined budget for the project instruction files Codex discovers rises
+  from Codex's 32 KiB default to 64 KiB. At launch, Core logs a warning when
+  the Zylos root `AGENTS.md` alone is larger than 64 KiB, and Codex still
+  starts. The warning checks only that file's size; other project documents
+  Codex reads first count against the same budget and can use it up without
+  a warning.
+- **Handoff guidance (#2337, #2338).** The Claude, Codex and Antigravity system
+  instructions say when to write the scope handoff: when the system asks for
+  one, when a commitment or decision must survive an unexpected session end,
+  or when a listed item is finished, and not after every step.
+
+### Fixed
+
+- **GitHub downloads on slow connections (#2325, #2327).** Core, component and
+  Caddy downloads from GitHub are no longer killed after a fixed 60 seconds
+  (120 seconds for Caddy) while data is still arriving. A download now stops
+  when the transfer stays below 1 KiB/s for 60 seconds, when it cannot connect
+  within 30 seconds, or after 30 minutes in total per download attempt,
+  including redirects. A timeout produces a sanitized message without URLs or
+  curl output: it names the stall, connect or 30-minute reason when known, and
+  is generic otherwise.
+- **Reinstalling a sandboxed component (#2334, #2341).** After uninstall left
+  the component's sandbox profile behind, an approved `zylos add --sandbox`
+  of the same component failed with `EEXIST`. The install now replaces that
+  profile with the one from the approved preview, with default grants and
+  `autoUpgrade` off. If the install fails before the code is published and
+  the attempt still owns the profile it wrote, it restores the saved bytes of
+  the previous profile, or removes the new profile when no previous profile
+  could be read safely. The saved copy is checked for file safety only; its
+  JSON is not parsed.
+
+### Known limitations
+
+- On a slow link, `zylos upgrade` and component installs can run for several
+  minutes, up to the 30-minute cap; with a GitHub token, the token fallback
+  after a failed public download can double that. The Dashboard **component**
+  upgrade preview still stops after its own 120 seconds and can leave the
+  download it started running in the background, along with its temporary
+  directory (#2329). Git-source component fetches keep their 60-second limit.
+  (#2327)
+- Two concurrent failed installs of the same sandboxed component can leave one
+  attempt's default profile, which the next approved install replaces. (#2341)
+
+### Internal
+
+- Move the sandbox reinstall integration tests to `test/`, and adjust one
+  test's fixture and description. (#2334, #2344)
+
+## [1.3.1] - 2026-12-26
+
+Patch release on top of 1.3.0. Dashboard runs routine SQLite WAL checkpoints
+off its main thread and no longer replays its whole event history at startup
+when there is no session snapshot to restore; both could block its requests
+for seconds. The components page shows how long an online service has run.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **better-sqlite3 12.11.1 (#2314).** Core and the comm-bridge skill move from
+  better-sqlite3 12.6.2 to 12.11.1, which bundles SQLite 3.53.2. It is a
+  native module: npm installs its prebuilt binary for the instance's Node.js
+  version and platform, and builds it from source if that fails, which needs
+  a supported Python 3 version, make and a C/C++ toolchain. If neither works,
+  the upgrade fails.
+- **Schemas.** C4 schema 9, Dashboard schema 34 and scheduler schema 4 are
+  unchanged.
+
+### Changed
+
+- **Dashboard WAL checkpoints in a worker (#2314).** With SQLite 3.51.3 or
+  newer, Dashboard checkpoints its database from a separate worker, normally
+  every five seconds and with backoff after failures, instead of inside a
+  write on the main thread, so a routine checkpoint no longer holds up HTTP
+  requests; other slow writes can still do so (#2315). With older SQLite the
+  worker stays off and SQLite's default automatic checkpoint (1,000 frames)
+  is used. The main thread turns automatic checkpoints back on after three
+  failed or timed-out worker runs in a row, while the WAL has a high backlog,
+  or when the WAL reaches four times its 64 MiB high watermark without
+  shrinking, until the condition clears. While the worker is on, Dashboard
+  logs a warning when the WAL file stays above 256 MiB for 60 seconds, free
+  disk space drops below 1 GiB, or pending frames see no backfill progress
+  for five minutes.
+  `/api/health` adds a `checkpoint` field for callers that receive health
+  details, also when the worker is off. See
+  `skills/dashboard/docs/modules/db-maintenance.md`.
+
+### Fixed
+
+- **Dashboard startup without a snapshot (#2263, #2324).** When startup cannot
+  restore a matching Origin snapshot, Dashboard skips replaying the retained
+  event history, which could block it for several seconds. It moves its
+  cursor to the newest stored event and builds state from the events that
+  arrive after it. A failed restore leaves no partial state. With a restored
+  snapshot, events after the snapshot's cursor are still replayed.
+- **Component running time (#2302, #2303).** The components page shows how
+  long an online service has run when its start time is valid, instead of
+  "None". A missing or invalid start time still shows "None".
+
+### Known limitations
+
+- In a synthetic sustained-write benchmark, Dashboard's longest single write
+  stall was longer than on main before #2314: 3.3–4.2 s against 1.8–3.2 s.
+  With a full Dashboard importing core logs, the longest stall was 2.0 s on
+  both. The longest stalls came from ordinary main-thread writes slowed by
+  disk writeback and from a main-thread checkpoint while automatic
+  checkpoints were turned back on. Moving writes off the main thread is
+  tracked in #2315. (#2314)
+
+### Internal
+
+- Stabilize the TTL fallback case of the session release integration test
+  when a clock second boundary falls inside its setup. (#2305, #2307)
 
 ## [1.3.0] - 2026-12-25
 

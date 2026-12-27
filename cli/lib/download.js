@@ -59,14 +59,16 @@ function curlDownloadOnce(repo, ref, refType, tarballPath, snapshot) {
   const publicUrl = githubUrl('archive', repo, { ref, refType }, snapshot);
   let publicError;
   try {
-    githubRequestSync(publicUrl, { output: tarballPath, timeout: 60000, snapshot });
+    githubRequestSync(publicUrl, { output: tarballPath, snapshot });
     return;
   } catch (err) {
     // Public download failed — repo may be private, try with auth
     publicError = err;
   }
 
-  // 2. Fall back to authenticated GitHub API (for private repos)
+  // 2. Fall back to authenticated GitHub API (for private repos).
+  // Each request has its own 30-minute budget, so the pair can take about 60 minutes.
+  // A final 403/429 can still trigger the outer rate-limit retry.
   const token = getGitHubToken();
   if (!token) {
     // No token available — surface the original public error; retry semantics
@@ -75,7 +77,7 @@ function curlDownloadOnce(repo, ref, refType, tarballPath, snapshot) {
   }
 
   const apiUrl = githubUrl('tarball', repo, { ref }, snapshot);
-  githubRequestSync(apiUrl, { token, output: tarballPath, timeout: 60000, snapshot });
+  githubRequestSync(apiUrl, { token, output: tarballPath, snapshot });
 }
 
 /** The release tag a version is downloaded from: "1.0.0" and "v1.0.0" are both tag "v1.0.0". */

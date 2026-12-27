@@ -30,6 +30,8 @@ import { reconcilePublicWebRoutes } from './profile-control.js';
 
 const exec = promisify(execFile);
 const active = new Set();
+const recoveryAlerts = new Map();
+const recoveryReminderMs = 24 * 60 * 60_000;
 const phases = ['draining', 'pre_upgrade', 'switching', 'post_upgrade', 'probing', 'rollback', 'publishing', 'restoring'];
 const copyOptions = { recursive: true, verbatimSymlinks: true, preserveTimestamps: true };
 const missing = error => error.code === 'ENOENT';
@@ -258,6 +260,7 @@ export async function waitForUpgradeProbe(root, txn, id, run, {
 
 function dependencies(overrides) {
   return {
+    now: () => performance.now(),
     admission: withComponentAdmission, advanceComponentOperation, ownerIsLive: upgradeOwnerIsLive, boot: readBootId, stat: readProcStat,
     drain: (root, name) => drainComponentRuns(root, name, { release: async record => {
       await sandboxGatewayRequest(root, 'unregister', record.id);
@@ -581,6 +584,10 @@ export async function recoverComponentUpgrades(root, overrides) {
     if (file.endsWith('.prev-profile.json') || !/^[a-z0-9][a-z0-9._-]{0,95}\.(?:json|restart)$/.test(file)) return [];
     return [file.slice(0, file.lastIndexOf('.'))];
   }));
+  // A transaction or restart receipt can disappear between gateway polls.
+  for (const file of recoveryAlerts.keys()) {
+    if (path.dirname(file) === directory && !names.has(path.basename(file, '.json'))) recoveryAlerts.delete(file);
+  }
   for (const name of names) {
     const file = upgradeTransactionPath(root, name);
     if (active.has(file)) continue;
@@ -626,8 +633,15 @@ export async function recoverComponentUpgrades(root, overrides) {
         }
         await finishReceipt(root, paths, txn, deps);
       }
+      recoveryAlerts.delete(file);
     } catch (error) {
-      deps.alert('Component upgrade recovery is blocked for ' + name + ': ' + error.message);
+      // Keep retrying recovery on every poll. Only throttle the owner notification.
+      const previous = recoveryAlerts.get(file);
+      const now = deps.now();
+      if (!previous || previous.message !== error.message || now - previous.sentAt >= recoveryReminderMs) {
+        deps.alert('Component upgrade recovery is blocked for ' + name + ': ' + error.message);
+        recoveryAlerts.set(file, { message: error.message, sentAt: now });
+      }
     } finally {
       active.delete(file);
     }

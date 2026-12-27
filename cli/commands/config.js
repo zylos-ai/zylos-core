@@ -16,7 +16,7 @@ import { LEGACY_KEYS, loadRuntimeContexts, modelThreshold, readDefaultModels, re
 
 import { NOTICE_LANGUAGES } from '../../skills/comm-bridge/scripts/notice-language.js';
 import { readZylosConfigOrThrow, updateZylosConfigLocked } from '../lib/config.js';
-import { DREAM_SETTING_KEYS, dreamModelEntry, dreamSettingUpdate, dreamSettings } from '../lib/dream-settings.js';
+import { DREAM_ENABLED_KEY, DREAM_SETTING_KEYS, dreamEnabled, dreamModelEntry, dreamSettingUpdate, dreamSettings } from '../lib/dream-settings.js';
 import { DEFAULT_RUNTIME, getRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
 import { switchProtocol, isCaddyAvailable } from '../lib/caddy.js';
 import { parseServerAlertTarget } from '../../skills/activity-monitor/scripts/supervisor-server-observation.js';
@@ -84,7 +84,7 @@ const DREAM_KIND = Object.fromEntries(Object.entries(DREAM_SETTING_KEYS).map(([k
 const configuredRuntime = config => getRuntime(config.runtime ?? DEFAULT_RUNTIME);
 
 async function displayValues(config, keys = Object.keys(config)) {
-  const effective = {};
+  const effective = { [DREAM_ENABLED_KEY]: dreamEnabled(config) };
   if (keys.some(key => Object.hasOwn(DREAM_KIND, key))) {
     const settings = dreamSettings(config, await configuredRuntime(config));
     for (const key of keys.filter(key => Object.hasOwn(DREAM_KIND, key))) {
@@ -118,7 +118,7 @@ async function showConfig() {
     console.log(dim('No configuration found. Run "zylos init" first.'));
     return;
   }
-  const keys = [...new Set([...Object.keys(config), ...Object.values(DREAM_SETTING_KEYS)])];
+  const keys = [...new Set([...Object.keys(config), DREAM_ENABLED_KEY, ...Object.values(DREAM_SETTING_KEYS)])];
   for (const [key, value] of Object.entries(await displayValues(config, keys))) {
     console.log(`${bold(key)} = ${cyan(value)}`);
   }
@@ -172,7 +172,8 @@ async function setConfig(key, value) {
   if (Object.hasOwn(calendarLimit, key) && (!/^\d+$/.test(value) || Number(value) > calendarLimit[key])) {
     throw Object.assign(new Error(`${key} must be an integer from 0 to ${calendarLimit[key]}`), { code: 'CONFIG_VALUE_INVALID' });
   }
-  if (key === 'memory_dream_skip_owner_approval' && !['true', 'false'].includes(value)) {
+  const dreamBoolean = key === DREAM_ENABLED_KEY || key === 'memory_dream_skip_owner_approval';
+  if (dreamBoolean && !['true', 'false'].includes(value)) {
     throw Object.assign(new Error(`${key} must be true or false`), { code: 'CONFIG_VALUE_INVALID' });
   }
   if (key === 'infer_runtime_concurrency' && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1)) {
@@ -189,7 +190,7 @@ async function setConfig(key, value) {
     .map(async runtime => (await getRuntime(runtime)).launch.modelConfig?.zylosConfigKey));
   if (key === 'runtime' || modelConfigKeys.includes(key)) assertNoUpgrade();
   let stored = value;
-  if (key === 'memory_dream_skip_owner_approval') stored = value === 'true';
+  if (dreamBoolean) stored = value === 'true';
   if (key === 'infer_runtime_concurrency') stored = Number(value);
   const result = updateZylosConfigLocked({ set: { [key]: stored } });
   const oldValue = result.previous[key];

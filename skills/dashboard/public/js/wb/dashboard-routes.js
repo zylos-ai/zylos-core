@@ -1,5 +1,12 @@
 import { DASHBOARD_PERMISSIONS } from './api-key-permissions.js';
 
+export const STT_STREAM_PATH = '/api/capabilities/v1/stt/stream';
+
+export function isSttStreamUpgrade(req) {
+  // Match the raw path used by component grant resolution, allowing a query.
+  return req.method === 'GET' && req.url?.split('?', 1)[0] === STT_STREAM_PATH;
+}
+
 export const INFER_BODY_LIMIT = 8 * 1024 * 1024;
 
 export function componentBodyLimit(permission) {
