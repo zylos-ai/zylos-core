@@ -957,7 +957,7 @@ div.md-code > pre {
   flex: 0 0 auto;
 }
 .api-key-admin-warning {
-  color: var(--state-possibly-stuck);
+  color: var(--warn-text);
 }
 
 .action-btn {
