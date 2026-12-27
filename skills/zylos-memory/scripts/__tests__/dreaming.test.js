@@ -1056,6 +1056,7 @@ test('Stage 2 splits by group first, retains a prior page edit on singleton over
   const db = fakeDatabase([raw('a', [1, 2, 3].map(id => message(id, 'raw '.repeat(26000)))),
     raw('b', [message(4, 'short')])]);
   const sent = [], notices = [], repairs = [];
+  let singletonAttempts = 0;
   const advance = db.createCheckpoint;
   db.createCheckpoint = (group, end, ...rest) => {
     if (end === 1) assert.deepEqual(repairs, [page]);
@@ -1086,9 +1087,10 @@ test('Stage 2 splits by group first, retains a prior page edit on singleton over
       const ids = [...input.matchAll(/\(fixture-(\d+)\)/g)].map(match => Number(match[1]));
       sent.push(ids);
       if (ids.includes(1)) {
-        if (ids.length === 1) {
+        if (ids.length === 1 && ++singletonAttempts === 1) {
           assert.equal((await edit({ op: 'create', path: page, replacement: malformed })).ok, true);
           reportToolStats({ toolCalls: 1 });
+          throw new Error('Fixture timeout after writing a page');
         }
         throw Object.assign(new Error('Fixture context overflow'), { contextOverflow: true });
       }
@@ -1097,7 +1099,7 @@ test('Stage 2 splits by group first, retains a prior page edit on singleton over
     },
   });
   assert.equal(outcome.failed, false);
-  assert.deepEqual(sent, [[1, 2, 3, 4], [1, 2, 3], [1, 2], [1], [2], [3], [4]]);
+  assert.deepEqual(sent, [[1, 2, 3, 4], [1, 2, 3], [1, 2], [1], [1], [2], [3], [4]]);
   assert.deepEqual(db.checkpoints.map(({ end }) => end), [1, 2, 3, 4]);
   assert.equal(read('memory/' + page), repaired);
   const diary = read('memory/sessions/2026-11-22.md');

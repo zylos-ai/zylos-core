@@ -144,7 +144,7 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
           return { answer, fail, allMemoryToolsDenied: attempt.allMemoryToolsDenied };
         } catch (error) {
           fail(error);
-          if (error?.contextOverflow) error.toolCalls = attempt.toolCalls;
+          error.toolCalls = attempt.toolCalls;
           throw error;
         } finally {
           attempt.durationMs = Math.round(performance.now() - started);
