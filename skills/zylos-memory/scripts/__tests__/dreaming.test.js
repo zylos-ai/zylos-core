@@ -1019,32 +1019,60 @@ test('two dreams keep a contiguous midnight prefix through the native single-ses
   assert.deepEqual(store.getDreamConversations(), []);
 });
 
-test('Stage 2 keeps groups whole and sends oversized group parts alone under the rendered byte target', async t => {
+test('Stage 2 includes fixed rule text in the rendered byte budget', async t => {
   const { root, write } = fixture(t);
   write(weeklyState, JSON.stringify(weeklyDone('2026-11-22')));
-  write('memory/ZYLOS.md', '固定规则'.repeat(6500));
-  const sizes = new Map([[1, 280000], [2, 130000], [3, 130000], [4, 300000], [5, 300000], [6, 550000], [7, 100]]);
-  const rows = [...sizes].map(([id]) => message(id, 'raw '.repeat(26000)));
-  const db = fakeDatabase([raw('a', rows.slice(0, 1)), raw('b', rows.slice(1, 3)),
-    raw('c', rows.slice(3, 5)), raw('d', rows.slice(5, 6)), raw('e', rows.slice(6))]);
+  const fixedRules = '固定规则'.repeat(6500);
+  write('memory/ZYLOS.md', fixedRules);
+  const db = fakeDatabase(['a', 'b'].map((group, index) => raw(group, [message(index + 1, 'raw '.repeat(26000))])));
   const sent = [];
   const result = await runDream({ root, date: '2026-11-23', timezone: 'Asia/Singapore', config: {},
     database: () => db, send: () => {}, newModel: () => ({ stage, input }) => {
       if (stage === 'stage1') {
         const [, group] = input.match(/## Group (\S+)/);
         const id = Number(input.match(/C4 #(\d+)/)[1]);
-        return JSON.stringify({ groups: [{ group, summary: 'fixture',
-          items: [{ ...ruleItem('x'.repeat(sizes.get(id)), 'fixture-' + id, [id]), reusable: false }] }] });
+        // 460 KB of item text fits jointly. A single shared 78 KB rule block pushes it over 512 KiB.
+        const item = { ...ruleItem('x'.repeat(230000), 'fixture-' + id, [id]), reusable: false };
+        return JSON.stringify({ groups: [{ group, summary: 'fixture', items: [item] }] });
       }
-      sent.push({ ids: [...input.matchAll(/\(fixture-(\d+)\)/g)].map(match => Number(match[1])),
-        bytes: Buffer.byteLength(input) });
+      assert.equal(stage, 'stage2');
+      assert.ok(input.includes(fixedRules));
+      assert.ok(Buffer.byteLength(input) <= 512 * 1024);
+      sent.push([...input.matchAll(/\(fixture-(\d+)\)/g)].map(match => Number(match[1])));
       return JSON.stringify(empty);
     },
   });
+  assert.deepEqual(sent, [[1], [2]]);
   assert.equal(result.failed, false);
-  assert.deepEqual(sent.map(call => call.ids), [[2, 3], [4], [5], [1], [6], [7]]);
-  for (const { ids, bytes } of sent) assert.equal(bytes > 512 * 1024, ids[0] === 6);
-  assert.deepEqual(db.checkpoints.map(({ end }) => end), [2, 3, 4, 5, 1, 6, 7]);
+  assert.deepEqual(db.checkpoints.map(({ end }) => end), [1, 2]);
+});
+
+test('Stage 2 retries a valid reply with all memory tools denied and leaves that part uncovered', async t => {
+  const { root, read, write } = fixture(t);
+  write(weeklyState, JSON.stringify(weeklyDone('2026-11-22')));
+  const db = fakeDatabase(['a', 'b'].map((group, index) => raw(group, [message(index + 1, 'raw '.repeat(26000))])));
+  const attempts = [];
+  const error = 'All attempted memory tools were denied during Stage 2';
+  const result = await runDream({ root, date: '2026-11-23', timezone: 'Asia/Singapore', config: {},
+    database: () => db, send: () => {}, newModel: () => ({ stage, input, reportToolStats }) => {
+      if (stage === 'stage1') {
+        const [, group] = input.match(/## Group (\S+)/);
+        const id = Number(input.match(/C4 #(\d+)/)[1]);
+        const item = { ...ruleItem('x'.repeat(270000), 'fixture-' + id, [id]), reusable: false };
+        return JSON.stringify({ groups: [{ group, summary: 'fixture', items: [item] }] });
+      }
+      assert.equal(stage, 'stage2');
+      const id = Number(input.match(/\(fixture-(\d+)\)/)[1]);
+      attempts.push(id);
+      if (id === 2) reportToolStats({ allMemoryToolsDenied: true });
+      return JSON.stringify({ ...empty, diary: 'Diary ' + id });
+    },
+  });
+  assert.deepEqual(attempts, [1, 2, 2, 2]);
+  assert.equal(result.failed, true);
+  assert.equal(result.stageTwoError, error);
+  assert.deepEqual(db.checkpoints.map(({ group, end }) => [group, end]), [['a', 1]]);
+  assert.equal(read('memory/sessions/2026-11-22.md'), 'Diary 1');
 });
 
 test('Stage 2 splits by group first, retains a prior page edit on singleton overflow and continues', async t => {

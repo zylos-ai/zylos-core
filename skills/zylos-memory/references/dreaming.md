@@ -47,8 +47,9 @@ before the run. Daily records live in `activity-monitor/memory-dreaming/<date>/`
 writes accepted diary text to `memory/sessions/<date>.md`, appending it to any
 existing session log. Diary size has a 24 KiB soft limit.
 
-Work extractions can go to both reference pages and rule review. Agent corrections
-go to `memory/reference/corrections.jsonl` after coverage advances. Owner principles are appended to
+Work extractions can go to both reference pages and rule review.
+Agent corrections go to `memory/reference/corrections.jsonl` before coverage advances.
+Owner principles are appended to
 `memory/users/<owner-id>/thinking-patterns.md`, with reinforcing
 evidence appended to the matching entries. Dreaming sends the owner a summary
 when it detects a change, using `alert_target` or Dashboard Origin if unset.
