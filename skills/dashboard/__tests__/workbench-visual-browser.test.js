@@ -111,6 +111,8 @@ for (const width of [1292, 390]) {
 
 test('Usage date controls and range track align on desktop', options, async t => {
   const page = await openPage(t, 1292);
+  // The top tabs are static markup; wait until the app has mounted so the click is handled.
+  await page.locator('#wb-board .wb-row').first().waitFor();
   await openDashboardTab(page, 'trends');
   const frames = await measure(page, [
     '#wb-usage-range', '.wb-date:has(#wb-usage-since)', '.wb-date:has(#wb-usage-until)', '#wb-usage-apply',
@@ -121,6 +123,8 @@ test('Usage date controls and range track align on desktop', options, async t =>
 
 test('Scheduled tasks filter controls and status track align on desktop', options, async t => {
   const page = await openPage(t, 1292);
+  // The top tabs are static markup; wait until the app has mounted so the click is handled.
+  await page.locator('#wb-board .wb-row').first().waitFor();
   await openDashboardTab(page, 'schedule');
   const frames = await measure(page, [
     '.wb-sched-filters .wb-seg', '.wb-sched-picker input', '.wb-sched-filters .wb-search', '.wb-sched-new-desktop',
@@ -134,6 +138,8 @@ test('Scheduled tasks filter controls and status track align on desktop', option
 for (const width of [1292, 390]) {
   test('Conversations list switch and actions at ' + width + 'px', options, async t => {
     const page = await openPage(t, width);
+    // The top tabs are static markup; wait until the app has mounted so the click is handled.
+    await page.locator('#wb-board .wb-row').first().waitFor();
     await openDashboardTab(page, 'chat');
     const [track] = await measure(page, ['.conversation-list-toolbar .conversation-tabs']);
     assertPill(track);
