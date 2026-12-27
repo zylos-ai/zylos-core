@@ -3624,6 +3624,7 @@ workbench = mountWorkbench({
   identity: () => state.remoteAgent ?? REMOTE_AGENT ?? 'local',
   writable: () => wbWritable(remoteIsReadOnly),
   onMemory: openGroupMemory,
+  onUsage: () => activateTab('trends', true),
   conversationAvailable: () => !remoteAccess.closed(),
   onConversation: row => row.origin === true ? openConversationGroup('origin', { channel: 'dashboard' })
     : openConversationGroup(row.sessionGroup, { channel: row.c4?.componentName }),

@@ -1,7 +1,7 @@
 import { runtimesWith } from '../../runtime-descriptors.js';
 import { instantMs } from './api-time.js';
 import { countLabel } from '../count-label.js';
-import { element, icon, runtimeName } from './plain-text.js';
+import { element, runtimeName } from './plain-text.js';
 import { recoveryTime } from './cooldown.js';
 import { formatZoned, zonedDay } from './instance-zone.js';
 // Account quota samples are passed through as each runtime reports them: Claude uses
@@ -54,35 +54,31 @@ function item(document, ...children) {
   const node = element(document, 'span', undefined, 'wb-inst-item');
   node.append(...children); return node;
 }
-/** An item's name for screen readers: on screen its icon stands for it, and its title starts with it. */
-const spoken = (document, text) => element(document, 'span', text, 'wb-inst-word wb-vh');
 // The collector samples every 30 seconds; three missed rounds make the numbers stale rather than current.
 export const SYSTEM_STALE_MS = 90_000;
 const oneDecimal = bytes => (bytes / 1073741824).toFixed(1);
-/** CPU, memory (used = total minus available) and disk percentages: icon and number on screen, the name read out, details in the title. */
-export function systemItems(document, system, { t = key => key, readAt } = {}) {
+/** CPU, memory (used = total minus available) and disk percentages, with the details for each item's title. */
+export function systemValues(system, { t = key => key, readAt } = {}) {
   // Group snapshots carry readAt; freshness uses the same snapshot clock as the sample.
   const stale = system != null && !(instantMs(readAt) - instantMs(system.sampledAt) <= SYSTEM_STALE_MS);
   const memory = system && system.mem_total_bytes > 0 && system.mem_used_bytes != null ? system.mem_used_bytes / system.mem_total_bytes * 100 : null;
   const specs = [
-    ['cpu', 'cpu', system?.cpu_pct, system?.cpu_count > 0 ? countLabel(t, 'wb.inst.cpuCores', system.cpu_count) : '', system?.cpu_source],
-    ['memory', 'memory', memory, memory == null ? ''
+    ['cpu', system?.cpu_pct, system?.cpu_count > 0 ? countLabel(t, 'wb.inst.cpuCores', system.cpu_count) : '', system?.cpu_source],
+    ['memory', memory, memory == null ? ''
       : t('wb.inst.memoryUsed', { used: oneDecimal(system.mem_used_bytes), total: oneDecimal(system.mem_total_bytes) }), system?.mem_source],
-    ['disk', 'disk', system?.disk_pct, system?.disk_free_bytes != null ? t('wb.inst.diskFree', { free: oneDecimal(system.disk_free_bytes) }) : ''],
+    ['disk', system?.disk_pct, system?.disk_free_bytes != null ? t('wb.inst.diskFree', { free: oneDecimal(system.disk_free_bytes) }) : ''],
   ];
-  return specs.map(([glyph, name, value, detail, source]) => {
+  return specs.map(([name, value, detail, source]) => {
     const label = t('wb.host.' + name), known = !stale && typeof value === 'number' && Number.isFinite(value);
-    const amount = known ? Math.round(Math.max(0, Math.min(100, value))) + '%' : '—';
-    const node = item(document, icon(document, glyph, 'xs'), element(document, 'span', label, 'wb-sys-word wb-vh'), element(document, 'b', amount));
-    node.classList.add('wb-sys', 'wb-sys-' + name);
-    if (stale) node.classList.add('wb-stale');
-    node.title = [label + ' ' + amount, ['host', 'container'].includes(source) ? t('wb.inst.resourceSource.' + source) : '', known ? detail : '',
+    const pct = known ? Math.round(Math.max(0, Math.min(100, value))) : null;
+    const amount = pct == null ? '—' : pct + '%';
+    const title = [label + ' ' + amount, ['host', 'container'].includes(source) ? t('wb.inst.resourceSource.' + source) : '', known ? detail : '',
       system == null ? t('wb.inst.systemUnknown') : stale ? t('wb.inst.systemStale', { time: clock(system.sampledAt) }) : ''].filter(Boolean).join(' · ');
-    return node;
+    return { name, label, pct, amount, title, stale };
   });
 }
-/** One-line instance strip; the host button stays at the right end. */
-export function instanceStrip(root, snapshot, { document = root.ownerDocument, t = key => key, cost = null, costSummary = null, onHost = () => {}, hostOpen = false, level = 'plain', now = Date.now() } = {}) {
+/** Instance strip in the overview's title row: run mode and accounts, the host button at the right end. Pool, host, cost and services are in the overview cards. */
+export function instanceStrip(root, snapshot, { document = root.ownerDocument, t = key => key, onHost = () => {}, hostOpen = false, level = 'plain', now = Date.now() } = {}) {
   root.replaceChildren(); const instance = snapshot.instance ?? {};
   const technical = level === 'technical';
   // Run mode in both views: the raw value as a chip when technical, a plain name otherwise.
@@ -126,49 +122,6 @@ export function instanceStrip(root, snapshot, { document = root.ownerDocument, t
     if (reset) box.title += ' · ' + reset.text;
     root.append(box);
   }
-  const pool = instance.pool ?? {}, multi = snapshot.mode === 'multi';
-  const used = multi ? pool.used : snapshot.groupCounts?.listKnown === false ? null : snapshot.groupCounts?.running?.total ?? null;
-  const capacity = multi ? pool.capacity ?? null : null;
-  const full = used != null && capacity != null && used >= capacity;
-  // Pool, cost and services: icon and number on screen; the title starts with the item's name, then the details.
-  const poolName = t(technical ? 'wb.inst.pool' : 'wb.pool');
-  const poolItem = item(document, icon(document, 'layers', 'xs'), spoken(document, poolName));
-  poolItem.classList.add('wb-pool');
-  if (technical && used != null && capacity > 0) {
-    const bar = element(document, 'span', undefined, 'wb-meter wb-pool-meter' + (full ? ' wb-warn' : ''));
-    const fill = element(document, 'i');
-    fill.style.width = Math.max(0, Math.min(100, used / capacity * 100)) + '%';
-    fill.style.minWidth = used > 0 ? '2px' : '0';
-    bar.append(fill); poolItem.append(bar);
-  }
-  const occupancy = used == null ? null : capacity == null ? String(used) : `${used} / ${capacity}`;
-  poolItem.append(element(document, 'b', occupancy ?? '—', full ? 'wb-txt-warn' : undefined));
-  // A queue is a wait, so it stays on screen.
-  const waiting = snapshot.groupCounts?.offline?.waitingSlot ?? 0;
-  const queued = waiting ? t(technical ? 'wb.inst.queuedTech' : 'wb.inst.queued', { count: waiting }) : '';
-  if (queued) poolItem.append(element(document, 'span', '· ' + queued, 'wb-txt-warn'));
-  poolItem.title = [poolName, occupancy == null ? t('wb.unknown') : technical || multi ? t('wb.inst.inUse') + ' ' + occupancy : occupancy,
-    queued, t('wb.inst.poolHint')].filter(Boolean).join(' · ');
-  root.append(poolItem, ...systemItems(document, instance.resources ?? null, { t, readAt: snapshot.readAt }));
-  cost = costSummary?.today?.cost ?? cost;
-  const costName = t(technical ? 'wb.inst.costTech' : 'wb.cost'), today = money(cost);
-  const expense = item(document, icon(document, 'dollar', 'xs'), spoken(document, costName), element(document, 'b', today));
-  expense.classList.add('wb-cost');
-  // The title names the scope, so the cost never reads as one group's.
-  if (technical) {
-    const week = costSummary == null ? '—' : money(costSummary.sevenDay?.cost);
-    expense.append(element(document, 'span', '·'), element(document, 'b', week));
-    expense.title = [costName, t('wb.inst.today') + ' ' + today, t('wb.usage.range.7d') + ' ' + week, t('wb.usage.allGroups')].join(' · ');
-  } else expense.title = [costName, today, t('wb.usage.allGroups')].join(' · ');
-  root.append(expense);
-  const services = instance.services;
-  const down = services == null ? null : services.total - services.online;
-  const servicesName = t(technical ? 'wb.inst.servicesTech' : 'wb.services');
-  const service = item(document, icon(document, 'server', 'xs'), spoken(document, servicesName),
-    element(document, 'b', services == null ? '—' : `${services.online} / ${services.total}`, down ? 'wb-txt-warn' : undefined));
-  service.classList.add('wb-services');
-  service.title = servicesName + ' · ' + (services == null ? t('wb.unknown') : t('wb.inst.servicesOnline', { online: services.online, total: services.total }));
-  root.append(service);
   const host = element(document, 'button', t('wb.host.open'), 'wb-inst-more'); host.type = 'button'; host.id = 'wb-host-open'; host.setAttribute('aria-expanded', String(hostOpen)); host.addEventListener('click', onHost);
   root.append(host);
 }

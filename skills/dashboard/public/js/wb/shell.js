@@ -6,6 +6,7 @@ import { boardController, keepGroupOrder, renderBoard, renderDistribution } from
 import { createBoardSearch } from './board-search.js';
 import { instanceStrip, accountRuntimes } from './instance-strip.js';
 import { renderAttention } from './attention-bar.js';
+import { renderOverviewCards } from './overview-cards.js';
 import { confirmDialog, createGroupDetail } from './detail.js';
 import { namePromptResult, renderNameResult, sendNamePrompt } from './auto-name.js';
 import { fetchJson } from './group-config.js';
@@ -18,7 +19,7 @@ const REQUEST_TIMEOUT_MS = 30000;
 export function mountWorkbench({ document = globalThis.document, window = globalThis.window, t = key => key,
   endpoint = path => path, identity = () => endpoint('/api/groups'),
   observerStatus = () => null, observerAvailable = () => true, onObserve = () => {},
-  writable = () => true, onMemory = () => {}, onConversation, conversationAvailable = () => true, instanceInfo = () => ({}),
+  writable = () => true, onMemory = () => {}, onUsage = () => {}, onConversation, conversationAvailable = () => true, instanceInfo = () => ({}),
   storage = globalThis.localStorage, fetch = globalThis.fetch } = {}) {
   const board = document.querySelector('#wb-board');
   if (!board) return { openGroup: async () => {}, locateGroup: async () => {}, setViewDetail() {}, destroy() {} };
@@ -148,8 +149,12 @@ export function mountWorkbench({ document = globalThis.document, window = global
       board.replaceChildren(message);
       return;
     }
-    instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, costSummary: cost, level,
-      hostOpen: Boolean(hostPanel?.active), onHost: () => { if (hostPanel.active) hostPanel.close(); else { void hostPanel.open(); redraw(); } } });
+    const toggleHost = () => { if (hostPanel.active) hostPanel.close(); else { void hostPanel.open(); redraw(); } };
+    renderOverviewCards(document.querySelector('#wb-cards'), snapshot, { document, t, costSummary: cost, level,
+      onGroups: () => document.querySelector('.wb-board-wrap')?.scrollIntoView({ block: 'start' }), onCost: onUsage,
+      onSystem: () => { if (!hostPanel.active) toggleHost(); } });
+    instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, level,
+      hostOpen: Boolean(hostPanel?.active), onHost: toggleHost });
     labels.fit();
     const rows = locatedRow ? [snapshot.rows.find(row => row.sessionGroup === locatedRow.sessionGroup) ?? locatedRow]
       : searchPage?.rows ?? snapshot.rows;

@@ -1974,5 +1974,15 @@
   "wb.cs.sbx.err.gateway_not_ready": "网关已重启，但还没有响应。请稍后再看。",
   "wb.cs.sbx.err.insufficient_scope": "只有主人的密码登录可以修改沙箱设置。",
   "wb.cs.sbx.err.authentication_required": "登录已过期，请重新登录。",
-  "wb.cs.sbx.err.same_origin_required": "必须在本 Dashboard 自己的页面里修改。"
+  "wb.cs.sbx.err.same_origin_required": "必须在本 Dashboard 自己的页面里修改。",
+  "wb.ov.system": "系统",
+  "wb.ov.ofTotal": "共 {total} 个",
+  "wb.ov.attention": "需要注意",
+  "wb.ov.items": "{count} 项",
+  "wb.ov.none": "无",
+  "wb.ov.servicesDown": "{count} 个离线",
+  "wb.ov.groupsSpoken": "会话组：{running} 个运行中，共 {total} 个。查看全部组",
+  "wb.ov.costSpoken": "今日费用：{cost}。打开用量与费用",
+  "wb.ov.systemSpoken": "系统：后台服务 {services} 在线。打开本机状态",
+  "wb.ov.listSeparator": "、"
 }

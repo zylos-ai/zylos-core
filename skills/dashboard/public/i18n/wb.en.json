@@ -2013,5 +2013,16 @@
   "wb.cs.sbx.err.gateway_not_ready": "The gateway restarted but is not answering yet. Check again shortly.",
   "wb.cs.sbx.err.insufficient_scope": "Only the owner's password sign-in can change sandbox settings.",
   "wb.cs.sbx.err.authentication_required": "Your sign-in has expired. Sign in again.",
-  "wb.cs.sbx.err.same_origin_required": "This change must be made from this Dashboard's own page."
+  "wb.cs.sbx.err.same_origin_required": "This change must be made from this Dashboard's own page.",
+  "wb.ov.system": "System",
+  "wb.ov.ofTotal": "of {total}",
+  "wb.ov.attention": "Needs attention",
+  "wb.ov.items": "{count} items",
+  "wb.ov.itemsOne": "{count} item",
+  "wb.ov.none": "None",
+  "wb.ov.servicesDown": "{count} offline",
+  "wb.ov.groupsSpoken": "Groups: {running} running of {total}. Show all groups",
+  "wb.ov.costSpoken": "Cost today: {cost}. Open Usage & cost",
+  "wb.ov.systemSpoken": "System: background services {services} online. Open host status",
+  "wb.ov.listSeparator": ", "
 }

@@ -1,0 +1,123 @@
+import { countLabel } from '../count-label.js';
+import { element, fallbackName, icon } from './plain-text.js';
+import { money, systemValues } from './instance-strip.js';
+
+// Three summary cards above the group table: groups by state, today's cost, the host.
+// Every number comes from the same snapshot and cost summary the rest of the overview reads.
+const STATES = [['working', 'busy'], ['starting', 'waiting'], ['stopping', 'waiting'], ['idle', 'idle'], ['unknown', 'unknown'], ['offline', 'not_running']];
+// Usage at or above this share is a warning (amber), the visual standard's second use of amber.
+export const USAGE_WARN_PCT = 80;
+
+// The whole card is one button (visual standard 5.1): spans instead of headings, one spoken sentence.
+function card(document, name, { title, caption, hero, heroNote, chart, footLabel, footValue, spoken, onOpen }) {
+  const root = element(document, 'button', undefined, 'wb-ov-card wb-ov-' + name);
+  root.type = 'button';
+  root.setAttribute('aria-label', spoken);
+  root.addEventListener('click', onOpen);
+  const head = element(document, 'span', undefined, 'wb-ov-head');
+  head.append(element(document, 'span', title, 'wb-ov-title'), icon(document, 'chev', 'xs'));
+  root.append(head);
+  if (caption) root.append(element(document, 'span', caption, 'wb-ov-caption'));
+  const figure = element(document, 'span', undefined, 'wb-ov-hero');
+  figure.append(element(document, 'span', hero, 'wb-ov-num'));
+  if (heroNote) figure.append(heroNote);
+  root.append(figure);
+  if (chart) root.append(chart);
+  const foot = element(document, 'span', undefined, 'wb-ov-foot');
+  footValue.title = footValue.textContent;
+  foot.append(element(document, 'span', footLabel, 'wb-ov-foot-label'), footValue);
+  root.append(foot);
+  return root;
+}
+
+function groupsCard(document, snapshot, { t, onOpen }) {
+  const counts = snapshot.counts ?? {}, groupCounts = snapshot.groupCounts;
+  const running = groupCounts ? groupCounts.running?.total ?? 0 : (snapshot.rows ?? []).filter(row => row.state?.kind !== 'offline').length;
+  const total = groupCounts ? running + (groupCounts.offline?.total ?? 0) : (snapshot.rows ?? []).length;
+  const bar = element(document, 'span', undefined, 'wb-ov-states');
+  bar.setAttribute('aria-hidden', 'true');
+  const legend = element(document, 'span', undefined, 'wb-ov-legend');
+  for (const [kind, tone] of STATES) {
+    const count = counts[kind] ?? 0;
+    if (!count) continue;
+    const part = element(document, 'i', undefined, 'wb-' + tone);
+    part.style.flexGrow = String(count);
+    bar.append(part);
+    const item = element(document, 'span', undefined, 'wb-' + tone);
+    item.append(element(document, 'i', undefined, 'wb-dot'), element(document, 'span', t('wb.state.' + kind)), element(document, 'b', String(count)));
+    legend.append(item);
+  }
+  const chart = element(document, 'span', undefined, 'wb-ov-chart');
+  chart.append(bar, legend);
+  // Footer: the groups named by attention items; instance-wide items (sign-in, allowance, pool) only count.
+  const items = [...(snapshot.attention?.problems ?? []), ...(snapshot.attention?.reminders ?? [])];
+  const rows = [...(snapshot.rows ?? []), ...(snapshot.failedRows ?? [])];
+  const nameOf = key => { const row = rows.find(value => value.sessionGroup === key) ?? { sessionGroup: key }; return row.name?.displayName ?? fallbackName(row, t); };
+  const names = [...new Set(items.flatMap(item => item.group !== undefined ? [item.displayName ?? nameOf(item.group)] : (item.groups ?? []).map(nameOf)))];
+  const attention = names.length ? names.join(t('wb.ov.listSeparator')) : items.length ? countLabel(t, 'wb.ov.items', items.length) : '';
+  return card(document, 'groups', {
+    title: t('wb.board.groupsLabel'), caption: t('wb.groups.running'), hero: String(running),
+    heroNote: element(document, 'span', t('wb.ov.ofTotal', { total }), 'wb-ov-note'), chart,
+    spoken: t('wb.ov.groupsSpoken', { running, total }), onOpen,
+    footLabel: t('wb.ov.attention'),
+    footValue: element(document, 'b', attention || t('wb.ov.none'), attention ? 'wb-txt-warn' : undefined),
+  });
+}
+
+function costCard(document, costSummary, { t, onOpen }) {
+  const today = money(costSummary?.today?.cost);
+  return card(document, 'cost', {
+    title: t('wb.cost'), caption: t('wb.usage.allGroups'), hero: today,
+    spoken: t('wb.ov.costSpoken', { cost: today }), onOpen,
+    footLabel: t('wb.usage.range.7d'), footValue: element(document, 'b', money(costSummary?.sevenDay?.cost)),
+  });
+}
+
+function systemCard(document, snapshot, { t, level, onOpen }) {
+  const instance = snapshot.instance ?? {}, services = instance.services;
+  const down = services == null ? null : services.total - services.online;
+  let note = null;
+  if (down != null) {
+    note = element(document, 'span', undefined, 'wb-ov-note ' + (down ? 'wb-ov-warn' : 'wb-ov-ok'));
+    note.append(element(document, 'i', undefined, 'wb-dot'), element(document, 'span', down ? t('wb.ov.servicesDown', { count: down }) : t('wb.inst.ok')));
+  }
+  const meters = element(document, 'span', undefined, 'wb-ov-chart wb-ov-meters');
+  for (const value of systemValues(instance.resources ?? null, { t, readAt: snapshot.readAt })) {
+    const box = element(document, 'span', undefined, 'wb-ov-meter wb-sys-' + value.name + (value.stale ? ' wb-stale' : ''));
+    box.title = value.title;
+    const line = element(document, 'span', undefined, 'wb-ov-meter-h');
+    line.append(element(document, 'span', value.label), element(document, 'b', value.amount));
+    const track = element(document, 'span', undefined, 'wb-ov-track' + (value.pct != null && value.pct >= USAGE_WARN_PCT ? ' wb-hi' : ''));
+    const fill = element(document, 'i');
+    fill.style.width = (value.pct ?? 0) + '%';
+    track.append(fill);
+    box.append(line, track);
+    meters.append(box);
+  }
+  // Session pool: in multi mode the pool's own count; otherwise the running groups.
+  const pool = instance.pool ?? {}, multi = snapshot.mode === 'multi';
+  const used = multi ? pool.used : snapshot.groupCounts?.listKnown === false ? null : snapshot.groupCounts?.running?.total ?? null;
+  const capacity = multi ? pool.capacity ?? null : null;
+  const full = used != null && capacity != null && used >= capacity;
+  const waiting = snapshot.groupCounts?.offline?.waitingSlot ?? 0;
+  const poolValue = element(document, 'b', used == null ? '—' : capacity == null ? String(used) : `${used} / ${capacity}`, full ? 'wb-txt-warn' : undefined);
+  if (waiting) poolValue.append(element(document, 'span', ' · ' + t(level === 'technical' ? 'wb.inst.queuedTech' : 'wb.inst.queued', { count: waiting }), 'wb-txt-warn'));
+  return card(document, 'system', {
+    title: t('wb.ov.system'), caption: t('wb.services'), onOpen,
+    spoken: t('wb.ov.systemSpoken', { services: services == null ? t('wb.unknown') : `${services.online} / ${services.total}` }),
+    hero: services == null ? '—' : `${services.online} / ${services.total}`, heroNote: note, chart: meters,
+    footLabel: t(level === 'technical' ? 'wb.inst.pool' : 'wb.pool'), footValue: poolValue,
+  });
+}
+
+/** Render the three cards into root; empty until the first snapshot arrives. Each card opens what it summarises. */
+export function renderOverviewCards(root, snapshot, { document = root?.ownerDocument, t = key => key, costSummary = null, level = 'plain',
+  onGroups = () => {}, onCost = () => {}, onSystem = () => {} } = {}) {
+  if (!root) return;
+  const focused = root.contains(document.activeElement) ? [...root.children].indexOf(document.activeElement) : -1;
+  root.replaceChildren();
+  if (!snapshot) return;
+  root.append(groupsCard(document, snapshot, { t, onOpen: onGroups }), costCard(document, costSummary, { t, onOpen: onCost }),
+    systemCard(document, snapshot, { t, level, onOpen: onSystem }));
+  if (focused >= 0) root.children[focused]?.focus({ preventScroll: true });
+}

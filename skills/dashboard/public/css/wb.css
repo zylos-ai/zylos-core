@@ -2457,3 +2457,102 @@ main:has(> #tab-components.active) { padding: 0; }
 .wb-dream-enabled { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--wb-line); }
 .wb-dream-enabled[hidden] { display: none; }
 .wb-dream-enabled > .wb-note { margin: 0; }
+
+/* ─── Overview on the visual standard (visual-design.md sections 1–6): page title, three metric cards,
+   then the All groups card. Legacy size variables map onto the standard's scale inside the page. ─── */
+#tab-overview {
+  --fs-micro: var(--fs-support); --fs-tiny: var(--fs-support); --fs-badge: var(--fs-support); --fs-caption: var(--fs-support);
+  --fs-small: var(--fs-support); --fs-control: var(--fs-text); --fs-body-sm: var(--fs-text); --fs-body: var(--fs-text);
+  --wb-control-compact: 32px; --wb-control-regular: 36px;
+  padding: 24px 32px 0;
+}
+.wb-ov-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 24px; }
+.wb-ov-h1 { margin: 0; font-size: var(--fs-page); line-height: var(--lh-page); font-weight: var(--fw-strong); }
+#tab-overview .wb-instance { flex: 1 1 auto; justify-content: flex-end; gap: 4px 12px; padding: 0; border: 0; font-size: var(--fs-text); line-height: var(--lh-text); }
+#tab-overview .wb-inst-item { padding: 0; }
+#tab-overview .wb-inst-item + .wb-inst-item { border-left: 0; }
+#tab-overview .wb-inst-more { margin-left: 4px; height: 36px; gap: 4px; padding: 0 16px; border-radius: 999px; background: var(--fill); color: var(--text); font-size: var(--fs-text); font-weight: var(--fw-strong); }
+#tab-overview .wb-inst-more:hover, #tab-overview .wb-inst-more[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 9%, var(--fill)); }
+#tab-overview .wb-inst-more:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+.wb-ov-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+.wb-ov-cards:empty { display: none; }
+.wb-ov-card { display: flex; flex-direction: column; align-items: stretch; min-width: 0; margin: 0; padding: 20px 24px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); color: var(--text); font: inherit; font-size: var(--fs-text); line-height: var(--lh-text); text-align: left; cursor: pointer; transition: border-color .14s, box-shadow .14s; }
+.wb-ov-card:hover { border-color: color-mix(in srgb, var(--text) 18%, var(--border)); box-shadow: 0 4px 16px color-mix(in srgb, #000 7%, transparent); }
+.wb-ov-card:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.wb-ov-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wb-ov-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-title); line-height: var(--lh-title); font-weight: var(--fw-strong); }
+.wb-ov-head > .wb-ico { flex: none; color: var(--text-muted); transition: transform .14s; }
+.wb-ov-card:hover .wb-ov-head > .wb-ico { transform: translateX(2px); }
+.wb-ov-caption { display: block; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
+.wb-ov-hero { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin-top: 12px; }
+.wb-ov-num { font-size: var(--fs-metric); line-height: var(--lh-metric); font-weight: var(--fw-body); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wb-ov-note { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--text-dim); white-space: nowrap; }
+.wb-ov-note .wb-dot { width: 8px; height: 8px; }
+.wb-ov-note.wb-ov-ok .wb-dot { background: var(--ok); }
+.wb-ov-note.wb-ov-warn { color: var(--warn-text); }
+.wb-ov-note.wb-ov-warn .wb-dot { background: var(--warn); }
+/* Mini chart: one height on desktop so the footers line up; chart to divider 16px. */
+.wb-ov-chart { display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; height: 60px; margin-top: 20px; }
+.wb-ov-card > :nth-last-child(2) { margin-bottom: 16px; }
+.wb-ov-states { display: flex; gap: 2px; height: 8px; }
+.wb-ov-states > i { flex: 1 1 0; min-width: 4px; border-radius: 2px; background: var(--wb-off); }
+.wb-ov-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--text-dim); font-size: var(--fs-support); line-height: var(--lh-support); }
+.wb-ov-legend > span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.wb-ov-legend b { color: var(--text); font-weight: var(--fw-control); font-variant-numeric: tabular-nums; }
+.wb-ov-states > .wb-busy, .wb-ov-legend > .wb-busy .wb-dot { background: var(--wb-work); }
+.wb-ov-states > .wb-waiting, .wb-ov-legend > .wb-waiting .wb-dot { background: var(--wb-wait); }
+.wb-ov-states > .wb-error, .wb-ov-legend > .wb-error .wb-dot { background: var(--wb-err); }
+.wb-ov-states > .wb-idle, .wb-ov-legend > .wb-idle .wb-dot, .wb-ov-states > .wb-unknown, .wb-ov-legend > .wb-unknown .wb-dot { background: var(--wb-idle); }
+.wb-ov-states > .wb-not_running, .wb-ov-legend > .wb-not_running .wb-dot { background: var(--wb-off); }
+.wb-ov-meters { flex-direction: row; align-items: flex-end; gap: 16px; }
+.wb-ov-meter { display: flex; flex: 1 1 0; flex-direction: column; gap: 8px; min-width: 0; }
+.wb-ov-meter-h { display: flex; justify-content: space-between; gap: 8px; color: var(--text-dim); font-size: var(--fs-support); line-height: var(--lh-support); white-space: nowrap; }
+.wb-ov-meter-h b { color: var(--text); font-weight: var(--fw-control); font-variant-numeric: tabular-nums; }
+.wb-ov-meter.wb-stale b { color: var(--text-muted); }
+.wb-ov-track { display: block; height: 4px; overflow: hidden; border-radius: 2px; background: var(--track); }
+.wb-ov-track > i { display: block; height: 100%; border-radius: 2px; background: var(--data); }
+.wb-ov-track.wb-hi > i { background: var(--warn); }
+.wb-ov-foot { display: flex; align-items: center; gap: 12px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--divider); color: var(--text-dim); }
+.wb-ov-foot-label { flex: none; }
+.wb-ov-foot > b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--text); font-weight: var(--fw-control); font-variant-numeric: tabular-nums; }
+.wb-ov-foot > b.wb-txt-warn, .wb-ov-foot .wb-txt-warn { color: var(--warn-text); }
+
+/* Attention items and the All groups card sit on the same page margins. */
+#tab-overview #wb-attention { margin-bottom: 16px; padding: 0; border: 0; }
+#tab-overview .wb-board-wrap { overflow: clip; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+#tab-overview .wb-bh { padding: 12px 24px; background: var(--bg-card); border-bottom-color: var(--divider); color: var(--text-dim); font-size: var(--fs-text); letter-spacing: 0; }
+#tab-overview .wb-group-sides { margin: 16px 24px 4px; }
+#tab-overview .wb-row { min-height: 64px; padding: 12px 24px; border-bottom-color: var(--divider); }
+#tab-overview .wb-row-origin { background: transparent; border-bottom-color: var(--divider); }
+#tab-overview .wb-row:hover { background: var(--wb-hover); }
+#tab-overview .wb-ch { width: 32px; height: 32px; border-radius: 50%; background: var(--fill); }
+#tab-overview .wb-legend { padding: 12px 24px 16px; }
+#tab-overview .wb-older { margin: 12px 24px; }
+@media (min-width: 901px) {
+  #tab-overview.wb-has-side .wb-ov-top, #tab-overview.wb-has-side .wb-ov-cards { margin-right: 480px; }
+}
+@media (max-width: 1100px) {
+  #tab-overview { padding: 24px 24px 0; }
+  .wb-ov-card { padding: 20px 20px 16px; }
+}
+@media (max-width: 760px) {
+  #tab-overview { padding: 16px 16px 0; }
+  /* The phone header already names the page; the host button stays at the right of the strip. */
+  .wb-ov-h1 { display: none; }
+  .wb-ov-top { margin-bottom: 16px; }
+  #tab-overview .wb-instance { justify-content: flex-start; }
+  #tab-overview .wb-inst-more { margin-left: auto; }
+  .wb-ov-cards { grid-template-columns: minmax(0, 1fr); }
+  .wb-ov-card { padding: 16px; }
+  .wb-ov-num { font-size: var(--fs-metric-phone); line-height: var(--lh-metric-phone); }
+  .wb-ov-chart { height: auto; margin-top: 16px; }
+  .wb-ov-card > :nth-last-child(2) { margin-bottom: 12px; }
+  #tab-overview .wb-bh { padding: 12px 16px; }
+  #tab-overview .wb-group-sides { margin: 12px 16px 4px; }
+  #tab-overview .wb-row { padding: 12px 16px; }
+  #tab-overview .wb-legend { padding: 12px 16px; }
+  /* The search row is 44px throughout: the range control beside it matches. */
+  #tab-overview .wb-search, #tab-overview .wb-bh .wb-seg-sm { height: 44px; }
+  #tab-overview .wb-search input { font-size: var(--fs-input-mobile); }
+}
