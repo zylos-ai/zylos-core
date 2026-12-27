@@ -12,7 +12,7 @@ In AI engine settings, show a warning below the model controls when the live cat
 
 [Approved] The Dashboard follows one visual standard: a warm white page, white cards with a 1 px border and no shadow, near-black text, and black pill-shaped primary buttons. The top navigation and the page structure stay as they are. The design principles and sections 1–4 define the standard's colors, type, spacing, controls and dimensions; section 5 adds the Overview metric cards and the shared loading, empty and error states, and section 6 the phone rules. Pages migrate to the standard in stages. Until a page is migrated, its CSS keeps the previous values, and a change to an unmigrated page does not have to migrate it. A migrated page meets every [Approved] rule in this document.
 
-[Approved] Rule status meanings: **[Current]** describes the interface as the code draws it today; **[Approved]** identifies implementation and review requirements. Where a [Current] rule names a size, color, height, or loading, empty or error treatment that an [Approved] rule replaces, it records today's code: a migrated page follows the [Approved] rule and keeps the rest of the [Current] rule's layout and behavior. All relative source links start from this file's directory; variable names help developers locate code, while the interface uses plain language.
+[Approved] Rule status meanings: **[Current]** describes the interface as the code draws it today; **[Approved]** identifies implementation and review requirements. Where a [Current] rule names a size, color, height, or loading, empty or error treatment that an [Approved] rule replaces, it records today's code: a migrated page follows the [Approved] rule and keeps the rest of the [Current] rule's layout and behavior. Paragraphs without a status tag are read the same way: a size, color or height they name records today's code until their page migrates. All relative source links start from this file's directory; variable names help developers locate code, while the interface uses plain language.
 
 ## Design Principles
 
@@ -45,9 +45,11 @@ In AI engine settings, show a warning below the model controls when the live cat
 | Red: mark / badge fill / badge text | `#df5a57` / `#fde0dc` / `#b42318` | `#e06663` / `#4a1f1c` / `#ff8f85` | States Error and failed; the text of destructive menu items | A second red signal in the same row |
 | Danger button: fill / hover / pressed / text | `#c9302c` / `#b42318` / `#a8201a` / `#ffffff` | `#ef5a4f` / `#f27a70` / `#f59a92` / `#1a1a1a` | Buttons for irreversible actions such as delete, only inside confirmation dialogs | States; ordinary buttons outside dialogs |
 | Gray mark | `#b9b9b4` | `#5e5d5b` | States Idle and Asleep, one step lighter than the colored states | — |
-| Avatars | Fills `#b19efa`, `#8fc3f5`, `#f5a37f`, `#7fd0a8`, `#f6cf6a`, `#f29bc0`; letter `#1a1a1a` | Same | Six light fills with a dark letter, assigned by name and the same in both themes (letter contrast at least 7:1); an Asleep avatar uses the light gray fill with a secondary-text letter, never reduced opacity | States, which the dot and badge beside the avatar show |
+| Avatars | Fills `#b19efa`, `#8fc3f5`, `#f5a37f`, `#7fd0a8`, `#f6cf6a`, `#f29bc0`; letter `#1a1a1a` | Same | Six light fills with a dark letter, assigned by name and the same in both themes (letter contrast at least 7:1); an Asleep avatar uses the Light fill with a Secondary text letter, never reduced opacity | States, which the dot and badge beside the avatar show |
 | Page / card | `#f7f7f2` / `#ffffff` | `#141313` / `#1d1c1c` | Page background; cards and panels | — |
-| Light fill | `#f0f1ef` | `#2c2b2b` | Secondary buttons, recessed segmented tracks, loading placeholders, disabled buttons | — |
+| Light fill | `#f0f1ef` | `#2c2b2b` | Secondary buttons, recessed segmented tracks, loading placeholders, disabled buttons, Asleep avatars | — |
+| Input fill / border | `#ffffff` / `#e3e4e0` | `#272626` / `#383837` | Text inputs and search boxes | — |
+| Selected row fill / border | `#ffffff` / `#e9eae7` | `#2c2b2b` / `#3a3939` | The selected conversation in the list | — |
 | Divider / card border / bar track | `#f0f0ed` / `#e9eae7` / `#ebebe7` | `#2c2b2b` / `#383837` / `#313030` | Rows and footers; card and menu outlines; empty part of meters | — |
 | Conversation list / own message / AI message | `#fbfbf9` / `#f0f6fa` / `#fbfbf9` | `#1a1919` / `#1f2a35` / `#242323` | Conversation list column; message bubbles, each with a thin border | — |
 
@@ -140,9 +142,11 @@ Host details use the existing account quota grid for named pools, with separate 
 | Table rows | 64 px | — |
 | Hit area of anything tappable | — | At least 44 × 44 px |
 
-[Approved] On phones, a control whose visible frame is smaller than 44 px extends its hit area to 44 × 44 px without growing visibly, and adjacent hit areas do not overlap. Measure visible geometry and hit geometry separately. Multiline inputs and multiline options are not compressed; textareas grow with their content.
+[Approved] On phones, a control whose visible frame is smaller than 44 px extends its hit area to 44 × 44 px without growing visibly, and adjacent hit areas do not overlap. Measure visible geometry and hit geometry separately. On phones, a row that contains an input or search box is 44 px high throughout: buttons, dropdowns and segmented tracks on that row are also 44 px, so its heights stay equal; other rows use the phone sizes in the table above. A switch on a row is aligned by its centerline. Multiline inputs and multiline options are not compressed; textareas grow with their content.
 
-[Current] The message composer is 40 px high on desktop. On phones its input is 44 px high, the attachment button 40 × 44 px and the circular send button 44 × 44 px. These sizes already meet the phone rules and stay.
+[Current] The message composer is 40 px high on desktop. On phones its input is 44 px high, the attachment button's visible frame 40 × 44 px and the circular send button 44 × 44 px.
+
+[Approved] These visible composer sizes stay; the attachment button, like the microphone (section 5.4), extends its hit area to at least 44 × 44 px.
 
 [Approved] When top navigation and detail tabs already occupy separate rows, adjust them only if they are misaligned with other controls on their row. After wrapping, check each actual row separately; do not offset individual controls to compensate for a particular language.
 
@@ -160,7 +164,7 @@ Host details use the existing account quota grid for named pools, with separate 
 | Switches | On is the primary-action color (white in dark theme), never orange | Takes effect immediately; Space toggles; clicking the label toggles |
 | Segmented controls | Pill-shaped recessed track in the light fill; the selected option is a raised card-colored pill with a thin outline | Switches a view; Left and Right arrow keys move the selection |
 | Radio options (question cards) | Option cards; the selected option has a primary-action frame and dot | Arrow keys move the selection |
-| Inputs and search | Pill-shaped; tertiary-text placeholder | Focus turns the border into the blue ring |
+| Inputs and search | Pill-shaped; Input fill and border; tertiary-text placeholder | Focus turns the border into the blue ring |
 | Filter dropdowns (for example All states) | Pill button; a floating menu with a 12 px radius and a shadow; the selected item has a check | Enter, Space or Down on the button opens it with focus on the selected item (the first item when none); Up and Down move; Enter or Space chooses, closes the menu, shows the choice on the button and returns focus to it; Escape or Tab closes; Escape returns focus to the button; a click outside closes |
 | Action menus (⋯) | Same menu; no selected state; a destructive item comes last, in red text, below a separator | Same keys; choosing an item runs it and closes the menu; a destructive item asks for confirmation first |
 | Status badges | Pill with the state's badge fill and badge text, 12 px at weight 600, always with the state word | Passive; not focusable unless it is an actual button |
@@ -198,10 +202,10 @@ Host details use the existing account quota grid for named pools, with separate 
 [Approved] Below the page title, Overview shows three metric cards in one row, followed by an All groups card that holds the group table and its count:
 
 - **Groups:** running groups out of all groups, a status share bar with its legend (Busy, Waiting, Error, Idle, Asleep), and a footer naming the groups that need attention.
-- **Cost today:** cost since midnight with its change versus yesterday, 24 hourly bars (earlier hours in the past shade, the current hour in the current shade), and a footer with the last seven days' cost.
+- **Cost today:** cost since midnight with its change versus yesterday and 24 hourly bars (earlier hours in the past shade, the current hour in the current shade) when that data is available, and a footer with the last seven days' cost.
 - **System:** CPU, memory and disk meters, and a footer with the session pool.
 
-[Approved] The All groups table header carries the activity-bar legend, and each row has a screen-reader summary of its activity. A context value at 80% or more turns its bar amber and shows a High label. On phones the cards stack in the same order.
+[Approved] The All groups table header carries the activity-bar legend, and each row has a screen-reader summary of its activity. A context value at 80% or more turns its bar amber and shows a High label. On phones the cards stack in the same order. How a card shows data that is not available yet (such as the change versus yesterday or the hourly bars) is decided when Overview migrates.
 
 [Approved] Every metric card has five layers, top to bottom:
 
@@ -219,7 +223,7 @@ Host details use the existing account quota grid for named pools, with separate 
 
 ### 5.2 Conversations Page
 
-[Approved] The conversation list column is titled in the 24 px page-title size, like the Overview title. From 761 px wide (desktop layout) the column is a fixed 336 px and does not shrink, and the conversation area is at least 425 px wide. When the header row is short of space, the long title is cut with an ellipsis first; the New button does not shrink. Conversation names and previews are single lines with an ellipsis. The selected row is a card-colored block with a thin outline. An Asleep conversation's avatar uses the gray fill with a secondary-text letter beside the Asleep badge; the row is not faded with opacity.
+[Approved] The conversation list column is titled in the 24 px page-title size, like the Overview title. From 761 px wide (desktop layout) the column is a fixed 336 px and does not shrink, and the conversation area is at least 425 px wide. When the header row is short of space, the long title is cut with an ellipsis first; the New button does not shrink. Conversation names and previews are single lines with an ellipsis. The selected row uses the Selected row fill and border (section 1.1). An Asleep conversation's avatar uses the Light fill with a Secondary text letter beside the Asleep badge; the row is not faded with opacity.
 
 ### 5.3 Loading, Empty and Error States
 
@@ -240,7 +244,7 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Current] On desktop, hover or keyboard focus reveals Copy beside Quote for ordinary sent and received messages. Copy uses the message’s readable text, including attachment names. The action shows a checkmark and Copied for two seconds after success. Clipboard errors show a localized text-selection instruction.
 
-[Approved, zylos-core #2155 §8] Speech appears only when `GET /api/capabilities/v1` reports the capability available. With speech-to-text, an 18 px microphone icon button sits before Send at the control height (40 × 44 px transparent on phones, like Attach), only while the composer is writable. Clicking starts dictation; while listening the icon becomes Stop in the error color, and starting or finishing shows the spinning loader (static with reduced motion). During dictation the input is read-only and Send is disabled; the input's own text is transparent and an overlay aligned to it draws committed text in the normal color and not-yet-final text muted, so interim words appear inside the input. Only committed text enters the draft; unfinished words are dropped when dictation ends. Switching conversation or leaving the page cancels dictation and keeps what was committed. With text-to-speech, agent replies get a 13 px Read aloud icon before Quote, revealed with Quote on hover or focus (on phones it sits in the message’s ⋯ menu, section 6); it shows the loader while preparing, Stop while playing, and one reply plays at a time. Read aloud speaks the reply's readable text without code blocks or Markdown markers. Dictation errors show one localized line in the composer's notice area; a read-aloud error shows as one caption-size line in the error color beside that reply's Read aloud button, so it is visible where the conversation has no composer.
+[Approved, zylos-core #2155 §8] Speech appears only when `GET /api/capabilities/v1` reports the capability available. With speech-to-text, an 18 px microphone icon button sits before Send at the control height (on phones a transparent button with a 40 × 44 px visible frame like Attach and a hit area of at least 44 × 44 px), only while the composer is writable. Clicking starts dictation; while listening the icon becomes Stop in the error color, and starting or finishing shows the spinning loader (static with reduced motion). During dictation the input is read-only and Send is disabled; the input's own text is transparent and an overlay aligned to it draws committed text in the normal color and not-yet-final text muted, so interim words appear inside the input. Only committed text enters the draft; unfinished words are dropped when dictation ends. Switching conversation or leaving the page cancels dictation and keeps what was committed. With text-to-speech, agent replies get a 13 px Read aloud icon before Quote, revealed with Quote on hover or focus (on phones it sits in the message’s ⋯ menu, section 6); it shows the loader while preparing, Stop while playing, and one reply plays at a time. Read aloud speaks the reply's readable text without code blocks or Markdown markers. Dictation errors show one localized line in the composer's notice area; a read-aloud error shows as one caption-size line in the error color beside that reply's Read aloud button on desktop and in that reply's metadata row on phones, so it stays visible after the ⋯ menu closes and where the conversation has no composer.
 
 [Current] On desktop, the live conversation activity area reuses the AI message avatar, author and time styles, with the same avatar and body columns. It has no quote action or delivery status. Its time is the later of the recorded activity start and the anchor message timestamp, so it never precedes the message immediately above it. The activity start comes from `working.main.since`, otherwise `working.since`; queued input uses the presentation's unanswered-message start, child-only work can use its subtask start, and handled input uses `awaiting.since`. A newer incoming message or interim reply advances the header time to that anchor's recorded timestamp when the activity started earlier. It uses the instance time zone, never the browser's current time, and adds no timestamp storage. The header is removed with the activity area when nothing remains to show.
 
@@ -284,7 +288,7 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Approved] The 390 px mobile interface must not have unintended overflow, clipped text, or obscured actions. Check touch targets separately from visible graphics; wrapped toolbars must still satisfy same-row height and centerline requirements.
 
-[Current] At 760 px and below, bottom navigation shows Overview, Chats, Usage, and More. With another agent configured, Fleet appears first and takes the place of the Agent Fleet row in More. More lists Schedule, Memory, Components, Settings, and, when applicable, Agent Fleet, followed by the Technical details and Dark theme switches. More stays selected on Schedule and Memory, and the top bar shows the current page title. The Terminal observer opens from session group details in Technical details mode on desktop and mobile.
+[Current] At 760 px and below, bottom navigation shows Overview, Chats, Usage, and More. With another agent configured, Fleet appears first and takes the place of the Agent Fleet row in More. More lists Schedule, Memory, Components & skills, Settings, and, when applicable, Agent Fleet, followed by the Technical details and Dark theme switches; a row is hidden while its page is unavailable. More stays selected on pages without a bottom-bar entry, such as Schedule, Memory and Components & skills, and the top bar shows the current page title. The Terminal observer opens from session group details in Technical details mode on desktop and mobile.
 
 [Current] At 760 px and below, Schedule opens to Overview (statistics, seven-day deliveries, and the upcoming timeline). Tasks shows the filters and list, and its tab displays the total task count. Both tabs share the New task action when editing is allowed. Touching a timeline dot or band shows its task label beside it. Tapping the label opens the detail. At wider widths, both sections are visible together. Mouse and keyboard activation open the detail directly.
 
@@ -294,7 +298,7 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Current] More → Settings opens a full-width list of sections in desktop order. Each row has a section icon, title, short description and chevron, with an unsaved price count when applicable. The row and the square Back to sections button each have a minimum 44 px target. In a section, the Back button and title stay under the top bar while the page scrolls. Returning to the list keeps unsaved changes. Agent Fleet displays instance status and layout controls. Machine management is available in Settings under Other machines. Conversation focus mode hides the workbench top bar and bottom navigation; the message input area handles safe areas and keyboard space separately.
 
-[Approved] At 760 px and below: cards stack with 16 px page margins; page titles are 24 px, metric numbers 32 px, and the message body and every input 16 px, while other text keeps its desktop size. Every tappable element has a hit area of at least 44 × 44 px (section 2); inputs and search are 44 px high. Host status sits to the right of the page title. The More panel closes on a tap on the scrim, on Escape, on choosing an item and on a second tap on More; while it is open, focus moves into it and Tab stays inside; when it closes, focus returns to More. A message's actions (Copy, Quote, Read aloud) sit behind one tappable ⋯ in its metadata row instead of relying on hover. Retain negative margins that enlarge phone hit areas; preserve existing page behavior for wrapping and grouping entry points.
+[Approved] At 760 px and below: cards stack with 16 px page margins; page titles are 24 px, metric numbers 32 px, and the message body and every input 16 px, while other text keeps its desktop size. Every tappable element has a hit area of at least 44 × 44 px (section 2); inputs and search are 44 px high. On the phone Overview page, Host status sits to the right of the page title. The More panel closes on a tap on the scrim, on Escape, on choosing an item and on a second tap on More; while it is open, focus moves into it and Tab stays inside; when it closes, focus returns to More. A message's actions (Copy, Quote, Read aloud) sit behind one tappable ⋯ in its metadata row instead of relying on hover; the menu lists only the actions currently available for that message. Retain negative margins that enlarge phone hit areas; preserve existing page behavior for wrapping and grouping entry points.
 
 [Approved] Existing conversations with group details expose the same AI configuration editor beside Send on desktop, above the compact footer for external channels, and in a bottom sheet on phones. On phones, focusing the message input expands the composer to a full-width input row and an attachment, configuration and send row below. Closing the editor or leaving the composer restores the single row. External channels show the configuration button in a 40 px footer plus any safe-area inset. The button uses the group detail summary, and both surfaces reread saved settings. Read-only groups can open the editor with Save disabled. Drafts without a session group have no button.
 
@@ -405,7 +409,7 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 ## 8. Review Checklist and Browser Gates
 
-[Approved] Read this document before every visual change, check the delivery against the design principles and sections 1–7, and update affected rules. Documentation-only changes do not introduce product mechanisms or site-wide tests.
+[Approved] Read this document before every visual change, check the delivery against the design principles and sections 1–7, and update affected rules. Documentation-only changes do not introduce product mechanisms or site-wide tests. The new-standard checks in 8.1 and the assertions in 8.2 apply to the pages and controls a change migrates.
 
 ### 8.1 Self-Review of All Affected Visual Areas
 
@@ -425,7 +429,7 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 | Page | Same-row controls that must be compared |
 |---|---|
-| Overview | Search field and time-range segmented outer track |
+| Overview | Time-range dropdown and Host status button in the header row; search field and All states dropdown in the table filter row |
 | Usage and costs | Range segmented outer track, start/end dates, Apply button |
 | Scheduled tasks | Segmented outer track, dropdowns, search, or other controls in the filter row |
 | Conversations | Top switch outer track and same-row actions |
@@ -444,7 +448,7 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 The profile drawer shows last use in the instance time zone, two additive presets and a warning about local process impersonation on the host. All read-only excludes conversation content, memory files and terminal history. Both presets exclude memory and schedule writes. These highly sensitive rows require separate confirmation with the consequences spelled out. A preset collects its new sensitive grants into one confirmation. Cancelling leaves the draft unchanged.
 
-Checkboxes toggle individual grants. A segmented control selects the component's own channel or all channels for group reads, group control and schedule reads. A broader scope requires confirmation. The capability and exclusion descriptions follow the selected scope. Preset buttons and segment tracks use the regular 30 px desktop and 36 px mobile heights. The drawer keeps its scroll position as the selection changes.
+Checkboxes toggle individual grants. A segmented control selects the component's own channel or all channels for group reads, group control and schedule reads. A broader scope requires confirmation. The capability and exclusion descriptions follow the selected scope. Preset buttons and segment tracks are currently 30 px high on desktop and 36 px on phones. The drawer keeps its scroll position as the selection changes.
 
 The denied-request list shows the component, a localized outcome and reason, and the fixed-boundary status when applicable. The action, target, diagnostic code, first and last occurrence in the instance time zone, and occurrence count are available in a collapsed Details disclosure. The grant dialog lists the component, action, target scope, and when the grant takes effect, followed by permission details and any sensitive-grant acknowledgment.
 
