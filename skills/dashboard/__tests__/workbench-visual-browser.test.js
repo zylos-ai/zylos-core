@@ -2,10 +2,13 @@
 // geometry against visual-design.md section 8.2 (Overview, Conversations list, the shared controls on Usage and
 // Scheduled tasks) and the Overview live line on failed reads.
 // Run when: the top bar, Overview, Conversations or shared control CSS change, or section 8.2 changes.
-// Skip when: nothing under skills/dashboard/public or section 8.2 changed. Skipped unless ZYLOS_CHAT_INTEGRATION=1.
-// Isolation: run only on the dedicated test runner under a test OS user with TZ=Asia/Singapore, never against a
-// live instance. createChatSandbox gives each case its own HOME, ZYLOS_DIR, PM2_HOME, short TMPDIR, tmux socket and
-// test databases; the browser reaches only the fixture server.
+// Skip when: nothing under skills/dashboard/public or section 8.2 changed.
+// Running it: the default Node runner collects this file, but every case is skipped unless ZYLOS_CHAT_INTEGRATION=1;
+// it then needs ZYLOS_CHAT_BROWSER_MODULE (the Playwright module) and ZYLOS_CHAT_BROWSER_BIN (the Chromium binary).
+// Isolation: run only on the dedicated test runner under a test OS user with TZ=Asia/Singapore for the test process
+// (the browser page itself runs with timezoneId UTC), never against a live instance. createChatSandbox gives each
+// case its own HOME, ZYLOS_DIR, PM2_HOME, short TMPDIR, tmux socket and test databases; the browser reaches only the
+// fixture server.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
