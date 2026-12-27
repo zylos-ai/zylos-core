@@ -871,7 +871,10 @@ export function mountConversationPage({
     identity: () => typeof identity === 'function' ? identity() : identity,
     writable: groupLinks.writable ?? (() => true), detail: groupLinks.detail ?? (() => 'plain'),
     onConfigSaved: key => groupSide.reloadConfig(key),
+    onLaunchConfig: value => state.setLaunchConfig(value),
   }) : null;
+  // The refusals already answered by opening the configuration editor, per conversation cell.
+  let launchRefusalsSeen = null;
   if (groupSide) {
     page.append(groupSide.element);
     group.setAttribute('aria-expanded', 'false');
@@ -2536,7 +2539,7 @@ export function mountConversationPage({
     const showReceipt = !!s.receipt && ['not_stored', 'pending_reconciliation'].includes(outcome);
     const duplicateSendError = showReceipt && ['chat.error.requestFailed', 'chat.error.sendUnknown'].includes(conversationErrorKey(s.error));
     errorNotice.hidden = !s.error || duplicateSendError || s.receipt?.stored === true && s.error === s.receipt.error;
-    text(errorNotice, s.error ? t(conversationErrorKey(s.error)) : '');
+    text(errorNotice, s.error ? t(conversationErrorKey(s.error), { reason: s.errorReason ? t('chat.error.reason', { code: s.errorReason }) : '' }) : '');
     updateNotice.hidden = !s.updateError;
     streamHint.dataset.streamState = s.streamState;
     text(streamHint, t('chat.page.push.' + s.streamState));
@@ -2599,8 +2602,20 @@ export function mountConversationPage({
     if (quickConfig) {
       const container = showComposer ? composeBox : configFooter;
       if (quickConfig.anchor.parentNode !== container) container.insertBefore(quickConfig.anchor, showComposer ? send : null);
-      quickConfig.update(group.hidden || page.hidden ? null : sessionGroup);
+      // A new conversation's configuration is chosen beside its composer and sent with the first message; in single
+      // mode only Origin runs, so there is nothing to choose.
+      const launch = showComposer && isDraft(s) && s.mode === 'multi' && s.canWrite && !page.hidden ? s.launch : null;
+      quickConfig.update(launch || group.hidden || page.hidden ? null : sessionGroup, launch && {
+        id: s.selectedId, launchConfig: launch.frozen !== undefined ? launch.frozen : launch.selected, frozen: launch.frozen !== undefined || !!s.sending,
+      });
       configFooter.hidden = showComposer || group.hidden;
+      // A send refused because the chosen configuration is no longer valid keeps the text and opens the editor. The
+      // refusal is reported while the send still runs and the editor is locked, so it is answered once the send ends.
+      if (!launch) launchRefusalsSeen = null;
+      else if (!s.sending) {
+        if (launchRefusalsSeen?.id === s.selectedId && s.launchRefusals > launchRefusalsSeen.count) quickConfig.open();
+        launchRefusalsSeen = { id: s.selectedId, count: s.launchRefusals };
+      }
     }
     composer.classList.toggle('conversation-composer-disabled', s.mode === 'single' && !origin);
     updateInputPlaceholder(s.mode);
