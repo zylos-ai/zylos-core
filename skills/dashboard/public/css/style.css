@@ -24,6 +24,7 @@
   /* The visual standard's type scale (visual-design.md 1.3); migrated pages use only these. */
   --fs-support: 12px; --lh-support: 16px;
   --fs-text: 14px; --lh-text: 20px;
+  --fs-reading: 15px; --lh-reading: 26px;
   --fs-title: 16px; --lh-title: 24px;
   --fs-page: 24px; --lh-page: 32px;
   --fs-metric: 40px; --lh-metric: 44px;

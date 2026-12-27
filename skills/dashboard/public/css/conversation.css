@@ -2708,17 +2708,7 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta:has(> time:not(:empty)) > .chat-message-author:not(:empty)::before { content: "·"; margin-right: 4px; }
 @media (min-width: 761px) {
   .conversation-page .conversation-message-list { gap: 24px; }
-  /* An AI reply's card holds its time line (time · AI, with Read aloud, Quote and Copy before it) at its foot, so the
-     line cannot be read as belonging to the next message. Replies made of a question, chart or other framed block keep
-     the line under that block. */
-  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff))) { box-sizing: border-box; padding: 12px 16px 8px; border: 1px solid var(--bubble-ai-line); border-radius: 16px; background: var(--bubble-ai); row-gap: 4px; }
-  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff))) > .chat-message-content > :is(.chat-message-text, .chat-block-markdown) { padding: 0; border: 0; border-radius: 0; background: none; }
-  /* The avatar sits beside the card's foot; under a framed block it stays level with that block's foot, above the line. */
-  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-avatar { margin-bottom: 0; }
-  .conversation-page .chat-out:not(.conversation-internal, .conversation-side):has(> .conversation-message-body > .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff)) > .conversation-avatar { margin-bottom: 28px; }
-  /* A folded reply's Show all / Collapse sits at the left of the card's time line rather than on a row of its own. */
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body { position: relative; }
-  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content > :last-child .conversation-message-fold + .wb-fold-toggle { position: absolute; left: 16px; bottom: 8px; height: 22px; min-height: 22px; }
   /* While the list is shown, its Hide button sits before the list title; the header's Show button appears once it is hidden. */
   .conversation-page:not(.conversation-list-collapsed) .conversation-header .conversation-list-toggle { display: none; }
   /* Hide, the title, Refresh and New share the 312 px row, so Refresh is the small 28 px icon button and New is tight, as
@@ -2727,11 +2717,6 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-list-head .conversation-reload { width: 28px; height: 28px; min-height: 28px; }
   .conversation-page .conversation-list-head .conversation-create { padding: 0 12px 0 8px; }
 }
-/* The owner's messages: the time and delivery line sits inside the bubble at its foot, as in an AI reply's card, so
-   it cannot be read as belonging to the next message. A folded message's Show all / Collapse shares that line. */
-.conversation-page .conversation-own:not(.conversation-internal, .conversation-side) > .conversation-message-body { position: relative; box-sizing: border-box; width: fit-content; margin-left: auto; padding: 12px 16px 8px; border: 1px solid var(--bubble-own-line); border-radius: 16px; background: var(--bubble-own); row-gap: 4px; }
-.conversation-page .conversation-own:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content { justify-self: start; padding: 0; border: 0; border-radius: 0; background: none; }
-.conversation-page .conversation-own:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content > :last-child .conversation-message-fold + .wb-fold-toggle { position: absolute; left: 16px; bottom: 8px; height: 22px; min-height: 22px; }
 @media (max-width: 760px) {
   /* The connection notice is one quiet line under the header, starting under the title. No dot beside the title: in the
      list an amber dot means a blocked conversation, so the header would seem to say the same. */
@@ -2747,4 +2732,78 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   main:has(#tab-chat:not([hidden]) .conversation-page) { padding-left: 0; padding-right: 0; }
   .conversation-page .conversation-sidebar { padding: 0 8px; }
   .conversation-page .conversation-list-toolbar { margin: 0 -8px; padding: 0 12px 4px; }
+}
+
+/* ─── Direction A, document style (visual-design.md section 5.2): one reading column, AI replies as plain text, the
+   owner's messages a grey bubble, the work as one line, a raised composer and a quieter list. ─── */
+/* AI replies: plain text without avatar or card, in the reading size. Framed blocks (a question, a chart) keep their frame. */
+.conversation-page :is(.chat-out:not(.conversation-internal, .conversation-side), .conversation-activity-message) > .conversation-avatar { display: none; }
+.conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-message-content > :is(.chat-message-text, .chat-block-markdown) { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+/* The owner's and other people's messages: a grey bubble without a border; the time and delivery follow under it at the right. */
+.conversation-page .chat-in .chat-message-content { padding: 8px 12px; border: 0; border-radius: 12px; background: var(--fill); }
+/* The work: one line (state, elapsed time, current step); a click opens the steps under it. */
+.conversation-page .conversation-activity-head { gap: 8px; min-height: 28px; padding: 0 8px 0 0; border: 0; border-radius: 8px; background: none; color: var(--text-dim); font: inherit; font-size: var(--fs-text); line-height: var(--lh-text); text-align: left; cursor: pointer; }
+.conversation-page .conversation-activity-head:hover { color: var(--text); }
+.conversation-page .conversation-activity-head:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.conversation-page .conversation-activity-head > .wb-ico { width: 15px; height: 15px; color: var(--text-dim); }
+.conversation-page .conversation-activity-head > .wb-ico-chev { width: 14px; height: 14px; color: var(--text-muted); animation: none; transform: rotate(90deg); transition: transform .15s; }
+.conversation-page .conversation-activity[data-steps-open] .conversation-activity-head > .wb-ico-chev { transform: rotate(-90deg); }
+.conversation-page .conversation-activity-head > .conversation-activity-head-text { flex: none; }
+.conversation-page .conversation-activity-head > .conversation-activity-head-step { flex: 0 1 auto; color: var(--text-muted); }
+.conversation-page .conversation-activity-head > .conversation-activity-head-step[hidden] { display: none; }
+/* Tables: horizontal rules in the divider colour, quiet headers, the text flush with the reply's edges. */
+.conversation-page .conversation-markdown :is(th, td) { height: 36px; }
+.conversation-page .conversation-markdown th { height: 32px; border-bottom-color: var(--divider); color: var(--text-muted); font-weight: var(--fw-body); }
+.conversation-page .conversation-markdown :is(th, td):first-child { padding-left: 0; }
+.conversation-page .conversation-markdown :is(th, td):last-child { padding-right: 0; }
+/* Send: the primary rounded square at every width. */
+.conversation-page .conversation-compose-box > .conversation-send[data-action=send] { border-radius: 8px; }
+/* List: neutral avatars for every conversation, medium-weight names, Asleep as grey text, the selected row a grey fill
+   with a bar at its left edge, no idle ring, a grey unread count. */
+.conversation-page .conversation-list-heading { font-size: var(--fs-title); line-height: var(--lh-title); font-weight: var(--fw-strong); letter-spacing: 0; }
+.conversation-page .conversation-sidebar .conversation-list-icon[data-tone] { background: var(--fill); color: var(--text-dim); box-shadow: inset 0 0 0 1px var(--divider); }
+.conversation-page .conversation-list-title strong { font-weight: var(--fw-control); }
+.conversation-page .conversation-asleep { padding: 0; background: none; color: var(--text-muted); }
+.conversation-page .conversation-list-item { position: relative; }
+.conversation-page .conversation-list-item.selected { background: color-mix(in srgb, var(--text) 7%, var(--list-bg)); box-shadow: none; }
+.conversation-page .conversation-list-item.selected::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 2px; background: var(--text); }
+.conversation-page .conversation-list-item.selected .conversation-list-icon::after { border-color: color-mix(in srgb, var(--text) 7%, var(--list-bg)); }
+.conversation-page .conversation-list-icon[data-presence=idle]::after { display: none; }
+.conversation-page .conversation-unread-dot { background: var(--text-dim); }
+.conversation-page .conversation-unread-dot.conversation-unread-count { color: var(--bg); }
+
+@media (min-width: 761px) {
+  /* One reading column of 640 px, centred, for the messages and the composer. */
+  .conversation-page .conversation-stream { padding: 24px 32px 32px; }
+  .conversation-page .conversation-message-list { box-sizing: border-box; width: 100%; max-width: 640px; margin-left: auto; margin-right: auto; }
+  .conversation-page .chat-out:not(.conversation-side, .conversation-internal) > .conversation-message-body,
+  .conversation-page .chat-out:not(.conversation-side, .conversation-internal) > .conversation-message-body.conversation-message-body-wide,
+  .conversation-page .conversation-activity-message > .conversation-message-body { max-width: 100%; }
+  .conversation-page .conversation-own > .conversation-message-body { max-width: min(520px, 100% - 56px); }
+  /* Message text in the reading size (phones keep 16 / 24 px). */
+  .conversation-page :is(.chat-out:not(.conversation-internal, .conversation-side) .chat-message-content > :is(.chat-message-text, .chat-block-markdown), .chat-in .chat-message-content) { font-size: var(--fs-reading); line-height: var(--lh-reading); }
+  /* An AI reply's time line (time · AI with Read aloud, Quote and Copy) shows on pointer hover or keyboard focus,
+     under the reply, without taking space. */
+  @media (hover: hover) {
+    .conversation-page :is(.chat-out:not(.conversation-internal, .conversation-side), .conversation-activity-message) > .conversation-message-body { position: relative; }
+    .conversation-page :is(.chat-out:not(.conversation-internal, .conversation-side), .conversation-activity-message) > .conversation-message-body > .conversation-message-meta { position: absolute; left: 0; right: auto; bottom: -24px; justify-content: flex-start; opacity: 0; transition: opacity .15s; }
+    .conversation-page :is(.chat-out:not(.conversation-internal, .conversation-side), .conversation-activity-message):is(:hover, :focus-within) > .conversation-message-body > .conversation-message-meta { opacity: 1; }
+  }
+  /* Header: ghost 32 px icon buttons; Group details a white button with a thin ring. */
+  .conversation-page .conversation-header .conversation-list-toggle { width: 32px; height: 32px; min-height: 32px; border-radius: 8px; color: var(--text-muted); }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn { height: 32px; min-height: 32px; border-radius: 8px; }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn:is([data-action="media.search"], [data-action="media.title"]) { width: 32px; background: none; color: var(--text-muted); }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn:is([data-action="media.search"], [data-action="media.title"]):hover { background: var(--fill); color: var(--text-dim); }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] { padding: 0 12px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--border); font-weight: var(--fw-control); }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"]:hover { background: var(--fill); }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn[aria-expanded="true"] { background: var(--fill); box-shadow: inset 0 0 0 1px var(--border); }
+  /* Composer: a raised bar of 52 px with 12 px corners in the reading column (the one place the page uses a raised
+     shadow, so it reads as floating over the messages); the messages fade out above it. */
+  .conversation-page .conversation-composer { position: relative; z-index: 1; padding: 0 32px max(20px, env(safe-area-inset-bottom)); }
+  .conversation-page .conversation-composer::before { content: ""; position: absolute; left: 0; right: 0; top: -24px; height: 24px; background: linear-gradient(to bottom, transparent, var(--bg)); pointer-events: none; }
+  .conversation-page .conversation-composer > :not([hidden], .wb-vh) { box-sizing: border-box; width: 100%; max-width: 640px; margin-left: auto; margin-right: auto; }
+  .conversation-page .conversation-compose-box { min-height: 52px; padding: 8px 8px 8px 4px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); box-shadow: 0 4px 12px color-mix(in srgb, #000 5%, transparent), 0 1px 3px color-mix(in srgb, #000 4%, transparent); }
+  .conversation-page .conversation-compose-box > .conversation-send[data-action=send] { width: 34px; min-width: 34px; height: 34px; min-height: 34px; }
+  .conversation-page .conversation-config-anchor .conversation-config-button { background: none; color: var(--text-dim); font-size: var(--fs-text); }
+  .conversation-page .conversation-config-anchor .conversation-config-button:hover { background: var(--fill); }
 }

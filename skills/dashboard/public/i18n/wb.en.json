@@ -837,7 +837,7 @@
   "chat.page.unreadDivider": "Unread messages",
   "chat.page.newMessages": "{count} new messages",
   "chat.page.noMessages": "No messages yet",
-  "chat.page.placeholder": "Message your agent (Enter to send, Shift + Enter for a new line)",
+  "chat.page.placeholder": "Message your agent",
   "chat.page.mobilePlaceholder": "Message your agent",
   "chat.page.sendHint": "Messages are stored before delivery. The status reports what actually happened.",
   "chat.page.sendHintShort": "Messages are stored before delivery",

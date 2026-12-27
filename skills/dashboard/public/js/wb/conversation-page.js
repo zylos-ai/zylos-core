@@ -2689,10 +2689,10 @@ export function mountConversationPage({
     const upload = uploadTray.snapshot();
     const limits = upload.config ? t('chat.upload.limits').replace('{size}', String(upload.config.maxUploadBytes / (1024 * 1024))).replace('{count}', String(upload.config.maxAttachments)) : '';
     attach.title = [t('chat.attach'), limits].filter(Boolean).join(' · ');
-    // The default placeholder already names the keys, so the line below repeats them only beside another placeholder.
-    const keys = s.retryRequired ? t('chat.page.retryHint')
-      : touchFirst(view) || placeholderKey(s.mode) === 'chat.page.placeholder' ? '' : t('chat.page.keyHint');
+    const keys = s.retryRequired ? t('chat.page.retryHint') : touchFirst(view) ? '' : t('chat.page.keyHint');
     text(hint, [keys, t('chat.upload.pasteDrop'), limits, t('chat.page.sendHintShort')].filter(Boolean).join(' · '));
+    // The composer shows no line under it: the keys, paste and limits stay for screen readers; a retry shows.
+    hint.classList.toggle('wb-vh', !s.retryRequired);
     mobileRetryHint.hidden = !s.retryRequired;
     text(mobileRetryHint, s.retryRequired ? t('chat.page.retryHint') : '');
     attach.hidden = !s.canWrite;
