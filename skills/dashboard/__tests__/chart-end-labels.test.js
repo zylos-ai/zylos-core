@@ -28,7 +28,7 @@ function assertLaidOut(wanted, placed, { top, bottom } = bounds, spacing = gap) 
 }
 
 test('end labels of lines that end close together are spread apart in line order', () => {
-  // Four lines ending at $134, $97, $32 and $0 on a short chart: centres 4-9px apart, as in the weekly report.
+  // Four lines ending at $134, $97, $32 and $0 on a short chart: centres 6-15px apart, as in the weekly report.
   const wanted = [137, 145, 160, 166];
   const placed = spreadLabels(wanted, bounds);
   assertLaidOut(wanted, placed);
@@ -71,7 +71,7 @@ test('labels that cannot fit a gap apart are spread evenly within the bounds', (
   const placed = spreadLabels(wanted, narrow);
   assertLaidOut(wanted, placed, narrow, 10);
   assert.deepEqual(placed, [40, 10, 20, 30, 0, 50]);
-  // Six lines ending at one point on the shortest phone chart still fit 15px apart.
+  // Six lines ending at one point still fit 15px apart on a plot shorter than the shortest phone chart.
   const phone = { gap, top: 6, bottom: 140 };
   const same = [130, 130, 130, 130, 130, 130];
   assertLaidOut(same, spreadLabels(same, phone), phone);
@@ -89,7 +89,7 @@ function drawEndLabels(block, { hidden = new Set(), top = 10, bottom = 170, pixe
     save() {}, restore() {}, beginPath() {},
     moveTo(x, y) { calls.push({ op: 'moveTo', x, y, color: this.strokeStyle }); },
     lineTo(x, y) { calls.push({ op: 'lineTo', x, y, color: this.strokeStyle }); },
-    stroke() {},
+    stroke() { calls.push({ op: 'stroke' }); },
     fillText(text, x, y) { calls.push({ op: 'fillText', text, x, y }); },
     measureText: text => ({ width: text.length * 7 })
   };
@@ -134,6 +134,9 @@ test('the line chart draws spread end labels with leaders in the series colour',
     assert.ok(Math.abs(Math.hypot(from.x - 90, from.y - wanted[index]) - 4.5) < 1e-9, 'starts at the point edge');
     assert.deepEqual([to.x, to.y], [90 + 7, ys[index]]);
   }
+  // Lines can end at different x, so a leader may pass under another series' label: every leader is drawn before any text.
+  const firstText = calls.findIndex(call => call.op === 'fillText');
+  assert.ok(calls.slice(firstText).every(call => call.op === 'fillText'), 'a leader is drawn over a label');
 });
 
 test('hidden lines get no end label and leave their space to the visible ones', () => {

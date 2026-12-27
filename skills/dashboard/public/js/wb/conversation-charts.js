@@ -162,17 +162,17 @@ const valueMarks = {
         labels.push({ text: format(dataset.data[index].y, dataset.unit), x: point.x, y: point.y, color: dataset.borderColor });
       });
       // Lines that end close together would stack their labels; spread them apart and lead each moved label back.
+      // Leaders go down first so no leader is drawn over another series' label when the lines end at different x.
       const ys = spreadLabels(labels.map(label => label.y), { gap: endLabelGap, top: chartArea.top, bottom: chartArea.bottom });
       labels.forEach((label, index) => {
         const y = ys[index], rise = y - label.y;
-        if (Math.abs(rise) > 1) {
-          const run = endLabelOffset - 2, length = Math.hypot(run, rise);
-          ctx.strokeStyle = label.color; ctx.beginPath();
-          ctx.moveTo(label.x + run * endPointRadius / length, label.y + rise * endPointRadius / length);
-          ctx.lineTo(label.x + run, y); ctx.stroke();
-        }
-        ctx.fillText(label.text, label.x + endLabelOffset, y);
+        if (Math.abs(rise) <= 1) return;
+        const run = endLabelOffset - 2, length = Math.hypot(run, rise);
+        ctx.strokeStyle = label.color; ctx.beginPath();
+        ctx.moveTo(label.x + run * endPointRadius / length, label.y + rise * endPointRadius / length);
+        ctx.lineTo(label.x + run, y); ctx.stroke();
       });
+      labels.forEach((label, index) => ctx.fillText(label.text, label.x + endLabelOffset, ys[index]));
     } else if (kind === 'category') {
       const dataset = chart.data.datasets[0];
       ctx.font = `500 12px ${font}`; ctx.fillStyle = text;
