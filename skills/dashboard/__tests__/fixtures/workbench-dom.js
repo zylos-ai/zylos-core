@@ -83,6 +83,11 @@ export class Node {
   getAttribute(name) { return this.attributes[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attributes, name); }
   removeAttribute(name) { delete this.attributes[name]; }
+  toggleAttribute(name, force = !this.hasAttribute(name)) {
+    if (force && !this.hasAttribute(name)) this.setAttribute(name, '');
+    if (!force) this.removeAttribute(name);
+    return Boolean(force);
+  }
   dispatch(name, event = {}) { this.listeners.get(name)?.forEach(fn => fn({ target: this, currentTarget: this, ...event })); }
   focus() { this.focused = true; this.ownerDocument.activeElement = this; }
 }
