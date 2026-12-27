@@ -12,8 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 First beta of 1.3.3, on top of 1.3.2. Host and sandbox components can open
 streaming speech-to-text WebSockets over `dashboard.sock`. Memory dreaming
 processes a large backlog in parts and splits a part that hits a recognized
-context overflow, and a recognized context overflow is no longer retried with
-the same input (Claude Code and Codex). Rule and identity review candidates
+context overflow (Claude Code and Codex). Rule and identity review candidates
 from interrupted rounds are picked up by a later round. Core-launched Claude
 sessions no longer update Claude Code on their own. Dashboard line charts
 spread end labels that collide, and rows of metric tiles stay two per row in
