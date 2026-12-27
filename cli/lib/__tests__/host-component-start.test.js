@@ -152,7 +152,7 @@ test('zylos upgrade restarts a host component service from the Core ecosystem', 
 test('zylos upgrade without a Core ecosystem that knows the component passes the identity to PM2 itself', async t => {
   for (const core of ['legacy', 'broken']) {
     await t.test(`own ecosystem, Core ecosystem ${core}`, t => {
-      const { skillDir, calls, deps } = fixture(t, { coreEcosystem: core });
+      const { skillDir, calls, deps } = fixture(t, { coreEcosystem: core, existingService: true });
       const result = step8_startService({ component: 'demo', skillDir, serviceWasRunning: true }, deps);
       assert.equal(result.status, 'done', result.error);
       assert.deepEqual(starts(calls), [{
@@ -161,7 +161,9 @@ test('zylos upgrade without a Core ecosystem that knows the component passes the
     });
   }
   await t.test('filtered app of a Core ecosystem that predates the injection', t => {
-    const { skillDir, calls, deps } = fixture(t, { coreEcosystem: 'legacy-filtered', componentEcosystem: false });
+    const { skillDir, calls, deps } = fixture(t, {
+      coreEcosystem: 'legacy-filtered', componentEcosystem: false, existingService: true,
+    });
     const result = step8_startService({ component: 'demo', skillDir, serviceWasRunning: true }, deps);
     assert.equal(result.status, 'done', result.error);
     assert.deepEqual(starts(calls), [{ command: `${pm2Command} start "${coreEcosystem}" --only "zylos-demo" --update-env 2>/dev/null`, component: 'demo' }]);

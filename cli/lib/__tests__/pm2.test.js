@@ -108,6 +108,7 @@ describe('PM2 ecosystem restart helpers', () => {
     const rows = ['one', 'two'].map(name => ({
       name, pm2_env: {
         VALUE: name, DEPLOYED: 'platform', EMPTY: '', NUMBER: 1,
+        PM2_HOME: '/stale',
         instance_var: 'WORKER_ID', increment_var: 'PORT', WORKER_ID: '3', PORT: '8831',
         unique_id: 'old', ZYLOS_COMPONENT: 'old', ZYLOS_SYSTEM_SEND: '1', OPENAI_TEST: 'synthetic',
         version: '1.0.0', node_version: '24.0.0', script: 'service.js', _: '/usr/bin/pm2',
