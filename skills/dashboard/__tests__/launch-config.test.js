@@ -1,17 +1,5 @@
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-
-const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
-const sourceDescriptors = new URL('../../../cli/lib/runtime/descriptors.js', import.meta.url).href;
-registerHooks({
-  resolve(specifier, context, next) {
-    if (context.parentURL && new URL(specifier, context.parentURL).pathname === browserDescriptors) {
-      return next(sourceDescriptors, context);
-    }
-    return next(specifier, context);
-  },
-});
 
 const { validLaunchConfig, launchConfigFromChanges, draftConfigValue } = await import('../public/js/wb/launch-config.js');
 const { validComposeDraft } = await import('../public/js/wb/chat-drafts.js');

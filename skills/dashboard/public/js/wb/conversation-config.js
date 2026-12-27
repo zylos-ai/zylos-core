@@ -2,7 +2,7 @@ import { SUPPORTED_RUNTIMES } from '../../runtime-descriptors.js';
 import { createGroupDetail } from './detail.js';
 import { configText } from './detail-overview.js';
 import { reconcileChildren } from './detail-update.js';
-import { launchConfigText } from './draft-launch-config.js';
+import { defaultPair, launchConfigText } from './draft-launch-config.js';
 import { createGroupConfig, fetchJson, renderGroupConfig } from './group-config.js';
 import { draftConfigValue, launchConfigFromChanges, sameLaunchConfig } from './launch-config.js';
 import { element, icon, runtimeName } from './plain-text.js';
@@ -11,9 +11,10 @@ import { runtimeNotFound } from './settings-defaults.js';
 
 /**
  * A started conversation's summary says where its configuration comes from: the global defaults, or this
- * conversation's own choice. A model that follows its engine's default is named as such.
+ * conversation's own choice. A model that follows its engine's default is named as such: while running, the model it
+ * runs; otherwise the engine's current default from `meta` (runtime options per engine; left out until read).
  */
-function startedText(row, value, level, t) {
+function startedText(row, value, level, t, meta = {}) {
   const engine = value?.runtime;
   if (!engine?.data?.desired || engine.ok === false) return configText(row, level, t);
   const running = ['running', 'starting'].includes(row.presence) && row.launchConfig;
@@ -21,8 +22,9 @@ function startedText(row, value, level, t) {
   const followsDefault = shown && (running ? shown.mode !== 'override' : shown.model === 'default');
   let config = configText(row, level, t);
   if (followsDefault && level !== 'technical' && !row.customModel) {
-    const model = row.model ?? (running ? null : row.desiredModel);
-    const effort = running ? visibleEffort(row.effort) : null;
+    const pair = running ? { model: row.model, effort: row.effort } : defaultPair(meta[shown.runtime], t);
+    const model = pair.model;
+    const effort = visibleEffort(pair.effort);
     config = [runtimeName(shown.runtime), model ? t('chat.launch.defaultModel', { model }) : t('chat.launch.defaultModelUnknown'),
       effort ? t('wb.term.effort') + ' ' + effort : null].filter(Boolean).join(' · ');
   }
@@ -77,17 +79,22 @@ export function createConversationConfig({ document, t, request, identity, writa
     const { row, config, save } = current;
     const revision = current.draft ? draftRevision : current.revision;
     const label = t('wb.detail.config');
+    const meta = { ...summaryMeta, ...loaded(config.state.meta) };
     const text = current.draft
-      ? launchConfigText(draft.launchConfig, { defaultRuntime: instance?.default_runtime, meta: { ...summaryMeta, ...loaded(config.state.meta) } }, t)
-      : startedText(row, config.state.value, detail(), t);
+      ? launchConfigText(draft.launchConfig, { defaultRuntime: instance?.default_runtime, meta }, t)
+      : startedText(row, config.state.value, detail(), t, meta);
     summary.textContent = text;
     button.title = text;
     button.setAttribute('aria-label', label + ' · ' + text);
     if (current.draft) {
       anchor.hidden = !writable();
       button.disabled = draft.frozen;
-      void loadSummary();
-    } else button.disabled = false;
+      void loadSummary(draft.launchConfig?.runtime ?? instance?.default_runtime);
+    } else {
+      button.disabled = false;
+      // A stopped conversation that follows its engine's default model names that engine's current default.
+      if (!['running', 'starting'].includes(row?.presence) && row?.target?.model === 'default') void loadSummary(row.target.runtime);
+    }
     title.textContent = t(current.draft ? 'chat.launch.title' : 'chat.page.aiConfiguration');
     if (panel.hidden) return;
     if (phone?.matches) panel.setAttribute('aria-modal', 'true');
@@ -215,8 +222,7 @@ export function createConversationConfig({ document, t, request, identity, writa
   }
   const loaded = meta => Object.fromEntries(Object.entries(meta ?? {}).filter(([, value]) => value));
   // The summary names the global model and effort of the engine it shows; read once per engine for each draft.
-  async function loadSummary() {
-    const runtime = draft?.launchConfig?.runtime ?? instance?.default_runtime;
+  async function loadSummary(runtime) {
     if (!runtime || runtime in summaryMeta) return;
     summaryMeta[runtime] = null;
     const generation = draftGeneration, cache = summaryMeta;
