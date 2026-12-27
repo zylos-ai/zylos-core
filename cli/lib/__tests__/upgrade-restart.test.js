@@ -124,9 +124,10 @@ function hookUpgrade(t, {
     ZYLOS_TEST_FAIL_NEW_STOP: failNewStop ? '1' : '0', ZYLOS_TEST_FAIL_JLIST: failJlist ? '1' : '0',
     PM2_HOME: pm2Home, ZYLOS_TEST_PM2_SAVE_FAIL: saveFails ? '1' : '0', ZYLOS_TEST_PM2_OTHER: soleService ? '0' : '1',
   };
-  const escapedFixtureEnv = JSON.stringify(fixtureEnv).replaceAll("'", "'\"'\"'");
+  const escapedFixtureEnv = JSON.stringify({ ...fixtureEnv, DEPLOYMENT_VALUE: 'before-upgrade' }).replaceAll("'", "'\"'\"'");
   fs.writeFileSync(path.join(bin, 'pm2'), `#!/bin/sh
 if [ "$1" = start ]; then
+  printf '%s\\n' "$DEPLOYMENT_VALUE" >> "$ZYLOS_TEST_PM2_LOG.starts"
   printf 'start %s %s %s %s %s\\n' "$(basename "$2")" "$3" "$4" "$5" "$(sed -n 's/^version: //p' "$ZYLOS_TEST_INSTALLED/SKILL.md")" >> "$ZYLOS_TEST_PM2_LOG"
 else
   printf '%s\\n' "$*" >> "$ZYLOS_TEST_PM2_LOG"
@@ -170,7 +171,7 @@ printf 'npm %s\\n' "$(grep '^version:' SKILL.md)" >> "$ZYLOS_TEST_PM2_LOG"
   const before = snapshot();
   const driver = new URL('../../../test/helpers/run-upgrade-driver.mjs', import.meta.url);
   const child = spawnSync(process.execPath, [driver.pathname, 'example', nextSource, '2.0.0'], {
-    env: { ...process.env, ...fixtureEnv },
+    env: { ...process.env, ...fixtureEnv, DEPLOYMENT_VALUE: 'upgrade-caller' },
     encoding: 'utf8', timeout: 15000,
   });
   assert.equal(child.status, 0, child.stderr);
@@ -179,6 +180,7 @@ printf 'npm %s\\n' "$(grep '^version:' SKILL.md)" >> "$ZYLOS_TEST_PM2_LOG"
   return {
     result: JSON.parse(child.stdout), lines, before, after: snapshot(), status: fs.readFileSync(status, 'utf8').trim(),
     savedList: saved('dump.pm2'),
+    startEnvironments: fs.existsSync(log + '.starts') ? fs.readFileSync(log + '.starts', 'utf8').trimEnd().split('\n') : [],
   };
 }
 
@@ -354,12 +356,13 @@ describe('component service start from ecosystem', () => {
   });
 
   it('fails step 8 and rolls back when PM2 lists no process after starting from the ecosystem', t => {
-    const { result, lines, status } = hookUpgrade(t, { ecosystem: true, startCreatesNothing: true });
+    const { result, lines, status, startEnvironments } = hookUpgrade(t, { ecosystem: true, startCreatesNothing: true });
     assert.equal(result.failedStep, 8);
     assert.match(result.error, /PM2 did not create zylos-example from ecosystem\.config\.cjs/);
     assert.deepEqual(result.rollback.steps.at(-1), { action: 'restart_service', success: true });
     assert.deepEqual(lines.slice(-3), ['start ecosystem.config.cjs --only zylos-example --update-env 1.0.0', 'jlist', 'save']);
     assert.equal(status, 'online');
+    assert.deepEqual(startEnvironments, ['before-upgrade', 'before-upgrade']);
   });
 
   it('starts and restores the service from its own ecosystem when the Core ecosystem throws', t => {

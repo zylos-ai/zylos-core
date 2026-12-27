@@ -564,7 +564,7 @@ export function step1_stopService(ctx, deps = {}) {
 
   } catch (err) {
     const hooks = ctx.tempDir && parseSkillMd(ctx.tempDir)?.frontmatter?.lifecycle?.hooks;
-    if (parsed?.frontmatter?.lifecycle?.service || hooks?.['pre-upgrade'] || hooks?.rollback) {
+    if (hooks?.['pre-upgrade'] || hooks?.rollback) {
       return { step: 1, name: 'stop_service', status: 'failed', error: `Could not check PM2 service status: ${err.message}`, duration: Date.now() - startTime };
     }
     return { step: 1, name: 'stop_service', status: 'skipped', message: 'pm2 not available', duration: Date.now() - startTime };

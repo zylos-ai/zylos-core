@@ -10,7 +10,7 @@ import { assertComponentAdmission } from '../sandbox/admission.js';
 import { previewComponentProfile, readComponentProfile } from '../sandbox/profile.js';
 import { sandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
 import { drainComponentRuns } from '../sandbox/upgrade-drain.js';
-import { commitComponentUpgrade, recoverComponentUpgrades, waitForUpgradeProbe } from '../sandbox/upgrade-transaction.js';
+import { commitComponentUpgrade, findService, recoverComponentUpgrades, waitForUpgradeProbe } from '../sandbox/upgrade-transaction.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-upgrade-'));
@@ -491,11 +491,19 @@ test('gateway recovery reuses an available service environment and falls back on
     await t.test(state, async t => {
       const f = fixture(t);
       Object.assign(f.options, { serviceScript: 'service.js' });
+      let captured;
       Object.assign(f.deps, {
         spawnRun: () => ({}), probe: async () => {},
-        startService: async () => { throw new Error('Interrupted before receipt cleanup'); },
+        findService: async (_root, name) => ({
+          name, pid: 20, pm2_env: { DEPLOYED: 'before-upgrade', env: {} },
+        }),
+        startService: async (_root, _service, _name, env) => {
+          captured = env.DEPLOYED;
+          throw new Error('Interrupted before receipt cleanup');
+        },
       });
       assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, f.deps)).status, 'restart_pending');
+      assert.equal(captured, 'before-upgrade');
       assert.equal(fs.readFileSync(f.receipt, 'utf8').includes('DEPLOYED'), false);
       let started;
       const log = [];
@@ -614,6 +622,40 @@ test('a failure after removing Host links rolls the switch back', async t => {
   assert.equal(fs.readFileSync(f.owned, 'utf8'), 'old');
   assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
   assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('gateway recovery leaves a Host rollback pending when PM2 holds a sandbox runner', async t => {
+  const f = switchWithHostCommands(t);
+  const service = 'zylos-demo';
+  Object.assign(f.options, {
+    previousServiceName: service, serviceName: service, serviceScript: 'service.js',
+    targetProfile: { ...f.profile, autoUpgrade: false },
+  });
+  Object.assign(f.deps, {
+    findService: async () => ({ name: service, pid: 20, pm2_env: { status: 'online', DEPLOYED: 'host' } }),
+    spawnRun: () => ({}), probe: async () => {},
+    deleteHostService: async () => { throw Error('Interrupted after deleting Host'); },
+    startHostService: async () => { throw Error('Interrupted before restarting Host'); },
+  });
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /recovery is pending/);
+  const receipt = fs.readFileSync(f.receipt, 'utf8');
+  const row = { name: service, pm2_env: {
+    args: ['/fixture/cli/lib/sandbox/runner.js', JSON.stringify({ name: f.name, root: f.root, role: 'service' })],
+  } };
+  const calls = [];
+  await recoverComponentUpgrades(f.root, {
+    ...f.deps,
+    findService: (root, serviceName, component, _run, options) =>
+      findService(root, serviceName, component, async (_root, command) => {
+        calls.push(command);
+        return { stdout: JSON.stringify([row]) };
+      }, options),
+    startHostService: async () => { calls.push('start Host'); },
+    startService: async () => { calls.push('start sandbox'); },
+  });
+  assert.deepEqual(calls, ['jlist']);
+  assert.match(f.events.at(-1), /PM2 service name belongs to another process/);
+  assert.equal(fs.readFileSync(f.receipt, 'utf8'), receipt);
 });
 
 test('interrupted publishing restores Host links and registration during recovery', async t => {
