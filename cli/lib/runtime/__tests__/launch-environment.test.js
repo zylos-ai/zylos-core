@@ -35,6 +35,9 @@ function runLaunchScript(t, { root, env, childCode, shellEnv = {} }) {
 // change. Otherwise these cases can be skipped in a targeted run.
 // Each case constructs its parent environment with a temporary HOME and
 // supplies it explicitly instead of reading process.env for those values.
+// Run only in an isolated environment under a dedicated test OS user, never
+// against live resources: isolate HOME, ZYLOS_DIR, PM2_HOME and a short TMPDIR,
+// use a private tmux socket and test database, and set TZ=Asia/Singapore.
 for (const [mode, modeDotenv] of [['clean', ''], ['compat', 'ZYLOS_CLEAN_ENV=false\n']]) {
   for (const [source, parentEnv, sourceDotenv] of [
     ['missing', {}, ''],
@@ -129,6 +132,9 @@ for (const mode of ['default', 'override']) {
 // a Node child, with no tmux, PM2, database or native runtime. Run when dotenv
 // parsing, tmux socket-directory inheritance or launch-script environment serialization changes; skip otherwise.
 // The runner isolates HOME, ZYLOS_DIR, PM2_HOME and short TMPDIR before imports.
+// Run only in an isolated environment under a dedicated test OS user, never
+// against live resources: isolate HOME, ZYLOS_DIR, PM2_HOME and a short TMPDIR,
+// use a private tmux socket and test database, and set TZ=Asia/Singapore.
 test('session launch script passes parsed dotenv values to a real child', t => {
   const root = fixture(t);
   for (const key of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) {
