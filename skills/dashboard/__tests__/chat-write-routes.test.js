@@ -21,13 +21,15 @@ async function fixture(t) {
   const store = new Store(path.join(root, 'dashboard.db'));
   const digest = value => crypto.createHash('sha256').update(value).digest('hex');
   const cookie = 'private-route-cookie';
-  const tokens = { read: `zylos_st_${'a'.repeat(64)}`, admin: `zylos_st_${'b'.repeat(64)}` };
+  const tokens = { read: `zylos_st_${'a'.repeat(64)}`, admin: `zylos_st_${'b'.repeat(64)}`,
+    send: `zylos_st_${'c'.repeat(64)}`, configured: `zylos_st_${'d'.repeat(64)}` };
   const authStore = {
     getSession: hash => hash === digest(cookie) ? { created_at: Date.now(), last_activity_at: Date.now() } : null,
     touchSession() {}, deleteSession() {}, cleanupSessions() {}, cleanupExpiredApiSessions() {},
     getApiSession(hash) {
       const scope = Object.keys(tokens).find(scope => hash === digest(tokens[scope]));
-      return scope ? { api_key_id: scope, scope, key_scope: scope, expires_at: Date.now() + 60000 } : null;
+      const keyScope = { send: 'conversations.send', configured: 'conversations.send,groups.settings' }[scope] ?? scope;
+      return scope ? { api_key_id: scope, scope: keyScope, key_scope: keyScope, expires_at: Date.now() + 60000 } : null;
     },
   };
   const config = { auth: { enabled: true, password: 'scrypt:fixture' }, chat: { allowRemote: false } };
@@ -97,4 +99,24 @@ test('draft create, open and rename use the registered record and reject caller 
   assert.equal((await f.request(route, { method: 'DELETE' })).status, 404);
   assert.equal((await f.request(route + '?channel=telegram', { method: 'GET' })).status, 400);
   assert.equal((await f.request('/api/conversations/%ZZ', { method: 'GET' })).status, 400);
+});
+
+test('configured send requires both permissions and uses the single-session rejection envelope', async t => {
+  const f = await fixture(t);
+  f.config.chat.allowRemote = true;
+  const row = f.conversations.create();
+  const route = `/api/conversations/${encodeURIComponent(row.id)}/send`;
+  const body = { content: 'hello', launchConfig: { runtime: 'codex' } };
+  const denied = await f.request(route, { identity: 'send', body });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.required, 'groups.settings');
+  assert.equal(f.calls(), 0);
+  assert.equal((await f.request(route, { identity: 'configured', body })).status, 200);
+  assert.equal((await f.request(route, { identity: 'send', body: { content: 'plain' } })).status, 200);
+  f.setMode('single');
+  const single = await f.request(route, { identity: 'configured', body });
+  assert.equal(single.status, 409);
+  assert.equal(single.body.error.code, 'not_multi');
+  assert.equal(single.body.preserveInput, true);
+  assert.equal(f.calls(), 2);
 });

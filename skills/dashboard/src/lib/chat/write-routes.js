@@ -1,3 +1,4 @@
+import { hasPermission, scopeRefusal } from '../api-key-scope.js';
 import { requireChatAccess, requireChatWrite, requireChatWritePreflight } from './access.js';
 import { readJsonBody, sendJson } from '../http.js';
 import { attachmentPrincipal } from './attachment-routes.js';
@@ -62,7 +63,7 @@ export async function handleChatConversations(req, res, url, { auth, config, con
       sendJson(res, 200, { ids: history.replacePins(body.ids, pinTab) });
       return true;
     }
-    const permitted = draft ? ['displayName'] : match[2] ? ['content', 'retry', 'attachments', 'quote'] : ['displayName'];
+    const permitted = draft ? ['displayName'] : match[2] ? ['content', 'retry', 'attachments', 'quote', 'launchConfig'] : ['displayName'];
     if (!object(body) || Object.keys(body).some(key => !permitted.includes(key))
         || (Object.hasOwn(body, 'retry') && typeof body.retry !== 'boolean')
         || (!draft && !match[2] && !Object.hasOwn(body, 'displayName'))) {
@@ -79,6 +80,17 @@ export async function handleChatConversations(req, res, url, { auth, config, con
       draft: record.namespace === null && record.state !== 'active',
     });
     if (match[2]) {
+      if (Object.hasOwn(body, 'launchConfig')) {
+        const { scope } = req._authContext;
+        if (!hasPermission(scope, 'groups.settings')) {
+          sendJson(res, 403, scopeRefusal(scope, 'groups.settings'));
+          return true;
+        }
+        if (id.startsWith('d:') && readMode() === 'single') {
+          sendJson(res, 409, { error: 'not_multi', stored: false, preserveInput: true });
+          return true;
+        }
+      }
       if (req._authContext.scope !== 'admin' && Array.isArray(body.attachments) && body.attachments.length) {
         sendJson(res, 403, { error: 'insufficient_scope', required: 'admin' });
         return true;
@@ -109,6 +121,10 @@ export async function handleChatConversations(req, res, url, { auth, config, con
     }
     sendJson(res, error.statusCode || error.status || 502, {
       error: error.code || error.message || 'chat_write_failed',
+      ...(error.reason ? { reason: error.reason } : {}),
+      ...(error.launchConfig !== undefined ? { launchConfig: error.launchConfig } : {}),
+      ...(error.preserveInput ? { preserveInput: true } : {}),
+      ...(error.stored === false ? { stored: false } : {}),
       ...(error.statusCode === 409 && typeof error.conversationId === 'string'
         ? { conversationId: error.conversationId, preserveInput: true } : {}),
     });

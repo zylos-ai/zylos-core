@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { UNSUPPORTED } from '../runtime/contract.js';
+import { getDashboardRuntime } from '../runtime/index.js';
 import { dashboardConversationIdSql } from '../../../../comm-bridge/scripts/dashboard-endpoint.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,15 +17,38 @@ const isOrigin = row => isOriginRecord(row?.namespace, row?.localId);
 const messageId = value => Number.isSafeInteger(value) && value > 0 ? value : null;
 const unknown = outcome => ['sending', 'unknown'].includes(outcome?.kind);
 
+const launchFailure = (code, statusCode, reason, launchConfig) =>
+  Object.assign(fail(code, statusCode), { reason, launchConfig, stored: false, preserveInput: true });
+
+async function normalizeLaunchConfig(value) {
+  const invalid = reason => launchFailure('launch_config_invalid', 400, reason);
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(key => !['runtime', 'model', 'effort'].includes(key)) ||
+      typeof value.runtime !== 'string' || !value.runtime.trim()) throw invalid('INVALID_ARGS');
+  const { runtime, effort } = value;
+  let { model } = value;
+  if (!Object.hasOwn(value, 'model') && !Object.hasOwn(value, 'effort')) return { runtime };
+  if (!Object.hasOwn(value, 'model') || typeof effort !== 'string' || !effort.trim()) throw invalid('MODEL_PAIR_REQUIRED');
+  if (model && typeof model === 'object' && !Array.isArray(model)) {
+    const adapter = await getDashboardRuntime(runtime).catch(error => { throw invalid(error.code ?? 'MODEL_CONFIG_INVALID'); });
+    const editor = adapter.modelCatalog?.sessionModel;
+    if (!editor || editor === UNSUPPORTED) throw invalid('MODEL_CONFIG_INVALID');
+    try { model = editor.encode(model); }
+    catch { throw invalid('MODEL_CONFIG_INVALID'); }
+  }
+  if (typeof model !== 'string' || !model.trim()) throw invalid('MODEL_PAIR_REQUIRED');
+  return { runtime, model, effort };
+}
+
 /** Shared receive facts; notification hints never establish delivery to an agent. */
 export function classifyReceiveResult(result, failure, isDataError = localDataError) {
   const error = typeof failure?.code === 'string' ? failure.code : 'chat_send_unknown';
   const committed = !failure && result?.ok === true && messageId(result.id) ||
-    failure && Array.isArray(failure.persisted) && failure.persisted.includes('D1');
+    failure && Array.isArray(failure.persisted) && (failure.persisted.includes('D1') || (messageId(failure.id) && failure.persisted.includes(failure.id)));
   if (committed) return { kind: 'committed', id: messageId(failure ? failure.id : result.id),
     ...(failure ? { error } : { action: result.action }) };
   if (failure && isDataError(failure) && Array.isArray(failure.persisted) && failure.persisted.length === 0) {
-    return { kind: 'not_stored', id: null, error };
+    return { kind: 'not_stored', id: null, error, ...(failure.reason && { reason: failure.reason }) };
   }
   return { kind: 'unknown', id: null, error };
 }
@@ -147,7 +174,9 @@ export class ChatSender {
     // was lost. That evidence belongs to the send, not the ID used to open it.
     const first = row.state === 'active' && (initial ||
       (lastOutcome?.initial === true && unknown(lastOutcome)));
-    const outcome = first && lastOutcome?.initial === false ? null : lastOutcome;
+    const outcome = first
+      ? lastOutcome?.firstLaunchReceipt ?? (lastOutcome?.initial === false ? null : lastOutcome)
+      : lastOutcome;
     const id = messageId(first ? row.firstMessageId : row.lastMessageId);
     const uncertain = unknown(outcome) && !first;
     const stored = first || outcome?.kind === 'committed' ? true : uncertain ? null : false;
@@ -161,11 +190,50 @@ export class ChatSender {
       retryAllowed: !first && !headFailed && stored !== true && !(outcome?.kind === 'sending' && this.inflight.has(row.localId)),
       preserveInput: !first && (uncertain || outcome?.kind === 'not_stored'),
       ...(outcome?.action ? { action: outcome.action } : {}),
-      ...(outcome?.error ? { error: outcome.error } : {}) };
+      ...(outcome?.error ? { error: outcome.error } : {}),
+      ...(outcome?.reason ? { reason: outcome.reason } : {}),
+      ...(outcome?.launchConfig ? { launchConfig: outcome.launchConfig } : {}) };
   }
 
-  async _reconcile(row, initial) {
+  _reconcileConfigured(row, initial) {
+    const { attemptId, lowerBound } = row.lastOutcome;
+    try {
+      this._binding(row);
+      const rows = this._db().prepare(`SELECT id FROM conversations
+        WHERE session_group=? AND direction='in' AND channel='dashboard'
+          AND endpoint_id=? AND id>? AND content=? ORDER BY id LIMIT 2`)
+        .all(conversationGroup(row.namespace, row.localId), row.localId, lowerBound, row.firstContent);
+      if (rows.length === 1) {
+        row = this.conversations.settleFirstSend(row.localId, attemptId, {
+          id: rows[0].id, outcome: { kind: 'committed', action: 'queued' },
+        });
+        return this._receipt(row, { initial });
+      }
+      if (rows.length === 0) {
+        row = this.conversations.settleFirstSend(row.localId, attemptId, {
+          content: row.firstContent, outcome: { kind: 'not_stored' },
+        });
+        return this._receipt(row, { initial, headMissing: true });
+      }
+    } catch (error) {
+      if (error.code === 'chat_conversation_forbidden') throw error;
+    }
+    return this._receipt(row, { initial, headFailed: true });
+  }
+
+  _checkFrozen(row, content, launchConfig) {
+    if (!unknown(row.lastOutcome) || !row.lastOutcome.initial) return;
+    const frozen = row.lastOutcome.launchConfig ?? null;
+    if ((frozen || launchConfig || row.lastOutcome.attemptId) &&
+        (row.firstContent !== content || !isDeepStrictEqual(frozen, launchConfig))) {
+      throw launchFailure('launch_config_mismatch', 409, undefined, frozen);
+    }
+  }
+
+  _reconcile(row, initial) {
     if (row.state !== 'active' && row.namespace && unknown(row.lastOutcome)) {
+      if (this.inflight.has(row.localId)) return this._receipt(row, { initial });
+      if (row.lastOutcome.launchConfig) return this._reconcileConfigured(row, initial);
       try {
         if (this._head(row)) {
           row = this.conversations.markCommitted(row.localId);
@@ -193,8 +261,8 @@ export class ChatSender {
     return this._reconcile(row, id.startsWith('d:'));
   }
 
-  _initialReceipt(row, content) {
-    if (row.firstContent !== content) {
+  _initialReceipt(row, content, launchConfig) {
+    if (row.firstContent !== content || !isDeepStrictEqual(row.lastOutcome?.firstLaunchReceipt?.launchConfig ?? null, launchConfig)) {
       throw Object.assign(fail('chat_conversation_started', 409), {
         conversationId: canonicalId(row), preserveInput: true,
       });
@@ -202,12 +270,20 @@ export class ChatSender {
     return this._receipt(row, { initial: true });
   }
 
-  async send(id, { content = '', retry = false, attachments = [], quote } = {}, { authorize, principal } = {}) {
+  async send(id, { content = '', retry = false, attachments = [], quote, launchConfig: requestedLaunch } = {}, { authorize, principal } = {}) {
     if (typeof content !== 'string' || typeof retry !== 'boolean' || !Array.isArray(attachments)
         || (attachments.length && !this.attachments)) {
       throw fail('invalid_chat_content');
     }
+    const hasLaunch = requestedLaunch !== undefined;
+    if (hasLaunch && (typeof id !== 'string' || !id.startsWith('d:'))) throw launchFailure('launch_config_not_draft', 400);
     let row = await this.resolve(id);
+    const check = async record => {
+      const denied = await authorize?.(record);
+      if (denied) throw fail(denied.error || 'chat_conversation_forbidden', denied.status || 403);
+    };
+    if (hasLaunch) await check(row);
+    const launchConfig = hasLaunch ? await normalizeLaunchConfig(requestedLaunch) : null;
     if (quote !== undefined) {
       const denied = await authorize?.(row);
       if (denied) throw fail(denied.error || 'chat_conversation_forbidden', denied.status || 403);
@@ -232,27 +308,23 @@ export class ChatSender {
     if (records.length) content = buildAnnotatedContent(content, records);
     if (Buffer.byteLength(content) > MAX_CONTENT_BYTES) throw fail('invalid_chat_content');
     const initial = id.startsWith('d:');
-    if (initial && row.state === 'active') return this._initialReceipt(row, content);
+    row = this.conversations.get(row.localId);
+    if (initial && row.state === 'active') return this._initialReceipt(row, content, launchConfig);
+    this._checkFrozen(row, content, launchConfig);
     if (this.inflight.has(row.localId)) return { ...this._receipt(row, { initial }), retryAllowed: false, preserveInput: true };
+    if (unknown(row.lastOutcome)) {
+      const receipt = this._reconcile(row, initial);
+      row = this.conversations.get(row.localId);
+      if (initial && row.state === 'active') return this._initialReceipt(row, content, launchConfig);
+      if (row.state === 'active' && row.lastOutcome?.initial === true) {
+        if (content === row.firstContent) return this._receipt(row, { initial: true });
+      } else if (!retry || (row.state !== 'active' && receipt.needsReconciliation)) return receipt;
+    }
     this.inflight.set(row.localId, true);
     try {
-      if (unknown(row.lastOutcome)) {
-        const receipt = await this._reconcile(row, initial);
-        row = this.conversations.get(row.localId);
-        if (initial && row.state === 'active') return this._initialReceipt(row, content);
-        if (row.state === 'active' && row.lastOutcome?.initial === true) {
-          // A recovered first insert cannot be retried through the canonical
-          // entry. Different text is a normal subsequent send.
-          if (content === row.firstContent) return this._receipt(row, { initial: true });
-        } else if (!retry || (row.state !== 'active' && receipt.needsReconciliation)) return receipt;
-      }
       if (row.lastOutcome?.kind === 'committed' && row.pendingContent === content &&
           (row.lastOutcome.error || row.lastOutcome.action === 'suppressed')) return this._receipt(row, { initial });
       const core = await this.loadCore();
-      const check = async record => {
-        const denied = await authorize?.(record);
-        if (denied) throw fail(denied.error || 'chat_conversation_forbidden', denied.status || 403);
-      };
       await check(row);
       const origin = isOrigin(row);
       if (!origin) {
@@ -265,12 +337,20 @@ export class ChatSender {
       }
       // Persist before entering Core. A restart must recover uncertainty instead
       // of treating an interrupted call as a fresh first send.
-      this.conversations.beginSend(row.localId, { content, initial });
+      const attemptId = initial ? randomUUID() : undefined;
+      const lowerBound = initial ? this._db().prepare('SELECT COALESCE(MAX(id),0) AS id FROM conversations').get().id : undefined;
+      row = this.conversations.beginSend(row.localId, { content, initial, attemptId, launchConfig, lowerBound });
+      if (initial && row.lastOutcome?.attemptId !== attemptId) {
+        if (row.state === 'active') return this._initialReceipt(row, content, launchConfig);
+        this._checkFrozen(row, content, launchConfig);
+        return this._receipt(row, { initial });
+      }
       let result, failure;
       try {
         // The fixed address is never sent with a session group; Core refuses one.
-        result = await core.receive(['--channel', 'dashboard', '--endpoint', row.localId,
-          ...(origin ? [] : ['--session-group', row.localId]), '--content', content]);
+        const args = ['--channel', 'dashboard', '--endpoint', row.localId,
+          ...(origin ? [] : ['--session-group', row.localId]), '--content', content];
+        result = launchConfig ? await core.receive(args, undefined, { launchConfig }) : await core.receive(args);
       } catch (error) { failure = error; }
       const { id: savedId, ...outcome } = classifyReceiveResult(result, failure, core.isDataError ?? localDataError);
       if (savedId && records.length) {
@@ -278,6 +358,20 @@ export class ChatSender {
           const saved = this._db().prepare('SELECT * FROM conversations WHERE id=?').get(savedId);
           if (saved) this.attachments.linkRow(saved);
         } catch { /* Historical reads and bounded collection repair late links. */ }
+      }
+      if (initial) {
+        row = this.conversations.settleFirstSend(row.localId, attemptId, {
+          content: outcome.kind === 'committed' && !failure && outcome.action !== 'suppressed' ? null : content,
+          id: savedId, outcome,
+        });
+        if (launchConfig && outcome.kind === 'not_stored') {
+          return { ...this._receipt(row, { initial }), launchConfig };
+        }
+        if (!launchConfig && outcome.kind === 'unknown') {
+          this.inflight.delete(row.localId);
+          return this._reconcile(row, initial);
+        }
+        return this._receipt(row, { initial });
       }
       if (outcome.kind === 'committed') {
         this.conversations.markCommitted(row.localId, { id: savedId });

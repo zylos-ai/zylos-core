@@ -62,7 +62,7 @@ export function parseReceiveArgs(args, { options = loadReceiveOptions(), diagnos
   return result;
 }
 
-export async function receive(args, dependencies = {}) {
+export async function receive(args, dependencies = {}, { launchConfig } = {}) {
   const db = dependencies.db ?? database;
   const routeQuery = dependencies.queryRoute ?? queryRoute;
   const append = dependencies.appendEntryEvent ?? appendEntryEvent;
@@ -91,6 +91,16 @@ export async function receive(args, dependencies = {}) {
       session_group: '', runtime: '', reason_code: 'INVALID_ARGS', detail: '' });
     throw dataError('INVALID_ARGS', `--session-group is not accepted for the fixed address ${rawChannel} ${endpoint}`);
   }
+  const configured = launchConfig !== undefined;
+  if (configured) {
+    if (rawChannel !== 'dashboard' || !endpoint || !groupName || noReply || coreSource ||
+        endpoint !== groupName || !launchConfig || typeof launchConfig !== 'object' ||
+        Array.isArray(launchConfig) || typeof launchConfig.runtime !== 'string' || !launchConfig.runtime.trim() ||
+        Object.keys(launchConfig).some(key => !['runtime', 'model', 'effort'].includes(key))) {
+      throw dataError('INVALID_ARGS', 'Launch configuration requires a Dashboard draft first message');
+    }
+    if (launchConfig.model !== undefined || launchConfig.effort !== undefined) await db.loadModelValidation();
+  }
   const channel = rawChannel || 'system';
   const binding = rawChannel ? db.getChannelNamespace(rawChannel) : null;
   const preGroup = fixedAddressSessionGroup(channel, endpoint) ??
@@ -104,16 +114,24 @@ export async function receive(args, dependencies = {}) {
   const request = { version: 2, type: 'route', requestId: `${process.pid}-${receivedAt}`, channel,
     endpoint, noReply, receivedAt, sessionGroup: healthGroup, componentName: rawChannel,
     ...(coreSource ? { coreSide: true, coreSource } : {}) };
-  const route = await routeQuery(request);
+  let route = configured ? null : await routeQuery(request);
   let record;
   try {
     record = db.insertConversation('in', channel, noReply ? null : endpoint, content, {
       status: 'pending', priority, requireIdle,
-      ...(groupName !== undefined ? { groupName } : {}) });
+      ...(groupName !== undefined ? { groupName } : {}),
+      ...(configured ? { launch: launchConfig } : {}) });
   } catch (error) {
     if (isDataError(error)) throw error;
     throw dataError('INTERNAL_ERROR', 'Inbound commit state is unknown; do not resend without checking.',
       { persisted: null, cause: error });
+  }
+  if (configured) {
+    try { route = await routeQuery({ ...request, sessionGroup: record.session_group }); }
+    catch (cause) {
+      throw dataError('ROUTE_QUERY_FAILED', 'Inbound committed; health query failed. Do not resend.',
+        { persisted: [record.id], id: record.id, cause });
+    }
   }
   // Keep millisecond arrival evidence beside the committed row without changing
   // its second-resolution database timestamp or the routing decision.
@@ -126,7 +144,7 @@ export async function receive(args, dependencies = {}) {
     id: record.id, sessionGroup: record.session_group, runtime: route.runtime };
   if (noReply || coreSource || !endpoint || route.transitionHold || route.observation ||
       !['auth_failed', 'unavailable'].includes(route.health)) return result;
-  const persisted = ['D1'];
+  const persisted = configured ? [record.id] : ['D1'];
   let claim;
   const finalRoute = { ...route, sessionGroup: nativeSingle ? 'origin' : record.session_group, noticeKind: 'queued' };
   try { claim = reserve(channel, endpoint, finalRoute); }
@@ -135,7 +153,13 @@ export async function receive(args, dependencies = {}) {
     throw dataError('UNHEALTHY_NOTIFY_FAILED', 'Inbound committed; status notice reservation failed. Do not resend.', { persisted, id: record.id });
   }
   if (claim.suppressed) return result;
-  const sent = await send(claim, messageForStatus({ context: 'queued' }), finalRoute);
+  let sent;
+  try { sent = await send(claim, messageForStatus({ context: 'queued' }), finalRoute); }
+  catch (cause) {
+    if (!configured) throw cause;
+    throw dataError('UNHEALTHY_NOTIFY_UNCERTAIN', 'Inbound committed; status notice outcome unknown. Do not resend.',
+      { persisted, id: record.id, cause });
+  }
   if (sent.outcome === 'sent') return result;
   throw dataError(sent.outcome === 'failed' ? 'UNHEALTHY_NOTIFY_FAILED' : 'UNHEALTHY_NOTIFY_UNCERTAIN',
     `Inbound committed; status notice ${sent.outcome}. Do not resend.`, { persisted, id: record.id });

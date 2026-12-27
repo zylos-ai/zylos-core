@@ -1202,7 +1202,7 @@ Conversation IDs are opaque and must be URL-encoded; query parameters are valida
 | `GET /api/conversations/:id` | Returns reconciliation receipt plus conversation metadata. Example: `GET /api/conversations/g%3A6F726967696E`. |
 | `POST /api/conversations/drafts` | JSON `{displayName?}` → `{ok:true,conversation}` (201). Example body: `{}`. |
 | `PATCH /api/conversations/:id` | JSON `{displayName}` → `{ok:true,conversation}`. Example body: `{"displayName":"Work"}`. |
-| `POST /api/conversations/:id/send` | JSON `{content,retry?,attachments?,quote?}` → `{ok:true,...receipt}`. Uncertain delivery is not safe to repeat automatically. Example body: `{"content":"Hello"}`. |
+| `POST /api/conversations/:id/send` | JSON `{content,retry?,attachments?,quote?,launchConfig?}` → `{ok:true,...receipt}`. Uncertain delivery is not safe to repeat automatically. Example body: `{"content":"Hello"}`. |
 | `GET /api/conversations/:id/messages` | `tab`, `limit`, `cursor`, `direction` (`before` by default or `after`), and `recheckIds`. Mine supports `q` for message search and first-page `anchor=read` or `anchor=<messageId>` for an unfiltered page. Returns `items`, `nextCursor`, `afterCursor`, and `tz`. Anchored pages also return `readUpTo` and `unreadCount`. Example `GET /api/conversations/g%3A6F726967696E/messages?anchor=123`. |
 | `PUT /api/conversations/:id/read` | JSON `{upTo:number}` advances the recorded read position for a `mine` conversation, including Origin. Returns `{ok:true,readUpTo}`. The ID must belong to that conversation's message page. Example `PUT /api/conversations/g%3A6F726967696E/read` with `{"upTo":123}`. |
 | `GET /api/conversations/:id/status` | Optional `tab`; required `ids` is a comma-separated list of 1–100 distinct positive message IDs from `/messages` → `{items:Array<{id,direction,status,delivery_action,deliveryState}>}`. Example: after `/messages` returns an item with `id:123`, `GET /api/conversations/g%3A6F726967696E/status?ids=123`. |
@@ -1215,6 +1215,29 @@ Conversation IDs are opaque and must be URL-encoded; query parameters are valida
 | `GET /api/conversations/:id/attachments/:attachmentId` | Streams authorized file bytes with safe content type/disposition. Optional `thumbnail=true` serves an inline WebP when available. Example `GET /api/conversations/g%3A6F726967696E/attachments/<id>?thumbnail=true`. |
 | `GET /api/conversations/drafts/:id/deletion` | Local-owner-only draft deletion preview. Here `:id` is the bare `conversation.localId` returned by `POST /api/conversations/drafts`, also available as `items[].localId` on draft rows in the conversation list. Do not pass the `d:`-prefixed conversation ID. Example: with `localId:"550e8400-e29b-41d4-a716-446655440000"`, `GET /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000/deletion`. |
 | `DELETE /api/conversations/drafts/:id` | Local-owner-only; `:id` is the same bare `localId` used for the preview. JSON `{confirmed:true,operationId,cutoffId,interrupt?:boolean}` from the preview. An unbound draft has no running session to interrupt. Returns `{ok:true,...deletionResult}`. Example: `DELETE /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000` with the preview's confirmation values. Passing `d:<uuid>` returns 404 `chat_conversation_not_found`. |
+
+A first send in a draft (`d:<localId>`) can include
+`"launchConfig":{"runtime":"codex"}` or
+`"launchConfig":{"runtime":"codex","model":"<model-id>","effort":"<effort-id>"}`.
+An adapter that supports custom session models also accepts its model object.
+Model and effort must be provided together. Selecting only a runtime uses that
+runtime's current model and effort. This requires multi-session mode and both
+`conversations.send` and `groups.settings`. The message and overrides are
+committed together. The receipt includes the normalized `launchConfig` when
+supplied, and the draft detail's `conversation.pendingLaunchConfig` shows the
+frozen selection during reconciliation (otherwise `null`).
+
+While the first send is pending, retry with the original content and selection.
+A changed request returns HTTP 409 `launch_config_mismatch`, with
+`preserveInput:true` and the frozen `launchConfig` (which can be `null`).
+A matching retry after activation using the original draft address returns the
+first message ID. A different request on that address returns HTTP 409
+`chat_conversation_started`. Sending a configuration to a `g:` address
+returns HTTP 400 `launch_config_not_draft`. Configured sends in single-session
+mode return HTTP 409 `not_multi`. A refused launch leaves the input available
+and reports `stored:false`, `preserveInput:true`, and an error code
+`launch_config_invalid` or `launch_target_unavailable` with a separate
+`reason` describing the Core rejection.
 
 Attachment thumbnails fit within 512 × 512 pixels without enlargement and
 respect EXIF orientation. Animated images use their first frame. Files that

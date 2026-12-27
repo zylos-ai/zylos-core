@@ -37,26 +37,31 @@ function fixture(t, options = {}) {
   const readonly = new Database(file, { readonly: true, fileMustExist: true });
   const counts = { receive: 0, routes: 0, notifications: 0 };
   const c4 = createStore(db, { validateComponent: name => name === 'dashboard',
-    readConfig: () => ({ state: 'ok', config: { runtime: 'claude', session_mode: 'multi' } }) });
+    readSessionMode: () => ({ mode: 'multi', keyPresent: true }),
+    readConfig: () => ({ state: 'ok', config: { runtime: 'claude', session_mode: 'multi' } }),
+    validateModel: (_runtime, { model }) => model !== 'retired' });
   const conversations = new ChatConversations({ store: dashboard, ...options });
   let route = { decision: 'pending', runtime: 'claude' };
   let invoke;
   let queryError = false;
   let notificationMode = 'suppressed';
   const reader = { _open() { if (queryError) throw Error('private reader unavailable'); return readonly; } };
-  const realReceive = args => receive(args, {
-    db: c4,
-    queryRoute: async () => { counts.routes++; return route; },
+  const realReceive = (args, _deps, options) => receive(args, {
+    db: { ...c4, loadModelValidation: async () => {} },
+    queryRoute: async request => {
+      counts.routes++;
+      return typeof route === 'function' ? route(request) : route;
+    },
     appendEntryEvent: async () => true,
     reserveStatusNotice: () => ({ suppressed: notificationMode === 'suppressed' }),
     sendStatusNotice: () => { counts.notifications++; return { outcome: notificationMode }; },
     diagnostic() {},
-  });
+  }, options);
   const core = {
     getChannelNamespace: name => c4.getChannelNamespace(name),
     ensureChannelNamespace: name => c4.ensureChannelNamespace(name),
     isDataError,
-    receive: async args => { counts.receive++; return (invoke || realReceive)(args); },
+    receive: async (...args) => { counts.receive++; return (invoke || realReceive)(...args); },
   };
   const makeSender = () => new ChatSender({ conversations, c4Reader: reader, loadCore: async () => core, zylosDir: root });
   const sender = makeSender();
@@ -226,3 +231,98 @@ test('concurrent initial submissions share one in-flight receive for the registe
 
 // In single mode, delivery records a message queued before the switch under
 // `origin`; its conversation still finds the receipt by endpoint.
+
+const configuredFirst = { content: 'configured first message', launchConfig: { runtime: 'codex', model: 'fixture-model', effort: 'high' } };
+
+test('configured first send commits before health lookup and preserves its receipt across later sends', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  let observed;
+  f.setRoute(({ sessionGroup }) => {
+    observed = [f.rows(draft.localId).length, f.c4.resolveSessionLaunchConfig({ sessionGroup, sessionMode: 'multi' })];
+    throw Error('fixture post-commit route failure');
+  });
+  const stored = await f.sender.send(draft.id, configuredFirst);
+  assert.deepEqual(observed, [1, { ...configuredFirst.launchConfig, mode: 'override' }]);
+  assert.equal(stored.stored, true);
+  assert.equal(stored.error, 'ROUTE_QUERY_FAILED');
+  assert.equal(stored.messageId, f.rows(draft.localId)[0].id);
+  assert.deepEqual(stored.launchConfig, configuredFirst.launchConfig);
+  f.setRoute({ decision: 'pending', runtime: 'codex' });
+  await assert.rejects(f.sender.send(stored.conversationId, configuredFirst), { code: 'launch_config_not_draft' });
+  await f.sender.send(stored.conversationId, { content: 'second message' });
+  const replay = await f.makeSender().send(draft.id, configuredFirst);
+  assert.equal(replay.messageId, stored.messageId);
+  assert.deepEqual(replay.launchConfig, configuredFirst.launchConfig);
+  assert.equal(f.rows(draft.localId).length, 2);
+});
+
+test('invalid configuration rolls back and permits a different selection', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  const rejected = await f.sender.send(draft.id, { ...configuredFirst, launchConfig: { ...configuredFirst.launchConfig, model: 'retired' } });
+  assert.equal(rejected.stored, false);
+  assert.equal(rejected.preserveInput, true);
+  assert.equal(rejected.error, 'launch_config_invalid');
+  assert.equal(rejected.reason, 'MODEL_CONFIG_INVALID');
+  assert.equal(f.counts.routes, 0);
+  assert.equal(f.count('group_heads'), 0);
+  assert.equal(f.count('group_runtime_overrides'), 0);
+  const retried = await f.sender.send(draft.id, configuredFirst);
+  assert.equal(retried.stored, true);
+});
+
+test('GET preserves a frozen first send in flight and recovers its actual inbound ID after a lost result', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  let release, entered;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  f.setInvoke(async (...args) => {
+    entered();
+    await blocked;
+    await f.realReceive(...args);
+    throw Error('fixture lost receipt');
+  });
+  const pending = f.sender.send(draft.id, configuredFirst);
+  try {
+    await Promise.race([started, pending.then(() => assert.fail('receive finished before barrier'))]);
+    assert.equal((await f.sender.reconcile(draft.id)).stored, null);
+    assert.deepEqual(f.conversations.get(draft.localId).pendingLaunchConfig, configuredFirst.launchConfig);
+    for (const request of [
+      { content: configuredFirst.content },
+      { ...configuredFirst, content: 'different' },
+      { ...configuredFirst, launchConfig: { runtime: 'claude' } },
+    ]) {
+      await assert.rejects(f.sender.send(draft.id, request), { code: 'launch_config_mismatch', statusCode: 409 });
+    }
+  } finally {
+    release();
+    await pending;
+  }
+  const recovered = await f.makeSender().reconcile(draft.id);
+  assert.equal(recovered.stored, true);
+  assert.equal(recovered.messageId, f.rows(draft.localId)[0].id);
+  assert.equal(f.conversations.get(draft.localId).pendingLaunchConfig, null);
+  assert.equal(f.counts.receive, 1);
+});
+
+for (const scenario of ['absent', 'unrelated head', 'ambiguous']) {
+  test(`configured first-send reconciliation distinguishes ${scenario}`, async t => {
+    const f = fixture(t), draft = f.conversations.create();
+    f.setInvoke(() => { throw Error('fixture lost before insert'); });
+    assert.equal((await f.sender.send(draft.id, configuredFirst)).stored, null);
+    const group = f.conversations.get(draft.localId).sessionGroup;
+    if (scenario === 'unrelated head') {
+      f.c4.insertConversation('out', 'dashboard', draft.localId, configuredFirst.content, { groupName: draft.localId });
+    }
+    if (scenario === 'ambiguous') {
+      for (let i = 0; i < 2; i++) {
+        f.db.prepare(`INSERT INTO conversations(direction,channel,endpoint_id,content,status,session_group)
+          VALUES('in','dashboard',?,?,'pending',?)`).run(draft.localId, configuredFirst.content, group);
+      }
+    }
+    const result = await f.makeSender().reconcile(draft.id);
+    assert.equal(result.stored, scenario === 'ambiguous' ? null : false);
+    assert.equal(result.retryAllowed, scenario !== 'ambiguous');
+    assert.equal(f.conversations.get(draft.localId).state, scenario === 'ambiguous' ? 'unknown' : 'draft');
+    assert.equal(f.counts.receive, 1);
+  });
+}
