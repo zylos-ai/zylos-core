@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readOwnerName } from '../../comm-bridge/scripts/dashboard-source.js';
@@ -9,6 +10,7 @@ import { DREAM_RESULT_SCHEMAS, parseDreamResult, stageOneBatchSchema } from './d
 import { publishReferenceFile } from './reference-index.js';
 import { resolveAllowedMemoryPath } from './self-write.js';
 import { reviewGlobalRules, ruleReviewMaterial } from './dream-rule-review.js';
+import { PENDING_RULES, PENDING_IDENTITY_TYPES, collectReviewBacklog, markReviewDone } from './dream-review-recovery.js';
 import { readCorrections, updateCorrections, publishCorrections } from './dream-corrections.js';
 import { groupCompletedRecords, takeStageTwoBatch, halveStageTwoBatch } from './dream-stage-two-batches.js';
 import { readThinkingPatterns, thinkingPatternsPath, thinkingPatternsSummary } from './dream-thinking-patterns.js';
@@ -141,7 +143,7 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
   signal?.throwIfAborted();
   const completed = completedExtractions(batches, results);
   if (batches.length && !completed.length) return { failedBatches, failed: true, warnings };
-  const pendingCandidates = path.join(directory, 'pending-rule-candidates.json');
+  const pendingCandidates = path.join(directory, PENDING_RULES);
   const personalityTypes = new Set();
   const thinkingPath = thinkingPatternsPath(variables.OWNER_NAME);
   const thinkingBefore = completed.length ? readThinkingPatterns(root, thinkingPath) : null;
@@ -157,6 +159,7 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
   async function commit(records, result) {
     const extracted = recordsToEntries(records);
     await mutate(() => {
+      const { records: updated, personality_candidates } = updateCorrections(readCorrections(root), date, extracted);
       if (result?.rule_candidates.length) {
         const { candidates } = ruleReviewMaterial({
           root, candidates: result.rule_candidates, extracted, conversations, alertTarget, skipOwnerApproval,
@@ -165,11 +168,13 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
         durableJson(pendingCandidates, previous.concat(candidates));
         hasCandidates = true;
       }
-      const { records: updated, personality_candidates } = updateCorrections(readCorrections(root), date, extracted);
+      if (personality_candidates.length) {
+        for (const candidate of personality_candidates) personalityTypes.add(candidate.type);
+        durableJson(path.join(directory, PENDING_IDENTITY_TYPES), [...personalityTypes]);
+      }
       publishCorrections(root, updated);
       if (result?.diary) publishDiary(root, date, result.diary);
       advanceDreamCheckpoints(db, records);
-      for (const candidate of personality_candidates) personalityTypes.add(candidate.type);
     });
   }
 
@@ -264,30 +269,49 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
     if (reviewed && !cleanupCandidates.length) await weekly.markDone('rules_last_date');
   }
   signal?.throwIfAborted();
-  const candidates = hasCandidates ? JSON.parse(fs.readFileSync(pendingCandidates, 'utf8')) : [];
-  const file = path.resolve(directory, 'rule-review.json');
-  let personalityCandidates = [];
-  let review = false;
-  if (candidates.length || cleanupCandidates.length || personalityTypes.size) await mutate(() => {
-    const pending = readCorrections(root).filter(record => !record.review_outcome && personalityTypes.has(record.type));
-    personalityCandidates = [...personalityTypes].map(type => ({
+  const review = await mutate(() => {
+    const current = hasCandidates ? JSON.parse(fs.readFileSync(pendingCandidates, 'utf8')) : [];
+    const { candidates, consumed, identitySources } = collectReviewBacklog(directory, current, warnings);
+    const types = new Set([...personalityTypes, ...identitySources.keys()]);
+    const pending = types.size ? readCorrections(root).filter(record => !record.review_outcome && types.has(record.type)) : [];
+    const personalityCandidates = [...types].map(type => ({
       type, records: pending.filter(record => record.type === type),
     })).filter(candidate => new Set(candidate.records.map(record => record.date)).size >= 2);
-    review = Boolean(candidates.length || cleanupCandidates.length || personalityCandidates.length);
-    if (!review) return;
+    if (!candidates.length && !cleanupCandidates.length && !personalityCandidates.length) {
+      markReviewDone(directory, consumed);
+      return;
+    }
+
+    const reviews = path.resolve(directory, '..', 'reviews');
+    fs.mkdirSync(reviews, { recursive: true, mode: 0o700 });
+    const batch = path.join(reviews, `${date}-${randomUUID()}`);
+    fs.mkdirSync(batch, { mode: 0o700 });
+    const file = path.join(batch, 'rule-review.json');
     const material = ruleReviewMaterial({
       root, candidates: [], extracted: [], conversations: [], alertTarget, personalityCandidates, cleanupCandidates,
       skipOwnerApproval,
     });
     publishReferenceFile(file, JSON.stringify({ ...material, candidates }, null, 2) + '\n');
+
+    const recoveredRules = candidates.slice(current.length);
+    const recoveredTypes = personalityCandidates.filter(({ type }) => identitySources.has(type));
+    const sources = new Set([
+      ...recoveredRules.map(candidate => candidate.recoveredFrom),
+      ...recoveredTypes.flatMap(({ type }) => identitySources.get(type)),
+    ]);
+    const recoveryNote = sources.size
+      ? ` This includes ${recoveredRules.length} rule candidate(s) and ${recoveredTypes.length} identity type(s) recovered from earlier runs: ${[...sources].sort().join(', ')}.`
+      : '';
+    return { file, consumed, ruleCount: candidates.length, identityCount: personalityCandidates.length, recoveryNote };
   });
   if (review) {
+    const { file, consumed, ruleCount, identityCount, recoveryNote } = review;
     const reference = skipOwnerApproval ? 'dream-review-automatic.md' : 'dream-rule-review.md';
     const cleanupCount = cleanupCandidates.length ? ` plus ${cleanupCandidates.length} global rule cleanup suggestion(s)` : '';
-    const identityCheck = personalityCandidates.length
+    const identityCheck = identityCount
       ? " For Who I Am, propose a change only if it still has template wording, is clearly outdated, or the agent's name, environment, or core responsibilities have changed for the long term. Temporary assignments do not qualify."
       : '';
-    const content = `Memory dreaming found ${candidates.length} rule candidate(s) and ${personalityCandidates.length} identity candidate(s)${cleanupCount}. Read ${file} and follow references/${reference} in the zylos-memory skill.${identityCheck}`;
+    const content = `Memory dreaming found ${ruleCount} rule candidate(s) and ${identityCount} identity candidate(s)${cleanupCount}. Read ${file} and follow references/${reference} in the zylos-memory skill.${identityCheck}${recoveryNote}`;
     let enqueued = false;
     try {
       const queued = await enqueue(['enqueue', '--content', content, '--no-ack-suffix']);
@@ -295,11 +319,14 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
       enqueued = true;
     } catch {
       warnings.push({
-        zh: `记忆做梦未能将候选项加入审查队列。审查材料：${file}`,
-        en: `Memory dreaming could not queue the candidate review. Review material: ${file}`,
+        zh: `记忆做梦未能将候选项加入审查队列，下次走到审查步骤时会重试。审查材料：${file}`,
+        en: `Memory dreaming could not queue the candidate review. It will retry the next time dreaming reaches the review step. Review material: ${file}`,
       });
     }
-    if (enqueued && cleanupCandidates.length) await weekly.markDone('rules_last_date');
+    if (enqueued) {
+      await mutate(() => markReviewDone(directory, consumed));
+      if (cleanupCandidates.length) await weekly.markDone('rules_last_date');
+    }
   }
   if (thinkingBefore) {
     const summary = thinkingPatternsSummary(thinkingBefore.entries, readThinkingPatterns(root, thinkingPath).entries);

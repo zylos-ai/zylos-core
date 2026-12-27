@@ -57,9 +57,10 @@ The summary reports malformed reinforcement headers, missing pattern numbers, an
 dangling pattern references in entries added or reinforced in that round.
 
 When a round finds rule candidates, identity candidates, or global rule
-cleanup suggestions, it saves `rule-review.json`
-in the daily record directory and queues one review control for Origin. By
-default, the reviewer [requests approval](dream-rule-review.md). Set
+cleanup suggestions, it saves the material in
+`activity-monitor/memory-dreaming/reviews/<date>-<uuid>/rule-review.json`
+and queues one review control for Origin. Each batch keeps its own path across
+same-day retries. By default, the reviewer [requests approval](dream-rule-review.md). Set
 `zylos config set memory_dream_skip_owner_approval true` for
 [automatic review and notification](dream-review-automatic.md). Set it to
 `false` or unset it to restore approval. Changing Who I Am or Principles,
@@ -68,8 +69,16 @@ Dreaming reviews identity changes against the [four section definitions](identit
 An approved write replaces the selected section body or inserts the missing
 section in order. Correction evidence remains pending until the write is
 verified or the owner explicitly rejects it.
-Thinking patterns are written independently. If enqueue fails, the owner alert
-includes the path to the saved material.
+Thinking patterns are written independently. Before advancing coverage, a
+round saves its rule candidates and the types that triggered identity review.
+The next round to reach review collects these from earlier pending rounds,
+including same-day retry directories. It uses the current unreviewed
+corrections for recovered identity types. If a round ends before it updates
+the ledger, a saved type can still be reviewed when the ledger already has
+unreviewed evidence for it on two dates. If enqueue fails, the owner alert
+includes the material path and dreaming retries at the next review step.
+A successful enqueue is recorded after the queue accepts the control, so a
+crash or an uncertain queue response can cause a repeat submission.
 
 Set the weekly tidy weekday with `zylos config set memory_tidy_weekday <0–6>`
 (default 0, Sunday). If rule review or page tidy has not completed since the
