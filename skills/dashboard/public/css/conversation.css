@@ -2476,6 +2476,8 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-list-head .conversation-create { height: 32px; min-height: 32px; margin: 0; padding: 0 12px 0 8px; gap: 4px; flex: none; }
   .conversation-page .conversation-list-toolbar { padding: 0; }
   .conversation-page .conversation-tabs .wb-btn { font-size: var(--fs-text); }
+  /* --wb-h is resolved at the root, so the page's control-height remap reaches the switch track only through the token itself. */
+  .conversation-page .conversation-tabs { height: var(--wb-control-regular); }
   .conversation-page :is(.conversation-search-row, .conversation-search, .conversation-list-update) { margin: 0; }
 }
 /* Rows: 32 px round icon, name 14/600, preview 14 secondary, time 12 tertiary; the selected row is a raised
