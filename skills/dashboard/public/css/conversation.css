@@ -2537,6 +2537,9 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-sidebar { background: var(--bg); }
   .conversation-page .conversation-list-item { padding: 12px 8px; }
   .conversation-page .conversation-list-icon { width: 36px; height: 36px; }
+  /* A row holding a search field is 44 px throughout. */
+  .conversation-page .conversation-search-row .conversation-search { height: 44px; }
+  .conversation-page .conversation-search-row .conversation-search-close { width: 44px; height: 44px; }
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-message-content > .chat-message-text,
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-block-markdown { padding: 0; border: 0; border-radius: 0; background: transparent; }
 }

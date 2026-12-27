@@ -2021,7 +2021,7 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
     border-bottom: 1px solid var(--wb-line);
     background: var(--nav-bg); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
   }
-  .wb-mobile-topbar h1 { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-title-md); font-weight: var(--fw-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wb-mobile-topbar h1 { flex: 1; min-width: 0; margin: 0; font-size: var(--fs-page); line-height: var(--lh-page); font-weight: var(--fw-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .wb-mobile-brand { margin-left: 6px; font-size: var(--fs-small); font-weight: var(--fw-body); color: var(--text-muted); }
   .wb-mobile-icon-button {
     display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px;
@@ -2029,6 +2029,13 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   }
   .wb-mobile-icon-button > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .wb-mobile-icon-button:disabled { opacity: .4; cursor: default; }
+  /* A 44 px hit area around a 36 px pill, as on the desktop Overview header. */
+  .wb-mobile-text-button { display: inline-flex; flex: none; align-items: center; height: 44px; padding: 0 4px; border: 0; background: transparent; color: var(--text); cursor: pointer; }
+  .wb-mobile-text-button > span { display: inline-flex; align-items: center; height: 36px; padding: 0 16px; border-radius: 999px; background: var(--fill); font-size: var(--fs-text); font-weight: var(--fw-strong); white-space: nowrap; }
+  .wb-mobile-text-button:hover > span, .wb-mobile-text-button[aria-expanded="true"] > span { background: color-mix(in srgb, var(--text) 9%, var(--fill)); }
+  .wb-mobile-text-button:focus-visible { outline: none; }
+  .wb-mobile-text-button:focus-visible > span { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+  .wb-mobile-text-button:disabled > span { color: var(--text-muted); cursor: default; }
   html.wb-mobile-ready .wb-mobile-tabs {
     position: fixed; z-index: 40; bottom: 0; left: 0; right: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
     padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); border-top: 1px solid var(--wb-line); background: var(--nav-bg);
@@ -2538,11 +2545,11 @@ main:has(> #tab-components.active) { padding: 0; }
 }
 @media (max-width: 760px) {
   #tab-overview { padding: 16px 16px 0; }
-  /* The phone header already names the page; the host button stays at the right of the strip. */
+  /* The phone header names the page and carries Host status at its right (mobile-navigation.js). */
   .wb-ov-h1 { display: none; }
   .wb-ov-top { margin-bottom: 16px; }
   #tab-overview .wb-instance { justify-content: flex-start; }
-  #tab-overview .wb-inst-more { margin-left: auto; }
+  html.wb-mobile-ready #tab-overview .wb-inst-more { display: none; }
   .wb-ov-cards { grid-template-columns: minmax(0, 1fr); }
   .wb-ov-card { padding: 16px; }
   .wb-ov-num { font-size: var(--fs-metric-phone); line-height: var(--lh-metric-phone); }
