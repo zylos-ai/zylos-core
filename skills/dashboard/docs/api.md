@@ -1234,10 +1234,16 @@ A matching retry after activation using the original draft address returns the
 first message ID. A different request on that address returns HTTP 409
 `chat_conversation_started`. Sending a configuration to a `g:` address
 returns HTTP 400 `launch_config_not_draft`. Configured sends in single-session
-mode return HTTP 409 `not_multi`. A refused launch leaves the input available
-and reports `stored:false`, `preserveInput:true`, and an error code
-`launch_config_invalid` or `launch_target_unavailable` with a separate
-`reason` describing the Core rejection.
+mode return HTTP 409 `not_multi`.
+
+Dashboard validation of the submitted launch configuration, including its
+shape and custom model encoding, returns HTTP 400 with
+`error.code:"launch_config_invalid"`. Here `error` is an object. A Core
+launch rejection after Dashboard validation returns HTTP 200 with the send
+receipt. In that receipt, `error` is the string `launch_config_invalid` or
+`launch_target_unavailable`. Both responses include `stored:false`,
+`preserveInput:true`, and a separate `reason` with the underlying code.
+`launch_target_unavailable` is returned only in the HTTP 200 receipt.
 
 Attachment thumbnails fit within 512 × 512 pixels without enlargement and
 respect EXIF orientation. Animated images use their first frame. Files that

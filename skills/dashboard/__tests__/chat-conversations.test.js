@@ -216,6 +216,9 @@ test('concurrent initial submissions share one in-flight receive for the registe
     assert.equal(duplicate.preserveInput, true);
     assert.equal(duplicate.retryAllowed, false);
     assert.equal(duplicate.needsReconciliation, true);
+    await assert.rejects(f.sender.send(draft.id, {
+      content: 'one initial submission', launchConfig: { runtime: 'codex' },
+    }), { code: 'launch_config_mismatch', statusCode: 409 });
     assert.equal(f.counts.receive, 1);
     assert.equal(f.count('conversations'), 0);
     assert.equal(f.count('group_heads'), 0);
@@ -253,6 +256,9 @@ test('configured first send commits before health lookup and preserves its recei
   const replay = await f.makeSender().send(draft.id, configuredFirst);
   assert.equal(replay.messageId, stored.messageId);
   assert.deepEqual(replay.launchConfig, configuredFirst.launchConfig);
+  await assert.rejects(f.makeSender().send(draft.id, {
+    ...configuredFirst, launchConfig: { runtime: 'claude' },
+  }), { code: 'chat_conversation_started', statusCode: 409 });
   assert.equal(f.rows(draft.localId).length, 2);
 });
 
@@ -337,7 +343,13 @@ test('a reconciled plain first send permits a later canonical send with differen
   assert.equal(first.stored, true);
   assert.equal(first.draft, false);
   f.setInvoke(null);
-  const later = await f.makeSender().send(first.conversationId, { content: 'plain second' });
+  const restarted = f.makeSender();
+  const same = await restarted.send(first.conversationId, { content: 'plain first' });
+  assert.equal(same.stored, true);
+  assert.equal(same.error, 'chat_send_unknown');
+  assert.equal(same.messageId, first.messageId);
+  assert.equal(f.rows(draft.localId).length, 1);
+  const later = await restarted.send(first.conversationId, { content: 'plain second' });
   assert.equal(later.stored, true);
   assert.deepEqual(f.rows(draft.localId).map(row => row.content), ['plain first', 'plain second']);
 });
@@ -404,4 +416,49 @@ test('concurrent configured first sends share one receive and reject a different
     await pending;
   }
   assert.equal(f.rows(draft.localId).length, 1);
+});
+
+for (const change of ['suppressed notice', 'delivery through Origin']) {
+  test(`configured first-send recovery uses the inbound ID after ${change}`, async t => {
+    const f = fixture(t), draft = f.conversations.create();
+    let id;
+    f.setInvoke(async (...args) => {
+      const result = await f.realReceive(...args);
+      id = result.id;
+      if (change === 'suppressed notice') {
+        f.db.prepare("UPDATE conversations SET status='failed' WHERE id=?").run(id);
+        assert.equal(f.c4.markStatusNoticeSuppressed(id, {
+          sessionGroup: result.sessionGroup, channel: 'dashboard', endpointId: draft.localId,
+        }), true);
+        assert.notEqual(f.rows(draft.localId)[0].content, configuredFirst.content);
+      } else {
+        assert.equal(f.c4.claimConversation(id), true);
+        assert.equal(f.c4.markDelivered(id, { sessionGroup: 'origin' }), true);
+        assert.equal(f.rows(draft.localId)[0].session_group, 'origin');
+      }
+      throw Error('fixture lost receipt after delivery update');
+    });
+    assert.equal((await f.sender.send(draft.id, configuredFirst)).stored, null);
+    const recovered = await f.makeSender().reconcile(draft.id);
+    assert.equal(recovered.stored, true);
+    assert.equal(recovered.draft, false);
+    assert.equal(recovered.messageId, id);
+    assert.deepEqual(recovered.launchConfig, configuredFirst.launchConfig);
+    assert.equal(f.rows(draft.localId).length, 1);
+  });
+}
+
+test('a pre-upgrade sending outcome without a frozen attempt can retry with launch configuration', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  f.c4.ensureChannelNamespace('dashboard');
+  f.conversations.bind(draft.localId, 'dashboard');
+  f.conversations.markUnknown(draft.localId, 'old message');
+  f.conversations.saveOutcome(draft.localId, {
+    content: 'old message', outcome: { kind: 'sending', initial: true },
+  });
+  const sender = f.makeSender();
+  assert.equal((await sender.reconcile(draft.id)).draft, true);
+  const receipt = await sender.send(draft.id, { ...configuredFirst, retry: true });
+  assert.equal(receipt.stored, true);
+  assert.deepEqual(receipt.launchConfig, configuredFirst.launchConfig);
 });

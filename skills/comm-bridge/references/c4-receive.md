@@ -96,7 +96,7 @@ When `--json` is passed, all output uses structured JSON on stdout.
 {"ok": false, "error": {"code": "INVALID_ARGS", "message": "--content is required", "persisted": []}}
 ```
 
-Errors include `INVALID_ARGS`, group validation codes, `DB_BUSY`, `INTERNAL_ERROR`, `UNHEALTHY_NOTIFY_FAILED` and `UNHEALTHY_NOTIFY_UNCERTAIN`. A postcommit notice error retains the inbound row and reports `persisted:["D1"]` with its id. An unknown commit state uses `persisted:null`. Do not automatically retry an uncertain or already committed inbound call.
+Errors include `INVALID_ARGS`, group validation codes, `DB_BUSY`, `INTERNAL_ERROR`, `UNHEALTHY_NOTIFY_FAILED` and `UNHEALTHY_NOTIFY_UNCERTAIN`. A postcommit notice error retains the inbound row and reports `persisted:["D1"]` with its id. An unknown commit state uses `persisted:null`. For an in-process Dashboard first send using `options.launchConfig`, a postcommit error puts the numeric message ID in `persisted` and repeats it in `id`. This includes `ROUTE_QUERY_FAILED` when the health query fails after the transaction commits. Do not automatically retry an uncertain or already committed inbound call.
 
 ## Fail-Open Behavior
 

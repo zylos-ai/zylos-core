@@ -86,13 +86,18 @@ for (const [reason, seed] of [
   });
 }
 
-test('configured first receive rejects Origin and single-session mode', t => {
+test('configured first receive rejects single-session mode', t => {
   const { db, store } = fixture(t, {
     readConfig: () => ({ state: 'ok', config: { runtime: 'claude', session_mode: 'single' } }),
   });
   assert.throws(() => insert(store), { code: 'launch_target_unavailable', reason: 'not_multi', persisted: [] });
-  assert.throws(() => store.insertConversation('in', 'dashboard', 'origin', 'first', { launch }),
-    { code: 'INVALID_ARGS', persisted: [] });
+  for (const table of tables) assert.equal(count(db, table), 0, table);
+});
+
+test('configured first receive rejects the fixed Origin address in multi-session mode', t => {
+  const { db, store } = fixture(t);
+  assert.throws(() => store.insertConversation('in', 'dashboard', 'origin', 'first', { groupName: 'origin', launch }),
+    { code: 'launch_target_unavailable', reason: 'target_mismatch', persisted: [] });
   for (const table of tables) assert.equal(count(db, table), 0, table);
 });
 
@@ -104,6 +109,7 @@ for (const health of ['ok', 'auth_failed']) {
     const observed = [];
     const result = await receive(['--channel', 'dashboard', '--endpoint', 'draft', '--session-group', 'draft', '--content', 'first'], {
       db: { ...store, loadModelValidation: async () => validation.push('ready') },
+      readSessionMode: () => ({ mode: 'multi', keyPresent: true }),
       queryRoute: request => queryRoute(request, {
         ipcRoute: async () => { throw Error('fixture IPC unavailable'); },
         fallbackFileRoute: routeRequest => fallbackFileRoute(routeRequest, {
