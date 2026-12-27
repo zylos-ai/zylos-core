@@ -2454,3 +2454,87 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-media-viewer-stage { justify-content:center; }
   .conversation-media-viewer-stage>img { max-width:100%; }
 }
+
+/* ─── Conversations on the visual standard (visual-design.md sections 1–6, 8.2): the five type sizes, list column
+   336 px with a 24 px title, Selected row and Asleep avatar roles, 16 px bubbles with a thin border, pill composer.
+   Legacy size variables map onto the standard's scale inside the page. ─── */
+.conversation-page {
+  --fs-micro: var(--fs-support); --fs-tiny: var(--fs-support); --fs-badge: var(--fs-support); --fs-caption: var(--fs-support);
+  --fs-small: var(--fs-support); --fs-control: var(--fs-text); --fs-body-sm: var(--fs-text); --fs-body: var(--fs-text);
+  --fs-title-md: var(--fs-title); --fs-title-lg: var(--fs-page);
+  --wb-control-compact: 32px; --wb-control-regular: 36px;
+}
+.conversation-list-head { display: none; }
+@media (min-width: 761px) {
+  .conversation-page .conversation-sidebar { width: 336px; min-width: 336px; padding: 0 12px 12px; gap: 8px; background: var(--list-bg); border-right-color: var(--border); }
+  .conversation-page .conversation-detail { min-width: 425px; }
+  .conversation-list-head { display: flex; align-items: center; gap: 4px; height: 72px; flex: none; }
+  .conversation-list-heading { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-page); line-height: var(--lh-page); font-weight: var(--fw-strong); letter-spacing: -.01em; }
+  .conversation-page .conversation-list-head .conversation-reload { width: 32px; height: 32px; min-height: 32px; flex: none; color: var(--text-dim); }
+  .conversation-page .conversation-list-head .conversation-create { height: 32px; min-height: 32px; margin: 0; padding: 0 12px 0 8px; gap: 4px; flex: none; }
+  .conversation-page .conversation-list-toolbar { padding: 0; }
+  .conversation-page .conversation-tabs .wb-btn { font-size: var(--fs-text); }
+  .conversation-page :is(.conversation-search-row, .conversation-search, .conversation-list-update) { margin: 0; }
+}
+/* Rows: 32 px round icon, name 14/600, preview 14 secondary, time 12 tertiary; the selected row is a raised
+   card-colored row with a thin border; hover is a light wash. */
+.conversation-page .conversation-list-item { gap: 12px; padding: 12px; margin: 2px 0; min-height: 64px; border: 0; border-radius: 12px; }
+.conversation-page .conversation-list-item:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.conversation-page .conversation-list-item.selected { border: 0; background: var(--sel-bg); box-shadow: 0 0 0 1px var(--sel-line); }
+.conversation-page .conversation-list-item:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.conversation-page .conversation-list-icon { width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--fill); color: var(--text-dim); --conversation-ring-inset: -4px; --conversation-ring-radius: 50%; }
+/* Asleep: the Light fill with a Secondary-text icon, never reduced opacity. */
+.conversation-page .conversation-list-icon[data-presence=offline] { opacity: 1; background: var(--fill); color: var(--text-dim); }
+.conversation-page .conversation-pin-badge:not([hidden]) { inset: -2px auto auto -2px; width: 10px; height: 10px; border-radius: 0; }
+.conversation-page .conversation-list-body { gap: 2px; }
+.conversation-page .conversation-list-title strong { font-size: var(--fs-text); line-height: var(--lh-text); font-weight: var(--fw-strong); }
+.conversation-page .conversation-list-time { padding-left: 8px; color: var(--text-muted); font-size: var(--fs-support); line-height: var(--lh-support); }
+.conversation-page .conversation-list-time.conversation-list-time-unread { color: var(--text); font-weight: var(--fw-strong); }
+.conversation-page .conversation-list-item .chat-preview { font-size: var(--fs-text); line-height: var(--lh-text); color: var(--text-dim); }
+.conversation-page .conversation-unread-dot { background: var(--c-primary); }
+.conversation-page .conversation-unread-dot.conversation-unread-count { color: var(--on-primary); font-size: var(--fs-support); }
+.conversation-page .conversation-draft { border: 0; padding: 0 6px; border-radius: 999px; background: var(--warn-fill); color: var(--warn-text); font-size: var(--fs-support); line-height: var(--lh-support); }
+.conversation-page .conversation-list-channel { font-size: var(--fs-support); }
+
+/* Thread header: title 16/600, subtitle 12 tertiary. */
+.conversation-page .conversation-header { border-bottom-color: var(--border); }
+.conversation-page .conversation-title-line h2 { font-size: var(--fs-title); line-height: var(--lh-title); }
+.conversation-page .conversation-subtitle { color: var(--text-muted); font-size: var(--fs-support); line-height: var(--lh-support); }
+.conversation-page .conversation-header-actions .wb-btn { font-size: var(--fs-text); }
+@media (max-width: 1000px) and (min-width: 761px) {
+  .conversation-page .conversation-header-actions .wb-btn { font-size: 0; }
+}
+
+/* Messages: bubbles 16 px radius with a thin border; own messages in the own-message fill. */
+.conversation-page .chat-message-text { font-size: var(--fs-text); line-height: 22px; }
+.conversation-page .chat-in .chat-message-content { padding: 12px 16px; border: 1px solid var(--bubble-own-line); border-radius: 16px; background: var(--bubble-own); }
+.conversation-page .chat-in .conversation-avatar { color: var(--text-dim); background: var(--fill); }
+.conversation-page .chat-out .chat-message-content > .chat-message-text,
+.conversation-page .chat-block-markdown { padding: 12px 16px; border: 1px solid var(--bubble-ai-line); border-radius: 16px; background: var(--bubble-ai); box-shadow: none; }
+.conversation-page .chat-block-markdown > .chat-message-text { border: 0; border-radius: 0; }
+.conversation-page .conversation-avatar { background: var(--fill); }
+.conversation-page .conversation-message-meta, .conversation-page .chat-message-author { font-size: var(--fs-support); line-height: var(--lh-support); }
+.conversation-page .conversation-day { color: var(--text-muted); font-size: var(--fs-support); }
+.conversation-page .conversation-day:before, .conversation-page .conversation-day:after { background: var(--divider); }
+.conversation-markdown table th { font-weight: var(--fw-body); color: var(--text-dim); }
+
+/* Composer: one pill-like field in the input colors, blue focus ring; send is the primary circle. */
+.conversation-page .conversation-composer { border-top-color: var(--border); }
+.conversation-page .conversation-compose-box { padding: 6px; border: 1px solid var(--input-line); border-radius: 26px; background: var(--input-bg); box-shadow: 0 1px 3px color-mix(in srgb, #000 5%, transparent); }
+.conversation-page .conversation-compose-box:has(.conversation-input:focus) { border-color: var(--border-focus); outline: 1px solid var(--border-focus); outline-offset: 0; }
+.conversation-page .conversation-input { padding-inline: 10px; font-size: var(--fs-text); line-height: var(--lh-text); }
+.conversation-page .conversation-compose-box > .conversation-attach,
+.conversation-page .conversation-compose-box > .conversation-mic,
+.conversation-page .conversation-compose-box > .conversation-send[data-action=send] { border-radius: 50%; }
+.conversation-page .conversation-compose-hint { color: var(--text-muted); font-size: var(--fs-support); }
+
+@media (max-width: 760px) {
+  /* Phone reading and typing use the 16 step (also keeps iOS from zooming the composer on focus). */
+  .conversation-page .chat-message-text, .conversation-page .conversation-input { font-size: var(--fs-title); line-height: 24px; }
+  .conversation-page .conversation-sidebar { background: var(--bg); }
+  .conversation-page .conversation-list-item { padding: 12px 8px; }
+  .conversation-page .conversation-list-icon { width: 36px; height: 36px; }
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-message-content > .chat-message-text,
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-block-markdown { padding: 0; border: 0; border-radius: 0; background: transparent; }
+  .conversation-page .conversation-compose-box { border-radius: 24px; }
+}

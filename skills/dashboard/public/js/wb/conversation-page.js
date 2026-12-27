@@ -308,7 +308,7 @@ export function mountConversationPage({
   const externalTabLabel = node('span', t('chat.external'), 'conversation-mobile-label');
   tabButtons.external.append(externalTabLabel);
   const reload = action('refresh', () => state.refresh(), 'restart', 'wb-icon-btn conversation-reload');
-  listToolbar.append(tabs, reload);
+  listToolbar.append(tabs);
   const create = action('create', async () => {
     if (creationPending || state.snapshot().creatingDraft || !state.snapshot().canCreate) {
       return;
@@ -365,7 +365,10 @@ export function mountConversationPage({
   const deletionNotice = node('p', undefined, 'chat-notice conversation-deletion-notice');
   deletionNotice.setAttribute('role', 'status');
   deletionNotice.hidden = true;
-  sidebar.append(listToolbar, create, externalSection, searchRow, newConversations, list, deletionNotice, listNotice, searchOpen);
+  // Desktop: the column title with Refresh and New on one row (phones name the page in the top bar instead).
+  const listHead = node('div', undefined, 'conversation-list-head');
+  listHead.append(node('h2', t('chat.title'), 'conversation-list-heading'), reload, create);
+  sidebar.append(listHead, listToolbar, externalSection, searchRow, newConversations, list, deletionNotice, listNotice, searchOpen);
   const detail = node('section', undefined, 'conversation-detail');
   detail.setAttribute('aria-label', t('chat.history'));
   const header = node('header', undefined, 'conversation-header');

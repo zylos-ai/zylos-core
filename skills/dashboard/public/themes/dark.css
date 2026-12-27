@@ -48,6 +48,9 @@
   --data-soft: #36415c;
   --bubble-own: #1f2a35;
   --bubble-ai: #242323;
+  --bubble-own-line: #2b3947;
+  --bubble-ai-line: #333232;
+  --list-bg: #1a1919;
   --state-offline: #5e5d5b;
   --state-idle: #5cb352;
   --state-busy: #d9ad3c;
