@@ -1,8 +1,9 @@
-// covers: skills/dashboard/public/css/conversation.css skills/dashboard/public/js/wb/chat-view.js skills/dashboard/public/js/wb/chat-blocks.js skills/dashboard/__tests__/helpers/chat-integration-harness.js skills/dashboard/__tests__/helpers/chat-integration-api.js
+// covers: skills/dashboard/public/css/conversation.css skills/dashboard/public/js/wb/chat-view.js skills/dashboard/public/js/wb/chat-blocks.js skills/dashboard/public/js/wb/conversation-content.js skills/dashboard/__tests__/helpers/chat-integration-harness.js skills/dashboard/__tests__/helpers/chat-integration-api.js
 // Boundary: the narrow-message layout rule for `columns` rows in conversation.css against the
 // DOM the message renderer builds (row class, sidebar layout, data-block-type on each child).
-// Run when: those columns rules, the columns/section rendering in chat-view.js, or the
-// data-block-type marking in chat-blocks.js change. Skipped unless ZYLOS_CHAT_INTEGRATION=1.
+// Run when: those columns rules, the columns/section rendering in chat-view.js, the
+// data-block-type marking in chat-blocks.js, or the composed-content wrapper in
+// conversation-content.js change. Skipped unless ZYLOS_CHAT_INTEGRATION=1.
 // Isolation: run only on the dedicated test runner under a test OS user with TZ=Asia/Singapore,
 // never against a live instance. createChatSandbox gives the case its own HOME, ZYLOS_DIR,
 // PM2_HOME, short TMPDIR, tmux socket and test databases; the browser reaches only the fixture server.
