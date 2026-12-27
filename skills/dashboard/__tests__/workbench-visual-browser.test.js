@@ -178,3 +178,17 @@ test('Overview stays Live when the group search alone fails', options, async t =
   assert.equal(state.searchFailed, true);
   assert.match(state.status, /^Live · updated \d{2}:\d{2}:\d{2}$/);
 });
+
+test('Overview stays Live when refreshing shown search results fails', options, async t => {
+  const failing = { search: false };
+  const page = await openPage(t, 1292, params => params.has('q') && failing.search);
+  await page.locator('#wb-board .wb-row').first().waitFor();
+  const searched = page.waitForResponse(response => new URL(response.url()).searchParams.has('q') && response.status() === 200);
+  await page.locator('#wb-search').fill('origin');
+  await searched;
+  // The next Overview poll reads the groups and then refreshes the shown search; only the search refresh fails.
+  failing.search = true;
+  await page.waitForResponse(response => new URL(response.url()).searchParams.has('q') && response.status() === 503, { timeout: 12_000 });
+  await page.locator('#wb-attention').getByText('Unable to read data', { exact: true }).waitFor();
+  assert.match(await page.locator('#wb-instance [role="status"]').textContent(), /^Live · updated \d{2}:\d{2}:\d{2}$/);
+});

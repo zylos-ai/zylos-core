@@ -332,14 +332,18 @@ export function mountWorkbench({ document = globalThis.document, window = global
       const previous = snapshot, previousSearch = searchPage;
       const next = await readGroupSnapshot(read, { signal, side: groupSide, pages: groupDepth, counts: pushedCounts, instance: pushedCounts ? snapshot?.instance : null });
       const missing = await readMissingRows(previous, next, signal);
-      let nextSearch, missingSearch;
+      let nextSearch, missingSearch, searchFailed = false;
+      // A failed refresh of the shown search results keeps them and reports a search problem; the Overview read
+      // itself succeeded, so its snapshot and update time are kept.
       if (previousSearch && previousSearch.q === search.query()) {
-        nextSearch = await readGroupPages(read, { signal, q: previousSearch.q, pages: searchDepth });
-        missingSearch = await readMissingRows(previousSearch, nextSearch, signal);
+        try {
+          nextSearch = await readGroupPages(read, { signal, q: previousSearch.q, pages: searchDepth });
+          missingSearch = await readMissingRows(previousSearch, nextSearch, signal);
+        } catch { nextSearch = undefined; missingSearch = undefined; searchFailed = true; }
       }
-      return { next, missing, previousSearch, nextSearch, missingSearch };
+      return { next, missing, previousSearch, nextSearch, missingSearch, searchFailed };
     }, REQUEST_TIMEOUT_MS),
-    onSnapshot: ({ next, missing, previousSearch, nextSearch, missingSearch }) => {
+    onSnapshot: ({ next, missing, previousSearch, nextSearch, missingSearch, searchFailed }) => {
       if (snapshot) {
         const rows = keepGroupOrder(snapshot.rows, next.rows, missing, groupPending);
         next = groupSnapshot(next.instance, next.groupCounts, { ...next, rows, nextCursor: snapshot.nextCursor });
@@ -349,7 +353,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
         searchPage = { ...searchPage, rows: keepGroupOrder(searchPage.rows, nextSearch.rows, missingSearch, searchPending) };
       }
       groupDetail.updateSnapshot(snapshot);
-      error = null; pollFailed = false;
+      error = searchFailed ? true : null; pollFailed = false;
       lastSuccess = Date.now();
       redraw();
       refreshActivity();
