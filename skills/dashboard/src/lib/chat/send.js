@@ -376,7 +376,7 @@ export class ChatSender {
         if (launchConfig && outcome.kind === 'not_stored') {
           return { ...this._receipt(row, { initial }), launchConfig };
         }
-        if (!launchConfig && outcome.kind === 'unknown') {
+        if (outcome.kind === 'unknown') {
           this.inflight.delete(row.localId);
           return this._reconcile(row, initial);
         }

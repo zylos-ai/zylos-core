@@ -301,9 +301,8 @@ test('GET preserves a frozen first send in flight and recovers its actual inboun
     }
   } finally {
     release();
-    await pending;
   }
-  const recovered = await f.makeSender().reconcile(draft.id);
+  const recovered = await pending;
   assert.equal(recovered.stored, true);
   assert.equal(recovered.messageId, f.rows(draft.localId)[0].id);
   assert.equal(f.conversations.get(draft.localId).pendingLaunchConfig, null);
@@ -313,19 +312,20 @@ test('GET preserves a frozen first send in flight and recovers its actual inboun
 for (const scenario of ['absent', 'unrelated head', 'ambiguous']) {
   test(`configured first-send reconciliation distinguishes ${scenario}`, async t => {
     const f = fixture(t), draft = f.conversations.create();
-    f.setInvoke(() => { throw Error('fixture lost before insert'); });
-    assert.equal((await f.sender.send(draft.id, configuredFirst)).stored, null);
-    const group = f.conversations.get(draft.localId).sessionGroup;
-    if (scenario === 'unrelated head') {
-      f.c4.insertConversation('out', 'dashboard', draft.localId, configuredFirst.content, { groupName: draft.localId });
-    }
-    if (scenario === 'ambiguous') {
-      for (let i = 0; i < 2; i++) {
-        f.db.prepare(`INSERT INTO conversations(direction,channel,endpoint_id,content,status,session_group)
-          VALUES('in','dashboard',?,?,'pending',?)`).run(draft.localId, configuredFirst.content, group);
+    f.setInvoke(() => {
+      const group = f.conversations.get(draft.localId).sessionGroup;
+      if (scenario === 'unrelated head') {
+        f.c4.insertConversation('out', 'dashboard', draft.localId, configuredFirst.content, { groupName: draft.localId });
       }
-    }
-    const result = await f.makeSender().reconcile(draft.id);
+      if (scenario === 'ambiguous') {
+        for (let i = 0; i < 2; i++) {
+          f.db.prepare(`INSERT INTO conversations(direction,channel,endpoint_id,content,status,session_group)
+            VALUES('in','dashboard',?,?,'pending',?)`).run(draft.localId, configuredFirst.content, group);
+        }
+      }
+      throw Error('fixture lost first receipt');
+    });
+    const result = await f.sender.send(draft.id, configuredFirst);
     assert.equal(result.stored, scenario === 'ambiguous' ? null : false);
     assert.equal(result.retryAllowed, scenario !== 'ambiguous');
     assert.equal(f.conversations.get(draft.localId).state, scenario === 'ambiguous' ? 'unknown' : 'draft');
@@ -359,6 +359,8 @@ test('a reconciled plain first send that did not commit can retry with revised c
   f.setInvoke(() => { throw Error('fixture failed before insert'); });
   const first = await f.sender.send(draft.id, { content: 'original plain content' });
   assert.equal(first.draft, true);
+  assert.equal(first.stored, false);
+  assert.equal(first.preserveInput, true);
   assert.equal(first.retryAllowed, true);
   f.setInvoke(null);
   const retry = await f.makeSender().send(draft.id, { content: 'revised plain content', retry: true });
@@ -368,8 +370,12 @@ test('a reconciled plain first send that did not commit can retry with revised c
 
 test('a completed uncertain configured attempt is reconciled before comparing a revised retry', async t => {
   const f = fixture(t), draft = f.conversations.create();
-  f.setInvoke(() => { throw Error('fixture failed before insert'); });
+  f.setInvoke(() => {
+    f.setQueryError(true);
+    throw Error('fixture failed before insert');
+  });
   assert.equal((await f.sender.send(draft.id, configuredFirst)).stored, null);
+  f.setQueryError(false);
   f.setInvoke(null);
   const revised = { content: 'revised', launchConfig: { runtime: 'claude' }, retry: true };
   const receipt = await f.makeSender().send(draft.id, revised);
@@ -438,8 +444,7 @@ for (const change of ['suppressed notice', 'delivery through Origin']) {
       }
       throw Error('fixture lost receipt after delivery update');
     });
-    assert.equal((await f.sender.send(draft.id, configuredFirst)).stored, null);
-    const recovered = await f.makeSender().reconcile(draft.id);
+    const recovered = await f.sender.send(draft.id, configuredFirst);
     assert.equal(recovered.stored, true);
     assert.equal(recovered.draft, false);
     assert.equal(recovered.messageId, id);

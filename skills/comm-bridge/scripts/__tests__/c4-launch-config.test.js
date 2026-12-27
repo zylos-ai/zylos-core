@@ -103,9 +103,9 @@ test('configured first receive rejects the fixed Origin address in multi-session
 
 for (const health of ['ok', 'auth_failed']) {
   test(`configured first receive file fallback uses the committed runtime when its health is ${health}`, async t => {
-    const { db, store } = fixture(t);
-    mkdirSync(path.join(SKILLS_DIR, 'dashboard'), { recursive: true });
     const validation = [];
+    const { db, store } = fixture(t, { validateModel: () => validation.length === 1 });
+    mkdirSync(path.join(SKILLS_DIR, 'dashboard'), { recursive: true });
     const observed = [];
     const result = await receive(['--channel', 'dashboard', '--endpoint', 'draft', '--session-group', 'draft', '--content', 'first'], {
       db: { ...store, loadModelValidation: async () => validation.push('ready') },
@@ -133,3 +133,24 @@ for (const health of ['ok', 'auth_failed']) {
     assert.equal(result.id, db.prepare('SELECT id FROM conversations').get().id);
   });
 }
+
+test('configured first receive preserves the message ID when sending a status notice throws', async t => {
+  const { db, store } = fixture(t);
+  mkdirSync(path.join(SKILLS_DIR, 'dashboard'), { recursive: true });
+  const cause = new Error('fixture notice send failed');
+  await assert.rejects(receive(['--channel', 'dashboard', '--endpoint', 'draft', '--session-group', 'draft', '--content', 'first'], {
+    db: store,
+    readSessionMode: () => ({ mode: 'multi', keyPresent: true }),
+    queryRoute: async () => ({ decision: 'pending', runtime: 'codex', health: 'auth_failed' }),
+    reserveStatusNotice: () => ({ suppressed: false }),
+    sendStatusNotice: async () => { throw cause; },
+    appendEntryEvent: async () => {},
+  }, { launchConfig: { runtime: 'codex' } }), error => {
+    const { id } = db.prepare('SELECT id FROM conversations').get();
+    assert.equal(error.code, 'UNHEALTHY_NOTIFY_UNCERTAIN');
+    assert.equal(error.id, id);
+    assert.deepEqual(error.persisted, [id]);
+    assert.equal(error.cause, cause);
+    return true;
+  });
+});
