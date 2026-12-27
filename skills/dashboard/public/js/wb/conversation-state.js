@@ -6,6 +6,7 @@ import { asDate } from './conversation-time.js';
 import { normalizeChatSubscription, chatSubscriptionKey, matchesChatEvent } from './conversation-push.js';
 import { answerDisplay } from './chat-answer.js';
 import { composeContent, storedContent, contentBytes, MAX_ANNOTATIONS, MAX_CONTENT_BYTES } from './chat-compose-text.js';
+import { validLaunchConfig } from './launch-config.js';
 const merge = (old, rows) => [...new Map([...old, ...rows].map(row => [row.id, row])).values()];
 const base = '/api/conversations';
 const pathFor = id => `${base}/${encodeURIComponent(id)}`;
@@ -128,6 +129,16 @@ export function createConversationState({
     else { current.pending = null; persistCompose(current); }
   }
   const composeEditable = current => !!current && snapshot().canWrite && !current.sending && !current.pending;
+  /**
+   * The AI configuration a new conversation's open send carries, which a retry must repeat: the one kept with the
+   * pending content, else the one the server reports for the open outcome. undefined when no send is open.
+   */
+  function frozenLaunch(current) {
+    if (!current) return undefined;
+    if (current.pending && Object.hasOwn(current.pending, 'launchConfig')) return current.pending.launchConfig;
+    const remote = current.conversation?.pendingLaunchConfig;
+    return current.pending || current.retryRequired || remote != null ? remote ?? null : undefined;
+  }
   const blank = () => ({
     groupPresence: null,
     groupWorking: null,
@@ -156,6 +167,12 @@ export function createConversationState({
     annotations: [],
     annotationSeq: 0,
     pending: null,
+    // A new conversation's chosen AI configuration, sent with its first message. Kept only in memory (a reload
+    // forgets it); a send awaiting its outcome keeps its own copy in `pending`.
+    launchConfig: null,
+    // Counts sends refused because the chosen configuration is no longer valid, so the page reopens the editor once each.
+    launchRefusals: 0,
+    errorReason: null,
     draftId: null,
     draftUnsaved: false,
     receipt: null,
@@ -211,7 +228,8 @@ export function createConversationState({
     canWrite: writable(),
     // Origin keeps its name in both views.
     canRename: writable() && !isOriginConversation(selectedId),
-    canCreate: active && !blocked && tab === 'mine' && mode === 'multi'
+    canCreate: active && !blocked && tab === 'mine' && mode === 'multi',
+    launch: { selected: cell()?.launchConfig ?? null, frozen: frozenLaunch(cell()) }
   });
   const emit = () => {
     if (!destroyed) for (const listener of listeners) listener(snapshot());
@@ -1498,12 +1516,17 @@ export function createConversationState({
       navigation = selectedVersion,
       text = current.input,
       attachmentIds = [...attachments];
-    current.pending = { content: payload.content, quote: payload.quote, answered: false };
+    // Only a new conversation's first send carries a configuration; a retry repeats the one it was first sent with.
+    const initial = id.startsWith('d:');
+    const frozen = frozenLaunch(current);
+    const launchConfig = !initial ? null : frozen !== undefined ? frozen : current.launchConfig ?? null;
+    current.pending = { content: payload.content, quote: payload.quote, answered: false, ...(initial ? { launchConfig } : {}) };
     persistCompose(current);
     let outcome = null;
     accelerate();
     current.sending = true;
     current.error = null;
+    current.errorReason = null;
     error = null;
     emit();
     const sendIdentity = openedIdentity;
@@ -1514,6 +1537,7 @@ export function createConversationState({
           content: payload.content,
           ...(payload.quote ? { quote: Number(payload.quote) } : {}),
           ...(attachmentIds.length ? { attachments: attachmentIds } : {}),
+          ...(launchConfig ? { launchConfig } : {}),
           ...(retry ? {
             retry: true
           } : {})
@@ -1534,6 +1558,10 @@ export function createConversationState({
       else if (result.stored === null) current.pending = { ...current.pending, answered: true };
       else current.pending = null;
       if (result.error) current.error = result.error;
+      if (result.error) current.errorReason = typeof result.reason === 'string' ? result.reason : null;
+      // Started, the conversation has its saved configuration; refused, the configuration it was sent with stays chosen.
+      if (initial) current.launchConfig = result.stored === true ? null : result.stored === false ? launchConfig : current.launchConfig;
+      if (initial && result.stored === false && result.error === 'launch_config_invalid') current.launchRefusals++;
       const canonical = result.conversationId || id;
       const ownSend = result.stored === true;
       if (ownSend && valid(e) && tab === currentTab) {
@@ -1569,6 +1597,25 @@ export function createConversationState({
       }
     } catch (err) {
       if (!destroyed && !blocked && sendIdentity === openedIdentity && identityValue() === openedIdentity
+        && errorCode(err) === 'launch_config_mismatch') {
+        // The open first send was made with other content or another configuration (its copy here was lost):
+        // read what the server froze, so a retry repeats exactly that.
+        current.pending = null;
+        current.retryRequired = true;
+        current.receipt = { stored: null, needsReconciliation: true, retryAllowed: false, preserveInput: true };
+        await run(() => request(pathFor(id)), data => {
+          current.conversation = data.conversation;
+          current.receipt = data;
+          current.retryRequired = data.stored === null;
+          const content = data.conversation?.pendingContent;
+          if (data.stored === null && typeof content === 'string') {
+            current.input = content;
+            current.pending = { content, quote: null, answered: true, launchConfig: data.conversation.pendingLaunchConfig ?? null };
+          }
+          emit();
+        }, e, current);
+        persistCompose(current);
+      } else if (!destroyed && !blocked && sendIdentity === openedIdentity && identityValue() === openedIdentity
         && err?.payload?.conversationId && err.payload.preserveInput) {
         outcome = err.payload;
         const canonical = err.payload.conversationId;
@@ -1605,6 +1652,11 @@ export function createConversationState({
         failure(err, e);
       } else if (sendIdentity === openedIdentity && !blocked) {
         current.error = err?.code || err?.payload?.error?.code || err?.message || 'chat_request_failed';
+        current.errorReason = typeof err?.payload?.reason === 'string' ? err.payload.reason : null;
+        if (initial && err?.status && current.error === 'launch_config_invalid') {
+          current.launchConfig = launchConfig;
+          current.launchRefusals++;
+        }
         if (valid(e)) emit();
       }
     } finally {
@@ -1760,6 +1812,14 @@ export function createConversationState({
     },
     refreshQuestions() {
       return cell() && questions(cell(), selectedId, tab, false, epoch, null, false, true);
+    },
+    /** Chooses a new conversation's AI configuration for its first message; refused while a send is open. */
+    setLaunchConfig(value) {
+      const current = cell();
+      if (!composeEditable(current) || !selectedId?.startsWith('d:') || !validLaunchConfig(value)) return false;
+      current.launchConfig = value;
+      emit();
+      return true;
     },
     setInput(value) {
       const current = cell();

@@ -25,6 +25,8 @@ function createFixture({
   savedEffort = '',
   metaOverrides = {},
   extraMeta = {},
+  key = 'dashboard:test',
+  renderOptions = {},
 } = {}) {
   const document = createDocument();
   const root = document.createElement('div');
@@ -80,7 +82,7 @@ function createFixture({
     error: null,
   };
   const controller = {
-    key: 'dashboard:test',
+    key,
     state,
     loadMeta: async () => state.meta[runtime],
     loadThreshold: async () => {},
@@ -93,7 +95,7 @@ function createFixture({
   };
   const render = () => {
     root.replaceChildren();
-    renderGroupConfig(root, controller, { document, defaultRuntime, onSave: controller.save });
+    renderGroupConfig(root, controller, { document, defaultRuntime, onSave: controller.save, ...renderOptions });
   };
   render();
   const findCheckbox = () => allNodes(root).find(n => n.tagName === 'INPUT' && n.type === 'checkbox');
@@ -594,4 +596,19 @@ test('saving an override group to follow the default drops the late override rep
   await tick();
   assert.equal(f.shows('wb.config.modelNotOffered'), false, 'the earlier override reply is dropped');
   assert.ok(f.texts().includes('wb.config.defaultNotOffered: Gemini Neon · xhigh'));
+});
+
+test('a new conversation applies its choice under its own label and names a missing engine without a group command', () => {
+  const texts = f => allNodes(f.root).map(node => node.textContent);
+  for (const key of ['dashboard:test', null]) {
+    const f = createFixture({ runtime: 'claude', savedRuntimeMode: 'override', savedRuntime: 'claude', key,
+      renderOptions: { notFound: ['codex'], ...(key ? {} : { saveLabel: 'chat.launch.apply' }) } });
+    const engine = f.findSelect('wb.term.runtime');
+    engine.value = 'codex';
+    engine.dispatch('change');
+    f.render();
+    assert.equal(Boolean(f.findButton('chat.launch.apply')), key == null);
+    assert.equal(texts(f).includes('wb.runtimeNotFound'), key != null);
+    assert.equal(texts(f).includes('chat.launch.runtimeNotFound'), key == null);
+  }
 });
