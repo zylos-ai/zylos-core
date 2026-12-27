@@ -370,7 +370,8 @@ export function mountConversationPage({
   const listHide = action('chat.page.hideList', () => toggleList(), 'panel', 'wb-icon-btn conversation-list-hide');
   listHide.dataset.action = 'listHide';
   const listHead = node('div', undefined, 'conversation-list-head');
-  listHead.append(listHide, node('h2', t('chat.title'), 'conversation-list-heading'), reload, create);
+  const listHeading = node('h2', t('chat.title'), 'conversation-list-heading');
+  listHead.append(listHide, listHeading, reload, create);
   sidebar.append(listHead, listToolbar, externalSection, searchRow, newConversations, list, deletionNotice, listNotice, searchOpen);
   const detail = node('section', undefined, 'conversation-detail');
   detail.setAttribute('aria-label', t('chat.history'));
@@ -2306,6 +2307,7 @@ export function mountConversationPage({
       button.setAttribute('aria-label', label(key));
       if (tip) button.title = label(key);
     }
+    text(listHeading, t('chat.title'));
     text(gapLabel, t('chat.page.historyGap'));
     text(hint, t('chat.page.sendHintShort'));
     text(externalTabLabel, t('chat.external'));
@@ -2381,6 +2383,8 @@ export function mountConversationPage({
       cards.clear();
       foldedInRun = new Map();
       liveFrom = null;
+      // Another conversation opens with its work as one closed line.
+      liveArea?.refold();
     }
     if (switched && s.selectedId) {
       mobileDetail(true);

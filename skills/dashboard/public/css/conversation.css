@@ -110,7 +110,6 @@
   flex:none;
   color:var(--text-dim)
 }
-/* The header shows the agent the conversation is with, the viewed machine's shared avatar (machine-avatar.js). */
 .conversation-list-icon { position:relative; --conversation-ring-inset:-5.5px; --conversation-ring-radius:12.5px; }
 /* The group's state as the conversation header shows it: a 2px ring 2.5px outside the icon in that state's color.
    Working turns a three-quarter arc once every 2s; offline fades the icon; an unreadable state draws nothing. */
@@ -2545,8 +2544,6 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-message-content > .chat-message-text,
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) .chat-block-markdown { padding: 0; border: 0; border-radius: 0; background: transparent; }
 }
-/* The conversation header's machine avatar letter stays on the type scale. */
-.conversation-page .wb-av-md { font-size: var(--fs-text); }
 
 
 /* ─── Conversations, block by block like the approved mock (visual-design.md section 5.2). ─── */
@@ -2606,8 +2603,8 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] > .wb-ico { display: none; }
   .conversation-page .conversation-header .conversation-header-actions > .wb-btn[aria-expanded="true"] { background: var(--sel-bg); box-shadow: 0 0 0 1px var(--sel-line); }
 
-  /* Messages: one reading column; AI replies are cards up to 640 px with the avatar at their foot; the owner's own
-     messages are the bubble alone. The time, author and delivery follow under the message, at its right edge. */
+  /* Messages: one reading column up to 640 px; the document-style block further down sets how replies and the
+     owner's bubble look. */
   .conversation-page .conversation-stream { padding: 0 48px 24px; }
   .conversation-page :is(.conversation-message:is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side), .conversation-activity-message) { align-items: flex-end; gap: 10px; }
   .conversation-page :is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side) > .conversation-message-body,

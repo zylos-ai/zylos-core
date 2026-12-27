@@ -58,7 +58,7 @@ test('work disclosure shows one line initially and expands and collapses its ste
   assert.deepEqual(labels(), []);
 });
 
-test('work summary prefers a running tool, falls back to the last named step, and hides between steps', () => {
+test('work summary names the running tool and hides between steps', () => {
   const { root, update } = setup();
   const label = () => root.querySelector('.conversation-activity-head-step');
   const commentary = { kind: 'commentary', text: 'Progress note' };
@@ -67,12 +67,7 @@ test('work summary prefers a running tool, falls back to the last named step, an
   assert.equal(label()?.textContent, '· Check CI');
   assert.equal(label().hidden, false);
 
-  const finished = [tool('Check CI'), tool('Read config'), commentary];
-  update({ steps: finished });
-  assert.equal(label().textContent, '· Read config');
-  assert.equal(label().hidden, false);
-
-  update({ steps: finished, waiting: 'thinking' });
+  update({ steps: [tool('Check CI'), tool('Read config'), commentary], waiting: 'thinking' });
   assert.equal(label().textContent, '');
   assert.equal(label().hidden, true);
 });

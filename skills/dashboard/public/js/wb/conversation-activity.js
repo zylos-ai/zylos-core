@@ -277,9 +277,8 @@ export function createLiveArea({ document, t = key => key, locale, onToggle, onD
         waitList.replaceChildren(...(view.waiting ? [waitingRow(view.waiting)] : []));
       }
       for (const { step, time } of times) { const text = stepTime(step, now); if (time.textContent !== text) time.textContent = text; }
-      // The current step: the running tool, else the latest step; nothing while the AI is between steps.
-      const named = view.steps.filter(step => step.kind !== 'commentary' && step.kind !== 'mark');
-      const currentStep = named.findLast(step => step.status === 'running') ?? (view.waiting ? null : named.at(-1));
+      // The current step is the running tool; between steps there is none.
+      const currentStep = view.steps.findLast(step => step.kind === 'tool' && step.status === 'running');
       const stepLabel = currentStep ? `· ${stepText(currentStep, t)}` : '';
       if (headStep.textContent !== stepLabel) headStep.textContent = stepLabel;
       headStep.hidden = !stepLabel;
