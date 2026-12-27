@@ -14,6 +14,43 @@ function fixture(t) {
   return root;
 }
 
+function runLaunchScript(t, { root, env, childCode, shellEnv = {} }) {
+  const script = writeSessionLaunchScript({ root, env, multi: false,
+    command: process.execPath, args: ['-e', childCode],
+  });
+  t.after(() => script.cleanup());
+  const result = JSON.parse(execFileSync('/bin/sh', [script.file], {
+    cwd: root,
+    env: { PATH: '/bin', ZYLOS_RUN_ID: 'fixture', ZYLOS_MODEL_CONFIG: '{}', ...shellEnv },
+    encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL',
+  }));
+  assert.equal(fs.existsSync(script.file), false);
+  return result;
+}
+
+for (const [mode, modeDotenv] of [['clean', ''], ['compat', 'ZYLOS_CLEAN_ENV=false\n']]) {
+  for (const [source, parentEnv, sourceDotenv] of [
+    ['missing', {}, ''],
+    ['parent=0', { DISABLE_AUTOUPDATER: '0' }, ''],
+    ['dotenv allowlist=0', {}, 'ZYLOS_TMUX_ENV=DISABLE_AUTOUPDATER\nDISABLE_AUTOUPDATER=0\n'],
+  ]) {
+    test(`Claude ${mode} launch disables auto-updates (${source})`, async t => {
+      const root = fixture(t);
+      fs.mkdirSync(path.join(root, '.zylos'));
+      fs.writeFileSync(path.join(root, '.zylos', 'runtime-env.manifest'), '');
+      fs.writeFileSync(path.join(root, '.env'), modeDotenv + sourceDotenv);
+      const { launch } = await getRuntime('claude');
+      const processEnv = { HOME: root, PATH: '/bin', ...parentEnv };
+      const env = launchEnvironment(root, processEnv, { runtimeEnv: launch.env });
+      const child = runLaunchScript(t, {
+        root, env, shellEnv: processEnv,
+        childCode: 'process.stdout.write(JSON.stringify(process.env.DISABLE_AUTOUPDATER ?? null))',
+      });
+      assert.deepEqual({ launch: env.DISABLE_AUTOUPDATER, child }, { launch: '1', child: '1' });
+    });
+  }
+}
+
 test('Codex Apps opt-in follows the launch environment and honors local overrides', async t => {
   const root = fixture(t);
   const { launch } = await getRuntime('codex');
@@ -94,19 +131,13 @@ test('session launch script passes parsed dotenv values to a real child', t => {
   fs.writeFileSync(path.join(root, '.env'), 'ZYLOS_TMUX_ENV=EXPORTED,COMMENTED\nexport EXPORTED="fixture # literal"\nCOMMENTED=first\nCOMMENTED=last # comment\n');
   const socketDirectory = path.join(root, 'tmux sockets');
   const env = launchEnvironment(root, { HOME: process.env.HOME, PATH: '/bin', TMUX_TMPDIR: socketDirectory });
-  const script = writeSessionLaunchScript({ root, env, multi: false,
-    command: process.execPath,
-    args: ['-e', 'process.stdout.write(JSON.stringify({exported:process.env.EXPORTED,commented:process.env.COMMENTED,root:process.cwd(),tmuxTmpdir:process.env.TMUX_TMPDIR,tmux:process.env.TMUX}))'],
+  const result = runLaunchScript(t, { root, env,
+    shellEnv: { ...process.env, TMUX: '/tmp/parent.sock,1,0' },
+    childCode: 'process.stdout.write(JSON.stringify({exported:process.env.EXPORTED,commented:process.env.COMMENTED,root:process.cwd(),tmuxTmpdir:process.env.TMUX_TMPDIR,tmux:process.env.TMUX}))',
   });
-  t.after(() => script.cleanup());
-  const result = JSON.parse(execFileSync('/bin/sh', [script.file], {
-    cwd: root, env: { ...process.env, ZYLOS_RUN_ID: 'fixture', ZYLOS_MODEL_CONFIG: '{}', TMUX: '/tmp/parent.sock,1,0' },
-    encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL',
-  }));
   assert.equal(result.exported, 'fixture # literal');
   assert.equal(result.commented, 'last');
   assert.equal(result.root, root);
   assert.equal(result.tmuxTmpdir, socketDirectory);
   assert.equal(Object.hasOwn(result, 'tmux'), false);
-  assert.equal(fs.existsSync(script.file), false);
 });
