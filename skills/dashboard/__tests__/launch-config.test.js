@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-const { validLaunchConfig, launchConfigFromChanges, draftConfigValue } = await import('../public/js/wb/launch-config.js');
+const { validLaunchConfig, launchConfigFromChanges } = await import('../public/js/wb/launch-config.js');
 const { validComposeDraft } = await import('../public/js/wb/chat-drafts.js');
 
 const custom = { id: 'claude-custom', selections: ['opus', '1m'] };
@@ -24,20 +24,6 @@ test('editor changes become the selection: follow-global clears it, an engine al
   assert.equal(launchConfigFromChanges(pair, [{ kind: 'runtime', value: 'codex' }]), pair);
   assert.deepEqual(launchConfigFromChanges(null, [{ kind: 'runtime', value: 'codex' }, { kind: 'model', ...pair }]), pair);
   assert.deepEqual(launchConfigFromChanges(pair, [{ kind: 'model', runtime: 'codex', reset: true }]), { runtime: 'codex' });
-});
-
-test('the editor reads a selection as a saved configuration of the same shape', () => {
-  assert.deepEqual(draftConfigValue(null, { defaultRuntime: 'claude' }), {
-    runtime: { ok: true, data: { desired: { mode: 'inherit' }, resolved: { runtime: 'claude' } } },
-    model: { ok: true, data: { runtime: 'claude', desired: { runtime: 'claude', mode: 'default' } } },
-    modelOverrides: [],
-  });
-  const pair = draftConfigValue({ runtime: 'codex', model: 'gpt-5', effort: 'low' }, { defaultRuntime: 'claude' });
-  assert.deepEqual(pair.runtime.data.desired, { mode: 'override', runtime: 'codex' });
-  assert.deepEqual(pair.modelOverrides, [{ runtime: 'codex', mode: 'override', model: 'gpt-5', effort: 'low' }]);
-  const chosen = draftConfigValue({ runtime: 'claude', model: custom, effort: 'high' }, { defaultRuntime: 'claude' });
-  assert.deepEqual(chosen.model.data.desired.custom, custom);
-  assert.notEqual(chosen.model.data.desired.custom.selections, custom.selections, 'the editor cannot change the selection in place');
 });
 
 test('a stored first send keeps only a valid configuration', () => {

@@ -221,15 +221,17 @@ export function createConversationConfig({ document, t, request, identity, writa
     }
   }
   const loaded = meta => Object.fromEntries(Object.entries(meta ?? {}).filter(([, value]) => value));
-  // The summary names the global model and effort of the engine it shows; read once per engine for each draft.
+  // The summary names the global model and effort of the engine it shows; read once per engine each time a draft or
+  // conversation is opened. A read that fails is tried again on the next draw.
   async function loadSummary(runtime) {
     if (!runtime || runtime in summaryMeta) return;
     summaryMeta[runtime] = null;
     const generation = draftGeneration, cache = summaryMeta;
     let value = null;
     try { value = await fetchJson(request, '/api/instance/runtime-options?' + new URLSearchParams({ runtime })); }
-    catch { /* The summary leaves the model out; opening the editor reads the options again. */ }
-    if (generation !== draftGeneration || cache !== summaryMeta || !Array.isArray(value?.models)) return;
+    catch { /* The summary leaves the model out until a later read succeeds. */ }
+    if (generation !== draftGeneration || cache !== summaryMeta) return;
+    if (!Array.isArray(value?.models)) { delete cache[runtime]; return; }
     summaryMeta[runtime] = value;
     draw();
   }
@@ -291,6 +293,7 @@ export function createConversationConfig({ document, t, request, identity, writa
       draft = !key && nextDraft ? { id: nextDraft.id, launchConfig: nextDraft.launchConfig ?? null, frozen: Boolean(nextDraft.frozen) } : null;
       draftGeneration++;
       draftConfig = null;
+      summaryMeta = {};
       owner = nextOwner;
       anchor.hidden = !key && !(draft && writable());
       // The summary of a started conversation names the source of its settings, so the settings are read with it.
