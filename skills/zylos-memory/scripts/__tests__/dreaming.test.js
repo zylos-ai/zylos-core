@@ -633,6 +633,9 @@ test('corrections commit before coverage, prune older dates and review types obs
   assert.equal(controls.length, 1);
   const material = reviewMaterial(controls[0]);
   assert.deepEqual(material.personality_candidates, [{ type: recurring.type, records: [recurring, dated(correction)] }]);
+  assert.doesNotMatch(controls[0][2], /recovered from earlier runs/);
+  const run = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-27/run.json'));
+  assert.equal(Object.hasOwn(run, 'recoveredBy'), false);
   assert.deepEqual(material.candidates, []);
   assert.equal(notices.length, 2);
   assert.equal(notices[0], [
@@ -1319,7 +1322,7 @@ function archiveFixture(fx) {
   };
 }
 
-test('dream recovery 1: submits an older pending round once and records its provenance', async t => {
+test('dream recovery: submits an older pending round once and records its provenance', async t => {
   const fx = recoveryFixture(t);
   const old = '2026-11-21';
   const rules = [ruleFixture('First'), ruleFixture('Second')];
@@ -1337,7 +1340,7 @@ test('dream recovery 1: submits an older pending round once and records its prov
   assert.equal(fx.controls.length, 1);
 });
 
-test('dream recovery 2: resumes review after interruption without re-extracting committed messages', async t => {
+test('dream recovery: resumes review after interruption without re-extracting committed messages', async t => {
   const fx = recoveryFixture(t);
   const db = fakeDatabase([raw('origin', [1, 2].map(id => message(id, 'fixture '.repeat(14000))))]);
   fx.ledger([correction('A', '2026-11-21')]);
@@ -1376,7 +1379,7 @@ test('dream recovery 2: resumes review after interruption without re-extracting 
   assert.deepEqual(material.personality_candidates.map(({ type }) => type), ['A']);
 });
 
-test('dream recovery 3: the CLI can archive twice without moving review material or losing pending candidates', async t => {
+test('dream recovery: the CLI can archive twice without moving review material or losing pending candidates', async t => {
   const fx = recoveryFixture(t);
   const { archive } = archiveFixture(fx);
   const previous = recoveryDate;
@@ -1399,7 +1402,7 @@ test('dream recovery 3: the CLI can archive twice without moving review material
   assert.equal(fx.record(pending).review, 'done');
 });
 
-test('dream recovery 4: folds only complete replays of rule candidates', async t => {
+test('dream recovery: folds only complete replays of rule candidates', async t => {
   const fx = recoveryFixture(t);
   const base = ruleCandidate('Base', 'C4 #1', [1, 2]);
   const noIds = ruleCandidate('No IDs', 'Missing source', []);
@@ -1426,7 +1429,7 @@ test('dream recovery 4: folds only complete replays of rule candidates', async t
   ]);
 });
 
-test('dream recovery 5: failed enqueue keeps both rounds pending and warns before retrying', async t => {
+test('dream recovery: failed enqueue keeps both rounds pending and warns before retrying', async t => {
   for (const fail of [() => ({ ok: false }), () => { throw new Error('Queue unavailable'); }]) {
     const fx = recoveryFixture(t);
     const current = ruleCandidate('Current', 'C4 #1', []);
@@ -1447,7 +1450,7 @@ test('dream recovery 5: failed enqueue keeps both rounds pending and warns befor
   }
 });
 
-test('dream recovery 6: ignores valid older material when the run has no review marker', async t => {
+test('dream recovery: ignores valid older material when the run has no review marker', async t => {
   const fx = recoveryFixture(t);
   const old = '2026-11-21';
   fx.seed(old, { review: null, rules: [ruleFixture('Legacy')] });
@@ -1459,7 +1462,7 @@ test('dream recovery 6: ignores valid older material when the run has no review 
   assert.equal(fx.read(runPath(old, 'pending-rule-candidates.json')), pending);
 });
 
-test('dream recovery 6a: restores only the types recorded by the original run', async t => {
+test('dream recovery: restores only the types recorded by the original run', async t => {
   const fx = recoveryFixture(t);
   const old = '2026-11-21';
   fx.seed(old, { types: ['A'] });
@@ -1468,7 +1471,7 @@ test('dream recovery 6a: restores only the types recorded by the original run', 
   assert.deepEqual(reviewMaterial(fx.controls[0]).personality_candidates.map(({ type }) => type), ['A']);
 });
 
-test('dream recovery 7: identity evidence excludes reviewed records and still needs two dates', async t => {
+test('dream recovery: identity evidence excludes reviewed records and still needs two dates', async t => {
   const fx = recoveryFixture(t);
   const old = '2026-11-21';
   fx.seed(old, { types: ['A', 'B', 'C'] });
@@ -1496,7 +1499,7 @@ function finishWithSummaryFailure(fx) {
   };
 }
 
-test('dream recovery 8: normal and failed final records preserve the completed review', async t => {
+test('dream recovery: normal and failed final records preserve the completed review', async t => {
   for (const fail of [false, true]) {
     const fx = recoveryFixture(t);
     const options = fail ? finishWithSummaryFailure(fx) : singlePart({ rules: [ruleCandidate('Success', 'C4 #1', [])] });
@@ -1510,7 +1513,7 @@ test('dream recovery 8: normal and failed final records preserve the completed r
   }
 });
 
-test('dream recovery 9: all-failed extraction leaves earlier review work pending', async t => {
+test('dream recovery: all-failed extraction leaves earlier review work pending', async t => {
   const fx = recoveryFixture(t);
   const old = '2026-11-21';
   fx.seed(old, { rules: [ruleFixture('Previous')] });
@@ -1528,7 +1531,7 @@ test('dream recovery 9: all-failed extraction leaves earlier review work pending
   assert.equal(fx.record(old).review, 'done');
 });
 
-test('dream recovery 10: bad JSON and malformed candidate records do not block other rounds', async t => {
+test('dream recovery: bad JSON and malformed candidate records do not block other rounds', async t => {
   const fx = recoveryFixture(t);
   fx.seed('2026-11-19');
   fx.write(runPath('2026-11-19', 'pending-rule-candidates.json'), '[');
@@ -1546,7 +1549,7 @@ test('dream recovery 10: bad JSON and malformed candidate records do not block o
   assert.match(result.warnings[1], /2026-11-20.*Invalid pending-rule-candidates\.json/);
 });
 
-test('dream recovery 11: persists identity triggers on both sides of the ledger write', async t => {
+test('dream recovery: persists identity triggers on both sides of the ledger write', async t => {
   for (const beforeLedger of [true, false]) {
     const fx = recoveryFixture(t);
     const db = fakeDatabase([raw('origin', [message(1, 'Fixture correction')])]);
@@ -1589,7 +1592,7 @@ test('dream recovery 11: persists identity triggers on both sides of the ledger 
   }
 });
 
-test('dream recovery 12: an accepted control can be replayed with a separate readable material batch', async t => {
+test('dream recovery: an accepted control can be replayed with a separate readable material batch', async t => {
   const fx = recoveryFixture(t);
   const controller = new AbortController();
   const candidate = ruleCandidate('Accepted before interruption', 'C4 #1', []);
@@ -1615,7 +1618,7 @@ test('dream recovery 12: an accepted control can be replayed with a separate rea
   });
 });
 
-test('dream recovery 13: the CLI waits on the shared lock before archiving even without a lease', {
+test('dream recovery: the CLI waits on the shared lock before archiving even without a lease', {
   skip: process.platform !== 'linux' && 'The fixture signals entry to Linux flock',
 }, async t => {
   const fx = recoveryFixture(t);
@@ -1672,7 +1675,7 @@ test('dream recovery 13: the CLI waits on the shared lock before archiving even 
   assert.equal(fs.readdirSync(dreamRunDirectory(fx.root)).filter(name => name.startsWith(previous + '.retry-')).length, 1);
 });
 
-test('dream recovery 14: closes successfully read empty pending rounds without queuing', async t => {
+test('dream recovery: closes successfully read empty pending rounds without queuing', async t => {
   const fx = recoveryFixture(t);
   const old = '2026-11-21';
   fx.seed(old, { rules: [], types: [] });
