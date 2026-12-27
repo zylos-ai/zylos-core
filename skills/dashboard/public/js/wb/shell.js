@@ -349,11 +349,13 @@ export function mountWorkbench({ document = globalThis.document, window = global
         next = groupSnapshot(next.instance, next.groupCounts, { ...next, rows, nextCursor: snapshot.nextCursor });
       }
       snapshot = next;
-      if (nextSearch && searchPage === previousSearch && searchPage.q === search.query()) {
+      // A search refresh applies only while the same search is still shown, whether it succeeded or failed.
+      const searchShown = searchPage === previousSearch && searchPage?.q === search.query();
+      if (nextSearch && searchShown) {
         searchPage = { ...searchPage, rows: keepGroupOrder(searchPage.rows, nextSearch.rows, missingSearch, searchPending) };
       }
       groupDetail.updateSnapshot(snapshot);
-      error = searchFailed ? true : null; pollFailed = false;
+      error = searchFailed && searchShown ? true : null; pollFailed = false;
       lastSuccess = Date.now();
       redraw();
       refreshActivity();
