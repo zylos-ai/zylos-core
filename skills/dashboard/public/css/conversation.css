@@ -2468,8 +2468,9 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 @media (min-width: 761px) {
   .conversation-page .conversation-sidebar { width: 336px; min-width: 336px; padding: 0 12px 12px; gap: 8px; background: var(--list-bg); border-right-color: var(--border); }
   .conversation-page .conversation-detail { min-width: 425px; }
-  /* 336 + 425 = 761: the outer gutters shrink to nothing as the window approaches 761 px, so neither column is cut. */
-  main:has(#tab-chat:not([hidden]) .conversation-page) { padding-left: clamp(0px, (100vw - 761px) / 2, var(--space-lg)); padding-right: clamp(0px, (100vw - 761px) / 2, var(--space-lg)); }
+  /* The page sits flush under the top bar and reaches both window edges (336 + 425 = 761, so neither column is cut). */
+  main:has(#tab-chat:not([hidden]) .conversation-page) { padding: 0; }
+  .conversation-page { border-top: 0; }
   .conversation-list-head { display: flex; align-items: center; gap: 4px; height: 72px; flex: none; }
   .conversation-list-heading { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-page); line-height: var(--lh-page); font-weight: var(--fw-strong); letter-spacing: -.01em; }
   .conversation-page .conversation-list-head .conversation-reload { width: 36px; height: 36px; min-height: 36px; flex: none; color: var(--text-dim); }
@@ -2550,3 +2551,131 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 }
 /* The conversation header's machine avatar letter stays on the type scale. */
 .conversation-page .wb-av-md { font-size: var(--fs-text); }
+
+
+/* ─── Conversations, block by block like the approved mock (visual-design.md section 5.2). ─── */
+/* Mine / External: two light pills without a track; the current one is the Selected row fill and border. */
+.conversation-page .conversation-tabs { gap: 4px; padding: 0; background: none; }
+.conversation-page .conversation-tabs > .wb-btn { flex: none; padding: 0 14px; color: var(--text-dim); font-weight: var(--fw-strong); }
+.conversation-page .conversation-tabs > .wb-btn[aria-selected="true"] { background: var(--sel-bg); color: var(--text); box-shadow: 0 0 0 1px var(--sel-line); }
+/* The name search shows a magnifier inside the pill. */
+.conversation-page .conversation-search-row { position: relative; --conversation-search-ico: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'><circle cx='11' cy='11' r='7'/><path d='m21 21-4.3-4.3'/></svg>"); }
+.conversation-page .conversation-search-row::before { content: ""; position: absolute; left: 14px; top: 50%; width: 16px; height: 16px; margin-top: -8px; background: var(--text-muted); -webkit-mask: var(--conversation-search-ico) center / contain no-repeat; mask: var(--conversation-search-ico) center / contain no-repeat; pointer-events: none; }
+.conversation-page .conversation-search-row .conversation-search { padding-left: 38px; }
+/* Row avatars: Mine rows a letter on one of the six avatar fills (Origin its mark on the primary fill, an asleep
+   group the Light fill); the group's state is a dot on the avatar's lower right. */
+.conversation-page .conversation-list-icon[data-tone] { color: var(--av-tx); font-size: var(--fs-support); line-height: 1; font-weight: var(--fw-strong); }
+.conversation-page .conversation-list-icon[data-tone="1"] { background: var(--av-1); } .conversation-page .conversation-list-icon[data-tone="2"] { background: var(--av-2); }
+.conversation-page .conversation-list-icon[data-tone="3"] { background: var(--av-3); } .conversation-page .conversation-list-icon[data-tone="4"] { background: var(--av-4); }
+.conversation-page .conversation-list-icon[data-tone="5"] { background: var(--av-5); } .conversation-page .conversation-list-icon[data-tone="6"] { background: var(--av-6); }
+.conversation-page .conversation-list-icon[data-tone="origin"] { background: var(--primary); color: var(--on-primary); }
+.conversation-page .conversation-list-icon[data-tone][data-presence=offline] { background: var(--fill); color: var(--text-dim); }
+.conversation-page .conversation-list-icon:is([data-presence=working],[data-presence=idle],[data-presence=waiting],[data-presence=stuck])::after {
+  inset: auto -2px -2px auto; width: 11px; height: 11px; box-sizing: border-box; border: 2px solid var(--list-bg); border-radius: 50%; background: var(--conversation-ring); -webkit-mask: none; mask: none; animation: none;
+}
+.conversation-page .conversation-list-item.selected .conversation-list-icon::after { border-color: var(--sel-bg); }
+/* Pinned rows, Origin included: a 12 px pin after the name. */
+.conversation-page .conversation-pin-badge:not([hidden]) { position: static; display: inline-flex; flex: none; width: auto; height: auto; background: none; clip-path: none; color: var(--text-muted); }
+.conversation-page .conversation-pin-badge > .wb-ico { width: 12px; height: 12px; }
+.conversation-page .conversation-asleep { flex: none; padding: 0 6px; border-radius: 999px; background: var(--fill); color: var(--text-dim); font-size: var(--fs-support); line-height: var(--lh-support); white-space: nowrap; }
+.conversation-page .conversation-list-item:has(.conversation-asleep:not([hidden])) .conversation-list-title strong { color: var(--text-dim); font-weight: var(--fw-control); }
+.conversation-page .conversation-list-item.selected { box-shadow: 0 0 0 1px var(--sel-line), 0 1px 2px color-mix(in srgb, #000 6%, transparent); }
+
+@media (min-width: 761px) {
+  /* Thread header: title and subtitle on the left; the activity, live state and actions centred on both lines. */
+  .conversation-page .conversation-header { min-height: 72px; padding: 12px 20px 12px 16px; gap: 12px; }
+  .conversation-page .conversation-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 0; }
+  .conversation-page .conversation-title-row { display: contents; }
+  .conversation-page .conversation-title-line { grid-column: 1; grid-row: 1; }
+  .conversation-page .conversation-subtitle { grid-column: 1; grid-row: 2; }
+  .conversation-page .conversation-header .conversation-header-actions { display: flex; grid-column: 2; grid-row: 1 / span 2; gap: 8px; }
+  .conversation-page .conversation-agent-avatar > * { width: 36px; height: 36px; border-radius: 50%; }
+  .conversation-page .conversation-header .conversation-list-toggle { width: 36px; height: 36px; color: var(--text-dim); }
+  .conversation-page .conversation-header .conversation-push-status { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; color: var(--text-muted); font-size: var(--fs-support); line-height: var(--lh-support); white-space: nowrap; }
+  .conversation-page .conversation-header .conversation-push-status:not(:empty)::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+  .conversation-page .conversation-header .conversation-push-status[data-stream-state=live]::before { background: var(--ok); }
+  /* Search and Images and files are round icon buttons; Group details is a filled pill. */
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn { height: 36px; min-height: 36px; border: 0; border-radius: 999px; background: var(--fill); color: var(--text); font-size: var(--fs-text); font-weight: var(--fw-strong); }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn:hover { background: color-mix(in srgb, var(--text) 10%, var(--fill)); }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn:is([data-action="media.search"], [data-action="media.title"]) { width: 36px; padding: 0; justify-content: center; color: var(--text-dim); }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn:is([data-action="media.search"], [data-action="media.title"]) > span { display: none; }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn:is([data-action="media.search"], [data-action="media.title"]) > .wb-ico { width: 16px; height: 16px; }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] { padding: 0 16px; }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] > .wb-ico { display: none; }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn[aria-expanded="true"] { background: var(--sel-bg); box-shadow: 0 0 0 1px var(--sel-line); }
+
+  /* Messages: one reading column; AI replies are cards up to 640 px with the avatar at their foot; the owner's own
+     messages are the bubble alone. The time, author and delivery follow under the message, at its right edge. */
+  .conversation-page .conversation-stream { padding: 0 48px 24px; }
+  .conversation-page :is(.conversation-message:is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side), .conversation-activity-message) { align-items: flex-end; gap: 10px; }
+  .conversation-page :is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side) > .conversation-message-body,
+  .conversation-page .conversation-activity-message > .conversation-message-body { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 8px; row-gap: 6px; }
+  .conversation-page :is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side) > .conversation-message-body > *,
+  .conversation-page .conversation-activity-message > .conversation-message-body > * { grid-column: 1 / -1; }
+  .conversation-page :is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side) > .conversation-message-body > .conversation-message-meta,
+  .conversation-page .conversation-activity-message > .conversation-message-body > .conversation-message-meta { grid-column: 1 / 3; grid-row: 2; justify-content: flex-end; flex-direction: row; }
+  .conversation-page :is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side) > .conversation-message-body > .conversation-message-status { grid-column: 3; grid-row: 2; display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-support); line-height: var(--lh-support); }
+  .conversation-page :is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side) > .conversation-message-body > .conversation-message-status[hidden] { display: none; }
+  .conversation-page .chat-in:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content { justify-self: end; }
+  .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > time { order: -1; }
+  .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > .chat-message-author { font-weight: var(--fw-body); color: var(--text-muted); }
+  .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > time:not(:empty) ~ .chat-message-author::before { content: "· "; }
+  .conversation-page :is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side) > .conversation-avatar,
+  .conversation-page .conversation-activity-message > .conversation-avatar { width: 28px; height: 28px; margin: 0 0 22px; }
+  .conversation-page .chat-out:not(.conversation-side, .conversation-internal) > .conversation-message-body,
+  .conversation-page .conversation-activity-message > .conversation-message-body { flex: 1; max-width: 640px; }
+  .conversation-page .chat-out:not(.conversation-side, .conversation-internal) > .conversation-message-body.conversation-message-body-wide { max-width: min(900px, 100% - 38px); }
+  .conversation-page .chat-out:not(.conversation-side, .conversation-internal) .chat-message-content { width: 100%; }
+  .conversation-page .chat-out:not(.conversation-side, .conversation-internal) .chat-message-content > .chat-message-text { box-sizing: border-box; width: 100%; }
+  .conversation-page .conversation-own > .conversation-avatar, .conversation-page .conversation-own .chat-message-author { display: none; }
+  .conversation-page .conversation-own > .conversation-message-body { max-width: min(620px, 100% - 48px); }
+  .conversation-page .conversation-message-status .wb-link-btn { font-size: var(--fs-support); }
+
+  /* Composer: a floating pill, no divider above; the hint is one short centred line. */
+  .conversation-page .conversation-composer { padding: 0 48px max(16px, env(safe-area-inset-bottom)); border-top: 0; gap: 8px; }
+  .conversation-page .conversation-compose-box { align-items: center; padding: 8px; border-radius: 999px; }
+  .conversation-page .conversation-compose-box > .conversation-attach { border: 0; background: none; color: var(--text-dim); }
+  .conversation-page .conversation-compose-hint { text-align: center; }
+  .conversation-page .conversation-compose-box > .conversation-config-anchor { align-self: center; margin-bottom: 0; }
+  .conversation-page .conversation-config-anchor .conversation-config-button { height: 32px; border: 0; background: var(--fill); color: var(--text-dim); font-size: var(--fs-support); }
+}
+/* Narrow desktop and the side-panel layouts keep the header actions icon-only: Group details shows its icon then. */
+@media (min-width: 761px) and (max-width: 1000px) {
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] { width: 36px; padding: 0; justify-content: center; }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] > .wb-ico { display: inline-block; }
+  .conversation-page .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] > span { display: none; }
+  .conversation-page .conversation-header .conversation-push-status { white-space: normal; }
+}
+@media (min-width: 1440px) {
+  .conversation-page.conversation-has-side .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] { width: 36px; padding: 0; justify-content: center; }
+  .conversation-page.conversation-has-side .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] > .wb-ico { display: inline-block; }
+  .conversation-page.conversation-has-side .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] > span { display: none; }
+}
+@media (min-width: 1120px) {
+  .conversation-page.conversation-list-collapsed.conversation-has-side .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] { width: 36px; padding: 0; justify-content: center; }
+  .conversation-page.conversation-list-collapsed.conversation-has-side .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] > .wb-ico { display: inline-block; }
+  .conversation-page.conversation-list-collapsed.conversation-has-side .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] > span { display: none; }
+}
+/* Send: the primary circle with an up arrow; while nothing can be sent it is the disabled Light fill. */
+.conversation-page .conversation-compose-box > .conversation-send[data-action=send] { border: 0; border-radius: 50%; background: var(--primary); color: var(--on-primary); }
+.conversation-page .conversation-compose-box > .conversation-send[data-action=send]:disabled { background: var(--fill); color: var(--text-muted); opacity: 1; }
+/* Markdown inside messages: tables span the card with horizontal rules only; headings are 16/600 with 8 px below. */
+.conversation-page .conversation-markdown table { width: max-content; min-width: 100%; border-collapse: collapse; }
+.conversation-page .conversation-markdown :is(th, td) { height: 40px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--divider); text-align: left; }
+.conversation-page .conversation-markdown th { height: 32px; border-bottom-color: var(--border); color: var(--text-dim); font-size: var(--fs-text); font-weight: var(--fw-body); }
+.conversation-page .conversation-markdown tr:last-child > td { border-bottom: 0; }
+.conversation-page .conversation-markdown :is(h1, h2, h3, h4) { margin: 0 0 8px; font-size: var(--fs-title); line-height: var(--lh-title); font-weight: var(--fw-strong); }
+
+@media (max-width: 760px) {
+  /* Phone list: letter avatars 36, the Mine / External pills share the row above the bottom navigation. */
+  .conversation-page .conversation-list-icon[data-tone] { border-radius: 50%; }
+  .conversation-page .conversation-list-icon:not([data-tone]) { border-radius: 50%; }
+  .conversation-page .conversation-list-toolbar { border-top: 1px solid var(--border); }
+  .conversation-page .conversation-tabs > .wb-btn { flex: 1; }
+  .conversation-page .conversation-list-item.selected { box-shadow: none; }
+  .conversation-page .conversation-list-icon::after { border-color: var(--bg); }
+  /* The owner's own messages: the bubble alone, the time and delivery under it at the right. */
+  .conversation-page .conversation-own > .conversation-avatar, .conversation-page .conversation-own .chat-message-author { display: none; }
+  .conversation-page .conversation-own .conversation-message-meta { order: 1; }
+  .conversation-page .conversation-own .conversation-message-status { order: 2; }
+}

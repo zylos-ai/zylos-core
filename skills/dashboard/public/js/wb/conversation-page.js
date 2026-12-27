@@ -6,7 +6,7 @@ import { createChatAttachment } from './chat-attachments.js';
 import { copyText, element, icon } from './plain-text.js';
 import { asDate } from './conversation-time.js';
 import { formatZoned, zonedDay } from './instance-zone.js';
-import { channelIcon, channelIcons } from './board.js';
+import { avatarTone, channelIcon, channelIcons } from './board.js';
 import { answersQuestion, countsUnread, createConversationState, isOriginConversation, isOwnChatMessage } from './conversation-state.js';
 import { createListPresence } from './conversation-presence.js';
 import { messageState, receiptState } from './chat-delivery-state.js';
@@ -262,6 +262,7 @@ export function mountConversationPage({
     ? t(row.direction === 'in' ? 'chat.external.received' : 'chat.external.sent', { channel: channelLabel(row.channel ?? '') })
     : originPage(s) || foreignRow(row, s) ? t('chat.page.dashboardRow', { channel: channelLabel('dashboard'), name: row.conversationName ?? t('chat.unnamed') })
       : t(row.direction === 'in' ? 'chat.page.you' : 'chat.page.ai');
+  const ownRow = (row, s) => row.direction === 'in' && !externalRow(row, s) && !originPage(s) && !foreignRow(row, s);
   const relativeTime = date => {
     const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
     if (seconds >= 3600 && seconds < 86400) {
@@ -409,13 +410,15 @@ export function mountConversationPage({
   // Search and the images and files of a Dashboard conversation; on phones they are in the conversation menu.
   const searchTool = action('chat.media.search', () => toggleMedia('search'), 'search');
   const mediaTool = action('chat.media.title', () => toggleMedia('media'), 'image');
+  // On desktop both show as round icon buttons, so the label also becomes their tooltip.
+  for (const tool of [searchTool, mediaTool]) actions.find(entry => entry.button === tool).tip = true;
   const menuToggle = action('chat.page.menu', () => openConversationMenu(), 'more', 'wb-icon-btn conversation-menu-toggle');
   menuToggle.setAttribute('aria-haspopup', 'dialog');
   menuToggle.setAttribute('aria-expanded', 'false');
   headerActions.append(running, streamHint, searchTool, mediaTool, group, menuToggle);
   titleRow.append(titleLine, headerActions);
   // Collapses the conversation list on wider screens; remembered like the dashboard's other view preferences.
-  const listToggle = action('chat.page.hideList', () => toggleList(), 'menu', 'wb-icon-btn conversation-list-toggle');
+  const listToggle = action('chat.page.hideList', () => toggleList(), 'panel', 'wb-icon-btn conversation-list-toggle');
   listToggle.dataset.action = 'listToggle';
   const listEntry = actions.at(-1);
   let listCollapsed = false;
@@ -487,7 +490,7 @@ export function mountConversationPage({
   input.rows = 1;
   input.setAttribute('aria-label', t('chat.input'));
   updateInputPlaceholder();
-  const send = action('send', () => {}, 'send', 'wb-btn wb-btn-primary conversation-send');
+  const send = action('send', () => {}, 'arrow-up', 'wb-btn wb-btn-primary conversation-send');
   send.type = 'submit';
   const hint = node('p', t('chat.page.sendHint'), 'conversation-compose-hint');
   const mobileRetryHint = node('p', undefined, 'conversation-mobile-retry-hint');
@@ -1018,12 +1021,14 @@ export function mountConversationPage({
     group.setAttribute('aria-expanded', 'true');
   }
   root.replaceChildren(page);
-  function updateInputPlaceholder(mode = currentSnapshot?.mode) {
-    const key = mode === 'single' && !isOriginConversation(currentSnapshot?.selectedId) ? 'chat.page.singlePlaceholder'
+  function placeholderKey(mode = currentSnapshot?.mode) {
+    return mode === 'single' && !isOriginConversation(currentSnapshot?.selectedId) ? 'chat.page.singlePlaceholder'
       : currentSnapshot?.annotations?.length ? 'chat.page.annotationPlaceholder'
       : currentSnapshot?.quote ? 'chat.page.replyPlaceholder'
       : view?.innerWidth <= 760 || touchFirst(view) || currentSnapshot?.retryRequired ? 'chat.page.mobilePlaceholder' : 'chat.page.placeholder';
-    input.placeholder = t(key);
+  }
+  function updateInputPlaceholder(mode = currentSnapshot?.mode) {
+    input.placeholder = t(placeholderKey(mode));
   }
   function fitInput() {
     if (!view || !input.isConnected || !input.getClientRects().length) {
@@ -1822,6 +1827,8 @@ export function mountConversationPage({
       ? s.groupHealth === 'recovering' ? 'chat.page.delivery.recovering' : 'chat.page.delivery.rateLimited'
       : 'chat.page.delivery.' + delivery) : '';
     text(record.author, messageAuthor(row, s));
+    // The owner's own messages: on desktop the bubble alone, with the time and delivery under it (no avatar or name).
+    record.node.classList.toggle('conversation-own', ownRow(row, s));
     if (record.rawSummary) text(record.rawSummary, t('chat.external.technicalDetails'));
     text(record.statusText, status);
     record.status.hidden = !delivery;
@@ -2274,10 +2281,12 @@ export function mountConversationPage({
       button,
       title,
       key,
-      shortKey
+      shortKey,
+      tip
     } of actions) {
       text(title, label(shortKey ?? key));
       button.setAttribute('aria-label', label(key));
+      if (tip) button.title = label(key);
     }
     text(gapLabel, t('chat.page.historyGap'));
     text(hint, t('chat.page.sendHint'));
@@ -2382,7 +2391,9 @@ export function mountConversationPage({
         button.type = 'button';
         button.dataset.conversationId = item.id;
         const symbol = node('span', undefined, 'conversation-list-icon');
-        symbol.append(icon(document, s.tab === 'mine' ? 'monitor' : channelIcon({
+        // Mine rows show a letter avatar (drawn below, it follows renames); External rows keep their channel's icon.
+        const lettered = s.tab === 'mine';
+        if (!lettered) symbol.append(icon(document, channelIcon({
           sessionGroup: item.sessionGroup ?? item.session_group,
           c4: {
             componentName: channelOf(item)
@@ -2390,7 +2401,8 @@ export function mountConversationPage({
         })));
         const pinBadge = node('span', undefined, 'conversation-pin-badge');
         pinBadge.setAttribute('role', 'img');
-        symbol.append(pinBadge);
+        pinBadge.append(icon(document, 'pin'));
+        const asleep = node('span', undefined, 'conversation-asleep');
         const body = node('span', undefined, 'conversation-list-body'),
           top = node('span', undefined, 'conversation-list-title');
         const name = node('strong'),
@@ -2402,7 +2414,7 @@ export function mountConversationPage({
         const unreadDot = node('span', undefined, 'conversation-unread-dot');
         unreadDot.setAttribute('aria-hidden', 'true');
         const presenceLabel = node('span', undefined, 'wb-vh');
-        top.append(name, channel, draft, time);
+        top.append(name, pinBadge, channel, asleep, draft, time);
         previewLine.append(preview, unreadDot);
         body.append(top, previewLine);
         button.append(symbol, body, presenceLabel);
@@ -2435,7 +2447,7 @@ export function mountConversationPage({
         swipe.attach(wrapper);
         row = {
           id: item.id, wrapper, remove, short, notice, pinBadge, unreadDot, menuToggle: rowToggle,
-          button, symbol, presenceLabel,
+          button, symbol, presenceLabel, lettered, asleep,
           name,
           channel,
           draft,
@@ -2486,7 +2498,19 @@ export function mountConversationPage({
       const groupState = item.draft || item.state === 'draft' ? null : presence.of(group);
       if (groupState) row.symbol.dataset.presence = groupState;
       else delete row.symbol.dataset.presence;
-      text(row.presenceLabel, groupState ? t('chat.page.presence.' + groupState) : '');
+      // An asleep group says so in a badge after the name; the other states are the dot on the avatar, read after the row.
+      row.asleep.hidden = groupState !== 'offline';
+      text(row.asleep, t('chat.page.presence.offline'));
+      text(row.presenceLabel, groupState && groupState !== 'offline' ? t('chat.page.presence.' + groupState) : '');
+      if (row.lettered) {
+        const letter = origin ? '' : (Array.from(nameOf(item).trim())[0] ?? '?').toUpperCase();
+        const tone = origin ? 'origin' : String(avatarTone(nameOf(item)));
+        if (row.symbol.dataset.tone !== tone || row.symbol.dataset.letter !== letter) {
+          row.symbol.dataset.tone = tone;
+          row.symbol.dataset.letter = letter;
+          row.symbol.replaceChildren(origin ? icon(document, 'origin') : letter);
+        }
+      }
       const preview = item.preview || t(item.draft ? 'chat.page.blankPreview' : 'chat.page.noMessages');
       let previewPrefix = '';
       if (item.preview && item.previewDirection === 'in') {
@@ -2650,7 +2674,9 @@ export function mountConversationPage({
     const upload = uploadTray.snapshot();
     const limits = upload.config ? t('chat.upload.limits').replace('{size}', String(upload.config.maxUploadBytes / (1024 * 1024))).replace('{count}', String(upload.config.maxAttachments)) : '';
     attach.title = [t('chat.attach'), limits].filter(Boolean).join(' · ');
-    const keys = s.retryRequired ? t('chat.page.retryHint') : touchFirst(view) ? '' : t('chat.page.keyHint');
+    // The default placeholder already names the keys, so the line below repeats them only beside another placeholder.
+    const keys = s.retryRequired ? t('chat.page.retryHint')
+      : touchFirst(view) || placeholderKey(s.mode) === 'chat.page.placeholder' ? '' : t('chat.page.keyHint');
     text(hint, [keys, t('chat.upload.pasteDrop'), limits, t('chat.page.sendHint')].filter(Boolean).join(' · '));
     mobileRetryHint.hidden = !s.retryRequired;
     text(mobileRetryHint, s.retryRequired ? t('chat.page.retryHint') : '');
