@@ -50,31 +50,18 @@ narrow messages.
 ### Fixed
 
 - **Streaming speech-to-text over component sockets (#2365, #2367).** Host and
-  sandbox components with `stt.use` can now open the
-  `GET /api/capabilities/v1/stt/stream` WebSocket over `dashboard.sock`. On
-  the host socket the stream ticket authenticates the upgrade. Through the
-  sandbox gateway the upgrade also needs the component's Dashboard grant,
-  counts against its RPC limit until the stream closes, and is closed when the
-  grant is revoked, and a ticket issued to another component is refused.
-  Open streams close when the Dashboard shuts down.
+  sandbox components with `stt.use` can now open the streaming speech-to-text
+  WebSocket over `dashboard.sock`, authenticated by its stream ticket. Through
+  the sandbox gateway the stream also needs the component's Dashboard grant.
+  See `skills/dashboard/docs/api.md`.
 - **Dreaming second stage on a large backlog (#2347, #2351).** The second
-  stage sends its input in parts of at most 512 KiB of rendered input instead
-  of one call, keeping each conversation group in one part when it fits. A
-  single first-stage record larger than 512 KiB is sent alone. A part that
-  hits a recognized context overflow is halved; a single record that still
-  overflows is skipped with a warning, and its coverage advances. Context
-  overflow is recognized for Claude Code and Codex; on Antigravity an overflow
-  is handled like any other failure. A second-stage call that still fails
-  after its retries stops the remaining parts and the weekly steps; parts
-  committed earlier keep their coverage, and their eligible rule and identity
-  candidates can still be queued for review. A second-stage call whose memory
-  tools were all denied is now retried like other failures. Each part repeats
-  the memory indexes and existing rules, so a backlog split into several parts
-  uses more input tokens than one call. The runtime's failure reason is
-  redacted and truncated, and the final second-stage error is recorded in the
-  round's `run.json`. When the alert for failures on two consecutive days
-  fires and the round has a second-stage error, the alert includes up to 200
-  characters of it.
+  stage sends a large backlog in parts of at most 512 KiB instead of one call,
+  and splits a part that hits a recognized context overflow (Claude Code and
+  Codex); a single record that still overflows is skipped with a warning. A
+  call that still fails after its retries stops the remaining parts and the
+  weekly steps; parts committed earlier keep their coverage. Each part repeats
+  the memory indexes and rules, so a split backlog uses more input tokens. See
+  `docs/memory-dreaming.md`.
 - **No retries on a context overflow (#2361, #2362).** Extraction, the weekly
   tidy review and page condensing no longer retry a call that failed with a
   recognized context overflow (Claude Code and Codex). Other failures are
