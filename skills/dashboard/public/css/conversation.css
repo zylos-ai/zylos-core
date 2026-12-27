@@ -2744,6 +2744,8 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 /* The work: one line (state, elapsed time, current step); a click opens the steps under it. */
 .conversation-page .conversation-activity-head { gap: 8px; min-height: 28px; padding: 0 8px 0 0; border: 0; border-radius: 8px; background: none; color: var(--text-dim); font: inherit; font-size: var(--fs-text); line-height: var(--lh-text); text-align: left; cursor: pointer; }
 .conversation-page .conversation-activity-head:hover { color: var(--text); }
+/* The work line carries no time line of its own. */
+.conversation-page .conversation-activity-message > .conversation-message-body > .conversation-message-meta { display: none; }
 .conversation-page .conversation-activity-head:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .conversation-page .conversation-activity-head > .wb-ico { width: 15px; height: 15px; color: var(--text-dim); }
 .conversation-page .conversation-activity-head > .wb-ico-chev { width: 14px; height: 14px; color: var(--text-muted); animation: none; transform: rotate(90deg); transition: transform .15s; }
@@ -2756,8 +2758,6 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-page .conversation-markdown th { height: 32px; border-bottom-color: var(--divider); color: var(--text-muted); font-weight: var(--fw-body); }
 .conversation-page .conversation-markdown :is(th, td):first-child { padding-left: 0; }
 .conversation-page .conversation-markdown :is(th, td):last-child { padding-right: 0; }
-/* Send: the primary rounded square at every width. */
-.conversation-page .conversation-compose-box > .conversation-send[data-action=send] { border-radius: 8px; }
 /* List: neutral avatars for every conversation, medium-weight names, Asleep as grey text, the selected row a grey fill
    with a bar at its left edge, no idle ring, a grey unread count. */
 .conversation-page .conversation-list-heading { font-size: var(--fs-title); line-height: var(--lh-title); font-weight: var(--fw-strong); letter-spacing: 0; }
@@ -2803,7 +2803,17 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-composer::before { content: ""; position: absolute; left: 0; right: 0; top: -24px; height: 24px; background: linear-gradient(to bottom, transparent, var(--bg)); pointer-events: none; }
   .conversation-page .conversation-composer > :not([hidden], .wb-vh) { box-sizing: border-box; width: 100%; max-width: 640px; margin-left: auto; margin-right: auto; }
   .conversation-page .conversation-compose-box { min-height: 52px; padding: 8px 8px 8px 4px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); box-shadow: 0 4px 12px color-mix(in srgb, #000 5%, transparent), 0 1px 3px color-mix(in srgb, #000 4%, transparent); }
-  .conversation-page .conversation-compose-box > .conversation-send[data-action=send] { width: 34px; min-width: 34px; height: 34px; min-height: 34px; }
+  .conversation-page .conversation-compose-box > .conversation-send[data-action=send] { width: 34px; min-width: 34px; height: 34px; min-height: 34px; border-radius: 8px; }
   .conversation-page .conversation-config-anchor .conversation-config-button { background: none; color: var(--text-dim); font-size: var(--fs-text); }
   .conversation-page .conversation-config-anchor .conversation-config-button:hover { background: var(--fill); }
+}
+@media (max-width: 760px) {
+  /* Phone composer: one rounded bar holding Attach, the field and Send, on the page background without a line above. */
+  .conversation-page .conversation-composer { border-top: 0; background: var(--bg); }
+  .conversation-page .conversation-compose-box { align-items: flex-end; padding: 4px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); box-shadow: 0 4px 12px color-mix(in srgb, #000 5%, transparent); }
+  .conversation-page .conversation-compose-box:focus-within { border-color: var(--border-focus); }
+  /* The work line stays 28 px high; its touch target reaches 44 px. */
+  .conversation-page .conversation-activity-head { position: relative; }
+  .conversation-page .conversation-activity-head::after { content: ""; position: absolute; inset: -8px 0; }
+  .conversation-page .conversation-input, .conversation-page .conversation-input:focus { padding: 10px 4px; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 }
