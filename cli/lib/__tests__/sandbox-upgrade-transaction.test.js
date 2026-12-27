@@ -9,10 +9,11 @@ import { sandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
 import { drainComponentRuns } from '../sandbox/upgrade-drain.js';
 import { commitComponentUpgrade, recoverComponentUpgrades, waitForUpgradeProbe } from '../sandbox/upgrade-transaction.js';
 
-function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-upgrade-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const name = 'demo';
+function fixture(t, name = 'demo', root) {
+  if (!root) {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-upgrade-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  }
   const opId = 'test-operation';
   const live = path.join(root, '.claude/skills', name);
   const staged = path.join(root, '.zylos/staging', name + '-' + opId);
@@ -231,52 +232,173 @@ test('a second recovery pass does not repeat the notice and missing versions use
   assert.deepEqual(f.notices, [{ ...recoveryNotice, current: '?', latest: '?', restoredVersion: '?' }]);
 });
 
-test('recovery retries a broken transaction but only reminds the owner after five minutes', async t => {
+function captureRecoveryAlerts(f) {
+  const alerts = [];
+  f.deps.alert = message => alerts.push(message);
+  f.deps.now = () => 0;
+  return alerts;
+}
+
+const blockedAlert = (name, error) => 'Component upgrade recovery is blocked for ' + name + ': ' + error;
+
+test('recovery retries a broken transaction on every scan and reminds after 24 hours', async t => {
   const f = fixture(t);
   fs.mkdirSync(path.dirname(f.marker), { mode: 0o700 });
   fs.writeFileSync(f.marker, JSON.stringify({ opId: f.options.opId }));
+  const alerts = captureRecoveryAlerts(f);
+  const alert = blockedAlert(f.name, 'Invalid component upgrade path stagingDir');
   let now = 0;
   let attempts = 0;
   f.deps.now = () => now;
-  f.deps.admission = (root, name, run) => { attempts++; return run(); };
-  const alert = 'Component upgrade recovery is blocked for demo: Invalid component upgrade path stagingDir';
+  f.deps.admission = (_root, _name, run) => {
+    attempts++;
+    return run();
+  };
 
-  for (const time of [0, 5000, 10_000, 15_000, 299_999]) {
+  const dayMs = 86_400_000;
+  const polls = [
+    [0, 1],
+    [5000, 1],
+    [10_000, 1],
+    [dayMs - 1, 1],
+    [dayMs, 2],
+    [dayMs + 5000, 2],
+    [2 * dayMs - 1, 2],
+    [2 * dayMs, 3],
+  ];
+  for (const [index, [time, count]] of polls.entries()) {
     now = time;
     await recoverComponentUpgrades(f.root, f.deps);
+    assert.equal(attempts, index + 1, 'recovery attempts at ' + time + ' ms');
+    assert.deepEqual(alerts, Array(count).fill(alert), 'alerts at ' + time + ' ms');
   }
-  assert.equal(attempts, 5);
-  assert.deepEqual(f.events, [alert]);
-  now = 300_000;
-  await recoverComponentUpgrades(f.root, f.deps);
-  assert.deepEqual(f.events, [alert, alert]);
 });
 
-test('recovery alerts distinguish components, changed errors and a new failure after cleanup', async t => {
+test('a changed recovery error alerts immediately and repeats are suppressed', async t => {
+  const f = await abandonedUpgrade(t);
+  const alerts = captureRecoveryAlerts(f);
+  const first = blockedAlert(f.name, 'first failure');
+  const second = blockedAlert(f.name, 'second failure');
+  let error = 'first failure';
+  f.deps.drain = async () => { throw new Error(error); };
+
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [first]);
+  error = 'second failure';
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [first, second]);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [first, second]);
+});
+
+test('successful recovery clears the alert for a later failure with the same error', async t => {
+  const f = await abandonedUpgrade(t);
+  const alerts = captureRecoveryAlerts(f);
+  const marker = fs.readFileSync(f.marker);
+  const drain = f.deps.drain;
+  const alert = blockedAlert(f.name, 'unverifiable writer');
+  const fail = async () => { throw new Error('unverifiable writer'); };
+  f.deps.drain = fail;
+
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert]);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert]);
+  f.deps.drain = drain;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.marker), false);
+  assert.equal(fs.existsSync(f.receipt), false);
+  assert.deepEqual(alerts, [alert]);
+
+  fs.writeFileSync(f.marker, marker);
+  f.deps.drain = fail;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert, alert]);
+});
+
+test('an empty scan clears the alert after both recovery records disappear', async t => {
   const f = fixture(t);
-  const directory = path.dirname(f.marker);
-  fs.mkdirSync(directory, { mode: 0o700 });
-  const other = path.join(directory, 'other.restart');
+  const alerts = captureRecoveryAlerts(f);
   const broken = JSON.stringify({ opId: f.options.opId });
+  const alert = blockedAlert(f.name, 'Invalid component upgrade path stagingDir');
+  fs.mkdirSync(path.dirname(f.marker), { mode: 0o700 });
+  fs.writeFileSync(f.marker, broken);
+  fs.writeFileSync(f.receipt, broken);
+
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert]);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert]);
+  fs.unlinkSync(f.marker);
+  fs.unlinkSync(f.receipt);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert]);
+
+  fs.writeFileSync(f.marker, broken);
   fs.writeFileSync(f.receipt, broken);
   await recoverComponentUpgrades(f.root, f.deps);
-  fs.writeFileSync(other, broken);
-  await recoverComponentUpgrades(f.root, f.deps);
-  assert.equal(f.events.length, 2);
-  assert.match(f.events[0], /blocked for demo: Invalid component upgrade path/);
-  assert.match(f.events[1], /blocked for other: Invalid component upgrade path/);
+  assert.deepEqual(alerts, [alert, alert]);
+});
 
-  fs.writeFileSync(f.receipt, '{}');
-  await recoverComponentUpgrades(f.root, f.deps);
-  assert.equal(f.events.length, 3);
-  assert.match(f.events[2], /blocked for demo:/);
-  assert.notEqual(f.events[2], f.events[0]);
+test('two components with restart receipts each alert once for the same restart failure', async t => {
+  const first = fixture(t);
+  const second = fixture(t, 'other', first.root);
+  const alerts = captureRecoveryAlerts(first);
+  const starts = [];
+  first.deps.startService = async (_root, _service, name) => {
+    starts.push(name);
+    throw new Error('PM2 unavailable');
+  };
+  first.deps.reconcile = async () => ({ success: true, action: 'skipped' });
+  first.deps.spawnRun = () => ({});
+  first.deps.probe = async () => {};
+  for (const f of [first, second]) {
+    f.options.serviceScript = 'service.js';
+    assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, first.deps)).status, 'restart_pending');
+    assert.equal(fs.existsSync(f.marker), false);
+    assert.equal(fs.existsSync(f.receipt), true);
+  }
+  alerts.length = 0;
+  starts.length = 0;
+  const expected = [first.name, second.name].map(name => blockedAlert(name, 'PM2 unavailable')).sort();
 
-  fs.unlinkSync(other);
+  for (let round = 0; round < 2; round++) {
+    await recoverComponentUpgrades(first.root, first.deps);
+    assert.deepEqual([...alerts].sort(), expected);
+  }
+  assert.deepEqual(starts.sort(), ['demo', 'demo', 'other', 'other']);
+});
+
+test('skipping a live transaction owner preserves the existing recovery alert', async t => {
+  const f = await abandonedUpgrade(t);
+  const alerts = captureRecoveryAlerts(f);
+  const orphan = fs.readFileSync(f.marker);
+  const { ownerPid } = JSON.parse(orphan);
+  const alert = blockedAlert(f.name, 'unverifiable writer');
+  let attempts = 0;
+  f.deps.drain = async () => {
+    attempts++;
+    throw new Error('unverifiable writer');
+  };
+
+  f.deps.ownerIsLive = () => false;
   await recoverComponentUpgrades(f.root, f.deps);
-  fs.writeFileSync(other, broken);
+  assert.equal(attempts, 1);
+  assert.deepEqual(alerts, [alert]);
+
+  // The first recovery claimed the record. Restore its foreign owner so the
+  // next scan takes the live-owner branch.
+  fs.writeFileSync(f.marker, orphan);
+  f.deps.ownerIsLive = txn => txn.ownerPid === ownerPid;
   await recoverComponentUpgrades(f.root, f.deps);
-  assert.deepEqual(f.events.slice(3), [f.events[1]]);
+  assert.equal(attempts, 1);
+  assert.deepEqual(fs.readFileSync(f.marker), orphan);
+  assert.deepEqual(alerts, [alert]);
+
+  f.deps.ownerIsLive = () => false;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(attempts, 2);
+  assert.deepEqual(alerts, [alert]);
 });
 
 test('blocked rollback recovery emits only the existing alert and can notify after it succeeds', async t => {

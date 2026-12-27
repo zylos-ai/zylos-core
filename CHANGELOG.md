@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A blocked sandbox component upgrade no longer sends the same owner alert every five seconds. Recovery still retries on each poll.
+- Blocked sandbox component upgrades now send at most one reminder per day to the owner while the recovery error stays the same.
 
 ## [1.3.3-beta.1] - 2026-12-27
 

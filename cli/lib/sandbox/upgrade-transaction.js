@@ -27,7 +27,7 @@ import { reconcilePublicWebRoutes } from './profile-control.js';
 const exec = promisify(execFile);
 const active = new Set();
 const recoveryAlerts = new Map();
-const recoveryReminderMs = 5 * 60_000;
+const recoveryReminderMs = 24 * 60 * 60_000;
 const phases = ['draining', 'pre_upgrade', 'switching', 'post_upgrade', 'probing', 'rollback', 'publishing', 'restoring'];
 const copyOptions = { recursive: true, verbatimSymlinks: true, preserveTimestamps: true };
 const missing = error => error.code === 'ENOENT';
