@@ -471,6 +471,7 @@
   "chat.refresh": "刷新",
   "chat.name": "对话名称（可选）",
   "chat.create": "新建对话",
+  "chat.createShort": "新建",
   "chat.rename": "改名",
   "chat.page.olderLoading": "正在加载更早的消息…",
   "chat.page.olderEnd": "没有更早的消息了",

@@ -323,6 +323,8 @@ export function mountConversationPage({
       redraw();
     }
   }, 'plus', 'wb-btn wb-btn-primary conversation-create');
+  // The list heading shows the short label so the page title keeps its room; the button's name stays the full one.
+  create.querySelector('span').textContent = t('chat.createShort');
   const externalSection = node('div', undefined, 'conversation-external-section');
   externalSection.append(icon(document, 'lock'), node('span', t('chat.page.externalSection')));
   const searchInput = node('input', undefined, 'wb-input conversation-search');

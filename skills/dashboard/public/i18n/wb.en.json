@@ -472,6 +472,7 @@
   "chat.refresh": "Refresh",
   "chat.name": "Conversation name (optional)",
   "chat.create": "New conversation",
+  "chat.createShort": "New",
   "chat.rename": "Rename",
   "chat.page.olderLoading": "Loading earlier messages…",
   "chat.page.olderEnd": "No earlier messages",
