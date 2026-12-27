@@ -77,8 +77,6 @@ export function mountConversationPage({
   onStreamSubscription = () => {},
   // The viewed instance refused remote access (its switch is off); the host hides this page's tab.
   onRemoteDisabled = () => {},
-  // The avatar of the agent the conversations are with, for the header (null while unknown).
-  agentAvatar = () => null,
   storage = globalThis.localStorage
 } = {}) {
   let autoSelectPending = false, opened = false, selectionIdentity;
@@ -359,8 +357,7 @@ export function mountConversationPage({
   }, undefined, 'wb-btn conversation-list-update');
   const list = node('div', undefined, 'conversation-items');
   list.addEventListener('scroll', () => {
-    // Phones lay the list out bottom-up (column-reverse), where scrollTop runs negative towards the older rows.
-    if (opened && list.clientHeight > 0 && list.scrollHeight - Math.abs(list.scrollTop) - list.clientHeight <= 24) {
+    if (opened && list.clientHeight > 0 && list.scrollHeight - list.scrollTop - list.clientHeight <= 24) {
       void state.loadMore();
     }
   }, { passive: true });
@@ -379,8 +376,6 @@ export function mountConversationPage({
   detail.setAttribute('aria-label', t('chat.history'));
   const header = node('header', undefined, 'conversation-header');
   const back = action('chat.page.back', () => backToList(), 'back', 'wb-icon-btn conversation-back');
-  const headerAvatar = node('span', undefined, 'conversation-agent-avatar');
-  headerAvatar.hidden = true;
   const heading = node('div', undefined, 'conversation-heading'),
     titleLine = node('div', undefined, 'conversation-title-line');
   const title = node('h2'),
@@ -426,7 +421,7 @@ export function mountConversationPage({
   const listEntry = actions.at(-1);
   let listCollapsed = false;
   try { listCollapsed = storage?.getItem(LIST_KEY) === 'collapsed'; } catch {}
-  header.append(listToggle, back, headerAvatar, heading);
+  header.append(listToggle, back, heading);
   const renameForm = node('form', undefined, 'conversation-rename');
   renameForm.hidden = true;
   const renameInput = node('input', undefined, 'wb-input');
@@ -933,12 +928,6 @@ export function mountConversationPage({
     listToggle.setAttribute('aria-expanded', String(!listCollapsed));
     listHide.title = label('chat.page.hideList');
     listHide.hidden = header.hidden;
-  }
-  // Redrawn only when the avatar changes (another machine, a new picture), so a stream update does not reload it.
-  function renderAvatar() {
-    const next = agentAvatar();
-    if (headerAvatar.firstElementChild?.outerHTML !== next?.outerHTML) headerAvatar.replaceChildren(...(next ? [next] : []));
-    headerAvatar.hidden = !next;
   }
   function toggleList() {
     listCollapsed = !listCollapsed;
@@ -2605,7 +2594,6 @@ export function mountConversationPage({
     text(title, nameOf(current, s.tab === 'external'));
     updateWorkingIndicator(s);
     const channel = channelOf(current);
-    renderAvatar();
     text(subtitle, channelLabel(channel) + ' · ' + t(origin ? 'chat.page.originPinned' : s.tab === 'mine' ? 'chat.page.selfCreated' : 'chat.page.readOnly'));
     text(menuSource, subtitle.textContent);
     renameToggle.hidden = !s.canRename;
@@ -2803,8 +2791,6 @@ export function mountConversationPage({
       await selectFirstDesktop();
     },
     openGroup,
-    /** The viewed machine or its avatar picture changed. */
-    renderAvatar,
     /** A group or the instance changed state (stream `groups` / `instance`). */
     groupsChanged() { if (opened) presence.refresh(); },
     popstate() {

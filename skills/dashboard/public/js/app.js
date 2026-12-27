@@ -298,7 +298,6 @@ function renderIdentityChrome() {
   renderBrandVersion($('#tab-bar-core-version'), state.dashboardState?.versions);
   if (!viewedMachine().viewingRemote) localCoreVersion = coreVersion(state.dashboardState?.versions) ?? localCoreVersion;
   renderSettingsMachine();
-  chatPage?.renderAvatar();
   mobileNavigation?.sync();
 }
 
@@ -3669,8 +3668,6 @@ const stopSchedule = mountSchedule({
 });
 window.addEventListener('pagehide', stopSchedule);
 chatPage = mountConversationPage({ root: document.querySelector('#wb-chat'), t,
-  // The conversation header shows the agent the conversations are with: the viewed machine.
-  agentAvatar: () => viewedMachineAvatar('md'),
   confirm: confirmSetting,
   onRemoteDisabled: remoteAccess.refuse,
   onStreamSubscription: subscription => chatPush.setSubscription(subscription),

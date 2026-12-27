@@ -111,8 +111,6 @@
   color:var(--text-dim)
 }
 /* The header shows the agent the conversation is with, the viewed machine's shared avatar (machine-avatar.js). */
-.conversation-agent-avatar { display:inline-flex; flex:none; }
-.conversation-agent-avatar[hidden] { display:none; }
 .conversation-list-icon { position:relative; --conversation-ring-inset:-5.5px; --conversation-ring-radius:12.5px; }
 /* The group's state as the conversation header shows it: a 2px ring 2.5px outside the icon in that state's color.
    Working turns a three-quarter arc once every 2s; offline fades the icon; an unreadable state draws nothing. */
@@ -2215,7 +2213,6 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-header :is(.conversation-heading,.conversation-title-row) { display:contents; }
   .conversation-page .conversation-header :is(.conversation-list-toggle,.conversation-subtitle) { display:none; }
   .conversation-page .conversation-back { grid-column:1; grid-row:1; }
-  .conversation-page .conversation-agent-avatar { grid-column:2; grid-row:1; align-self:center; margin:0 4px 0 2px; }
   .conversation-page .conversation-title-line { grid-column:3; grid-row:1; height:52px; padding:0 4px; gap:8px; }
   .conversation-page .conversation-title-line>.wb-icon-btn { display:none; }
   .conversation-page .conversation-connection-dot { display:block; flex:none; width:8px; height:8px; border-radius:50%; background:var(--state-busy); }
@@ -2388,10 +2385,9 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-page .conversation-search-row { display:flex; flex:none; align-items:center; gap:6px; margin:0 4px; }
 .conversation-page .conversation-search-row .conversation-search { flex:1; margin:0; }
 .conversation-page :is(.conversation-search-open,.conversation-search-close) { display:none; }
-/* Phones: the list reads bottom-up (Origin and pins nearest the thumb), the Mine / External switch sits above the
-   bottom navigation, and search opens there too, above the keyboard. Same layout as the App. */
+/* Phones: the list reads top-down like the desktop one (Origin first, then the newest), the Mine / External switch
+   sits above the bottom navigation, and search opens there too, above the keyboard. */
 @media (max-width:760px) {
-  .conversation-page .conversation-items { display:flex; flex-direction:column-reverse; }
   .conversation-page :is(.conversation-list-update,.conversation-deletion-notice,.conversation-list-notice) { order:1; }
   .conversation-page .conversation-search-row { order:2; display:none; margin:0; padding:8px 4px; }
   .conversation-page .conversation-list-toolbar { order:3; padding:8px 4px; }
@@ -2596,7 +2592,6 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-title-line { grid-column: 1; grid-row: 1; }
   .conversation-page .conversation-subtitle { grid-column: 1; grid-row: 2; }
   .conversation-page .conversation-header .conversation-header-actions { display: flex; grid-column: 2; grid-row: 1 / span 2; gap: 8px; }
-  .conversation-page .conversation-agent-avatar > * { width: 36px; height: 36px; border-radius: 50%; }
   .conversation-page .conversation-header .conversation-list-toggle { width: 36px; height: 36px; color: var(--text-dim); }
   .conversation-page .conversation-header .conversation-push-status { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; color: var(--text-muted); font-size: var(--fs-support); line-height: var(--lh-support); white-space: nowrap; }
   .conversation-page .conversation-header .conversation-push-status:not(:empty)::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
