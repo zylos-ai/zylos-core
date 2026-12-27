@@ -49,7 +49,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
   let nameFlow = null;
   const nameButton = document.querySelector('#wb-auto-name');
   const nameDialog = document.querySelector('#wb-auto-name-dialog');
-  let locateGeneration = 0, locatedGroup, snapshot = null, error = null, lastSuccess = null, activity = null, activityAt = 0,
+  let locateGeneration = 0, locatedGroup, snapshot = null, error = null, pollFailed = false, lastSuccess = null, activity = null, activityAt = 0,
     range = '60m', activityGen = 0, cost = null, hourly = null, hourlyAt = 0, hourlyRequest = null, transition = null, owner = identity(), stopped = false;
   let activityRequest = null, activityQueued = false;
   let requestedActivityIds = new Set();
@@ -148,6 +148,10 @@ export function mountWorkbench({ document = globalThis.document, window = global
     const pending = searchPage ? searchPending.size : groupPending.size;
     pendingButton.hidden = pending === 0 || Boolean(locatedRow);
     pendingButton.textContent = pendingButton.hidden ? '' : countLabel(t, 'wb.groups.newMessages', pending, { n: pending });
+    // The live line follows the Overview read itself (a failed search does not make the page stale), and shows a
+    // failed first read too.
+    instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, hostRoot: document.querySelector('#wb-host-slot'),
+      error: pollFailed, lastSuccess, hostOpen: Boolean(hostPanel?.active), onHost: () => toggleHost('#wb-host-open') });
     if (!snapshot) {
       const message = error
         ? element(document, 'div', undefined, 'wb-attention-item wb-attention-problem')
@@ -160,8 +164,6 @@ export function mountWorkbench({ document = globalThis.document, window = global
     renderOverviewCards(document.querySelector('#wb-cards'), snapshot, { document, t, costSummary: cost, hourly, level,
       onGroups: () => document.querySelector('.wb-board-wrap')?.scrollIntoView({ block: 'start' }), onCost: onUsage,
       onSystem: () => { if (!hostPanel.active) toggleHost('.wb-ov-system'); } });
-    instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, hostRoot: document.querySelector('#wb-host-slot'),
-      error: Boolean(error), lastSuccess, hostOpen: Boolean(hostPanel?.active), onHost: () => toggleHost('#wb-host-open') });
     const rows = locatedRow ? [snapshot.rows.find(row => row.sessionGroup === locatedRow.sessionGroup) ?? locatedRow]
       : searchPage?.rows ?? snapshot.rows;
     const displayedPage = locatedRow ? { ...snapshot, hasOlder: false, nextCursor: null }
@@ -251,7 +253,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
     cost = null;
     groupSide = 'running'; groupDepth = 1;
     transition = null;
-    error = null;
+    error = null; pollFailed = false; lastSuccess = null;
     // A read still in flight for the previous instance no longer holds the slot, and its answer is dropped.
     hourly = null; hourlyAt = 0; hourlyRequest = null;
     for (const selector of ['#wb-board', '#wb-instance', '#wb-host-slot', '#wb-attention', '#wb-side']) {
@@ -347,14 +349,14 @@ export function mountWorkbench({ document = globalThis.document, window = global
         searchPage = { ...searchPage, rows: keepGroupOrder(searchPage.rows, nextSearch.rows, missingSearch, searchPending) };
       }
       groupDetail.updateSnapshot(snapshot);
-      error = null;
+      error = null; pollFailed = false;
       lastSuccess = Date.now();
       redraw();
       refreshActivity();
     },
     onError: (failure, at) => {
       if (failure.code === 'invalid_cursor') { refreshFirstPage(); return; }
-      error = true;
+      error = true; pollFailed = true;
       lastSuccess = at;
       redraw();
     },
@@ -370,7 +372,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
     searchDepth = 1;
     searchPending.clear();
     moreRequest = null;
-    error = null;
+    error = null; pollFailed = false;
     controller.invalidate();
     if (search.query()) search.input(searchInput.value);
     redraw();

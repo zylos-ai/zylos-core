@@ -84,6 +84,14 @@ export function zoneOffset(at = Date.now(), zone = instanceZone()) {
   const match = /GMT([+-])(\d{1,2})(?::(\d{2}))?/.exec(name);
   return match ? match[1] + match[2].padStart(2, '0') + (match[3] ? ':' + match[3] : '') : '+00';
 }
+// The instance's UTC offset at the start of today, so a daylight-saving change later in the day does not relabel
+// "Since 00:00". Steps back whole hours while still today: the result lies in today's first hour.
+export function dayStartOffset(now = Date.now(), zone = instanceZone()) {
+  const day = zonedDay(now, zone);
+  let start = now;
+  while (zonedDay(start - HOUR, zone) === day) start -= HOUR;
+  return zoneOffset(start, zone);
+}
 // Today's cost hour by hour. The usage series counts whole UTC hours, so the bars are the UTC hours that overlap today
 // in the instance zone (25 or 23 on a daylight-saving day; a half-hour zone gets a part hour at each end).
 // Read hours in the past shade, the current hour in the current shade; later hours and hours with no reading are a
@@ -135,7 +143,7 @@ function hourBars(document, hourly, { t, now = Date.now() }) {
 function costCard(document, costSummary, { t, hourly, onOpen }) {
   const today = money(costSummary?.today?.cost);
   return card(document, 'cost', {
-    title: t('wb.cost'), caption: t('wb.ov.costSince', { offset: zoneOffset() }), hero: today,
+    title: t('wb.cost'), caption: t('wb.ov.costSince', { offset: dayStartOffset() }), hero: today,
     chart: hourBars(document, hourly, { t }) ?? element(document, 'span', undefined, 'wb-ov-chart'),
     spoken: t('wb.ov.costSpoken', { cost: today }), onOpen,
     footLabel: t('wb.usage.range.7d'), footValue: element(document, 'b', money(costSummary?.sevenDay?.cost)),

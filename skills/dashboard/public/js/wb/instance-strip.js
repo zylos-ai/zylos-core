@@ -77,11 +77,14 @@ export function instanceStrip(root, snapshot, { document = root.ownerDocument, t
   root.replaceChildren(); hostRoot?.replaceChildren();
   const known = Number.isFinite(lastSuccess);
   const time = known ? formatZoned(lastSuccess, undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }) : '';
-  const live = element(document, 'span', undefined, 'wb-inst-item wb-ov-live' + (error ? ' wb-ov-stale' : ''));
-  live.setAttribute('role', 'status');
-  live.append(element(document, 'i', undefined, 'wb-ov-live-dot'),
-    element(document, 'span', error ? (known ? t('wb.ov.notUpdating', { time }) : t('wb.ov.notUpdatingNever')) : t('wb.ov.live', { time })));
-  root.append(live);
+  // Before the first read answers there is nothing to report yet, so the line stays empty.
+  if (known || error) {
+    const live = element(document, 'span', undefined, 'wb-inst-item wb-ov-live' + (error ? ' wb-ov-stale' : ''));
+    live.setAttribute('role', 'status');
+    live.append(element(document, 'i', undefined, 'wb-ov-live-dot'),
+      element(document, 'span', error ? (known ? t('wb.ov.notUpdating', { time }) : t('wb.ov.notUpdatingNever')) : t('wb.ov.live', { time })));
+    root.append(live);
+  }
   const host = element(document, 'button', t('wb.host.open'), 'wb-inst-more'); host.type = 'button'; host.id = 'wb-host-open'; host.setAttribute('aria-expanded', String(hostOpen)); host.addEventListener('click', onHost);
   host.prepend(icon(document, 'activity'));
   (hostRoot ?? root).append(host);
