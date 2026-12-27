@@ -2621,7 +2621,7 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .chat-in:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content { justify-self: end; }
   .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > time { order: -1; }
   .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > .chat-message-author { font-weight: var(--fw-body); color: var(--text-muted); }
-  .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > time:not(:empty) ~ .chat-message-author::before { content: "· "; }
+  .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta:has(> time:not(:empty)) > .chat-message-author:not(:empty)::before { content: "· "; }
   .conversation-page :is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side) > .conversation-avatar,
   .conversation-page .conversation-activity-message > .conversation-avatar { width: 28px; height: 28px; margin: 0 0 22px; }
   .conversation-page .chat-out:not(.conversation-side, .conversation-internal) > .conversation-message-body,
@@ -2683,6 +2683,12 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-list-icon::after { border-color: var(--bg); }
   /* The owner's own messages: the bubble alone, the time and delivery under it at the right. */
   .conversation-page .conversation-own > .conversation-avatar, .conversation-page .conversation-own .chat-message-author { display: none; }
-  .conversation-page .conversation-own .conversation-message-meta { order: 1; }
-  .conversation-page .conversation-own .conversation-message-status { order: 2; }
+  .conversation-page .conversation-own > .conversation-message-body { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 8px; row-gap: 6px; }
+  .conversation-page .conversation-own > .conversation-message-body > * { grid-column: 1 / -1; }
+  .conversation-page .conversation-own > .conversation-message-body > .chat-message-content { justify-self: end; }
+  .conversation-page .conversation-own > .conversation-message-body > .conversation-message-meta { grid-column: 1 / 3; grid-row: 2; justify-content: flex-end; }
+  .conversation-page .conversation-own > .conversation-message-body > .conversation-message-status { grid-column: 3; grid-row: 2; display: inline-flex; align-items: center; gap: 4px; }
+  .conversation-page .conversation-own > .conversation-message-body > .conversation-message-status[hidden] { display: none; }
+  /* AI replies: the metadata row starts with the time, the actions follow it (section 6). */
+  .conversation-page .chat-out :is(.conversation-copy-action, .conversation-read-button) { order: 2; }
 }
