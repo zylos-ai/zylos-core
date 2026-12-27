@@ -70,7 +70,8 @@ test('a row of only metric tiles keeps two per row on a narrow message; other ro
       extraHTTPHeaders: { cookie: `__Secure-zylos_dashboard_session=${fixture.cookie}` },
     });
     sandbox.addCleanup(() => context.close());
-    await context.addInitScript(() => localStorage.setItem('zylos-dashboard-locale', 'en'));
+    // Init scripts also run in the sandboxed observer frame, where localStorage throws.
+    await context.addInitScript(() => { if (window === window.top) localStorage.setItem('zylos-dashboard-locale', 'en'); });
     await context.route('**/*', route => new URL(route.request().url()).origin === fixture.base
       ? route.continue() : route.abort());
     const page = await context.newPage();
