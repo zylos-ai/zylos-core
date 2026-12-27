@@ -13,10 +13,11 @@ First beta of 1.3.3, on top of 1.3.2. Host and sandbox components can open
 streaming speech-to-text WebSockets over `dashboard.sock`. Memory dreaming
 processes a large backlog in parts and splits a part that hits a recognized
 context overflow, and a recognized context overflow is no longer retried with
-the same input. Rule and identity review candidates from interrupted rounds are
-picked up by a later round. Core-launched Claude sessions no longer update
-Claude Code on their own. Dashboard line charts spread end labels that
-collide, and rows of metric tiles stay two per row on narrow screens.
+the same input (Claude Code and Codex). Rule and identity review candidates
+from interrupted rounds are picked up by a later round. Core-launched Claude
+sessions no longer update Claude Code on their own. Dashboard line charts
+spread end labels that collide, and rows of metric tiles stay two per row in
+narrow messages.
 
 ### Upgrade notes
 
@@ -41,6 +42,11 @@ collide, and rows of metric tiles stay two per row on narrow screens.
 - **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
   schema 4 are unchanged. npm dependencies are unchanged.
 
+### Changed
+
+- **Claude Code auto-updates (#2348, #2349).** Core-launched Claude sessions
+  run with `DISABLE_AUTOUPDATER=1`; see Upgrade notes.
+
 ### Fixed
 
 - **Streaming speech-to-text over component sockets (#2365, #2367).** Host and
@@ -49,23 +55,30 @@ collide, and rows of metric tiles stay two per row on narrow screens.
   the host socket the stream ticket authenticates the upgrade. Through the
   sandbox gateway the upgrade also needs the component's Dashboard grant,
   counts against its RPC limit until the stream closes, and is closed when the
-  grant is revoked. A ticket issued to another component is refused. Open
-  streams close when the Dashboard shuts down.
+  grant is revoked, and a ticket issued to another component is refused.
+  Open streams close when the Dashboard shuts down.
 - **Dreaming second stage on a large backlog (#2347, #2351).** The second
   stage sends its input in parts of at most 512 KiB of rendered input instead
   of one call, keeping each conversation group in one part when it fits. A
   single first-stage record larger than 512 KiB is sent alone. A part that
   hits a recognized context overflow is halved; a single record that still
-  overflows is skipped with a warning, and its coverage advances. A
-  second-stage call that still fails after its retries stops the round, and
-  parts committed earlier keep their coverage. The runtime's failure reason is
+  overflows is skipped with a warning, and its coverage advances. Context
+  overflow is recognized for Claude Code and Codex; on Antigravity an overflow
+  is handled like any other failure. A second-stage call that still fails
+  after its retries stops the remaining parts and the weekly steps; parts
+  committed earlier keep their coverage, and their rule and identity
+  candidates are still reviewed. A second-stage call whose memory tools were
+  all denied is now retried like other failures. Each part repeats the memory
+  indexes, existing rules and candidate pages, so a backlog split into several
+  parts uses more input tokens than one call. The runtime's failure reason is
   redacted and truncated, and the final second-stage error is recorded in the
   round's `run.json`. When the alert for failures on two consecutive days
   fires and the round has a second-stage error, the alert includes up to 200
   characters of it.
 - **No retries on a context overflow (#2361, #2362).** Extraction, the weekly
   tidy review and page condensing no longer retry a call that failed with a
-  recognized context overflow. Other failures are still retried.
+  recognized context overflow (Claude Code and Codex). Other failures are
+  still retried.
 - **Pending review candidates (#2350, #2364).** A round saves its rule
   candidates and the types that triggered identity review before it advances
   coverage. The next round to reach the review step picks up pending
