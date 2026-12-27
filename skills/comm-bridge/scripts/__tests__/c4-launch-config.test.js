@@ -110,6 +110,7 @@ for (const health of ['ok', 'auth_failed']) {
     const observed = [];
     const result = await receive(['--channel', 'dashboard', '--endpoint', 'draft', '--session-group', 'draft', '--content', 'first'], {
       db: { ...store, loadModelValidation: async () => validation.push('ready') },
+      runtimeExecutable: () => process.execPath,
       readSessionMode: () => ({ mode: 'multi', keyPresent: true }),
       queryRoute: request => queryRoute(request, {
         ipcRoute: async () => { throw Error('fixture IPC unavailable'); },
@@ -194,3 +195,24 @@ for (const [condition, code, reason] of [
     for (const table of tables) assert.equal(count(db, table), 0, table);
   });
 }
+
+test('configured first receive rejects a missing AGY CLI even with a valid model', async t => {
+  const { db, store } = fixture(t, { validateModel: () => true });
+  mkdirSync(path.join(SKILLS_DIR, 'dashboard'), { recursive: true });
+  const previous = process.env.AGY_BIN;
+  process.env.AGY_BIN = path.join(process.env.ZYLOS_DIR, 'missing-agy');
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGY_BIN;
+    else process.env.AGY_BIN = previous;
+  });
+
+  await assert.rejects(receive(['--channel', 'dashboard', '--endpoint', 'draft', '--session-group', 'draft', '--content', 'first'], {
+    db: { ...store, loadModelValidation: async () => {} },
+    readSessionMode: () => ({ mode: 'multi', keyPresent: true }),
+    queryRoute: async () => ({ decision: 'pending', runtime: 'agy' }),
+    appendEntryEvent: async () => {},
+  }, { launchConfig: { runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: 'not_applicable' } }), {
+    code: 'launch_config_invalid', reason: 'RUNTIME_NOT_INSTALLED', persisted: [],
+  });
+  for (const table of tables) assert.equal(count(db, table), 0, table);
+});
