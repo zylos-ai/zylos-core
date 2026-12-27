@@ -156,19 +156,21 @@ test('dream launcher classifies runtime failures and exposes only a redacted dia
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const executable = path.join(root, 'fixture-cli');
   const secret = 'fixture-private-value';
+  const headerValue = 'fixture-header-value';
   fs.writeFileSync(path.join(root, '.env'), [
     'ZYLOS_CLEAN_ENV=false',
-    'ZYLOS_TMUX_ENV=CLAUDE_BIN,CODEX_BIN,AGY_BIN,FIXTURE_SECRET,GEMINI_API_KEY',
+    'ZYLOS_TMUX_ENV=CLAUDE_BIN,CODEX_BIN,AGY_BIN,FIXTURE_SECRET,GEMINI_API_KEY,ANTHROPIC_CUSTOM_HEADERS',
     ...['CLAUDE_BIN', 'CODEX_BIN', 'AGY_BIN'].map(key => `${key}=${executable}`),
     `FIXTURE_SECRET=${secret}`, 'GEMINI_API_KEY=fixture-gemini-key',
+    `ANTHROPIC_CUSTOM_HEADERS=cf-access-client-secret: ${headerValue}`,
   ].join('\n'));
   const codex = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
   const fixtures = [
     ['claude', { type: 'result', subtype: 'success', is_error: true, api_error: 'prompt_too_long',
       terminal_reason: 'blocking_limit', result: 'Prompt is too long' }, 1, true, /Prompt is too long/],
     ['claude', { type: 'result', subtype: 'success', is_error: true, api_error_status: 400,
-      terminal_reason: 'prompt_too_long', result: `too long ${secret} Bearer pretend-bearer ` + 'x'.repeat(600),
-      padding: 'y'.repeat(20 * 1024) }, 1, true, /too long \[redacted\] \[redacted\]/],
+      terminal_reason: 'prompt_too_long', result: `too long ${secret} Bearer pretend-bearer ${headerValue} ` + 'x'.repeat(600),
+      padding: 'y'.repeat(20 * 1024) }, 1, true, /too long \[redacted\] \[redacted\] \[redacted\]/],
     ['codex', { type: 'turn.failed', error: { message: codex } }, 1, true, /Codex ran out of room/],
     ['codex', { type: 'error', message: 'Network unavailable' }, 1, false, /Network unavailable/],
     ['agy', { event: 'result', result: { status: 'ERROR', error: 'Runtime refused the input' } }, 0, false, /Runtime refused the input/],
@@ -189,7 +191,7 @@ test('dream launcher classifies runtime failures and exposes only a redacted dia
       assert.match(failure.message, match);
       if (exit) assert.match(failure.message, /^Dream model exited with 1: /);
       assert.ok(failure.message.length <= 500);
-      assert.doesNotMatch(failure.message, /fixture-private-value|pretend-bearer/);
+      assert.doesNotMatch(failure.message, /fixture-private-value|pretend-bearer|fixture-header-value/);
       assert.equal(Object.hasOwn(failure, 'stdout'), false);
       assert.equal(Object.hasOwn(failure, 'stderrTail'), false);
       return true;
