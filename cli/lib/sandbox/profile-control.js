@@ -10,7 +10,7 @@ import { assertNoCoreUpgrade } from '../upgrade-admission.js';
 import { previewComponentProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { componentProfilePath, loadPolicy } from './policy.js';
 import { reloadSandboxGateway } from './gateway-client.js';
-import { componentPm2Environment, readPm2List, restartFromEcosystem } from '../pm2.js';
+import { componentPm2Environment, readPm2List, restartFromEcosystem, serviceEnvironmentSnapshot } from '../pm2.js';
 import { parseSkillMd } from '../skill.js';
 import { applyBinLinkChanges, linkBins } from '../bin.js';
 import { componentSkillDirectory } from '../components.js';
@@ -82,12 +82,17 @@ async function restartOnlineComponent(root, name, pm2) {
   const service = parseSkillMd(dir)?.frontmatter.lifecycle?.service;
   if (!service?.entry || (service.type && service.type !== 'pm2')) return;
   const serviceName = service.name || 'zylos-' + name;
-  if (!pm2.readPm2List().some(row => row.name === serviceName && row.pm2_env?.status === 'online')) return;
+  const list = pm2.readPm2List();
+  if (!list.some(row => row.name === serviceName && row.pm2_env?.status === 'online')) return;
+  const snapshot = serviceEnvironmentSnapshot(list, serviceName);
   pm2.restartFromEcosystem([serviceName], {
     ecosystemPath: path.join(root, 'pm2/ecosystem.config.cjs'),
     replace: true,
     save: true,
     env: componentPm2Environment({ ...process.env, ZYLOS_DIR: root }),
+    overrides: { ZYLOS_DIR: root },
+    snapshots: new Map([[serviceName, snapshot]]),
+    host: true,
   });
 }
 

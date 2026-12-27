@@ -1,3 +1,4 @@
+import { selectPm2Fixture } from './helpers/pm2-path.js';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -10,7 +11,7 @@ import { assertComponentAdmission } from '../sandbox/admission.js';
 import { previewComponentProfile, readComponentProfile } from '../sandbox/profile.js';
 import { sandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
 import { drainComponentRuns } from '../sandbox/upgrade-drain.js';
-import { commitComponentUpgrade, recoverComponentUpgrades, waitForUpgradeProbe } from '../sandbox/upgrade-transaction.js';
+import { commitComponentUpgrade, findService, recoverComponentUpgrades, waitForUpgradeProbe } from '../sandbox/upgrade-transaction.js';
 
 function fixture(t, name = 'demo', root) {
   if (!root) {
@@ -33,7 +34,7 @@ function fixture(t, name = 'demo', root) {
   const events = [];
   const notices = [];
   const deps = {
-    findService: async () => ({ pid: 20 }),
+    findService: async (_root, name) => ({ name, pid: 20, pm2_env: { env: {} } }),
     stopService: async () => { events.push('stop'); },
     startService: async () => { events.push('start'); },
     drain: async () => { events.push('drain'); },
@@ -699,6 +700,74 @@ test('service restart failure retains a receipt and recovery retries the committ
   });
 });
 
+test('gateway recovery reuses an available service environment and falls back only when it is absent', async t => {
+  for (const state of ['old runner', 'new runner', 'absent', 'read failed']) {
+    await t.test(state, async t => {
+      const f = fixture(t);
+      Object.assign(f.options, { serviceScript: 'service.js' });
+      let captured;
+      Object.assign(f.deps, {
+        spawnRun: () => ({}), probe: async () => {},
+        findService: async (_root, name) => ({
+          name, pid: 20, pm2_env: { DEPLOYED: 'before-upgrade', env: {} },
+        }),
+        startService: async (_root, _service, _name, env) => {
+          captured = env.DEPLOYED;
+          throw new Error('Interrupted before receipt cleanup');
+        },
+      });
+      assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, f.deps)).status, 'restart_pending');
+      assert.equal(captured, 'before-upgrade');
+      assert.equal(fs.readFileSync(f.receipt, 'utf8').includes('DEPLOYED'), false);
+      let started;
+      const log = [];
+      if (state === 'absent') {
+        for (const [key, value] of Object.entries({ GATEWAY_ONLY: '1', ZYLOS_SYSTEM_SEND: 'stale' })) {
+          const previous = process.env[key];
+          process.env[key] = value;
+          t.after(() => {
+            if (previous === undefined) delete process.env[key];
+            else process.env[key] = previous;
+          });
+        }
+      }
+      const runnerRow = { name: 'zylos-' + f.name, pm2_env: {
+        args: ['/fixture/cli/lib/sandbox/runner.js', JSON.stringify({ name: f.name, root: f.root, role: 'service' })],
+        DEPLOYED: 'new runner', ZYLOS_COMPONENT: 'stale',
+      } };
+      await recoverComponentUpgrades(f.root, {
+        ...f.deps,
+        findService: async (root, name, component, _run, options) => {
+          if (state === 'read failed') throw Error('Could not read PM2 process list');
+          if (state === 'absent') return;
+          if (state === 'new runner') {
+            return findService(root, name, component, async (_root, command) => {
+              assert.equal(command, 'jlist');
+              return { stdout: JSON.stringify([runnerRow]) };
+            }, options);
+          }
+          const env = { DEPLOYED: state, ZYLOS_COMPONENT: 'stale' };
+          return { name, pm2_env: { ...env, env } };
+        },
+        startService: async (_root, _service, _name, env) => { started = env; },
+        log: line => log.push(line),
+      });
+      assert.equal(fs.existsSync(f.receipt), state === 'read failed');
+      if (state === 'read failed') {
+        assert.equal(started, undefined);
+        assert.match(f.events.at(-1), /Could not read PM2 process list/);
+      } else if (state === 'absent') {
+        assert.equal(started.GATEWAY_ONLY, '1');
+        assert.equal(started.ZYLOS_SYSTEM_SEND, undefined);
+      } else {
+        assert.equal(started.DEPLOYED, state);
+        assert.equal(started.ZYLOS_COMPONENT, undefined);
+      }
+      assert.equal(log.some(line => line.includes('PM2 service record is missing')), state === 'absent');
+    });
+  }
+});
+
 test('a committed restart receipt takes precedence over a leftover admission marker', async t => {
   const f = fixture(t);
   const unlink = fs.unlinkSync;
@@ -740,6 +809,75 @@ test('switching to Sandbox removes owned Host links and clears bin registration'
   assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), { demo: { version: '1.0.0' } });
 });
 
+test('Host-to-Sandbox switch and its rollback retain the environment captured before deleting Host', async t => {
+  for (const rollback of [false, true]) {
+    await t.test(rollback ? 'rollback to Host' : 'start sandbox runner', async t => {
+      const f = switchWithHostCommands(t);
+      const service = 'zylos-demo';
+      Object.assign(f.options, { previousServiceName: service, serviceName: service, serviceScript: 'service.js' });
+      f.options.targetProfile = { ...f.profile, autoUpgrade: false };
+      const inputEnv = { DEPLOYED: 'host', ZYLOS_COMPONENT: 'old', OPENAI_TEST: 'synthetic' };
+      const oldCallerValue = process.env.UPGRADE_CALLER_ONLY;
+      process.env.UPGRADE_CALLER_ONLY = 'synthetic';
+      t.after(() => {
+        if (oldCallerValue === undefined) delete process.env.UPGRADE_CALLER_ONLY;
+        else process.env.UPGRADE_CALLER_ONLY = oldCallerValue;
+      });
+      const pm2 = path.join(f.root, 'pm2-fixture');
+      const startedFile = path.join(f.root, 'start.json');
+      const deletedFile = path.join(f.root, 'deleted');
+      const hostRow = {
+        name: service, pid: 20,
+        pm2_env: { status: 'online', ZYLOS_COMPONENT: f.name },
+      };
+      const originalRow = { ...hostRow, pm2_env: {
+        ...hostRow.pm2_env, ...inputEnv, pm_exec_path: path.join(f.live, 'service.js'),
+      } };
+      // Stop at the sandbox launch boundary so this fixture needs no live runner.
+      fs.writeFileSync(pm2, `#!${process.execPath}
+const fs = require('node:fs');
+const started = ${JSON.stringify(startedFile)};
+const deleted = ${JSON.stringify(deletedFile)};
+const args = process.argv.slice(2);
+if (args[0] === 'jlist') {
+  const original = ${JSON.stringify([originalRow])};
+  const replacement = ${JSON.stringify([hostRow])};
+  console.log(JSON.stringify(fs.existsSync(started) ? replacement : fs.existsSync(deleted) ? [] : original));
+} else if (args[0] === 'delete') {
+  fs.writeFileSync(deleted, '', { flag: 'wx' });
+} else if (args[0] === 'start') {
+  if (!fs.existsSync(deleted)) throw Error('Host registration was not deleted');
+  const { DEPLOYED, ZYLOS_COMPONENT, OPENAI_TEST, UPGRADE_CALLER_ONLY } = process.env;
+  fs.writeFileSync(started, JSON.stringify({ args, DEPLOYED, ZYLOS_COMPONENT, OPENAI_TEST, UPGRADE_CALLER_ONLY }), { flag: 'wx' });
+  if (!${rollback}) process.exitCode = 1;
+} else if (args[0] === 'save' && args[1] === '--force' && ${rollback}) {
+  console.error('Interrupted after deleting the Host record');
+  process.exitCode = 1;
+} else if (args[0] !== 'save' && args[0] !== 'stop') {
+  process.exitCode = 2;
+}
+`, { mode: 0o700 });
+      selectPm2Fixture(pm2);
+      t.after(() => selectPm2Fixture(path.join(f.root, 'missing-pm2')));
+      f.deps.spawnRun = () => ({});
+      f.deps.probe = async () => {};
+      delete f.deps.findService;
+      delete f.deps.stopService;
+      delete f.deps.startService;
+
+      const result = commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+      if (rollback) await assert.rejects(result, /Interrupted after deleting the Host record/);
+      else assert.equal((await result).status, 'restart_pending');
+      const started = JSON.parse(fs.readFileSync(startedFile, 'utf8'));
+      assert.deepEqual(started.args, ['start', path.join(f.root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env']);
+      assert.equal(started.DEPLOYED, 'host');
+      assert.equal(started.ZYLOS_COMPONENT, undefined);
+      assert.equal(started.OPENAI_TEST, rollback ? undefined : 'synthetic');
+      assert.equal(started.UPGRADE_CALLER_ONLY, undefined);
+    });
+  }
+});
+
 test('a failure after removing Host links rolls the switch back', async t => {
   const f = switchWithHostCommands(t);
   let injected = false;
@@ -755,6 +893,40 @@ test('a failure after removing Host links rolls the switch back', async t => {
   assert.equal(fs.readFileSync(f.owned, 'utf8'), 'old');
   assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
   assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('gateway recovery leaves a Host rollback pending when PM2 holds a sandbox runner', async t => {
+  const f = switchWithHostCommands(t);
+  const service = 'zylos-demo';
+  Object.assign(f.options, {
+    previousServiceName: service, serviceName: service, serviceScript: 'service.js',
+    targetProfile: { ...f.profile, autoUpgrade: false },
+  });
+  Object.assign(f.deps, {
+    findService: async () => ({ name: service, pid: 20, pm2_env: { status: 'online', DEPLOYED: 'host' } }),
+    spawnRun: () => ({}), probe: async () => {},
+    deleteHostService: async () => { throw Error('Interrupted after deleting Host'); },
+    startHostService: async () => { throw Error('Interrupted before restarting Host'); },
+  });
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /recovery is pending/);
+  const receipt = fs.readFileSync(f.receipt, 'utf8');
+  const row = { name: service, pm2_env: {
+    args: ['/fixture/cli/lib/sandbox/runner.js', JSON.stringify({ name: f.name, root: f.root, role: 'service' })],
+  } };
+  const calls = [];
+  await recoverComponentUpgrades(f.root, {
+    ...f.deps,
+    findService: (root, serviceName, component, _run, options) =>
+      findService(root, serviceName, component, async (_root, command) => {
+        calls.push(command);
+        return { stdout: JSON.stringify([row]) };
+      }, options),
+    startHostService: async () => { calls.push('start Host'); },
+    startService: async () => { calls.push('start sandbox'); },
+  });
+  assert.deepEqual(calls, ['jlist']);
+  assert.match(f.events.at(-1), /PM2 service name belongs to another process/);
+  assert.equal(fs.readFileSync(f.receipt, 'utf8'), receipt);
 });
 
 test('interrupted publishing restores Host links and registration during recovery', async t => {

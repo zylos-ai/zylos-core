@@ -12,7 +12,8 @@ import {
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readZylosConfigOrThrow } from '../config.js';
-import { ecosystemStartEnvironment } from '../pm2.js';
+import { serviceEnvironmentSnapshot, serviceStartEnvironment, componentPm2Environment } from '../pm2.js';
+import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import maintenance from '../upgrade-maintenance.cjs';
 import { applyBinLinkChanges, ownedBinLinks } from '../bin.js';
 import { recordedSource } from '../components.js';
@@ -145,10 +146,10 @@ async function deleteHostService(root, service, name) {
   await pm2(root, ['save', '--force']);
 }
 
-async function startHostService(root, service, name) {
+async function startHostService(root, service, name, env) {
   if (await findService(root, service, name, undefined, eitherService)) await pm2(root, ['delete', service]);
   await pm2(root, ['start', path.join(root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env'],
-    ecosystemStartEnvironment(process.env));
+    env);
   const deadline = performance.now() + 30_000;
   do {
     const record = await findService(root, service, name, undefined, hostService);
@@ -195,11 +196,11 @@ async function waitForManagedService(root, service, name) {
   throw new Error('PM2 service did not become healthy: ' + service);
 }
 
-async function startService(root, service, name) {
+async function startService(root, service, name, env) {
   // Replace the process so PM2 cannot reuse a stale service entry or arguments.
   if (await findService(root, service, name)) await pm2(root, ['delete', service]);
   await pm2(root, ['start', path.join(root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env'],
-    ecosystemStartEnvironment(process.env));
+    env);
   await waitForManagedService(root, service, name);
   await pm2(root, ['save']);
 }
@@ -347,7 +348,7 @@ async function restore(root, paths, txn, deps) {
   await reloadProfile(root, txn, deps);
 }
 
-async function finishRestart(root, paths, txn, deps) {
+async function finishRestart(root, paths, txn, deps, serviceSnapshot) {
   // If the operator changed the component after reopening admissions, the
   // restart belongs to the newer state and must no longer be replayed.
   let actual;
@@ -361,9 +362,19 @@ async function finishRestart(root, paths, txn, deps) {
       deps.log('Caddy routes for ' + txn.name + ': ' + (caddy.error || caddy.notice));
     }
     if (txn.restartService) {
-      const restart = txn.kind === 'switch' && txn.restartProfileHash === txn.oldProfileHash
-        ? deps.startHostService : deps.startService;
-      await restart(root, txn.restartService, txn.name);
+      const host = txn.kind === 'switch' && txn.restartProfileHash === txn.oldProfileHash;
+      const restart = host ? deps.startHostService : deps.startService;
+      let snapshot = serviceSnapshot;
+      if (snapshot === undefined) {
+        const record = await deps.findService(root, txn.restartService, txn.name, undefined, host ? hostService : undefined);
+        snapshot = record ? serviceEnvironmentSnapshot([record], txn.restartService) : null;
+        if (!snapshot && txn.previousServiceName) {
+          deps.log('Recovering ' + txn.restartService + ' with the gateway environment: PM2 service record is missing');
+        }
+      }
+      const fallback = host ? componentPm2Environment() : systemSendEnvironment();
+      const env = serviceStartEnvironment(snapshot, { fallback, host, overrides: { ZYLOS_DIR: root } });
+      await restart(root, txn.restartService, txn.name, env);
     }
   }
   for (const directory of [paths.previousDir, paths.stagingDir, paths.dataSnapshot, paths.restoring, paths.discarded]) {
@@ -381,10 +392,10 @@ function unlinkIfPresent(file) {
   }
 }
 
-async function finishReceipt(root, paths, txn, deps) {
+async function finishReceipt(root, paths, txn, deps, serviceSnapshot) {
   let caddy;
   if (txn.rollbackNotice !== 'ready') {
-    caddy = await finishRestart(root, paths, txn, deps);
+    caddy = await finishRestart(root, paths, txn, deps, serviceSnapshot);
     if (txn.rollbackNotice === 'pending') {
       // Once the restart and cleanup complete, a retry only has to send the notice.
       txn = { ...txn, rollbackNotice: 'ready' };
@@ -446,6 +457,7 @@ export async function commitComponentUpgrade(root, name, {
   const previousService = previousServiceName
     ? await deps.findService(root, previousServiceName, name, ...(switching ? [undefined, hostService] : []))
     : null;
+  const serviceSnapshot = previousService ? serviceEnvironmentSnapshot([previousService], previousServiceName) : null;
   if (serviceName && serviceName !== previousServiceName) await deps.findService(root, serviceName, name);
   const wasRunning = switching ? previousService?.pm2_env?.status === 'online' : !!previousService?.pid;
   const txn = deps.admission(root, name, () => {
@@ -537,7 +549,7 @@ export async function commitComponentUpgrade(root, name, {
       try {
         await restore(root, paths, txn, deps);
         closeTransaction(root, paths, txn, wasRunning ? previousServiceName : null, txn.oldProfileHash, deps);
-        await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps);
+        await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps, serviceSnapshot);
       } catch (failure) {
         recovery.rollbackDetail = 'pending';
         deps.alert('Component upgrade recovery required for ' + name + ': ' + failure.message);
@@ -549,7 +561,7 @@ export async function commitComponentUpgrade(root, name, {
     }
     closeTransaction(root, paths, txn, wasRunning || (!switching && !previousServiceName) ? serviceName : null, txn.newProfileHash, deps);
     let caddy;
-    try { caddy = await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps); }
+    try { caddy = await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps, serviceSnapshot); }
     catch (error) {
       deps.alert('Component upgrade committed, but its service restart or cleanup is pending for ' + name + ': ' + error.message);
       return { opId, status: 'restart_pending' };
