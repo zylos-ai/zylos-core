@@ -51,17 +51,16 @@ narrow messages.
 
 - **Streaming speech-to-text over component sockets (#2365, #2367).** Host and
   sandbox components with `stt.use` can now open the streaming speech-to-text
-  WebSocket over `dashboard.sock`, authenticated by its stream ticket. Through
-  the sandbox gateway the stream also needs the component's Dashboard grant.
-  See `skills/dashboard/docs/api.md`.
-- **Dreaming second stage on a large backlog (#2347, #2351).** The second
-  stage sends a large backlog in parts of at most 512 KiB instead of one call,
-  and splits a part that hits a recognized context overflow (Claude Code and
-  Codex); a single record that still overflows is skipped with a warning. A
-  call that still fails after its retries stops the remaining parts and the
-  weekly steps; parts committed earlier keep their coverage. Each part repeats
-  the memory indexes and rules, so a split backlog uses more input tokens. See
-  `docs/memory-dreaming.md`.
+  WebSocket over `dashboard.sock`, authenticated by its stream ticket. A
+  sandboxed component needs `stt.use` granted in its sandbox profile. See
+  `skills/dashboard/docs/api.md`.
+- **Dreaming second stage on a large backlog (#2347, #2351).** The second stage
+  sends a large backlog in parts instead of one call, and splits a part that
+  hits a recognized context overflow (Claude Code and Codex); a single record
+  that still overflows is skipped with a warning. A call that still fails after
+  its retries stops the remaining parts and the weekly steps; parts committed
+  earlier keep their coverage. Each part repeats the memory indexes and rules,
+  so a split backlog uses more input tokens. See `docs/memory-dreaming.md`.
 - **No retries on a context overflow (#2361, #2362).** Extraction, the weekly
   tidy review and page condensing no longer retry a call that failed with a
   recognized context overflow (Claude Code and Codex). Other failures are
