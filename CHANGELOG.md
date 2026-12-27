@@ -39,8 +39,7 @@ three further PRs.
   1.3.3-beta.1) are recovered: rounds that ran under 1.3.2 are not.
 - **Launch configuration permissions (#2369).** Choosing the AI configuration
   of a new conversation needs multi-session mode. An API key that sends
-  `launchConfig` needs `groups.settings` in addition to `conversations.send`;
-  sends without it are unchanged.
+  `launchConfig` needs `groups.settings` in addition to `conversations.send`.
 - **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
   schema 4 are unchanged. npm dependencies are unchanged.
 
@@ -73,8 +72,7 @@ three further PRs.
   `skills/component-management/references/upgrade.md`.
 - **Unconfirmed first send in a draft (#2369).** When the result of a draft's
   first send was unknown and the message turns out not to have been stored,
-  the draft now keeps the text and accepts a new send instead of staying
-  pending.
+  the draft now accepts a new send instead of staying pending.
 - **Streaming speech-to-text over component sockets (#2365, #2367).** Host and
   sandbox components with `stt.use` can now open the streaming speech-to-text
   WebSocket over `dashboard.sock`, authenticated by its stream ticket. A
