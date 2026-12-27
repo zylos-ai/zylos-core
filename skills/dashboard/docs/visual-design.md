@@ -145,9 +145,9 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Approved] On phones, a control whose visible frame is smaller than 44 px extends its hit area to 44 × 44 px without growing visibly, and adjacent hit areas do not overlap. Measure visible geometry and hit geometry separately. On phones, a row that contains an input or search box is 44 px high throughout: buttons, dropdowns and segmented tracks on that row are also 44 px, so its heights stay equal; other rows use the phone sizes in the table above. A switch on a row is aligned by its centerline. Multiline inputs and multiline options are not compressed; textareas grow with their content.
 
-[Current] The message composer is 40 px high on desktop. On phones its input is 44 px high, the attachment button's visible frame 40 × 44 px and the circular send button 44 × 44 px.
+[Current] On desktop the message composer is the raised bar of section 5.2 (at least 52 px high, with a 34 × 34 px Send inside its 8 px padding). On phones its input is 44 px high, the attachment button's visible frame 40 × 44 px and the circular send button 44 × 44 px.
 
-[Approved] These visible composer sizes stay; the attachment button, like the microphone (section 5.4), extends its hit area to at least 44 × 44 px.
+[Approved] On phones these visible composer sizes stay; the attachment button, like the microphone (section 5.4), extends its hit area to at least 44 × 44 px.
 
 [Approved] When top navigation and detail tabs already occupy separate rows, adjust them only if they are misaligned with other controls on their row. After wrapping, check each actual row separately; do not offset individual controls to compensate for a particular language.
 
