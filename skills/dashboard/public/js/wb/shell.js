@@ -256,7 +256,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
     error = null; pollFailed = false; lastSuccess = null;
     // A read still in flight for the previous instance no longer holds the slot, and its answer is dropped.
     hourly = null; hourlyAt = 0; hourlyRequest = null;
-    for (const selector of ['#wb-board', '#wb-instance', '#wb-host-slot', '#wb-attention', '#wb-side']) {
+    for (const selector of ['#wb-board', '#wb-cards', '#wb-instance', '#wb-host-slot', '#wb-attention', '#wb-side']) {
       document.querySelector(selector)?.replaceChildren();
     }
     document.querySelector('#wb-side').hidden = true;

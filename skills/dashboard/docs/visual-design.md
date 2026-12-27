@@ -25,7 +25,7 @@ In AI engine settings, show a warning below the model controls when the live cat
 
 ## 1. Design Tokens: Consistent Appearance for Shared Purposes
 
-[Approved] Each color has one role. A new chart or control first finds its role in the table below; a need the table does not cover is proposed as a change to this table instead of a local color. In light theme, layers are told apart by the warm page, white cards and thin borders; in dark theme, by surface brightness and borders.
+[Approved] Each color has one role. A new chart or control first finds its role in the table below; a need the table does not cover is proposed as a change to this table instead of a local color. In light theme, layers are told apart by thin borders on the white page; in dark theme, by surface brightness and borders.
 
 ### 1.1 Color Roles
 
@@ -70,7 +70,7 @@ Host details use the existing account quota grid for named pools, with separate 
 | Primary/destructive actions, soft status backgrounds, description text | `--c-primary/danger/on-fill/ink-meta` and related tokens | [wb.css lines 59–80,104–129](../public/css/wb.css) |
 | Status-card outlines (error, waiting, working) | `--c-danger-outline/warn-outline/success-outline` (state color at 40/45/40%, both themes) | [wb.css lines 81–84](../public/css/wb.css) |
 | Card, button, filled-button, selected-block shadows | `--c-shadow-card/btn/fill/thumb/xs` | [wb.css lines 86–94,130–138](../public/css/wb.css) |
-| Base and overlay shadows | `--shadow-card`, `--shadow-card-hover`; light blur 42/52 px, dark 26/32 px | [Light theme](../public/themes/light.css), [dark theme](../public/themes/dark.css) |
+| Base and overlay shadows | `--shadow-card`, `--shadow-card-hover`; none in either theme (cards use a 1 px border) | [Light theme](../public/themes/light.css), [dark theme](../public/themes/dark.css) |
 | Main radii and spacing | Radii 12/8/4 px; spacing 4/8/16/24/32 px | [style.css lines 10–18](../public/css/style.css) |
 | Rich-content radii and padding | Radii 6/8/12 px; padding 20 px desktop, 16 px mobile | [wb.css lines 35–42](../public/css/wb.css), [conversation.css line 1448](../public/css/conversation.css) |
 | Charts and quota bars | Series, axes, tooltips, and continuous-color formulas | [Usage](../public/js/wb/usage.js), [conversation charts](../public/js/wb/conversation-charts.js), [quota](../public/js/wb/instance-strip.js) |

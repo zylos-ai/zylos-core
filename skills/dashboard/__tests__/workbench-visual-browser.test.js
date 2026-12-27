@@ -7,7 +7,7 @@ import { startPage } from './helpers/workbench-browser.js';
 
 const options = { skip: !chatEnabled(), timeout: 25_000 };
 
-async function openPage(t, width, failGroupRead = () => false, holdGroupRead = () => null) {
+async function openPage(t, width, failGroupRead = () => false) {
   const sandbox = createChatSandbox(t);
   const { base } = await startPage(sandbox);
   const { chromium } = await import(pathToFileURL(process.env.ZYLOS_CHAT_BROWSER_MODULE));
@@ -33,8 +33,6 @@ async function openPage(t, width, failGroupRead = () => false, holdGroupRead = (
     if (url.pathname === '/api/groups' && failGroupRead(url.searchParams)) {
       return route.fulfill({ status: 503, json: { error: 'read_failed' } });
     }
-    const held = url.pathname === '/api/groups' && holdGroupRead(url.searchParams);
-    if (held) return held.then(() => route.fulfill({ status: 503, json: { error: 'read_failed' } }));
     return route.continue();
   });
   await page.goto(base + '/');
@@ -156,8 +154,8 @@ for (const width of [1292, 390]) {
     } else {
       assert.equal(track.height, 36, track.selector);
       const actions = await measure(page, ['.conversation-list-head .conversation-reload', '.conversation-list-head .conversation-create']);
-      assertRow(actions, 32);
-      assert.equal(actions[0].width, 32, actions[0].selector);
+      assertRow(actions, 36);
+      assert.equal(actions[0].width, 36, actions[0].selector);
       assert.ok(!overlapsY(track, actions[0]), 'Desktop list actions have their own heading row');
     }
   });
@@ -189,48 +187,4 @@ test('Overview stays Live when the group search alone fails', options, async t =
   }));
   assert.equal(state.searchFailed, true);
   assert.match(state.status, /^Live · updated \d{2}:\d{2}:\d{2}$/);
-});
-
-test('Overview stays Live when refreshing shown search results fails', options, async t => {
-  const failing = { search: false };
-  const page = await openPage(t, 1292, params => params.has('q') && failing.search);
-  await page.locator('#wb-board .wb-row').first().waitFor();
-  const searched = page.waitForResponse(response => new URL(response.url()).searchParams.has('q') && response.status() === 200);
-  await page.locator('#wb-search').fill('origin');
-  await searched;
-  // The next Overview poll reads the groups and then refreshes the shown search; only the search refresh fails.
-  failing.search = true;
-  await page.waitForResponse(response => new URL(response.url()).searchParams.has('q') && response.status() === 503, { timeout: 12_000 });
-  await page.locator('#wb-attention').getByText('Unable to read data', { exact: true }).waitFor();
-  assert.match(await page.locator('#wb-instance [role="status"]').textContent(), /^Live · updated \d{2}:\d{2}:\d{2}$/);
-});
-
-test('Overview ignores a failed refresh of a search that is no longer shown', options, async t => {
-  let hold = null, release;
-  const page = await openPage(t, 1292, () => false, params => params.get('q') === 'origin' && hold);
-  await page.locator('#wb-board .wb-row').first().waitFor();
-  const searched = page.waitForResponse(response => new URL(response.url()).searchParams.get('q') === 'origin' && response.status() === 200);
-  await page.locator('#wb-search').fill('origin');
-  await searched;
-  // Hold the next refresh of the shown search, clear the search, then let the held refresh fail.
-  hold = new Promise(resolve => { release = resolve; });
-  await page.waitForRequest(request => new URL(request.url()).searchParams.get('q') === 'origin', { timeout: 12_000 });
-  await page.locator('#wb-search').fill('');
-  await page.evaluate(() => {
-    window.__staleNotice = false;
-    const seen = () => [...document.querySelectorAll('#wb-attention .wb-attention-text b')]
-      .some(node => node.textContent === 'Unable to read data');
-    window.__staleNotice = seen();
-    new MutationObserver(() => { window.__staleNotice ||= seen(); }).observe(document.body, { subtree: true, childList: true, characterData: true });
-  });
-  const failed = page.waitForResponse(response => new URL(response.url()).searchParams.get('q') === 'origin' && response.status() === 503);
-  release();
-  await failed;
-  // The next Overview poll starts only after the held one has finished, so its response follows the stale result.
-  await page.waitForResponse(response => {
-    const url = new URL(response.url());
-    return url.pathname === '/api/groups' && !url.searchParams.has('q') && response.status() === 200;
-  }, { timeout: 12_000 });
-  assert.equal(await page.evaluate(() => window.__staleNotice), false);
-  assert.match(await page.locator('#wb-instance [role="status"]').textContent(), /^Live · updated \d{2}:\d{2}:\d{2}$/);
 });

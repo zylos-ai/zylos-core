@@ -2472,8 +2472,8 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   main:has(#tab-chat:not([hidden]) .conversation-page) { padding-left: clamp(0px, (100vw - 761px) / 2, var(--space-lg)); padding-right: clamp(0px, (100vw - 761px) / 2, var(--space-lg)); }
   .conversation-list-head { display: flex; align-items: center; gap: 4px; height: 72px; flex: none; }
   .conversation-list-heading { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-page); line-height: var(--lh-page); font-weight: var(--fw-strong); letter-spacing: -.01em; }
-  .conversation-page .conversation-list-head .conversation-reload { width: 32px; height: 32px; min-height: 32px; flex: none; color: var(--text-dim); }
-  .conversation-page .conversation-list-head .conversation-create { height: 32px; min-height: 32px; margin: 0; padding: 0 12px 0 8px; gap: 4px; flex: none; }
+  .conversation-page .conversation-list-head .conversation-reload { width: 36px; height: 36px; min-height: 36px; flex: none; color: var(--text-dim); }
+  .conversation-page .conversation-list-head .conversation-create { height: 36px; min-height: 36px; margin: 0; padding: 0 16px 0 12px; gap: 4px; flex: none; }
   .conversation-page .conversation-list-toolbar { padding: 0; }
   .conversation-page .conversation-tabs .wb-btn { font-size: var(--fs-text); }
   /* --wb-h is resolved at the root, so the page's control-height remap reaches the switch track only through the token itself. */

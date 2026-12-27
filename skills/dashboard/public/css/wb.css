@@ -287,7 +287,6 @@ main:has(> #tab-overview.active) { padding: 0 0 var(--space-xl); }
 .wb-inst-item b { color: var(--text); font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; }
 .wb-inst-item b.wb-txt-warn { color: var(--warn-text); }
 .wb-inst-item .wb-ico { color: var(--text-muted); }
-.wb-mode-chip { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: var(--fs-caption); padding: 1px 7px; border: 1px solid var(--wb-line-strong); border-radius: 6px; color: var(--text); }
 .wb-health { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
 .wb-health-ok { background: var(--wb-work); }
 .wb-health-auth_failed { background: var(--wb-err); }

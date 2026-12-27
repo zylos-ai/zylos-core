@@ -192,8 +192,11 @@ export function mountMobileNavigation({ document, t, getView = () => ({ tab: 'ov
     mutations?.observe(control, { attributes: true, attributeFilter: ['hidden', 'disabled'] });
   }
   controls.forEach(watch);
-  const strip = original('#wb-instance');
-  if (strip) mutations?.observe(strip, { childList: true });
+  // The Overview redraws the Host status button into its own slot with each snapshot.
+  for (const selector of ['#wb-instance', '#wb-host-slot']) {
+    const strip = original(selector);
+    if (strip) mutations?.observe(strip, { childList: true });
+  }
   const detailToggle = original('#wb-detail-toggle'); detailToggle?.addEventListener('change', sync);
   document.addEventListener('dashboard-locale-change', sync); document.addEventListener('keydown', keydown);
   view.addEventListener('resize', sync);
