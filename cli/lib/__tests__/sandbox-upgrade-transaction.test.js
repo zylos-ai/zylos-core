@@ -721,6 +721,16 @@ test('gateway recovery reuses an available service environment and falls back on
       assert.equal(fs.readFileSync(f.receipt, 'utf8').includes('DEPLOYED'), false);
       let started;
       const log = [];
+      if (state === 'absent') {
+        for (const [key, value] of Object.entries({ GATEWAY_ONLY: '1', ZYLOS_SYSTEM_SEND: 'stale' })) {
+          const previous = process.env[key];
+          process.env[key] = value;
+          t.after(() => {
+            if (previous === undefined) delete process.env[key];
+            else process.env[key] = previous;
+          });
+        }
+      }
       const runnerRow = { name: 'zylos-' + f.name, pm2_env: {
         args: ['/fixture/cli/lib/sandbox/runner.js', JSON.stringify({ name: f.name, root: f.root, role: 'service' })],
         DEPLOYED: 'new runner', ZYLOS_COMPONENT: 'stale',
@@ -746,8 +756,11 @@ test('gateway recovery reuses an available service environment and falls back on
       if (state === 'read failed') {
         assert.equal(started, undefined);
         assert.match(f.events.at(-1), /Could not read PM2 process list/);
+      } else if (state === 'absent') {
+        assert.equal(started.GATEWAY_ONLY, '1');
+        assert.equal(started.ZYLOS_SYSTEM_SEND, undefined);
       } else {
-        assert.equal(started.DEPLOYED, state === 'absent' ? process.env.DEPLOYED : state);
+        assert.equal(started.DEPLOYED, state);
         assert.equal(started.ZYLOS_COMPONENT, undefined);
       }
       assert.equal(log.some(line => line.includes('PM2 service record is missing')), state === 'absent');
