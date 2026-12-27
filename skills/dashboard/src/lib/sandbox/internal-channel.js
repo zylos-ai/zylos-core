@@ -7,7 +7,7 @@ import { DASHBOARD_API_ACTIONS, dashboardApiAction, validIdentifier } from '../.
 import { componentRoute, ROUTE_PERMISSIONS, SANDBOX_ORIGIN_METRICS, STREAM_EVENT_PERMISSIONS } from '../../../public/js/wb/dashboard-routes.js';
 import { sendJson } from '../http.js';
 import { canonicalGrants } from '../../../public/js/wb/sandbox-profile.js';
-import { fullComponentGrant, unrestrictedActions } from '../../../public/js/wb/dashboard-routes.js';
+import { fullComponentGrant, isSttStreamUpgrade, unrestrictedActions } from '../../../public/js/wb/dashboard-routes.js';
 import { attachComponent } from '../component-context.js';
 import { checkGatewayPeer, checkHostPeer } from '../host-peer.js';
 import { auditAccess } from '../host-audit.js';
@@ -148,10 +148,14 @@ function routeTable(handlers) {
   }));
 }
 
-// Credentials never reach a route handler on either socket. Returns the parsed URL, or null when it cannot be parsed.
-function prepare(req, res) {
+function stripCredentials(req) {
   delete req.headers.authorization;
   delete req.headers.cookie;
+}
+
+// Credentials never reach a route handler on either socket. Returns the parsed URL, or null when it cannot be parsed.
+function prepare(req, res) {
+  stripCredentials(req);
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { url = null; }
   res.apiPath = url?.pathname ?? '-';
@@ -209,9 +213,9 @@ function narrowGrants(saved, forwarded, name) {
 }
 
 export function createSandboxInternalHandler(handlers, { singleSession = async () => false, main, root,
-  readGrants, track, checkPeer = checkGatewayPeer } = {}) {
+  readGrants, track, checkPeer = checkGatewayPeer, sttStream } = {}) {
   const routes = routeTable(handlers);
-  return async (req, res) => {
+  const handler = async (req, res) => {
     const url = prepare(req, res);
     const encoded = req.headers['x-zylos-sandbox-grants'];
     const context = sandboxContext(req.headers);
@@ -240,6 +244,14 @@ export function createSandboxInternalHandler(handlers, { singleSession = async (
     }
     await dispatch(routes, req, res, url, context, { single: await singleSessionFor(req, url, singleSession) });
   };
+  if (sttStream) handler.upgrade = (req, socket, head) => {
+    if (!isSttStreamUpgrade(req)) return socket.destroy();
+    const context = sandboxContext(req.headers);
+    if (!context) return socket.destroy();
+    stripCredentials(req);
+    sttStream.upgrade(req, socket, head, { principalId: context.source });
+  };
+  return handler;
 }
 
 // Refusals the host entry passes on as they are; any other failure while looking up the caller also refuses.
@@ -264,9 +276,9 @@ export function hostContext(name, dashboardApi) {
  * request that passed every check, so a later grant change can close it (see hostGrantsLost).
  */
 export function createHostComponentHandler(handlers, { resolve, admit, track = () => {}, log = () => {},
-  singleSession = async () => false, main, root, checkPeer = checkHostPeer }) {
+  singleSession = async () => false, main, root, checkPeer = checkHostPeer, sttStream }) {
   const routes = routeTable(handlers);
-  return async (req, res) => {
+  const handler = async (req, res) => {
     const value = req.headers[COMPONENT_HEADER];
     stripSandboxHeaders(req);
     const url = prepare(req, res);
@@ -309,6 +321,13 @@ export function createHostComponentHandler(handlers, { resolve, admit, track = (
       accounts: route.handler === 'stream' && context.actions.has('instance.accounts'),
       res, action: route.permission, events: route.handler === 'stream' ? streamEvents(context) : null }) });
   };
+  if (sttStream) handler.upgrade = (req, socket, head) => {
+    stripSandboxHeaders(req);
+    stripCredentials(req);
+    if (!isSttStreamUpgrade(req)) return socket.destroy();
+    sttStream.upgrade(req, socket, head);
+  };
+  return handler;
 }
 
 /**
@@ -351,7 +370,7 @@ async function clearStaleSocket(file) {
   fs.unlinkSync(file);
 }
 
-async function listenOwnerSocket(directory, file, handler) {
+async function listenOwnerSocket(directory, file, handler, upgrade) {
   if (Buffer.byteLength(file) > 107) throw Object.assign(new Error('The internal socket path is too long'), { code: 'socket_path_too_long' });
   ownerOnlyDirectory(directory);
   await clearStaleSocket(file);
@@ -361,7 +380,7 @@ async function listenOwnerSocket(directory, file, handler) {
       else if (!res.writableEnded) res.end();
     });
   });
-  server.on('upgrade', (_req, socket) => socket.destroy());
+  server.on('upgrade', upgrade ?? ((_req, socket) => socket.destroy()));
   server.on('clientError', (_error, socket) => socket.destroy());
   const { listenPrivate } = await loadCoreModule('private-socket.js');
   await listenPrivate(server, file);
@@ -370,18 +389,18 @@ async function listenOwnerSocket(directory, file, handler) {
 
 /**
  * Listen on ~/zylos/sandbox/dashboard-internal.sock (directory 0700, socket 0600). Only `handler` serves it; the
- * server has no upgrade path. Resolves to the server once it accepts connections.
+ * handler may upgrade the STT stream route. Resolves once the server accepts connections.
  */
 export function listenSandboxInternal(zylosDir, handler) {
   const directory = path.join(zylosDir, 'sandbox');
-  return listenOwnerSocket(directory, path.join(directory, INTERNAL_SOCKET), handler);
+  return listenOwnerSocket(directory, path.join(directory, INTERNAL_SOCKET), handler, handler.upgrade);
 }
 
 /**
  * Listen on ~/zylos/sock/dashboard.sock for host components, on the same terms as the internal socket. Core never
- * mounts this directory into a sandbox (validateMountPath), so only host processes reach it.
+ * mounts this directory into a sandbox, so only host processes reach it. The handler may upgrade the STT stream route.
  */
 export function listenHostComponent(zylosDir, handler) {
   const directory = path.join(zylosDir, 'sock');
-  return listenOwnerSocket(directory, path.join(directory, HOST_SOCKET), handler);
+  return listenOwnerSocket(directory, path.join(directory, HOST_SOCKET), handler, handler.upgrade);
 }

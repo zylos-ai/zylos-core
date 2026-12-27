@@ -1,5 +1,6 @@
 import { assertProfileReloadAdmission, UPGRADE_IN_PROGRESS } from './admission.js';
 import { createHash } from 'node:crypto';
+import { STATUS_CODES } from 'node:http';
 import { isIP } from 'node:net';
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -14,7 +15,8 @@ import { stagingProfileHash, stagingRegistry } from './staging.js';
 import { proxyResolves } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { recoverSandboxRuns } from './gateway-recovery.js';
 import { dashboardRequestDecision, explicitSingleSession } from './dashboard-policy.js';
-import { STREAM_EVENT_PERMISSIONS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
+import { isSttStreamUpgrade, STREAM_EVENT_PERMISSIONS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
+import { forwardDashboardUpgrade } from './gateway-backends.js';
 import { guardHostRpc } from './host-rpc.js';
 import { json, listen, makeServer, readJson, rpcError, tunnel } from './gateway-http.js';
 import { DEFAULT_GATEWAY_RPC_LIMIT } from './limits.js';
@@ -33,6 +35,20 @@ const componentOf = record => record.target.slice('component:'.length);
 const respond = (socket, status) => {
   if (!socket.destroyed) socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
 };
+function respondDashboardUpgrade(socket, status, code) {
+  if (code === undefined) return respond(socket, status + ' ' + STATUS_CODES[status]);
+  if (socket.destroyed) return;
+  const body = JSON.stringify({ code });
+  socket.end([
+    'HTTP/1.1 ' + status + ' ' + STATUS_CODES[status],
+    'Connection: close',
+    'Content-Type: application/json',
+    'Content-Length: ' + Buffer.byteLength(body),
+    '',
+    body,
+  ].join('\r\n'));
+}
+
 function streamGrants(profile, grant) {
   if (!Array.isArray(grant?.key)) return [];
   return [...new Set([...Object.values(STREAM_EVENT_PERMISSIONS), 'instance.accounts'])].map(key => ({ source: 'dashboardApi', key }))
@@ -292,6 +308,30 @@ export async function startSandboxGateway({
     await dashboardOperation(run, req, req.socket, request => dashboard({ ...request, res }), controller.signal);
   }
 
+  async function dashboardUpgrade(run, req, socket, head) {
+    const controller = new AbortController();
+    const disconnect = () => controller.abort();
+    const socketError = () => socket.destroy();
+    socket.once('close', disconnect);
+    socket.on('error', socketError);
+    try {
+      await dashboardOperation(run, req, socket, request => forwardDashboardUpgrade(root, request, head, {
+        ready() {
+          // The lifetime of this tunnel depends only on the STT grant.
+          run.operations.get(socket).streaming = true;
+          socket.off('close', disconnect);
+        },
+        refuse: status => respondDashboardUpgrade(socket, status),
+      }), controller.signal);
+    } catch (error) {
+      respondDashboardUpgrade(socket, error.status ?? 500, error.status ? error.code : 'GATEWAY_ERROR');
+    } finally {
+      socket.off('close', disconnect);
+      // A socket ending with an HTTP error may still emit an error before close.
+      socket.once('close', () => socket.off('error', socketError));
+    }
+  }
+
   function accept(component, socket) {
     const count = socketCounts.get(component) ?? 0;
     if (stopping || sockets >= limits.sockets || count >= limits.perComponent) return false;
@@ -352,7 +392,13 @@ export async function startSandboxGateway({
       ['egress.sock', makeServer((req, res) => forwardHttp(run, req, res), { admit, connect: (...args) => void connect(run, ...args) })],
     ];
     if (!staging) servers.push(
-      ['dashboard.sock', makeServer((req, res) => rpc(run, req, res), { admit })],
+      ['dashboard.sock', makeServer((req, res) => rpc(run, req, res), {
+        admit,
+        upgrade(req, socket, head) {
+          if (req.headers.upgrade?.toLowerCase() !== 'websocket' || !isSttStreamUpgrade(req)) return socket.destroy();
+          void dashboardUpgrade(run, req, socket, head);
+        },
+      })],
       ['host.sock', makeServer((req, res) => host(run.component, req, res, {
         async admit(grant, action, rejection) {
           track(run, req.socket, grant);

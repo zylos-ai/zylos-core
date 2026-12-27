@@ -186,7 +186,11 @@ test('public web checks keep-alive requests, disconnects WebSockets on revoke an
   });
   const ingressPath = path.join(sockets, 'ingress.sock');
   const upgraded = new Set();
-  upstream.on('upgrade', (_req, socket) => {
+  upstream.on('upgrade', (req, socket) => {
+    if (req.url === '/rejected-upgrade') {
+      socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+      return;
+    }
     upgraded.add(socket);
     socket.once('close', () => upgraded.delete(socket));
     socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
@@ -252,6 +256,11 @@ test('public web checks keep-alive requests, disconnects WebSockets on revoke an
   assert.equal(rejected.reused, true);
   assert.equal(rejected.status, 404);
 
+  const rejectedUpgrade = createConnection(socketPath);
+  const rejectedResponse = once(rejectedUpgrade, 'data');
+  rejectedUpgrade.write('GET /rejected-upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Zylos-Public-Route: /test/web\r\n\r\n');
+  assert.match((await rejectedResponse)[0].toString(), /^HTTP\/1\.1 503/);
+
   const client = createConnection(socketPath);
   const closed = once(client, 'close');
   client.write('GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nX-Zylos-Public-Route: /test/web\r\n\r\n');
@@ -272,6 +281,91 @@ test('public web checks keep-alive requests, disconnects WebSockets on revoke an
   await assert.rejects(lstat(socketPath), { code: 'ENOENT' });
 });
 
+
+test('STT gateway cancels a pending upgrade on revocation and holds its RPC slot until close', { timeout: 8000 }, async t => {
+  const { root, sockets, save, profile, record, running, admin } = await runFixture(t);
+  const permitted = { ...profile, dashboardApi: [{ action: 'stt.use' }] };
+  await save(permitted);
+  record.profileHash = hashComponentProfile(permitted);
+  writeSandboxRun(root, record);
+  const reload = async profile => {
+    await save(profile);
+    assert.equal((await admin('reload', { source: 'component:test' })).status, 200);
+  };
+  const sttPath = '/api/capabilities/v1/stt/stream';
+  const upstream = http.createServer((_req, res) => res.end('{}'));
+  const upstreamSockets = new Set();
+  const pending = deferred();
+  let pause = true;
+  const reply101 = socket => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  };
+  upstream.on('upgrade', (_req, socket) => {
+    socket.on('end', () => socket.destroy());
+    socket.resume();
+    upstreamSockets.add(socket);
+    socket.once('close', () => upstreamSockets.delete(socket));
+    if (pause) {
+      // The simulated late reply can race the gateway closing its end.
+      socket.on('error', error => assert.ok(['EPIPE', 'ECONNRESET'].includes(error.code), error.message));
+      pending.resolve({ socket, closed: new Promise(resolve => socket.once('close', resolve)) });
+    } else reply101(socket);
+  });
+  await listen(upstream, path.join(root, 'sandbox/dashboard-internal.sock'));
+  const gateway = await startSandboxGateway({
+    root, verify: async () => ({ status: 'live', runner: 'verified' }), dashboard: dashboardBackend(root),
+    limits: { runs: 8, sockets: 16, perComponent: 8, rpc: 1 },
+  });
+  t.after(async () => {
+    await gateway.close();
+    for (const socket of upstreamSockets) socket.destroy();
+    await new Promise(resolve => upstream.close(resolve));
+  });
+  assert.equal((await admin('register', { id: record.id })).status, 200);
+  running();
+
+  const socketPath = path.join(sockets, 'dashboard.sock');
+  const connectStt = () => {
+    const socket = createConnection(socketPath);
+    socket.write('GET ' + sttPath + ' HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+    return socket;
+  };
+  const requestGrants = () => new Promise((resolve, reject) => {
+    const req = http.get({ socketPath, path: '/api/host/grants', agent: false, timeout: 1000 }, async res => {
+      try {
+        let data = '';
+        for await (const chunk of res) data += chunk;
+        resolve({ status: res.statusCode, body: JSON.parse(data) });
+      } catch (error) { reject(error); }
+    });
+    req.once('timeout', () => req.destroy(new Error('grants request timed out')));
+    req.once('error', reject);
+  });
+
+  // Pause at the upstream listener so revocation happens before the handshake reply.
+  const first = connectStt();
+  const firstClosed = once(first, 'close');
+  let received = '';
+  first.on('data', chunk => { received += chunk; });
+  const held = await pending.promise;
+  await reload(profile);
+  if (!held.socket.destroyed) reply101(held.socket);
+  await Promise.all([firstClosed, held.closed]);
+  assert.doesNotMatch(received, /^HTTP\/1\.1 101/);
+
+  // The live tunnel holds the only RPC slot until its downstream socket closes.
+  pause = false;
+  await reload(permitted);
+  const second = connectStt();
+  const secondClosed = once(second, 'close');
+  assert.match((await once(second, 'data'))[0].toString(), /^HTTP\/1\.1 101/);
+  assert.deepEqual(await requestGrants(), { status: 429, body: { code: 'SANDBOX_OPERATION_LIMIT' } });
+  const [upstreamSocket] = upstreamSockets;
+  const upstreamClosed = once(upstreamSocket, 'close');
+  second.end();
+  await Promise.all([secondClosed, upstreamClosed]);
+  assert.equal((await requestGrants()).status, 200);
+});
 
 test('register publishes private sockets, reload blocks an in-flight dial, and disable prunes denied rows', { timeout: 5000 }, async t => {
   const { root, sockets, save, profile, record, running, admin } = await runFixture(t);

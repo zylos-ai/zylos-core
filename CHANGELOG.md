@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Host and sandbox components with `stt.use` can now open streaming speech-to-text WebSockets over `dashboard.sock` (#2365).
 - A blocked sandbox component upgrade no longer sends the same owner alert every five seconds. Recovery still retries on each poll.
 
 ## [1.3.2] - 2026-12-27
