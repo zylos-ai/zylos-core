@@ -57,7 +57,7 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `schedules.read` | `GET /api/schedules`, `/api/schedules/preview`, `/api/schedules/:id`, `/api/schedules/:id/history` |
 | `schedules.write` | `POST /api/schedules`, `PUT` and `DELETE /api/schedules/:id`, `POST /api/schedules/:id/actions/pause`, `resume` |
 | `conversations.read` | `GET` under `/api/conversations` (list, conversation, messages, status, activity, questions, attachments, upload configuration); `GET /api/stream?chat=1` |
-| `conversations.send` | `POST /api/conversations/:id/send` with text and no attachments |
+| `conversations.send` | `POST /api/conversations/:id/send` with text and no attachments. A request with `launchConfig` also requires `groups.settings`. |
 | `conversations.mark_read` | `PUT /api/conversations/:id/read` |
 | `terminal.read` | `GET /api/observer/status`, `GET /api/observer/history/...` |
 | `terminal.control` | `/observer/frame`, `/observer/stream`, `/api/observer/leases` and everything under it, `POST /api/observer/agent-size`, `POST /api/observer/install`, `enable`, `disable`, `DELETE /api/observer/install` |
@@ -198,6 +198,7 @@ Session observations may be reused for up to five seconds. Current operation and
 | `public_address` | object | `{public_url:string\|null,listen:{domain:string\|null,protocol:string\|null,port:number\|null}}`. The recorded public address and listener settings |
 | `session_mode` | object | Core mode and transition state, described below |
 | `default_runtime` | string | Configured default runtime |
+| `dream_enabled` | boolean | Whether automatic dreaming is on for the workspace, as the supervisor reads `memory_dream_enabled` (unset means on) |
 | `operation_in_progress` | object / null | The default-runtime switch or runtime CLI upgrade this Dashboard is running: `{action:"switch-runtime"\|"upgrade-runtime",runtime:string,started_at:string}` (`started_at` is ISO 8601 UTC), or null when none runs. See [one runtime operation at a time](#one-runtime-operation-at-a-time) |
 | `defaults` | object | Runtime-keyed default objects described below |
 | `versions` | object | Runtime-keyed `zylos`, `claude`, `codex`, `agy` objects: `{installed:string\|null,latest:string\|null,update:string\|null}`. `update` identifies an available newer version. Runtimes without a supported version source on the current platform include `update_check:"unsupported"`. |
@@ -210,7 +211,7 @@ Session observations may be reused for up to five seconds. Current operation and
 
 The `defaults` keys are `claude`, `codex` and `agy`. Antigravity uses the saved default model and effort when configured, and session rotation uses the reported context window and model policy. Dashboard gets the installed Antigravity version from `agy --version` and the latest version from the official platform manifest. A failed manifest check retains the last known latest version, if available. A missing or failed installed-version probe retains the last installed version. For `versions.zylos`, `latest` and `update` follow [core-update](#get-apiinstancecore-update), the newest stable release within the installed major version.
 
-For runtimes with a custom model editor, `defaults[runtime].session_model` has the same shape as in [runtime-options](#get-apiinstanceruntime-options). Each `defaults[runtime]` contains `model:string|null`, `effort:string|null`, `threshold:number`, `model_thresholds:Record<string,number>`, `session_hot_ttl:object` (effective mode, keepalive seconds and configuration/environment provenance) and `dream:object` (the runtime's nightly dreaming model and effort, described under [runtime-options](#get-apiinstanceruntime-options)). CPU and memory limits are resolved independently: a limited resource uses its container quota, while an explicitly unlimited resource uses host values and labels that resource’s source `host`. `scope` is `mixed` when the two sources differ, otherwise it is their common source; each resource’s source remains authoritative. An unreadable container limit keeps that resource’s source `container` with unknown measurements rather than implying unlimited host fallback. CPU percentages use the selected CPU capacity (which can be fractional); memory percentages use the selected total bytes. Disk describes the filesystem visible at the instance data directory and is independent of the CPU/memory scope. Unreadable observations remain null. There is no duplicate `system` sample or `runtime_info` object. Origin’s current model, effort, running CLI version and restart-to-apply status belong to group detail; instance versions and defaults describe installed software and configuration. Session context, cost and pool counts belong to the group and usage APIs.
+For runtimes with a custom model editor, `defaults[runtime].session_model` has the same shape as in [runtime-options](#get-apiinstanceruntime-options). Each `defaults[runtime]` contains `model:string|null`, `effort:string|null`, `threshold:number`, `model_thresholds:Record<string,number>`, `session_hot_ttl:object` (effective mode, keepalive seconds and configuration/environment provenance) and `dream:object` (the runtime's daily dreaming model and effort, described under [runtime-options](#get-apiinstanceruntime-options)). CPU and memory limits are resolved independently: a limited resource uses its container quota, while an explicitly unlimited resource uses host values and labels that resource’s source `host`. `scope` is `mixed` when the two sources differ, otherwise it is their common source; each resource’s source remains authoritative. An unreadable container limit keeps that resource’s source `container` with unknown measurements rather than implying unlimited host fallback. CPU percentages use the selected CPU capacity (which can be fractional); memory percentages use the selected total bytes. Disk describes the filesystem visible at the instance data directory and is independent of the CPU/memory scope. Unreadable observations remain null. There is no duplicate `system` sample or `runtime_info` object. Origin’s current model, effort, running CLI version and restart-to-apply status belong to group detail; instance versions and defaults describe installed software and configuration. Session context, cost and pool counts belong to the group and usage APIs.
 
 `session_mode` carries Core’s existing status envelope:
 
@@ -280,11 +281,12 @@ Example: `GET /api/instance/runtime-options?runtime=codex`. Live check example: 
 | `effort` | `effort:string`, optional `runtime` | Change default effort within the model's supported options. With an explicit runtime, it applies at the next start |
 | `threshold` | `runtime:"claude"\|"codex"\|"agy"`, `model:string`, `value:number\|string` | Set this model's rotation threshold as an integer from 10 through 95 |
 | `session-hot-ttl` | `minutes:number\|string` | Set idle reclaim time for group sessions and Origin (Origin only in native single mode), within the limits reported by runtime options; pre-migration instances remain read-only |
-| `dream-model` | `runtime:"claude"\|"codex"\|"agy"`, `model:string\|null` | Save this runtime's nightly dreaming model; null restores the runtime default. Applies at the next dream |
+| `dream-model` | `runtime:"claude"\|"codex"\|"agy"`, `model:string\|null` | Save this runtime's daily dreaming model; null restores the runtime default. Applies at the next dream |
 | `dream-effort` | `runtime`, `effort:string\|null` | Save this runtime's dreaming effort, one of the runtime's `dream.efforts`; null restores the default. Applies at the next dream |
+| `dream-enabled` | `enabled:boolean` | Turn automatic dreaming (daily dreaming and the weekly tidy-up) on or off for the whole workspace, saved as `memory_dream_enabled`. Any other value returns 400 `invalid_dream_enabled`. Manual `zylos dream` is not affected |
 | `notice-language` | `language:string` | Save a supported system notification language. Applies on the next notice render |
 
-Returns `ok:boolean`, optional `runtime:string`, `model:string`, `value:number`, `previous:string|null`, `requires_restart:boolean`, `minutes:number`, `seconds:number`, `dream:object` (the runtime's updated `dream` settings, for `dream-model` and `dream-effort`), `language:string` (for `notice-language`), plus optional localized result metadata `message:string`, `messageKey:string`, `messageParams:object`. An explicit runtime model save reports immediate restart outcomes in `data.groups` using the same group result as the default runtime action below. Its `requires_restart` is false because Dashboard has already submitted the affected runs. Model and effort requests without an explicit runtime retain the Origin action contract via `requires_restart`.
+Returns `ok:boolean`, optional `runtime:string`, `model:string`, `value:number`, `previous:string|null`, `requires_restart:boolean`, `minutes:number`, `seconds:number`, `dream:object` (the runtime's updated `dream` settings, for `dream-model` and `dream-effort`), `dream_enabled:boolean` (the saved switch, for `dream-enabled`), `language:string` (for `notice-language`), plus optional localized result metadata `message:string`, `messageKey:string`, `messageParams:object`. An explicit runtime model save reports immediate restart outcomes in `data.groups` using the same group result as the default runtime action below. Its `requires_restart` is false because Dashboard has already submitted the affected runs. Model and effort requests without an explicit runtime retain the Origin action contract via `requires_restart`.
 
 For a runtime reporting `combined_model_effort:true`, supply a catalog effort with `kind:"model"` or `null` if the model has no independent effort. The server validates against a fresh catalog and saves the whole selection before restarting inherited runs. Catalog discovery failures return 503 with the catalog error code. For example, `{"kind":"model","runtime":"agy","model":"gemini-4-neon","effort":"high","confirmed":true}`.
 
@@ -952,7 +954,7 @@ The optional profile field `control.hostedTargets` is a list of up to 200 distin
 
 ### Sandbox internal channel
 
-A sandboxed component reaches Dashboard only through `sandbox-gateway`, which forwards its allowed requests to `~/zylos/sandbox/dashboard-internal.sock` ([internal-channel.js](../src/lib/sandbox/internal-channel.js)). Dashboard creates that socket at startup (directory 0700 and owned by this user, socket 0600; a stale socket is replaced, a live one or a non-socket refuses startup of the channel with a log line, and the rest of Dashboard runs on). The socket is never mounted into a sandbox and has no upgrade path.
+A sandboxed component reaches Dashboard only through `sandbox-gateway`, which forwards its allowed requests to `~/zylos/sandbox/dashboard-internal.sock` ([internal-channel.js](../src/lib/sandbox/internal-channel.js)). Dashboard creates that socket at startup (directory 0700 and owned by this user, socket 0600; a stale socket is replaced, a live one or a non-socket refuses startup of the channel with a log line, and the rest of Dashboard runs on). The socket is never mounted into a sandbox. Its only upgrade route is the [STT stream](#ws-apicapabilitiesv1sttstream). The gateway forwards that route for components with `stt.use`, and Dashboard requires a ticket whose issuing principal matches the gateway's component context.
 
 **Trusted context.** Only requests on this socket carry trusted context, in three headers the gateway sets after dropping the component's own `Authorization`, `Cookie` and every `X-Zylos-*` header:
 
@@ -1021,7 +1023,7 @@ are determined by the hosting platform.
 
 ### Host component socket
 
-A component that runs on the host (not in the sandbox) reaches the same routes on `~/zylos/sock/dashboard.sock`, the path a sandboxed component sees at `/zylos/sock/dashboard.sock`. Dashboard creates it at startup on the same terms as the internal socket (directory 0700 and owned by this user, socket 0600, no upgrade path; if it cannot be created a log line says so and the rest of Dashboard runs on). Core refuses a profile that mounts `~/zylos/sock` or anything under it, so no sandbox reaches this socket.
+A component that runs on the host (not in the sandbox) reaches the same routes on `~/zylos/sock/dashboard.sock`, the path a sandboxed component sees at `/zylos/sock/dashboard.sock`. Dashboard creates it at startup on the same terms as the internal socket (directory 0700 and owned by this user, socket 0600). If it cannot be created, Dashboard logs the failure and continues to run. Its only upgrade route is the [STT stream](#ws-apicapabilitiesv1sttstream), which authenticates using the ticket. The socket closes other upgrade requests. Core refuses a profile that mounts `~/zylos/sock` or anything under it, so no sandbox reaches this socket.
 
 **Identity.** The caller names itself in `X-Zylos-Component: <name>`, the `ZYLOS_COMPONENT` value Core starts host component processes with. The name is not a credential (any process of this user can already read the instance); it decides which grants and channel apply, so a component's bugs and mistakes stay within its own grants. Before anything reads the request, the socket drops every `X-Zylos-Sandbox-*` header the caller sent, and `Authorization` and `Cookie`; trusted context is never taken from the caller. Core resolves the name and its grants on every request:
 
@@ -1097,7 +1099,7 @@ Read-scope callers can list entries and read the backlog. File bodies and Git me
 | `GET /api/memory/file` | Required `path`. Returns `{path,name,size_bytes,mtime,sha256,markdown,text}`. `mtime` is ISO; `sha256` is the optimistic-write version. | 400 `invalid_memory_path`, 404 `memory_file_not_found`, 413 `memory_file_too_large`, 415 `unsupported_memory_file` (not a supported text file name, or not valid UTF-8), 500 `memory_browser_failed`. Example: `GET /api/memory/file?path=identity.md`. |
 | `PUT /api/memory/file` | Required `path`; JSON `{text:string,sha256:string}`. Returns `{ok:true,...file}` after Core's lock, conflict check and atomic save. | 400 `invalid_memory_write` (body, text or sha256 invalid), `memory_write_empty`, `invalid_memory_path`; 404 `memory_file_not_found`; 409 `memory_conflict` (with current file); 413 `memory_file_too_large`; 415 `unsupported_memory_file`; 503 `memory_write_unavailable`, `memory_lock_timeout`; 502 `memory_write_unknown`; 500 `memory_write_failed` or `memory_browser_failed`. Example body: `{"text":"# Current work\n","sha256":"<64 hex characters>"}`. |
 | `GET /api/memory/git` | Required `path` (empty root allowed). Returns `{path,commit:null|{hash,short_hash,author_name,author_date,subject}}`. Missing Git history yields `commit:null`. | 400 `invalid_memory_path`, 404 `memory_file_not_found`, 500 `memory_browser_failed`. Example: `GET /api/memory/git?path=identity.md`. |
-| `GET /api/memory/backlog` | Accepts `q` (case-insensitive group ID or name), `limit=1..100` (default 50), and `cursor`. Returns `{items,nextCursor,summary,budgets}`. Each item has `sessionGroup,displayName,c4,count,firstAt,aged` and optional failure `reason`. Counts are delivered conversations awaiting a Dream checkpoint. Rows describe groups with pending conversations or a failed read. Order is groups waiting over 24 hours first, then count descending, oldest message ascending, then group ID ascending. Unknown count and time sort last. `summary:{groups,waiting,aged,unknown}` covers all listed groups before filtering and paging. | 400 `invalid_parameter` (with `error.param`) or `invalid_cursor`. 503 `unavailable` when the backlog cannot be read. Example `GET /api/memory/backlog?q=telegram&limit=50`. |
+| `GET /api/memory/backlog` | Accepts `q` (case-insensitive group ID or name), `limit=1..100` (default 50), and `cursor`. Returns `{items,nextCursor,summary,budgets}`. Each item has `sessionGroup,displayName,c4,count,firstAt,aged` and optional failure `reason`. `aged` is true once the Dream that should read the oldest pending message started more than an hour ago: Dream reads up to local midnight, so that is the first instant of the next local day at `memory_dream_hour` (default 8) in the workspace time zone. When the time zone or a Dream hour of 0-23 cannot be read, or the Dream time cannot be worked out, `aged` is true after 24 hours. While daily dreaming is turned off (as the supervisor reads `memory_dream_enabled`) no Dream is scheduled, so `aged` is false and counts are still reported. Counts are delivered conversations awaiting a Dream checkpoint. Rows describe groups with pending conversations or a failed read. Order is `aged` groups first, then count descending, oldest message ascending, then group ID ascending. Unknown count and time sort last. `summary:{groups,waiting,aged,unknown}` covers all listed groups before filtering and paging. | 400 `invalid_parameter` (with `error.param`) or `invalid_cursor`. 503 `unavailable` when the backlog cannot be read. Example `GET /api/memory/backlog?q=telegram&limit=50`. |
 
 Backlog counts and oldest timestamps can be null. `budgets` is an object or null. Its `limits` map gives byte limits for reference indexes and `{maxChars,maxTokens}` for the identity and references startup files. `warnings` gives byte thresholds for indexes and `{chars,estimatedTokens}` for startup files. `checks` gives current usage and status for the two startup files. These fields report usage independently of runtime.
 
@@ -1216,7 +1218,7 @@ Conversation IDs are opaque and must be URL-encoded; query parameters are valida
 | `GET /api/conversations/:id` | Returns reconciliation receipt plus conversation metadata. Example: `GET /api/conversations/g%3A6F726967696E`. |
 | `POST /api/conversations/drafts` | JSON `{displayName?}` → `{ok:true,conversation}` (201). Example body: `{}`. |
 | `PATCH /api/conversations/:id` | JSON `{displayName}` → `{ok:true,conversation}`. Example body: `{"displayName":"Work"}`. |
-| `POST /api/conversations/:id/send` | JSON `{content,retry?,attachments?,quote?}` → `{ok:true,...receipt}`. Uncertain delivery is not safe to repeat automatically. Example body: `{"content":"Hello"}`. |
+| `POST /api/conversations/:id/send` | JSON `{content,retry?,attachments?,quote?,launchConfig?}` → `{ok:true,...receipt}`. Uncertain delivery is not safe to repeat automatically. Example body: `{"content":"Hello"}`. |
 | `GET /api/conversations/:id/messages` | `tab`, `limit`, `cursor`, `direction` (`before` by default or `after`), and `recheckIds`. Mine supports `q` for message search and first-page `anchor=read` or `anchor=<messageId>` for an unfiltered page. Returns `items`, `nextCursor`, `afterCursor`, and `tz`. Anchored pages also return `readUpTo` and `unreadCount`. Example `GET /api/conversations/g%3A6F726967696E/messages?anchor=123`. |
 | `PUT /api/conversations/:id/read` | JSON `{upTo:number}` advances the recorded read position for a `mine` conversation, including Origin. Returns `{ok:true,readUpTo}`. The ID must belong to that conversation's message page. Example `PUT /api/conversations/g%3A6F726967696E/read` with `{"upTo":123}`. |
 | `GET /api/conversations/:id/status` | Optional `tab`; required `ids` is a comma-separated list of 1–100 distinct positive message IDs from `/messages` → `{items:Array<{id,direction,status,delivery_action,deliveryState}>}`. Example: after `/messages` returns an item with `id:123`, `GET /api/conversations/g%3A6F726967696E/status?ids=123`. |
@@ -1229,6 +1231,38 @@ Conversation IDs are opaque and must be URL-encoded; query parameters are valida
 | `GET /api/conversations/:id/attachments/:attachmentId` | Streams authorized file bytes with safe content type/disposition. Optional `thumbnail=true` serves an inline WebP when available. Example `GET /api/conversations/g%3A6F726967696E/attachments/<id>?thumbnail=true`. |
 | `GET /api/conversations/drafts/:id/deletion` | Local-owner-only draft deletion preview. Here `:id` is the bare `conversation.localId` returned by `POST /api/conversations/drafts`, also available as `items[].localId` on draft rows in the conversation list. Do not pass the `d:`-prefixed conversation ID. Example: with `localId:"550e8400-e29b-41d4-a716-446655440000"`, `GET /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000/deletion`. |
 | `DELETE /api/conversations/drafts/:id` | Local-owner-only; `:id` is the same bare `localId` used for the preview. JSON `{confirmed:true,operationId,cutoffId,interrupt?:boolean}` from the preview. An unbound draft has no running session to interrupt. Returns `{ok:true,...deletionResult}`. Example: `DELETE /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000` with the preview's confirmation values. Passing `d:<uuid>` returns 404 `chat_conversation_not_found`. |
+
+A first send in a draft (`d:<localId>`) can include
+`"launchConfig":{"runtime":"codex"}` or
+`"launchConfig":{"runtime":"codex","model":"<model-id>","effort":"<effort-id>"}`.
+An adapter that supports custom session models also accepts its model object.
+Model and effort must be provided together. Selecting only a runtime uses that
+runtime's current model and effort. This requires multi-session mode and both
+`conversations.send` and `groups.settings`. The message and overrides are
+committed together. The receipt includes the normalized `launchConfig` when
+supplied, and the draft detail's `conversation.pendingLaunchConfig` shows the
+frozen selection during reconciliation (otherwise `null`).
+
+While the first send is pending, retry with the original content and selection.
+A changed request returns HTTP 409 `launch_config_mismatch`, with
+`preserveInput:true` and the frozen `launchConfig`. A value of `null` means the first request had no
+configuration. Omit the `launchConfig` field from the retry in this case.
+A matching retry after activation using the original draft address returns the
+first message ID. A different request on that address returns HTTP 409
+`chat_conversation_started`. Sending a configuration to a `g:` address
+returns HTTP 400 `launch_config_not_draft`. Configured sends in single-session
+mode return HTTP 409 `not_multi`.
+
+Dashboard validation of the submitted launch configuration, including its
+shape and custom model encoding, returns HTTP 400 with
+`error.code:"launch_config_invalid"`. Here `error` is an object. A Core
+launch rejection after Dashboard validation returns HTTP 200 with the send
+receipt. In that receipt, `error` is the string `launch_config_invalid` or
+`launch_target_unavailable`. Both responses include `stored:false`,
+`preserveInput:true`, and a separate `reason` with the underlying code.
+`launch_target_unavailable` is returned only in the HTTP 200 receipt.
+Other Core errors use the same receipt shape with their own code as the
+`error` string.
 
 Attachment thumbnails fit within 512 × 512 pixels without enlargement and
 respect EXIF orientation. Animated images use their first frame. Files that
@@ -1624,6 +1658,15 @@ expiry and is tied to the issuing principal.
 Offer the WebSocket protocols `zylos.stt.v1, ticket.<ticket>`. The server
 selects `zylos.stt.v1` and authenticates using the ticket only. The issuing
 principal must retain `stt.use` throughout the connection.
+
+The stream is available on the Dashboard TCP listener and on the component
+`dashboard.sock` in both host and sandbox environments. For sandboxed
+components, the gateway checks the component's `stt.use` grant and forwards
+the upgrade to Dashboard. The ticket must match that component's principal,
+and revoking the grant through the gateway closes the stream. Each sandbox
+stream uses one Dashboard RPC slot until the connection closes. A failed
+upstream handshake over the sandbox socket returns the Dashboard HTTP status
+with an empty response body.
 
 Send a JSON start event. Wait for `ready` before sending audio, `commit` or
 `end`. Send binary 16 kHz mono signed 16-bit little-endian PCM frames

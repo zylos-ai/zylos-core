@@ -297,4 +297,39 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.equal(result.evictExempt, true);
     assert.equal(startStore.listSlotOccupancy().find(row => row.sessionGroup === group)?.evictExempt, true);
   });
+
+  // Run when the automatic dreaming switch's instance field or defaults route changes, or how the backlog card reads it.
+  // Uses the real Core config reader and lock on this fixture's private config file.
+  await t.test('the automatic dreaming switch is read from and saved through the instance routes', async () => {
+    const configFile = path.join(root, '.zylos/config.json');
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify({ memory_dream_enabled: 'false' }));
+    const readSwitch = async () => {
+      const response = await request('/api/instance');
+      assert.equal(response.status, 200);
+      return (await response.json()).dream_enabled;
+    };
+    const save = enabled => fetch(origin + '/api/instance/defaults', {
+      method: 'PUT', signal: AbortSignal.timeout(3000),
+      headers: { Authorization: `Bearer ${tokens.admin}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'dream-enabled', enabled }),
+    });
+    // Origin's months-old pending message: listed with its count either way, late only while dreaming is on.
+    const readBacklog = async () => {
+      const response = await request('/api/memory/backlog');
+      assert.equal(response.status, 200);
+      const { items, summary } = await response.json();
+      const { count, aged } = items.find(row => row.sessionGroup === 'origin');
+      return { count, aged, summaryAged: summary.aged };
+    };
+    assert.equal(await readSwitch(), false, 'a saved "false" string means automatic dreaming is off');
+    const off = await readBacklog();
+    assert.deepEqual({ aged: off.aged, summaryAged: off.summaryAged }, { aged: false, summaryAged: 0 });
+    const saved = await save(true);
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).dream_enabled, true);
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).memory_dream_enabled, true);
+    assert.equal(await readSwitch(), true);
+    assert.deepEqual(await readBacklog(), { count: off.count, aged: true, summaryAged: 1 });
+  });
 });

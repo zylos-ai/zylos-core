@@ -2,11 +2,15 @@ import { element } from './plain-text.js';
 import { formatZoned, instanceZone, zonedInputValue } from './instance-zone.js';
 import { formatDuration } from './duration-format.js';
 import { createChartSeriesStore } from './chart-series-store.js';
+import { spreadLabels } from './chart-end-labels.js';
 
 const seriesStore = createChartSeriesStore();
 
 const colors = ['#35a998', '#e1a33d', '#4f8cf7', '#e06b83', '#aa79e8', '#73859f'];
 const halfDay = 12 * 60 * 60 * 1000;
+// Line end labels: 12px text starts endLabelOffset px right of the last point, whose drawn radius with its ring is
+// endPointRadius; centres of neighbouring labels stay endLabelGap px apart.
+const endLabelOffset = 9, endPointRadius = 4.5, endLabelGap = 15;
 
 const dayFormats = new Map();
 
@@ -149,13 +153,26 @@ const valueMarks = {
         ctx.strokeStyle = crosshair; ctx.lineWidth = 1;
         ctx.beginPath(); ctx.moveTo(x, chartArea.top); ctx.lineTo(x, chartArea.bottom); ctx.stroke();
       }
-      ctx.font = `600 12px ${font}`; ctx.textAlign = 'left'; ctx.fillStyle = strong;
+      ctx.font = `600 12px ${font}`; ctx.textAlign = 'left'; ctx.fillStyle = strong; ctx.lineWidth = 1;
+      const labels = [];
       chart.data.datasets.forEach((dataset, datasetIndex) => {
         if (!chart.isDatasetVisible(datasetIndex)) return;
         const index = lastPoint(dataset), point = chart.getDatasetMeta(datasetIndex).data[index];
         if (!point || point.skip || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
-        ctx.fillText(format(dataset.data[index].y, dataset.unit), point.x + 9, point.y);
+        labels.push({ text: format(dataset.data[index].y, dataset.unit), x: point.x, y: point.y, color: dataset.borderColor });
       });
+      // Lines that end close together would stack their labels; spread them apart and lead each moved label back.
+      // Leaders go down first so no leader is drawn over another series' label when the lines end at different x.
+      const ys = spreadLabels(labels.map(label => label.y), { gap: endLabelGap, top: chartArea.top, bottom: chartArea.bottom });
+      labels.forEach((label, index) => {
+        const y = ys[index], rise = y - label.y;
+        if (Math.abs(rise) <= 1) return;
+        const run = endLabelOffset - 2, length = Math.hypot(run, rise);
+        ctx.strokeStyle = label.color; ctx.beginPath();
+        ctx.moveTo(label.x + run * endPointRadius / length, label.y + rise * endPointRadius / length);
+        ctx.lineTo(label.x + run, y); ctx.stroke();
+      });
+      labels.forEach((label, index) => ctx.fillText(label.text, label.x + endLabelOffset, ys[index]));
     } else if (kind === 'category') {
       const dataset = chart.data.datasets[0];
       ctx.font = `500 12px ${font}`; ctx.fillStyle = text;

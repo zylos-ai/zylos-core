@@ -1,7 +1,7 @@
 ---
 name: zylos-memory
 description: >-
-  Read and maintain Zylos memory. The supervisor runs nightly memory dreaming
+  Read and maintain Zylos memory. The supervisor runs daily memory dreaming
   in an independent process. Use the scoped handoff to continue unfinished work.
 ---
 

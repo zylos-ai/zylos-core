@@ -25,6 +25,16 @@ function projectUsage(usage) {
 }
 
 export const dream = Object.freeze({
+  describeFailure({ stdout }) {
+    let result;
+    try { result = JSON.parse(stdout); } catch { return {}; }
+    if (result?.is_error !== true) return {};
+    return {
+      reason: typeof result.result === 'string' ? result.result : undefined,
+      contextOverflow: result.api_error === 'prompt_too_long' ||
+        (result.terminal_reason === 'prompt_too_long' && result.api_error_status === 400),
+    };
+  },
   decodeOutput(stdout) {
     const output = parseResult(stdout);
     if (output.structured_output !== undefined) return JSON.stringify(output.structured_output);

@@ -57,6 +57,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
     // Preparation may be asynchronous and receives the invocation's abort signal.
     prepare: 'required',
     decodeOutput: 'optional',
+    describeFailure: 'optional',
     decodeUsage: 'optional',
     // Inspect invocation-local evidence. allMemoryToolsDenied requires a confirmed
     // memory-tool denial and evidence that no memory tool was allowed or reached its server.
