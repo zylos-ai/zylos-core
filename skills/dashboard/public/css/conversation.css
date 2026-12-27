@@ -2713,7 +2713,9 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
      the line under that block. */
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff))) { box-sizing: border-box; padding: 12px 16px 8px; border: 1px solid var(--bubble-ai-line); border-radius: 16px; background: var(--bubble-ai); row-gap: 4px; }
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff))) > .chat-message-content > :is(.chat-message-text, .chat-block-markdown) { padding: 0; border: 0; border-radius: 0; background: none; }
-  .conversation-page .chat-out:not(.conversation-internal, .conversation-side):has(> .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff)))) > .conversation-avatar { margin-bottom: 0; }
+  /* The avatar sits beside the card's foot; under a framed block it stays level with that block's foot, above the line. */
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-avatar { margin-bottom: 0; }
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side):has(> .conversation-message-body > .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff)) > .conversation-avatar { margin-bottom: 28px; }
   /* A folded reply's Show all / Collapse sits at the left of the card's time line rather than on a row of its own. */
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body { position: relative; }
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content > :last-child .conversation-message-fold + .wb-fold-toggle { position: absolute; left: 16px; bottom: 8px; height: 22px; min-height: 22px; }
@@ -2731,6 +2733,18 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-page .conversation-own:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content { justify-self: start; padding: 0; border: 0; border-radius: 0; background: none; }
 .conversation-page .conversation-own:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content > :last-child .conversation-message-fold + .wb-fold-toggle { position: absolute; left: 16px; bottom: 8px; height: 22px; min-height: 22px; }
 @media (max-width: 760px) {
-  /* The connection notice is one quiet line under the header, starting under the title; the amber dot beside the title already marks it. */
+  /* The connection notice is one quiet line under the header, starting under the title. No dot beside the title: in the
+     list an amber dot means a blocked conversation, so the header would seem to say the same. */
+  .conversation-page .conversation-connection-dot { display: none; }
   .conversation-page .conversation-push-status { grid-column: 3 / -1; margin: 0; padding: 0 4px 6px; border-top: 0; background: none; color: var(--text-muted); font-size: var(--fs-support); line-height: var(--lh-support); }
+  /* A folded AI reply's Show all / Collapse sits at the right end of its time line rather than on a row of its own; the
+     visible control stays 22 px high, its touch target 44 px. */
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body { position: relative; }
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content > :last-child .conversation-message-fold + .wb-fold-toggle { position: absolute; right: 0; bottom: 0; height: 22px; min-height: 22px; }
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content > :last-child .conversation-message-fold + .wb-fold-toggle::after { content: ""; position: absolute; inset: -11px -8px; }
+  /* The list runs edge to edge under the top bar: rows start 16 px from the screen edge, the name lines up with the
+     page title, and the line above the Mine / External switch spans the screen. */
+  main:has(#tab-chat:not([hidden]) .conversation-page) { padding-left: 0; padding-right: 0; }
+  .conversation-page .conversation-sidebar { padding: 0 8px; }
+  .conversation-page .conversation-list-toolbar { margin: 0 -8px; padding: 0 12px 4px; }
 }
