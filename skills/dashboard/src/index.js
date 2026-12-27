@@ -124,7 +124,7 @@ import { createRuntimeInfer } from './lib/infer-runtime.js';
 import { createInferLimiter } from './lib/infer-limiter.js';
 import { handleSpeechRoutes } from './lib/speech-routes.js';
 import { createSpeechTickets } from './lib/speech-tickets.js';
-import { createSttStream } from './lib/speech-stt-stream.js';
+import { createSttStream, STT_STREAM_PATH } from './lib/speech-stt-stream.js';
 import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
@@ -1916,12 +1916,12 @@ export function createServer() {
       if (!profile.enabled) throw new Error('The sandbox profile is disabled');
       return profile.dashboardApi;
     },
-    track: hostComponents.track,
+    track: hostComponents.track, sttStream: speechStream,
   });
   // Served on the host component socket (listenHostComponent): the same routes, the caller named by its own header.
   server.hostComponent = createHostComponentHandler(internalHandlers, {
     resolve: hostComponents.resolve, admit: hostComponents.admit, track: hostComponents.track,
-    main: serveRequest, root: config.zylosDir,
+    main: serveRequest, root: config.zylosDir, sttStream: speechStream,
     log: message => process.stderr.write(message + '\n'), singleSession: explicitSingleSession,
   });
   let attachmentClose = null;
@@ -1934,9 +1934,12 @@ export function createServer() {
     clearInterval(namingTimer);
     return namingClose ??= Promise.allSettled([firstReplyNaming.close(), namingBatches.close()]);
   };
-  server.on('close', () => {
-    speechTickets.clear();
+  server.closeSpeech = () => {
     speechStream.close();
+    speechTickets.clear();
+  };
+  server.on('close', () => {
+    server.closeSpeech();
     void server.closeNaming();
     chatObserver.close();
     server.closeAttachments().catch(() => {
@@ -1951,7 +1954,7 @@ export function createServer() {
       rejectObserverUpgrade(socket, 400, 'invalid_request');
       return;
     }
-    if (url.pathname === '/api/capabilities/v1/stt/stream') {
+    if (url.pathname === STT_STREAM_PATH) {
       speechStream.upgrade(req, socket, head);
       return;
     }
@@ -2075,6 +2078,7 @@ if (isMain && process.argv.includes('--smoke')) {
   async function shutdownDashboard(exitCode = 0) {
     if (shuttingDown) return;
     shuttingDown = true;
+    server.closeSpeech();
     const shutdownDeadline = performance.now() + 10_000;
     threadpoolWake.stop();
     threadpoolWatchdog.stop();

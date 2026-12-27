@@ -107,3 +107,11 @@ export function tunnel(client, upstream, head, response) {
   if (head.length) upstream.write(head);
   client.pipe(upstream).pipe(client);
 }
+
+export function write101AndTunnel(client, upstream, rawHeaders, head, firstBytes) {
+  const lines = ['HTTP/1.1 101 Switching Protocols'];
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    lines.push(rawHeaders[i] + ': ' + rawHeaders[i + 1]);
+  }
+  tunnel(client, upstream, head, Buffer.concat([Buffer.from(lines.join('\r\n') + '\r\n\r\n'), firstBytes]));
+}
