@@ -66,11 +66,11 @@ narrow messages.
   overflow is recognized for Claude Code and Codex; on Antigravity an overflow
   is handled like any other failure. A second-stage call that still fails
   after its retries stops the remaining parts and the weekly steps; parts
-  committed earlier keep their coverage, and their rule and identity
-  candidates are still reviewed. A second-stage call whose memory tools were
-  all denied is now retried like other failures. Each part repeats the memory
-  indexes, existing rules and candidate pages, so a backlog split into several
-  parts uses more input tokens than one call. The runtime's failure reason is
+  committed earlier keep their coverage, and their eligible rule and identity
+  candidates can still be queued for review. A second-stage call whose memory
+  tools were all denied is now retried like other failures. Each part repeats
+  the memory indexes and existing rules, so a backlog split into several parts
+  uses more input tokens than one call. The runtime's failure reason is
   redacted and truncated, and the final second-stage error is recorded in the
   round's `run.json`. When the alert for failures on two consecutive days
   fires and the round has a second-stage error, the alert includes up to 200
