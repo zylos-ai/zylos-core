@@ -2170,6 +2170,8 @@ export function mountConversationPage({
     if (!presentation || at < 0) {
       liveItem?.remove();
       liveItem = null;
+      // The work ended: the next run starts as one closed line.
+      if (!presentation) liveArea?.refold();
     } else {
       if (!liveArea) liveArea = createLiveArea({ document, t, locale: document.documentElement?.lang || undefined,
         onToggle: key => { void state.toggleSubtask(key); }, onDetails: groupSide ? () => {

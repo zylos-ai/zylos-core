@@ -100,3 +100,38 @@ test('refold and a view without a work header both restore a collapsed disclosur
   assert.equal(toggle().getAttribute('aria-expanded'), 'false');
   assert.deepEqual(labels(), []);
 });
+
+test('opening and closing the steps keeps the focused header mounted', () => {
+  const { root, toggle, update } = setup();
+  const head = toggle();
+  // A browser drops focus from a button that leaves the document, even if it is put back at once.
+  // The fixture moves a node by removing it first, and clears the whole list on replaceChildren.
+  let detached = 0;
+  const remove = head.remove;
+  head.remove = () => { detached += 1; remove(); };
+  const replaceChildren = root.replaceChildren;
+  root.replaceChildren = (...children) => { if (root.children.includes(head)) detached += 1; replaceChildren(...children); };
+  head.focus();
+  head.dispatch('click');
+  update({ steps: [tool('Read config'), tool('Check CI'), tool('Run tests', 'running')] });
+  head.dispatch('click');
+  update();
+  assert.equal(detached, 0);
+  assert.equal(root.children[0], head);
+  assert.equal(head.getAttribute('aria-expanded'), 'false');
+});
+
+test('a handled run closes the steps so the next run starts as one line', () => {
+  const { root, update, toggle, labels } = setup();
+  toggle().dispatch('click');
+  assert.equal(toggle().getAttribute('aria-expanded'), 'true');
+
+  update({ handled: true });
+  assert.equal(root.dataset.state, 'handled');
+  assert.equal(toggle(), null);
+
+  update({ handled: false });
+  assert.equal(toggle().getAttribute('aria-expanded'), 'false');
+  assert.equal(root.hasAttribute('data-steps-open'), false);
+  assert.deepEqual(labels(), []);
+});

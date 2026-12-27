@@ -247,6 +247,9 @@ export function createLiveArea({ document, t = key => key, locale, onToggle, onD
       root.replaceChildren(note);
       root.dataset.state = 'handled';
       structure = null;
+      // The work is over: the next run starts as one closed line.
+      fold.reset();
+      stepsOpen = false;
       return;
     }
     root.dataset.state = view.head ?? 'subtasks';
@@ -254,7 +257,9 @@ export function createLiveArea({ document, t = key => key, locale, onToggle, onD
     const parts = !view.head ? [rows] : stepsOpen ? [head, fold.toggle, stepWindow, waitList, rows] : [head, rows];
     head.setAttribute('aria-expanded', String(stepsOpen));
     root.toggleAttribute('data-steps-open', stepsOpen);
-    if (root.children.length !== parts.length || parts.some((part, index) => root.children[index] !== part)) root.replaceChildren(...parts);
+    // Add and remove around the nodes already shown: re-inserting the focused head would drop keyboard focus.
+    for (const child of [...root.children]) if (!parts.includes(child)) child.remove();
+    parts.forEach((part, index) => { if (root.children[index] !== part) root.insertBefore(part, root.children[index] ?? null); });
     if (view.head) {
       const state = t(`chat.activity.${view.head}`);
       const text = Number.isFinite(view.since) ? t('chat.activity.elapsed').replace('{state}', state).replace('{time}', formatDuration(now - view.since, t)) : state;
