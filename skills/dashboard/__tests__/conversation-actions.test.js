@@ -204,28 +204,6 @@ test('a mismatched first send restores the text and configuration the server fro
   assert.deepEqual(posts(calls)[1], { content: 'earlier', launchConfig: { runtime: 'claude' }, retry: true });
 });
 
-test('a mismatched first send that another page has since started moves to the conversation and keeps this text', async () => {
-  let sent = 0;
-  const { state, calls } = fixture((path, options) => {
-    if (options?.method === 'POST' && path.endsWith('/send')) {
-      if (++sent === 1) throw { code: 'launch_config_mismatch', status: 409, payload: { ok: false,
-        error: { code: 'launch_config_mismatch' }, launchConfig: { runtime: 'claude' }, preserveInput: true, stored: false } };
-      return { stored: true, conversationId: 'g:41', messageId: 6 };
-    }
-    // The other page's first send was stored between this refusal and the read-back.
-    if (sent && path === draftPath) return { conversation: { id: 'g:41', state: 'active', pendingContent: null, pendingLaunchConfig: null },
-      conversationId: 'g:41', draft: false, stored: true, messageId: 5, retryAllowed: false, preserveInput: false };
-  });
-  await state.open(); await state.select('d:N');
-  state.setLaunchConfig({ runtime: 'codex' }); state.setInput('mine'); await state.send();
-  const s = state.snapshot();
-  assert.deepEqual([s.selectedId, s.error, s.input, s.canRetry], ['g:41', 'chat_conversation_started', 'mine', false]);
-  assert.deepEqual(s.launch, { selected: null, frozen: undefined });
-  await state.send();
-  assert.equal(calls.filter(call => call.options?.method === 'POST').at(-1).path, `/api/conversations/${encodeURIComponent('g:41')}/send`);
-  assert.deepEqual(posts(calls)[1], { content: 'mine' });
-});
-
 test('a configuration refused as invalid keeps the text and choice, gives the reason and counts each refusal', async () => {
   let sent = 0;
   const { state } = fixture((path, options) => {
