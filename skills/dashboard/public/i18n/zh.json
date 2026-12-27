@@ -234,6 +234,7 @@
   "result.hot_ttl_set": "空闲回收时间已设为 {minutes} 分钟，下一轮回收判断生效。",
   "result.threshold_set": "换会话阈值已设为模型窗口的 {value}%",
   "result.dream_saved": "已保存记忆做梦设置",
+  "result.invalid_dream_enabled": "自动做梦只能设为开或关",
   "result.unknown_action": "未知操作",
   "result.upgrade_state_unreadable": "无法读取 Core 升级状态，请在状态可读取后重试。",
   "result.upgrade_saved": "变更已保存，请在 Core 升级完成后重启会话。",

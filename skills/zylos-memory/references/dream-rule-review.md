@@ -61,7 +61,7 @@ destination before editing. The exact original passage must occur once as comple
 lines and must still match the reviewed wording and context. Skip stale, ambiguous,
 or overlapping edits and get fresh approval for any material change to an approved
 proposal. Before editing, save a fresh backup of the full current global rules
-file in the private run directory beside the review material. Use a unique backup
+file in the private batch directory beside the review material. Use a unique backup
 name and verify it matches the source. Preserve all text outside the selected
 passages. Read the edited file back and verify it against the expected result from
 the backup and selected edits. Mention any skipped edits or verification failure

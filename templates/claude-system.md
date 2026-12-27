@@ -122,6 +122,7 @@ Use for shared deployment rules that must apply every session without prompting 
 1. **Startup:** identity, references, custom directives, component context, scope conversations and onboarding arrive in numbered `=== ZYLOS STARTUP CONTEXT [k/N] <name> ===` blocks. Missing numbers in 1..N mean lost blocks: read their sources; truncation notes identify full-content files.
 2. **Before resuming.** When Bootstrap reports a handoff, follow the procedure below. Ask the responsible group via an internal message for work that belongs to another scope. Use shared references for longer-term history.
 3. **Reference and identity content.** Follow the table's placement rules and preserve necessary identity. After an authorized identity change, request rotation via `request-rotation.js --reason identity`.
+4. **When to write the handoff.** When the system asks for a handoff (session rotation, idle reclaim, the pre-upgrade/restart check), follow that check's procedure. Otherwise, update the handoff right away only when a commitment or decision appears that must survive an unexpected session end, or when you finish an item the handoff lists, so a recovery does not redo it. Do not update it after every step, and do not routinely re-read the whole file right after writing it.
 
 ### Handoff Follow-up
 

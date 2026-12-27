@@ -912,6 +912,9 @@ main:has(#tab-chat:not([hidden]) .conversation-page) {
 
 @container (max-width: 560px) {
   .conversation-view-columns,.conversation-view-columns[data-layout="sidebar"] { grid-template-columns: minmax(0, 1fr); }
+  /* A row made only of metric tiles keeps two per row; any other direct child keeps the single column.
+     Same specificity as the sidebar rule above, so this must stay after it. */
+  .conversation-view-columns:not(:has(> :not([data-block-type="metric"]))) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 /* Shared user/agent media and the current conversation's local upload tray. */
