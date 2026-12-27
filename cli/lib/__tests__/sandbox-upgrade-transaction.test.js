@@ -32,7 +32,7 @@ function fixture(t) {
   const events = [];
   const notices = [];
   const deps = {
-    findService: async () => ({ pid: 20 }),
+    findService: async (_root, name) => ({ name, pid: 20, pm2_env: { env: {} } }),
     stopService: async () => { events.push('stop'); },
     startService: async () => { events.push('start'); },
     drain: async () => { events.push('drain'); },
@@ -486,6 +486,43 @@ test('service restart failure retains a receipt and recovery retries the committ
   });
 });
 
+test('gateway recovery reuses an available service environment and falls back only when it is absent', async t => {
+  for (const state of ['old runner', 'new runner', 'absent', 'read failed']) {
+    await t.test(state, async t => {
+      const f = fixture(t);
+      Object.assign(f.options, { serviceScript: 'service.js' });
+      Object.assign(f.deps, {
+        spawnRun: () => ({}), probe: async () => {},
+        startService: async () => { throw new Error('Interrupted before receipt cleanup'); },
+      });
+      assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, f.deps)).status, 'restart_pending');
+      assert.equal(fs.readFileSync(f.receipt, 'utf8').includes('DEPLOYED'), false);
+      let started;
+      const log = [];
+      await recoverComponentUpgrades(f.root, {
+        ...f.deps,
+        findService: async (_root, name) => {
+          if (state === 'read failed') throw Error('Could not read PM2 process list');
+          if (state === 'absent') return;
+          const env = { DEPLOYED: state, ZYLOS_COMPONENT: 'stale' };
+          return { name, pm2_env: { ...env, env } };
+        },
+        startService: async (_root, _service, _name, env) => { started = env; },
+        log: line => log.push(line),
+      });
+      assert.equal(fs.existsSync(f.receipt), state === 'read failed');
+      if (state === 'read failed') {
+        assert.equal(started, undefined);
+        assert.match(f.events.at(-1), /Could not read PM2 process list/);
+      } else {
+        assert.equal(started.DEPLOYED, state === 'absent' ? process.env.DEPLOYED : state);
+        assert.equal(started.ZYLOS_COMPONENT, undefined);
+      }
+      assert.equal(log.some(line => line.includes('PM2 service record is missing')), state === 'absent');
+    });
+  }
+});
+
 test('a committed restart receipt takes precedence over a leftover admission marker', async t => {
   const f = fixture(t);
   const unlink = fs.unlinkSync;
@@ -525,6 +562,41 @@ test('switching to Sandbox removes owned Host links and clears bin registration'
   assert.equal(fs.lstatSync(f.owned, { throwIfNoEntry: false }), undefined);
   assert.equal(fs.lstatSync(f.foreign).isSymbolicLink(), true);
   assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), { demo: { version: '1.0.0' } });
+});
+
+test('Host-to-Sandbox switch and its rollback retain the environment captured before deleting Host', async t => {
+  for (const rollback of [false, true]) {
+    await t.test(rollback ? 'rollback to Host' : 'start sandbox runner', async t => {
+      const f = switchWithHostCommands(t);
+      Object.assign(f.options, { previousServiceName: 'zylos-demo', serviceScript: 'service.js' });
+      f.options.targetProfile = { ...f.profile, autoUpgrade: false };
+      const inputEnv = { DEPLOYED: 'host', ZYLOS_COMPONENT: 'old', OPENAI_TEST: 'synthetic' };
+      let deleted = false;
+      let started;
+      f.deps.findService = async (_root, name) => deleted ? undefined : {
+        name, pid: 20, pm2_env: { status: 'online', ...inputEnv, env: inputEnv },
+      };
+      f.deps.spawnRun = () => ({});
+      f.deps.probe = async () => {};
+      f.deps.deleteHostService = async () => {
+        deleted = true;
+        if (rollback) throw new Error('Interrupted after deleting the Host record');
+      };
+      const start = async (_root, _service, _name, env) => {
+        assert.equal(deleted, true);
+        started = env;
+      };
+      f.deps.startService = rollback ? async () => assert.fail('unexpected sandbox restart') : start;
+      f.deps.startHostService = rollback ? start : async () => assert.fail('unexpected Host restart');
+
+      const result = commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+      if (rollback) await assert.rejects(result, /Interrupted after deleting the Host record/);
+      else assert.equal((await result).status, 'upgraded');
+      assert.equal(started.DEPLOYED, 'host');
+      assert.equal(started.ZYLOS_COMPONENT, undefined);
+      assert.equal(started.OPENAI_TEST, rollback ? undefined : 'synthetic');
+    });
+  }
 });
 
 test('a failure after removing Host links rolls the switch back', async t => {

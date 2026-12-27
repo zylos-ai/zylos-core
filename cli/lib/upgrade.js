@@ -8,7 +8,10 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
  */
 
 import { componentNodeCommand, componentSandboxSelected } from './sandbox/component-command.js';
-import { componentEcosystemServices, createPm2Helpers, filteredComponentServices, getCoreEcosystemPath, hostComponentPm2Environment } from './pm2.js';
+import {
+  componentEcosystemServices, createPm2Helpers, filteredComponentServices, getCoreEcosystemPath,
+  hostComponentPm2Environment, serviceEnvironmentSnapshot, serviceStartEnvironment,
+} from './pm2.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -450,26 +453,35 @@ function startComponentService(ctx, service, deps = {}) {
   const coreEcosystem = getCoreEcosystemPath();
   const exec = deps.execSync ?? execSync;
   const exists = deps.existsSync ?? fs.existsSync;
-  const { deletePm2Process, restartFromEcosystem } = createPm2Helpers({ exec, exists });
+  const { deletePm2Process, readPm2List, restartFromEcosystem } = createPm2Helpers({ exec, exists });
+  const snapshots = ctx.serviceSnapshot ? new Map([[serviceName, ctx.serviceSnapshot]]) : undefined;
+  const replaceOptions = { replace: true, snapshots };
   // The Core ecosystem gives host component apps their ZYLOS_COMPONENT identity.
   if (sandboxed || componentEcosystemServices(coreEcosystem, ctx.component).includes(serviceName)) {
-    restartFromEcosystem([serviceName], { ecosystemPath: coreEcosystem, replace: true });
+    restartFromEcosystem([serviceName], { ecosystemPath: coreEcosystem, ...replaceOptions, host: !sandboxed });
   } else if (exists(componentEcosystem)) {
     restartFromEcosystem([serviceName], {
-      ecosystemPath: componentEcosystem, replace: true, env: hostComponentPm2Environment(ctx.component),
+      ecosystemPath: componentEcosystem, ...replaceOptions, host: true,
+      overrides: { ZYLOS_COMPONENT: ctx.component }, env: hostComponentPm2Environment(ctx.component),
     });
   } else if (filteredComponentServices(coreEcosystem).includes(serviceName)) {
     // A Core ecosystem that predates the injection: the app does not set the identity itself.
     restartFromEcosystem([serviceName], {
-      ecosystemPath: coreEcosystem, replace: true, env: hostComponentPm2Environment(ctx.component),
+      ecosystemPath: coreEcosystem, ...replaceOptions, host: true,
+      overrides: { ZYLOS_COMPONENT: ctx.component }, env: hostComponentPm2Environment(ctx.component),
     });
   } else if (service?.entry) {
     const script = path.resolve(ctx.skillDir, service.entry);
     if (!exists(script)) throw new Error('Component service entry not found');
+    const snapshot = ctx.serviceSnapshot ?? serviceEnvironmentSnapshot(readPm2List(), serviceName);
+    const env = serviceStartEnvironment(snapshot, {
+      fallback: hostComponentPm2Environment(ctx.component),
+      overrides: { ZYLOS_COMPONENT: ctx.component }, host: true,
+    });
     deletePm2Process(serviceName);
     const execFile = deps.execFileSync ?? execFileSync;
     execFile(toolPath('pm2'), ['start', script, '--name', serviceName], {
-      stdio: 'pipe', env: hostComponentPm2Environment(ctx.component), cwd: ctx.skillDir,
+      stdio: 'pipe', env, cwd: ctx.skillDir,
     });
   } else {
     // Older service declarations lack an entry and rely on a saved PM2 definition.
@@ -525,13 +537,13 @@ function saveUpgradedService(serviceName) {
  */
 export function step1_stopService(ctx, deps = {}) {
   const startTime = Date.now();
-  const exec = deps.execSync ?? execSync;
+  const pm2 = createPm2Helpers({ exec: deps.execSync });
   const parsed = parseSkillMd(ctx.skillDir);
   const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
 
+  let processes;
   try {
-    const output = exec(`${shellTool('pm2')} jlist 2>/dev/null`, { encoding: 'utf8' });
-    const processes = JSON.parse(output);
+    processes = pm2.readPm2List();
     const service = processes.find(p => p.name === serviceName);
 
     if (!service) {
@@ -552,13 +564,14 @@ export function step1_stopService(ctx, deps = {}) {
 
   } catch (err) {
     const hooks = ctx.tempDir && parseSkillMd(ctx.tempDir)?.frontmatter?.lifecycle?.hooks;
-    if (hooks?.['pre-upgrade'] || hooks?.rollback) {
+    if (parsed?.frontmatter?.lifecycle?.service || hooks?.['pre-upgrade'] || hooks?.rollback) {
       return { step: 1, name: 'stop_service', status: 'failed', error: `Could not check PM2 service status: ${err.message}`, duration: Date.now() - startTime };
     }
     return { step: 1, name: 'stop_service', status: 'skipped', message: 'pm2 not available', duration: Date.now() - startTime };
   }
 
   try {
+    ctx.serviceSnapshot = serviceEnvironmentSnapshot(processes, serviceName);
     stopPm2Service(serviceName, deps.execFileSync);
     ctx.serviceStopped = true;
 

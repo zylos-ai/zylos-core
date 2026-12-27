@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Component services recreated during upgrades and sandbox transitions keep their existing environment and no longer pick up variables set only in the shell running the upgrade. To keep using a proxy, configure it in `.env` for sandboxed components and Host components that read `.env`. For other Host components, use the component's own proxy settings.
+
 ## [1.3.0] - 2026-12-25
 
 Minor release on top of 1.2.2. Inference now selects a provider and a model

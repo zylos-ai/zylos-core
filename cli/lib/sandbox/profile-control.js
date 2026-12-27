@@ -88,6 +88,7 @@ async function restartOnlineComponent(root, name, pm2) {
     replace: true,
     save: true,
     env: componentPm2Environment({ ...process.env, ZYLOS_DIR: root }),
+    overrides: { ZYLOS_DIR: root },
   });
 }
 

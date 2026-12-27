@@ -116,6 +116,15 @@ function hookUpgrade(t, {
   fs.mkdirSync(pm2Home);
   const onlineDump = JSON.stringify([{ name: 'zylos-example', status: 'online' }, ...(soleService ? [] : [{ name: 'zylos-other', status: 'online' }])]);
   fs.writeFileSync(path.join(pm2Home, 'dump.pm2'), onlineDump);
+  const fixtureEnv = {
+    ZYLOS_DIR: path.join(root, 'home'), PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    ZYLOS_TEST_PM2_LOG: log, ZYLOS_TEST_PM2_STATUS: status, ZYLOS_TEST_INSTALLED: installed,
+    ZYLOS_TEST_FAIL_NEW_RESTART: failNewStart ? '1' : '0', ZYLOS_TEST_START_CREATES_NOTHING: startCreatesNothing ? '1' : '0',
+    ZYLOS_TEST_BASELINE_COMMIT_FAIL: failCommit ? '1' : '0',
+    ZYLOS_TEST_FAIL_NEW_STOP: failNewStop ? '1' : '0', ZYLOS_TEST_FAIL_JLIST: failJlist ? '1' : '0',
+    PM2_HOME: pm2Home, ZYLOS_TEST_PM2_SAVE_FAIL: saveFails ? '1' : '0', ZYLOS_TEST_PM2_OTHER: soleService ? '0' : '1',
+  };
+  const escapedFixtureEnv = JSON.stringify(fixtureEnv).replaceAll("'", "'\"'\"'");
   fs.writeFileSync(path.join(bin, 'pm2'), `#!/bin/sh
 if [ "$1" = start ]; then
   printf 'start %s %s %s %s %s\\n' "$(basename "$2")" "$3" "$4" "$5" "$(sed -n 's/^version: //p' "$ZYLOS_TEST_INSTALLED/SKILL.md")" >> "$ZYLOS_TEST_PM2_LOG"
@@ -123,7 +132,7 @@ else
   printf '%s\\n' "$*" >> "$ZYLOS_TEST_PM2_LOG"
 fi
 new_version() { grep -q 'version: 2.0.0' "$ZYLOS_TEST_INSTALLED/SKILL.md"; }
-entry() { if [ "$3" = jlist ]; then printf '{"name":"%s","pm2_env":{"status":"%s"}}' "$1" "$2"; else printf '{"name":"%s","status":"%s"}' "$1" "$2"; fi; }
+entry() { if [ "$3" = jlist ]; then printf '{"name":"%s","pm2_env":{"status":"%s","env":%s,%s}}' "$1" "$2" '${escapedFixtureEnv}' '${escapedFixtureEnv.slice(1, -1)}'; else printf '{"name":"%s","status":"%s"}' "$1" "$2"; fi; }
 entries() {
   sep=''
   if [ "$(cat "$ZYLOS_TEST_PM2_STATUS")" != absent ]; then entry zylos-example "$(cat "$ZYLOS_TEST_PM2_STATUS")" "$1"; sep=','; fi
@@ -161,14 +170,7 @@ printf 'npm %s\\n' "$(grep '^version:' SKILL.md)" >> "$ZYLOS_TEST_PM2_LOG"
   const before = snapshot();
   const driver = new URL('../../../test/helpers/run-upgrade-driver.mjs', import.meta.url);
   const child = spawnSync(process.execPath, [driver.pathname, 'example', nextSource, '2.0.0'], {
-    env: {
-      ...process.env, ZYLOS_DIR: path.join(root, 'home'), PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-      ZYLOS_TEST_PM2_LOG: log, ZYLOS_TEST_PM2_STATUS: status, ZYLOS_TEST_INSTALLED: installed,
-      ZYLOS_TEST_FAIL_NEW_RESTART: failNewStart ? '1' : '0', ZYLOS_TEST_START_CREATES_NOTHING: startCreatesNothing ? '1' : '0',
-      ZYLOS_TEST_BASELINE_COMMIT_FAIL: failCommit ? '1' : '0',
-      ZYLOS_TEST_FAIL_NEW_STOP: failNewStop ? '1' : '0', ZYLOS_TEST_FAIL_JLIST: failJlist ? '1' : '0',
-      PM2_HOME: pm2Home, ZYLOS_TEST_PM2_SAVE_FAIL: saveFails ? '1' : '0', ZYLOS_TEST_PM2_OTHER: soleService ? '0' : '1',
-    },
+    env: { ...process.env, ...fixtureEnv },
     encoding: 'utf8', timeout: 15000,
   });
   assert.equal(child.status, 0, child.stderr);
@@ -290,7 +292,7 @@ describe('step8_startService', () => {
         execSync: (command) => {
           commands.push(command);
           return command.startsWith(`${pm2Command} jlist`)
-            ? JSON.stringify([{ name: 'zylos-demo', pm2_env: { status: 'errored' } }])
+            ? JSON.stringify([{ name: 'zylos-demo', pm2_env: { status: 'errored', env: {} } }])
             : '';
         },
         execFileSync: (file, args) => commands.push([file, ...args].join(' ')),
