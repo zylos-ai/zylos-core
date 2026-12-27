@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A blocked sandbox component upgrade no longer sends the same owner alert every five seconds. Recovery still retries on each poll.
+
 ## [1.3.3-beta.1] - 2026-12-27
 
 First beta of 1.3.3, on top of 1.3.2. Host and sandbox components can open

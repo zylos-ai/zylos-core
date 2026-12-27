@@ -231,6 +231,54 @@ test('a second recovery pass does not repeat the notice and missing versions use
   assert.deepEqual(f.notices, [{ ...recoveryNotice, current: '?', latest: '?', restoredVersion: '?' }]);
 });
 
+test('recovery retries a broken transaction but only reminds the owner after five minutes', async t => {
+  const f = fixture(t);
+  fs.mkdirSync(path.dirname(f.marker), { mode: 0o700 });
+  fs.writeFileSync(f.marker, JSON.stringify({ opId: f.options.opId }));
+  let now = 0;
+  let attempts = 0;
+  f.deps.now = () => now;
+  f.deps.admission = (root, name, run) => { attempts++; return run(); };
+  const alert = 'Component upgrade recovery is blocked for demo: Invalid component upgrade path stagingDir';
+
+  for (const time of [0, 5000, 10_000, 15_000, 299_999]) {
+    now = time;
+    await recoverComponentUpgrades(f.root, f.deps);
+  }
+  assert.equal(attempts, 5);
+  assert.deepEqual(f.events, [alert]);
+  now = 300_000;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(f.events, [alert, alert]);
+});
+
+test('recovery alerts distinguish components, changed errors and a new failure after cleanup', async t => {
+  const f = fixture(t);
+  const directory = path.dirname(f.marker);
+  fs.mkdirSync(directory, { mode: 0o700 });
+  const other = path.join(directory, 'other.restart');
+  const broken = JSON.stringify({ opId: f.options.opId });
+  fs.writeFileSync(f.receipt, broken);
+  await recoverComponentUpgrades(f.root, f.deps);
+  fs.writeFileSync(other, broken);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(f.events.length, 2);
+  assert.match(f.events[0], /blocked for demo: Invalid component upgrade path/);
+  assert.match(f.events[1], /blocked for other: Invalid component upgrade path/);
+
+  fs.writeFileSync(f.receipt, '{}');
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(f.events.length, 3);
+  assert.match(f.events[2], /blocked for demo:/);
+  assert.notEqual(f.events[2], f.events[0]);
+
+  fs.unlinkSync(other);
+  await recoverComponentUpgrades(f.root, f.deps);
+  fs.writeFileSync(other, broken);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(f.events.slice(3), [f.events[1]]);
+});
+
 test('blocked rollback recovery emits only the existing alert and can notify after it succeeds', async t => {
   const f = await abandonedUpgrade(t);
   f.deps.drain = async () => { throw new Error('unverifiable writer'); };
