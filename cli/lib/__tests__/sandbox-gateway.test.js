@@ -342,7 +342,7 @@ test('STT gateway cancels a pending upgrade on revocation and holds its RPC slot
     req.once('error', reject);
   });
 
-  // G1: coordinate at the upstream listener so revocation happens before it can reply.
+  // Pause at the upstream listener so revocation happens before the handshake reply.
   const first = connectStt();
   const firstClosed = once(first, 'close');
   let received = '';
@@ -353,7 +353,7 @@ test('STT gateway cancels a pending upgrade on revocation and holds its RPC slot
   await Promise.all([firstClosed, held.closed]);
   assert.doesNotMatch(received, /^HTTP\/1\.1 101/);
 
-  // G2: the live tunnel holds the only RPC slot until its downstream socket closes.
+  // The live tunnel holds the only RPC slot until its downstream socket closes.
   pause = false;
   await reload(permitted);
   const second = connectStt();

@@ -702,31 +702,45 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
       const grant = { action: 'stt.use' };
       await apply([grant]);
 
-      // S1 and S3
+      // Revoking the grant closes the established tunnel.
       const used = await issueTicket(via, {});
       const socket = assertSttUpgrade(await upgradeStt(via, used));
       const disconnected = once(socket, 'close', { signal: AbortSignal.timeout(3000) });
       await apply([]);
       await disconnected;
 
-      // S2 and S4
+      // The gateway logs a missing grant, and relays ticket rejections without logging a channel denial.
+      const deniedRows = () => JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'sandbox/denied.json'), 'utf8'))
+        .entries.filter(row => row.source === 'component:telegram');
+      const waitForDenied = async target => {
+        for (let waited = 0; waited < 4000; waited += 50) {
+          const rows = deniedRows();
+          const refusal = rows.find(row => row.target === target && row.reasonCode === 'API_NOT_REGISTERED');
+          if (refusal) return refusal;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.fail('The gateway did not persist the refusal for ' + target);
+      };
       const rejected = await upgradeStt(via);
       assert.deepEqual(rejected, { status: 403, body: { code: 'API_NOT_REGISTERED' } });
+      assert.equal((await waitForDenied('GET ' + sttPath)).count, 1);
       await apply([grant]);
-      const sttRows = () => JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'sandbox/denied.json'), 'utf8'))
-        .entries.filter(row => row.source === 'component:telegram' && row.target === 'GET ' + sttPath);
-      for (let waited = 0; !sttRows().length; waited += 50) {
-        assert.ok(waited < 5000, 'the STT refusal was not persisted');
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-      assert.equal(sttRows().find(row => row.reasonCode === 'API_NOT_REGISTERED')?.count, 1);
       for (const ticket of ['0'.repeat(43), used]) {
         assert.deepEqual(await upgradeStt(via, ticket), { status: 403, body: null });
       }
-      await apply([grant]);
-      assert.equal(sttRows().some(row => row.reasonCode === 'CROSS_CHANNEL_FORBIDDEN'), false);
 
-      // S5 uses valid tickets from a different host component and from TCP.
+      // A new denied key shares the pending-new-row flush with any erroneous channel denial.
+      // A repeat of the existing upgrade denial would use the separate duplicate-write interval.
+      await apply([]);
+      const ticketPath = sttPath + '-ticket';
+      const sentinel = await internalJson(ticketPath, {}, undefined, via, 'POST');
+      assert.deepEqual(sentinel, { status: 403, body: { code: 'API_NOT_REGISTERED' } });
+      assert.equal((await waitForDenied('POST ' + ticketPath)).count, 1);
+      assert.equal(deniedRows().some(row => row.target === 'GET ' + sttPath &&
+        row.reasonCode === 'CROSS_CHANNEL_FORBIDDEN'), false);
+      await apply([grant]);
+
+      // Tickets issued to another host component or through an API key cannot open the sandbox stream.
       const hostName = 'host-stt-fixture';
       fs.mkdirSync(path.join(fixtureRoot, '.zylos'), { recursive: true });
       fs.writeFileSync(path.join(fixtureRoot, '.zylos/components.json'),
@@ -750,7 +764,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
       assert.equal(typeof apiTicket, 'string');
       assert.deepEqual(await upgradeStt(via, apiTicket), { status: 403, body: null });
 
-      // S6 and S7
+      // Excluded paths and missing sandbox context leave the ticket usable.
       const ticket = await issueTicket(via, {});
       const headers = trusted('stt.use');
       assert.equal((await upgradeStt(socketPath, ticket, sttPath + '/extra', headers)).status, 0);
@@ -908,13 +922,13 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     await st.test('STT upgrades only its exact host socket route and refuses unusable tickets', async () => {
       const stt = { action: 'stt.use' };
       save(stt);
-      // H3 and H1: excluded routes leave the ticket usable on the exact route.
+      // Excluded routes leave the ticket usable on the exact route.
       const ticket = await issueTicket(hostSocket, headers);
       for (const route of ['/ws', '/api/ws', sttPath + '/extra', sttPath + '/']) {
         assert.equal((await upgradeStt(hostSocket, ticket, route)).status, 0);
       }
       assertSttUpgrade(await upgradeStt(hostSocket, ticket, sttPath + '?fixture=1')).destroy();
-      // H2
+      // Unusable tickets and tickets whose grant was revoked are refused.
       for (const value of [undefined, 'invalid', '0'.repeat(43), ticket]) {
         assert.equal((await upgradeStt(hostSocket, value)).status, 403);
       }
