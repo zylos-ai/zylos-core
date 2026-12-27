@@ -21,8 +21,10 @@ at or after midnight on the run date in the workspace time zone.
    memory-scoped read-only toolset and the existing fragment editor. They also
    append owner principles and their reinforcing evidence to the owner's
    `thinking-patterns.md`. The results are split into parts whose fully rendered
-   input, including the index, rules and candidate pages, stays within 512 KiB.
-   A session group that fits is never split across parts. A group that is too
+   input, including the index, rules and candidate pages, stays within 512 KiB,
+   except that a single first-stage record larger than that on its own is sent
+   alone. A session group that fits is never split across parts unless the
+   runtime reports a context overflow (see below). A group that is too
    large on its own is split between its first-stage records, and those parts
    contain only that group. Each part is rendered just before its call, so it
    sees pages written by earlier parts.
@@ -36,7 +38,8 @@ Checkpoint rules:
 - A failed first-stage batch defers its group from that batch onward, in both
   the second-stage input and checkpoint coverage.
 - A part with invalid result JSON still advances coverage, and its unparsed
-  reply is recorded for inspection, one file per part and attempt.
+  reply is saved for inspection in a file named after the part and the attempt
+  that returned it.
 - When the runtime reports a context overflow, the part is not retried as is.
   It is halved, by session group first and then by records, and each half runs
   in order. A single record that still overflows is skipped: its corrections
@@ -77,9 +80,10 @@ Model calls have independent wall-clock limits:
 Each call can emit up to 64 MiB on stdout, including streamed tool results.
 Repeatable call failures are retried twice, except that header repair makes at
 most two calls. Writes already published by the models are retained.
-A recognized context overflow is not retried; see the checkpoint rules. When a
-dreaming call fails, run.json and the failure alert keep a redacted, truncated
-reason taken from the runtime's own error output.
+A recognized context overflow is not retried; see the checkpoint rules. When the
+runtime exits with an error, the reason recorded in run.json is taken from the
+runtime's own error output, redacted and truncated. The alert for failures on
+two consecutive days includes the latest Stage 2 reason.
 
 ## Behavior corrections
 
