@@ -208,6 +208,7 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
         return;
       }
       const { group, start, end } = records[0];
+      warnings.push(...(await repair()).map(unparsableHeaderWarning));
       await commit(records);
       const toolNotice = usedTools ? 'Memory tools were called, so pages may have been partially edited.' : 'No memory tool calls were recorded.';
       const zhToolNotice = usedTools ? '曾调用记忆工具，页面可能已被部分修改。' : '未记录到记忆工具调用。';
@@ -247,7 +248,7 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
   const failed = failedBatches.length > 0 || stageTwoError !== undefined;
   signal?.throwIfAborted();
   let cleanupCandidates = [];
-  if (!failed && weekly?.rulesDue) {
+  if (stageTwoError === undefined && weekly?.rulesDue) {
     let reviewed = false;
     try {
       cleanupCandidates = await reviewGlobalRules({ root, runtime, date, invoke: options => invoke('ruleCleanup', options) });
@@ -305,7 +306,7 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
     if (summary) await send(summary);
   }
   signal?.throwIfAborted();
-  if (!failed && weekly?.tidyDue) {
+  if (stageTwoError === undefined && weekly?.tidyDue) {
     let tidyCompleted = false;
     try {
       const tidy = await tidyReference({ root, date, repair, mutate, stats: stats.tidy,

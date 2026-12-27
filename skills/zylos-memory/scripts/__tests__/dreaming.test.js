@@ -700,6 +700,44 @@ function weeklyFixture(t, { split = true } = {}) {
   };
 }
 
+test('weekly tasks run after a partial Stage 1 failure and a successful Stage 2', async t => {
+  const fx = weeklyFixture(t);
+  const db = fakeDatabase([
+    raw('accepted', [message(1, 'raw '.repeat(26000))]),
+    raw('failed', [message(2, 'raw '.repeat(26000))]),
+  ]);
+  const result = await fx.run({ db, model: ({ stage, input }) => {
+    if (stage === 'stage1') {
+      if (input.includes('## Group failed')) throw new Error('Fixture extraction failure');
+      return responses(['accepted']);
+    }
+    return JSON.stringify({ stage2: empty, ruleCleanup: { cleanup_candidates: [] }, tidy }[stage]);
+  } });
+  assert.equal(result.failed, true);
+  assert.equal(result.failedBatches.length, 1);
+  assert.equal(db.getCoverageEnd('accepted'), 1);
+  assert.equal(db.getCoverageEnd('failed'), 0);
+  assert.deepEqual(fx.calls.slice(-3).map(({ stage }) => stage), ['stage2', 'ruleCleanup', 'tidy']);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone('2026-11-22'));
+});
+
+test('weekly tasks remain due after Stage 2 exhausts retries for an ordinary failure', async t => {
+  const fx = weeklyFixture(t);
+  const db = fakeDatabase([raw('origin', [message(1, 'Fixture message')])]);
+  const previous = weeklyDone('2026-11-15');
+  fx.write(weeklyState, JSON.stringify(previous));
+  const result = await fx.run({ db, model: ({ stage }) => {
+    if (stage === 'stage1') return responses(['origin']);
+    if (stage === 'stage2') throw new Error('Fixture model failure');
+    assert.fail('Unexpected weekly call: ' + stage);
+  } });
+  assert.equal(result.failed, true);
+  assert.equal(result.stageTwoError, 'Fixture model failure');
+  assert.deepEqual(fx.calls.map(({ stage }) => stage), ['stage1', 'stage2', 'stage2', 'stage2']);
+  assert.equal(db.getCoverageEnd('origin'), 0);
+  assert.deepEqual(JSON.parse(fx.read(weeklyState)), previous);
+});
+
 test('weekly cleanup reviews the full current instructions without tools or group rules, even without new conversations', async t => {
   const fx = weeklyFixture(t);
   assert.equal((await fx.run()).failed, false);
@@ -1012,12 +1050,19 @@ test('Stage 2 keeps groups whole and sends oversized group parts alone under the
 test('Stage 2 splits by group first, retains a prior page edit on singleton overflow and continues', async t => {
   const { root, read, write } = fixture(t);
   write(weeklyState, JSON.stringify(weeklyDone('2026-11-22')));
-  write('memory/reference/preferences.md', 'Original preferences');
+  const page = 'reference/projects/fixture.md';
+  const malformed = '# Fixture project\n\nPartial page write';
+  const repaired = '# Fixture project\n<!-- zylos:entry kind=projects -->\n- **Status:** active\n- **Updated:** 2026-11-22\n\nPartial page write';
   const db = fakeDatabase([raw('a', [1, 2, 3].map(id => message(id, 'raw '.repeat(26000)))),
     raw('b', [message(4, 'short')])]);
-  const sent = [], notices = [];
+  const sent = [], notices = [], repairs = [];
+  const advance = db.createCheckpoint;
+  db.createCheckpoint = (group, end, ...rest) => {
+    if (end === 1) assert.deepEqual(repairs, [page]);
+    advance(group, end, ...rest);
+  };
   const outcome = await runDream({ root, date: '2026-11-23', timezone: 'Asia/Singapore', config: {},
-    database: () => db, send: text => notices.push(text), newModel: () => async ({ stage, input, token, reportToolStats }) => {
+    database: () => db, send: text => notices.push(text), newModel: () => async ({ stage, input, page: repairPage, token, reportToolStats }) => {
       if (stage === 'stage1') {
         const [, group] = input.match(/## Group (\S+)/);
         const id = Number(input.match(/C4 #(\d+)/)[1]);
@@ -1026,24 +1071,35 @@ test('Stage 2 splits by group first, retains a prior page edit on singleton over
           from: 'owner', text: 'Check the record', source: 'C4 #1' });
         return JSON.stringify({ groups: [{ group, summary: 'fixture', items }] });
       }
+      const edit = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_TOKEN: token,
+        ...(repairPage ? { ZYLOS_MEMORY_DREAM_PAGE: repairPage } : {}) });
+      if (stage === 'repair') {
+        assert.equal(repairPage, page);
+        const header = (updated, previous) => updated.slice(0, updated.indexOf('\n\n' + previous));
+        assert.equal((await edit({ op: 'edit', path: repairPage,
+          expected: header(malformed, 'Partial page write'),
+          replacement: header(repaired, 'Partial page write') })).ok, true);
+        repairs.push(repairPage);
+        return '{}';
+      }
+      assert.equal(stage, 'stage2');
       const ids = [...input.matchAll(/\(fixture-(\d+)\)/g)].map(match => Number(match[1]));
       sent.push(ids);
       if (ids.includes(1)) {
         if (ids.length === 1) {
-          const edit = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_TOKEN: token });
-          assert.equal((await edit({ op: 'edit', path: 'reference/preferences.md', expected: 'Original preferences',
-            replacement: 'Partial page write' })).ok, true);
+          assert.equal((await edit({ op: 'create', path: page, replacement: malformed })).ok, true);
           reportToolStats({ toolCalls: 1 });
         }
         throw Object.assign(new Error('Fixture context overflow'), { contextOverflow: true });
       }
+      if (ids[0] === 2) assert.match(input, /Fixture project.*fixture\.md/);
       return JSON.stringify({ ...empty, diary: 'Diary ' + ids.join(', '), pages_changed: ['fixture.md'] });
     },
   });
   assert.equal(outcome.failed, false);
   assert.deepEqual(sent, [[1, 2, 3, 4], [1, 2, 3], [1, 2], [1], [2], [3], [4]]);
   assert.deepEqual(db.checkpoints.map(({ end }) => end), [1, 2, 3, 4]);
-  assert.equal(read('memory/reference/preferences.md'), 'Partial page write');
+  assert.equal(read('memory/' + page), repaired);
   const diary = read('memory/sessions/2026-11-22.md');
   assert.doesNotMatch(diary, /Diary 1/);
   assert.match(diary, /Diary 2[\s\S]*Diary 4/);
