@@ -30,6 +30,14 @@ export const dream = Object.freeze({
     if (effort && modelEntry('agy', model, catalog)?.efforts.includes(effort)) return { model, effort };
     return { model: id, effort: null };
   },
+  describeFailure({ stdout }) {
+    let terminal;
+    try { terminal = JSON.parse(stdout.trimEnd().split('\n').at(-1)); }
+    catch { return {}; }
+    if (terminal?.event !== 'result' || terminal.result?.status === 'SUCCESS') return {};
+    const error = terminal.result?.error;
+    return { reason: typeof error === 'string' ? error : error?.message };
+  },
   decodeOutput(stdout) {
     const terminal = parseResult(stdout);
     const answer = terminal.result.structured_output ?? terminal.result.response;

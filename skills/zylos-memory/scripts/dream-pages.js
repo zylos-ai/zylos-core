@@ -87,8 +87,17 @@ function existingRules(root) {
 }
 
 export function stageTwoInput(root, date, extracted, thinkingPath, thinkingPatterns) {
+  return stageTwoRenderer(root, date, thinkingPath, thinkingPatterns)(extracted);
+}
+
+export function stageTwoRenderer(root, date, thinkingPath, thinkingPatterns) {
   const current = indexes(root);
   const findCandidates = candidatePages(pageCatalog(root, current));
+  const rules = existingRules(root);
+  return extracted => renderStageTwo(date, extracted, thinkingPath, thinkingPatterns, current, findCandidates, rules);
+}
+
+function renderStageTwo(date, extracted, thinkingPath, thinkingPatterns, current, findCandidates, rules) {
   const groups = new Map();
   for (const entry of extracted) {
     if (!groups.has(entry.group)) groups.set(entry.group, []);
@@ -124,7 +133,6 @@ export function stageTwoInput(root, date, extracted, thinkingPath, thinkingPatte
       }
     }
   }
-  const rules = existingRules(root);
   if (rules.length) lines.push('\n## Existing rules', ...rules);
   return [...lines, ...current.map(index => index.content)].join('\n');
 }

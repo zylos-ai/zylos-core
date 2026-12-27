@@ -17,19 +17,40 @@ at or after midnight on the run date in the workspace time zone.
    up to 150 KiB of cleaned conversation text. Outbound system notices advance
    coverage without appearing in model input. Groups containing only system
    notices use a no-content checkpoint.
-2. **Merging.** A second-stage call combines the validated results using a
-   memory-scoped read-only toolset and the existing fragment editor. It also
-   appends owner principles and their reinforcing evidence to the owner's
-   `thinking-patterns.md`.
+2. **Merging.** Second-stage calls combine the validated results using a
+   memory-scoped read-only toolset and the existing fragment editor. They also
+   append owner principles and their reinforcing evidence to the owner's
+   `thinking-patterns.md`. The results are split into parts whose fully rendered
+   input, including the index, rules and candidate pages, stays within 512 KiB,
+   except that a single first-stage record larger than that on its own is sent
+   alone. A session group that fits is never split across parts unless the
+   runtime reports a context overflow (see below). A group that is too
+   large on its own is split between its first-stage records, and those parts
+   contain only that group. Each part is rendered just before its call, so it
+   sees pages written by earlier parts.
 
 Checkpoint rules:
 
-- First-stage batches advance their checkpoints only after a second-stage call
-  exits successfully.
-- A failed batch defers its group from that batch onward, in both the
-  second-stage input and checkpoint coverage.
-- A completed second stage with invalid result JSON still advances coverage,
-  and its unparsed reply is recorded for inspection.
+- Each part advances the checkpoints of its records only after its own
+  second-stage call exits successfully. Within one commit, rule candidates,
+  corrections and the diary are written before the checkpoints. A crash between
+  those writes can repeat that part the next day, but does not lose it.
+- A failed first-stage batch defers its group from that batch onward, in both
+  the second-stage input and checkpoint coverage.
+- A part with invalid result JSON still advances coverage, and its unparsed
+  reply is saved for inspection in a file named after the part and the attempt
+  that returned it.
+- When the runtime reports a context overflow, the part is not retried as is.
+  It is halved, by session group first and then by records, and each half runs
+  in order. A single record that still overflows is skipped: its corrections
+  and checkpoint are committed without a diary or rule candidates, header
+  repair runs, and a warning names the group, the C4 range and whether memory
+  tools were called. Pages already written by the failed calls are kept. A skip
+  does not fail the round.
+- Any other second-stage failure stops the round after the retries. Parts
+  committed before it keep their coverage, and the remaining records wait for
+  the next round. Rule review and identity candidates still cover the
+  committed parts.
 
 The weekly global rules review and page tidy record completion separately in
 `activity-monitor/memory-dreaming/weekly-tidy.json`. If either step has not
@@ -59,12 +80,17 @@ Model calls have independent wall-clock limits:
 Each call can emit up to 64 MiB on stdout, including streamed tool results.
 Repeatable call failures are retried twice, except that header repair makes at
 most two calls. Writes already published by the models are retained.
+A recognized context overflow is not retried; see the checkpoint rules. When the
+runtime exits with an error, the reason recorded in run.json is taken from the
+runtime's own error output, redacted and truncated. The alert for failures on
+two consecutive days includes the latest Stage 2 reason.
 
 ## Behavior corrections
 
-Agent corrections are appended to `memory/reference/corrections.jsonl` after
-coverage advances. A crash between those writes can lose the current round's
-correction records. Records older than 60 days are dropped.
+Agent corrections are appended to `memory/reference/corrections.jsonl` before
+the checkpoints of the same part advance. A crash between those writes can
+record the same correction again on a later date, but does not lose it.
+Records older than 60 days are dropped.
 
 A correction type qualifies for a new identity proposal when new evidence
 arrives on a new date and its pending records span at least two dates. The
