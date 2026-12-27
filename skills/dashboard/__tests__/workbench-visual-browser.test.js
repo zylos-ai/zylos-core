@@ -153,9 +153,14 @@ for (const width of [1292, 390]) {
       assert.ok(!overlapsY(track, actions[0]), 'Phone list actions are in the page header');
     } else {
       assert.equal(track.height, 36, track.selector);
-      const actions = await measure(page, ['.conversation-list-head .conversation-reload', '.conversation-list-head .conversation-create']);
-      assertRow(actions, 36);
-      assert.equal(actions[0].width, 36, actions[0].selector);
+      // Hide and Refresh are small 32 px square icon buttons like the conversation header's; New is a 36 px button.
+      const icons = await measure(page, ['.conversation-list-head .conversation-list-hide', '.conversation-list-head .conversation-reload']);
+      const [create] = await measure(page, ['.conversation-list-head .conversation-create']);
+      assertRow(icons, 32);
+      for (const icon of icons) assert.equal(icon.width, 32, icon.selector);
+      assert.equal(create.height, 36, create.selector);
+      for (const icon of icons) assert.ok(Math.abs(center(icon) - center(create)) <= 1, icon.selector + ' centerline');
+      const actions = [icons[1], create];
       assert.ok(!overlapsY(track, actions[0]), 'Desktop list actions have their own heading row');
     }
   });

@@ -2711,10 +2711,10 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body { position: relative; }
   /* While the list is shown, its Hide button sits before the list title; the header's Show button appears once it is hidden. */
   .conversation-page:not(.conversation-list-collapsed) .conversation-header .conversation-list-toggle { display: none; }
-  /* Hide, the title, Refresh and New share the 312 px row, so Refresh is the small 28 px icon button and New is tight, as
-     in the mock; the title keeps its full width in English. */
-  .conversation-page .conversation-list-head .conversation-list-hide { width: 34px; height: 34px; min-height: 34px; flex: none; color: var(--text-dim); }
-  .conversation-page .conversation-list-head .conversation-reload { width: 28px; height: 28px; min-height: 28px; }
+  /* Hide, the title, Refresh and New share the 312 px row, so Hide and Refresh are the small 32 px icon buttons (like the
+     conversation header's) and New is tight; the title keeps its full width in English. */
+  .conversation-page .conversation-list-head .conversation-list-hide { width: 32px; height: 32px; min-height: 32px; flex: none; color: var(--text-dim); }
+  .conversation-page .conversation-list-head .conversation-reload { width: 32px; height: 32px; min-height: 32px; }
   .conversation-page .conversation-list-head .conversation-create { padding: 0 12px 0 8px; }
 }
 @media (max-width: 760px) {
