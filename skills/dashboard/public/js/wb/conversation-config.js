@@ -132,7 +132,7 @@ export function createConversationConfig({ document, t, request, identity, writa
         }
       },
       onCancel: () => close(),
-      ...(current.draft ? { saveLabel: 'chat.launch.apply' } : {}),
+      ...(current.draft ? { saveLabel: 'chat.launch.apply', pinModel: false } : {}),
     });
     desired.firstElementChild.dataset.updateKey = [revision, writable(), defaultRuntime, row.rotationThreshold, notFound,
       document.documentElement.lang].join(':');

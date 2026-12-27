@@ -1596,14 +1596,22 @@ export function createConversationState({
         if (!canonical.startsWith('d:')) await syncAfterSend(current, canonical, currentTab, e);
       }
     } catch (err) {
-      if (!destroyed && !blocked && sendIdentity === openedIdentity && identityValue() === openedIdentity
-        && errorCode(err) === 'launch_config_mismatch') {
+      const own = !destroyed && !blocked && sendIdentity === openedIdentity && identityValue() === openedIdentity;
+      const mismatch = own && errorCode(err) === 'launch_config_mismatch';
+      // The draft has already started with another first message: this text was not sent and is kept.
+      let started = own && err?.payload?.conversationId && err.payload.preserveInput ? err.payload : null;
+      if (mismatch) {
         // The open first send was made with other content or another configuration (its copy here was lost):
         // read what the server froze, so a retry repeats exactly that.
         current.pending = null;
         current.retryRequired = true;
         current.receipt = { stored: null, needsReconciliation: true, retryAllowed: false, preserveInput: true };
         await run(() => request(pathFor(id)), data => {
+          // That send may have been stored since this one was refused; the conversation then has its own address.
+          if (data?.stored === true && typeof data.conversationId === 'string' && !data.conversationId.startsWith('d:')) {
+            started = { conversationId: data.conversationId, preserveInput: true };
+            return;
+          }
           current.conversation = data.conversation;
           current.receipt = data;
           current.retryRequired = data.stored === null;
@@ -1614,11 +1622,12 @@ export function createConversationState({
           }
           emit();
         }, e, current);
-        persistCompose(current);
-      } else if (!destroyed && !blocked && sendIdentity === openedIdentity && identityValue() === openedIdentity
-        && err?.payload?.conversationId && err.payload.preserveInput) {
-        outcome = err.payload;
-        const canonical = err.payload.conversationId;
+        if (!started) persistCompose(current);
+      }
+      if (started) {
+        outcome = started;
+        const canonical = started.conversationId;
+        if (initial) current.launchConfig = null;
         current.receipt = null;
         current.retryRequired = false;
         current.pending = null;
@@ -1636,7 +1645,7 @@ export function createConversationState({
           await list();
           if (valid(e) && tab === currentTab && selectedVersion === navigation) await syncAfterSend(current, canonical, currentTab, e);
         }
-      } else if (sendIdentity === openedIdentity && !blocked) {
+      } else if (!mismatch && sendIdentity === openedIdentity && !blocked) {
         if (!err?.status || err?.code === 'chat_invalid_response') {
           current.retryRequired = true;
           current.receipt = {
@@ -1651,7 +1660,8 @@ export function createConversationState({
       if ((err?.code || err?.payload?.error?.code) === 'remote_chat_disabled') {
         failure(err, e);
       } else if (sendIdentity === openedIdentity && !blocked) {
-        current.error = err?.code || err?.payload?.error?.code || err?.message || 'chat_request_failed';
+        current.error = mismatch && started ? 'chat_conversation_started'
+          : err?.code || err?.payload?.error?.code || err?.message || 'chat_request_failed';
         current.errorReason = typeof err?.payload?.reason === 'string' ? err.payload.reason : null;
         if (initial && err?.status && current.error === 'launch_config_invalid') {
           current.launchConfig = launchConfig;

@@ -304,7 +304,7 @@ function savedPair(value, runtime) {
 
 export function renderGroupConfig(root, controller, { document = root.ownerDocument, t = key => key, writable = true,
   defaultRuntime, rotationThreshold = null, onSave = controller.save, onCancel = () => {},
-  notFound = [], onRecheck = async () => {}, saveLabel = 'wb.config.save' } = {}) {
+  notFound = [], onRecheck = async () => {}, saveLabel = 'wb.config.save', pinModel = true } = {}) {
   const { state } = controller;
   state.draft ??= {};
   const engine = state.value?.runtime;
@@ -451,7 +451,10 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     const selected = modelId();
     const savedDisplayRuntime = savedRuntimeOverride ?? resolved;
     const runtimeChanged = target !== savedDisplayRuntime;
-    const mustPinModel = supportsModelOverride && (savedFollowGlobal || (runtimeChanged && !start?.model));
+    // A started group pins the shown model pair when it leaves the global defaults or switches to an engine without a
+    // saved pair. A new conversation (pinModel false) keeps an engine chosen alone, so its model and effort follow
+    // that engine's defaults.
+    const mustPinModel = pinModel && supportsModelOverride && (savedFollowGlobal || (runtimeChanged && !start?.model));
     let modelEdit = null;
     if (supportsModelOverride) {
       if (model.disabled) return [];

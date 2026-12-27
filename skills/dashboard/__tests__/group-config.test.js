@@ -15,6 +15,7 @@ registerHooks({
 });
 
 const { createGroupConfig, renderGroupConfig } = await import('../public/js/wb/group-config.js');
+const { draftConfigValue, launchConfigFromChanges } = await import('../public/js/wb/launch-config.js');
 
 function createFixture({
   runtime = 'agy',
@@ -611,4 +612,37 @@ test('a new conversation applies its choice under its own label and names a miss
     assert.equal(texts(f).includes('wb.runtimeNotFound'), key != null);
     assert.equal(texts(f).includes('chat.launch.runtimeNotFound'), key == null);
   }
+});
+
+test('a new conversation keeps an engine chosen alone, so its model and effort follow that engine\'s defaults', () => {
+  const codex = { combined_model_effort: false, current_model: 'gpt-5', current_effort: 'medium',
+    models: [{ id: 'gpt-5', display_name: 'GPT-5' }, { id: 'gpt-5-mini', display_name: 'GPT-5 mini' }],
+    efforts_by_model: { 'gpt-5': ['low', 'medium', 'high'], 'gpt-5-mini': ['low', 'medium', 'high'] },
+    model_thresholds: { 'gpt-5': 70, 'gpt-5-mini': 70 } };
+  const choose = (pinModel, pick = () => {}) => {
+    const f = createFixture({ runtime: 'claude', key: null, extraMeta: { codex },
+      renderOptions: { saveLabel: 'chat.launch.apply', ...(pinModel ? {} : { pinModel: false }) } });
+    // The editor reads a new conversation's selection the way conversation-config.js hands it over.
+    f.state.value = draftConfigValue(null, { defaultRuntime: 'claude' });
+    f.render();
+    const engine = f.findSelect('wb.term.runtime');
+    engine.value = 'codex';
+    engine.dispatch('change');
+    f.render();
+    assert.equal(f.findSelect('wb.config.model').value, 'gpt-5');
+    pick(f);
+    f.findButton('chat.launch.apply').dispatch('click');
+    assert.equal(f.saved.length, 1);
+    return launchConfigFromChanges(null, f.saved[0]);
+  };
+  assert.deepEqual(choose(false), { runtime: 'codex' });
+  // A started group pins the pair it shows when it leaves the global defaults.
+  assert.deepEqual(choose(true), { runtime: 'codex', model: 'gpt-5', effort: 'medium' });
+  // A model picked on top of the engine is kept as the pair.
+  assert.deepEqual(choose(false, f => {
+    const model = f.findSelect('wb.config.model');
+    model.value = 'gpt-5-mini';
+    model.dispatch('change');
+    f.render();
+  }), { runtime: 'codex', model: 'gpt-5-mini', effort: 'medium' });
 });
