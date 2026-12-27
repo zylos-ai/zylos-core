@@ -684,7 +684,7 @@
   "wb.detail.queueNote": "Pending · in progress",
   "wb.detail.contextNote": "Percentage of the model window",
   "wb.board.contextOfModel": "{value}% of the model window",
-  "wb.board.contextHigh": "High",
+  "wb.board.usageHigh": "High",
   "wb.settings.thresholdUnit": "Rotation threshold as a percentage of the model window",
   "wb.settings.thresholdSuffix": "% of model window",
   "wb.settings.thresholdAboveCompaction": "Rotation may not occur. The threshold ({thresholdTokens} tokens) exceeds the estimated auto-compaction trigger ({compactionTriggerTokens} tokens).",

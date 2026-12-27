@@ -2522,6 +2522,7 @@ main:has(> #tab-components.active) { padding: 0; }
 .wb-ov-track { display: block; height: 4px; overflow: hidden; border-radius: 2px; background: var(--track); }
 .wb-ov-track > i { display: block; height: 100%; border-radius: 2px; background: var(--data); }
 .wb-ov-track.wb-hi > i { background: var(--warn); }
+.wb-ov-high { color: var(--warn-text); font-weight: var(--fw-strong); }
 .wb-ov-foot { display: flex; align-items: center; gap: 12px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--divider); color: var(--text-dim); }
 .wb-ov-foot-label { flex: none; }
 .wb-ov-foot > b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--text); font-weight: var(--fw-control); font-variant-numeric: tabular-nums; }

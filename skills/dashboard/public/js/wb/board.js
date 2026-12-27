@@ -162,7 +162,7 @@ export function renderRow(row, { document, level = 'plain', activity, single = f
     }
     const context = contextRing(document, row.contextPct);
     context.title = row.contextPct == null ? t('wb.unknown') : t('wb.board.contextOfModel', { value: Math.round(row.contextPct) });
-    if (context.classList.contains('wb-hi')) { context.dataset.high = t('wb.board.contextHigh'); context.title += ' · ' + context.dataset.high; }
+    if (context.classList.contains('wb-hi')) { context.dataset.high = t('wb.board.usageHigh'); context.title += ' · ' + context.dataset.high; }
     context.setAttribute('aria-label', context.title);
     root.append(queue, context, model);
   }

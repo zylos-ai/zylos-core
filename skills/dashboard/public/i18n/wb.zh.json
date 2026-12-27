@@ -683,7 +683,7 @@
   "wb.detail.queueNote": "待投递 · 进行中",
   "wb.detail.contextNote": "占模型窗口的百分比",
   "wb.board.contextOfModel": "占模型窗口的 {value}%",
-  "wb.board.contextHigh": "偏高",
+  "wb.board.usageHigh": "偏高",
   "wb.settings.thresholdUnit": "换会话阈值（占模型窗口的百分比）",
   "wb.settings.thresholdSuffix": "%（占模型窗口）",
   "wb.settings.thresholdAboveCompaction": "可能无法触发换会话。阈值（{thresholdTokens} token）超过估算的自动压缩触发点（{compactionTriggerTokens} token）。",

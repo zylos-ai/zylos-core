@@ -94,8 +94,12 @@ function systemCard(document, snapshot, { t, level, onOpen }) {
     const box = element(document, 'span', undefined, 'wb-ov-meter wb-sys-' + value.name + (value.stale ? ' wb-stale' : ''));
     box.title = value.title;
     const line = element(document, 'span', undefined, 'wb-ov-meter-h');
-    line.append(element(document, 'span', value.label), element(document, 'b', value.amount));
-    const track = element(document, 'span', undefined, 'wb-ov-track' + (value.pct != null && value.pct >= USAGE_WARN_PCT ? ' wb-hi' : ''));
+    const high = value.pct != null && value.pct >= USAGE_WARN_PCT;
+    const amount = element(document, 'b', value.amount);
+    // Usage at 80% or more says so in words as well as in amber (visual standard, colour roles).
+    if (high) amount.append(' ', element(document, 'span', t('wb.board.usageHigh'), 'wb-ov-high'));
+    line.append(element(document, 'span', value.label), amount);
+    const track = element(document, 'span', undefined, 'wb-ov-track' + (high ? ' wb-hi' : ''));
     const fill = element(document, 'i');
     fill.style.width = (value.pct ?? 0) + '%';
     track.append(fill);
