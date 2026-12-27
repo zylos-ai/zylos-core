@@ -207,6 +207,8 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Approved] The All groups table header carries the activity-bar legend, and each row has a screen-reader summary of its activity. A context value at 80% or more turns its bar amber and shows a High label. On phones the cards stack in the same order. How a card shows data that is not available yet (such as the change versus yesterday or the hourly bars) is decided when Overview migrates.
 
+[Current] The Groups share bar and legend show the runtime states that currently have groups (Working, Starting and Stopping in the waiting colors, Idle, Unknown, Sleeping); the state counts have no error state, so groups with problems are named in the Needs attention footer instead of an Error segment. The cost summary does not yet provide the change versus yesterday or hourly costs, so the Cost today card shows the number and the footer only, and its chart area stays empty so card bottoms line up. The Groups card scrolls to the All groups table, Cost today opens Usage, and System opens the Host status panel.
+
 [Approved] Every metric card has five layers, top to bottom:
 
 | Layer | Rule |
@@ -429,7 +431,7 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 | Page | Same-row controls that must be compared |
 |---|---|
-| Overview | Time-range dropdown and Host status button in the header row; search field and All states dropdown in the table filter row |
+| Overview | Host status button and the other instance-strip items in the strip row (on phones Host status sits in the page header); search field, time-range segmented control and Auto name button in the All groups table header row |
 | Usage and costs | Range segmented outer track, start/end dates, Apply button |
 | Scheduled tasks | Segmented outer track, dropdowns, search, or other controls in the filter row |
 | Conversations | Top switch outer track and same-row actions |
