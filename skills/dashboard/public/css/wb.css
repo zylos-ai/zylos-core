@@ -294,30 +294,24 @@ button.wb-attention-item:hover { background: var(--wb-hover); }
 .wb-go { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; color: var(--text-muted); font-size: var(--fs-small); flex: none; }
 
 /* ─── Board ─── */
-.wb-grid, .wb-row { display: grid; grid-template-columns: minmax(190px, 1.3fr) 128px minmax(150px, 2fr) 252px; align-items: center; column-gap: 14px; }
-html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(190px, 1.3fr) 128px minmax(150px, 1.6fr) 252px 62px 84px 168px; }
+.wb-grid, .wb-row { display: grid; grid-template-columns: minmax(200px, 1.6fr) minmax(130px, .9fr) minmax(180px, 1.6fr) minmax(180px, 1fr); align-items: center; column-gap: 24px; }
+html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(190px, 1.4fr) 130px minmax(160px, 1.4fr) minmax(140px, 1fr) 56px 120px minmax(120px, 150px); }
 html[data-detail=plain] .wb-tech-col { display: none; }
 /* Narrower screens: flexible activity and model columns; below 900px the technical view leaves context and model to the drawer. */
 @media (max-width: 1179px) {
-  .wb-bh-now { gap: 6px; }
-  .wb-search { flex: 0 1 150px; min-width: 0; }
-  .wb-search input { width: 100%; }
-  .wb-grid, .wb-row { grid-template-columns: minmax(150px, 1.3fr) 118px minmax(120px, 2fr) minmax(150px, 252px); column-gap: 12px; }
-  html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(150px, 1.3fr) 118px minmax(120px, 1.4fr) minmax(150px, 252px) 52px 80px minmax(104px, 150px); }
+  .wb-grid, .wb-row { grid-template-columns: minmax(160px, 1.4fr) 120px minmax(140px, 1.6fr) minmax(140px, 1fr); column-gap: 16px; }
+  html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(150px, 1.3fr) 120px minmax(120px, 1.3fr) minmax(120px, 1fr) 48px 110px minmax(100px, 140px); }
 }
 @media (min-width: 761px) and (max-width: 900px) {
-  html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(150px, 1.3fr) 118px minmax(120px, 1.4fr) minmax(150px, 252px) 52px; }
+  html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(150px, 1.3fr) 120px minmax(120px, 1.4fr) minmax(120px, 1fr) 48px; }
   .wb-bh > .wb-c-ctx, .wb-bh > .wb-c-model, .wb-row > .wb-context, .wb-row > .wb-model { display: none; }
 }
 .wb-bh { position: sticky; top: var(--wb-header-h); z-index: 5; padding: 8px 16px; background: var(--bg); border-bottom: 1px solid var(--wb-line); color: var(--text-muted); font-size: var(--fs-caption); letter-spacing: .02em; }
 .wb-bh > div { min-width: 0; display: flex; align-items: center; gap: 8px; }
 .wb-bh-name { flex-wrap: wrap; }
 .wb-dist { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; max-width: 100%; font-variant-numeric: tabular-nums; }
-/* Short labels stay whole. State counts compact first (label-fit.js); instance strip items wrap without measurement. */
-.wb-dist-total, .wb-dist-item, .wb-legend-item, .wb-account > *, .wb-inst-more, .wb-bh-right, .wb-bh > .wb-tech-col { white-space: nowrap; }
-.wb-dist-item { display: inline-flex; align-items: center; gap: 4px; }
-/* Compact counts hide the state word visually but keep it in accessible text; numbers stay. */
-.wb-dist.wb-compact .wb-dist-word { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+/* Short labels stay whole; instance strip items wrap whole. */
+.wb-dist-total, .wb-legend-item, .wb-account > *, .wb-inst-more, .wb-bh-right, .wb-bh > .wb-tech-col { white-space: nowrap; }
 .wb-bh-now { justify-content: space-between; }
 .wb-bh-now > span, .wb-bh-state { white-space: nowrap; }
 .wb-bh-strip { justify-content: space-between; }
@@ -347,19 +341,19 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 .wb-status-age { color: var(--text-dim); font-size: var(--fs-caption); font-weight: var(--fw-body); white-space: nowrap; }
 .wb-pill .wb-dur { color: var(--text-dim); font-weight: var(--fw-body); font-variant-numeric: tabular-nums; }
 .wb-pill.wb-busy, .wb-pill.wb-starting { background: var(--ok-fill); color: var(--ok-text); }
-.wb-pill.wb-busy .wb-dot, .wb-dist-item.wb-busy .wb-dot { background: var(--wb-work); animation: wb-breathe 2.4s ease-in-out infinite; }
+.wb-pill.wb-busy .wb-dot { background: var(--wb-work); animation: wb-breathe 2.4s ease-in-out infinite; }
 .wb-pill.wb-starting .wb-dot { background: var(--wb-work); }
-.wb-pill.wb-idle .wb-dot, .wb-dist-item.wb-idle .wb-dot { background: var(--wb-idle); }
+.wb-pill.wb-idle .wb-dot { background: var(--wb-idle); }
 .wb-pill.wb-waiting { background: var(--warn-fill); color: var(--warn-text); }
-.wb-pill.wb-waiting .wb-dot, .wb-dist-item.wb-waiting .wb-dot { background: var(--wb-wait); }
+.wb-pill.wb-waiting .wb-dot { background: var(--wb-wait); }
 .wb-pill.wb-error { background: var(--err-fill); color: var(--err-text); }
-.wb-pill.wb-error .wb-dot, .wb-dist-item.wb-error .wb-dot { background: var(--wb-err); }
+.wb-pill.wb-error .wb-dot { background: var(--wb-err); }
 .wb-pill.wb-not_running, .wb-pill.wb-stopped { background: transparent; border-color: var(--wb-line-strong); color: var(--text-dim); }
-.wb-pill.wb-not_running .wb-dot, .wb-dist-item.wb-not_running .wb-dot { background: transparent; border: 1.5px solid var(--text-muted); }
+.wb-pill.wb-not_running .wb-dot { background: transparent; border: 1.5px solid var(--text-muted); }
 .wb-pill.wb-unknown { background: transparent; border: 1px dashed var(--wb-line-strong); color: var(--text-dim); }
-.wb-pill.wb-unknown .wb-dot, .wb-dist-item.wb-unknown .wb-dot { background: transparent; border: 1.5px dashed var(--text-muted); }
+.wb-pill.wb-unknown .wb-dot { background: transparent; border: 1.5px dashed var(--text-muted); }
 @keyframes wb-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .wb-pill .wb-dot, .wb-dist-item .wb-dot { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .wb-pill .wb-dot { animation: none !important; } }
 .wb-current { display: flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: var(--fs-body-sm); white-space: nowrap; overflow: hidden; }
 .wb-current > span { overflow: hidden; text-overflow: ellipsis; }
 .wb-current > .wb-sub { flex: 1 1 auto; min-width: 0; }
@@ -370,10 +364,6 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 .wb-queue { color: var(--text-dim); font-size: var(--fs-body-sm); font-variant-numeric: tabular-nums; }
 .wb-queue b { color: var(--text); font-weight: var(--fw-strong); }
 .wb-context { display: inline-grid; place-content: center; width: 32px; height: 32px; color: var(--text-muted); font-size: var(--fs-badge); font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; }
-.wb-context-ring { position: relative; border-radius: 50%; color: var(--text); background: radial-gradient(circle, var(--bg) 62%, transparent 64%), conic-gradient(var(--data) var(--context), var(--track) 0); }
-.wb-context-ring.wb-hi { color: var(--warn-text); background: radial-gradient(circle, var(--bg) 62%, transparent 64%), conic-gradient(var(--warn) var(--context), var(--track) 0); }
-/* Usage at 80% or more also says so in words, to the right of the ring (the column leaves room for it). */
-.wb-context-ring.wb-hi::after { content: attr(data-high); position: absolute; left: calc(100% + 6px); top: 50%; transform: translateY(-50%); color: var(--warn-text); font-size: var(--fs-support, 12px); font-weight: var(--fw-strong); white-space: nowrap; }
 .wb-model { color: var(--text-dim); font-size: var(--fs-small); overflow: hidden; text-overflow: ellipsis; }
 .wb-pend { display: block; color: var(--warn-text); font-size: var(--fs-caption); }
 
@@ -397,8 +387,8 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 /* Selected row and drawer: the board yields 480px; context and model columns step aside. */
 @media (min-width: 901px) {
   #tab-overview.wb-has-side #wb-attention, #tab-overview.wb-has-side .wb-board-wrap { margin-right: 480px; }
-  #tab-overview.wb-has-side .wb-grid, #tab-overview.wb-has-side .wb-row { grid-template-columns: minmax(170px, 1.3fr) 118px minmax(120px, 1.3fr) 252px; }
-  html[data-detail=technical] #tab-overview.wb-has-side .wb-grid, html[data-detail=technical] #tab-overview.wb-has-side .wb-row { grid-template-columns: minmax(170px, 1.3fr) 118px minmax(120px, 1.3fr) 252px 52px; }
+  #tab-overview.wb-has-side .wb-grid, #tab-overview.wb-has-side .wb-row { grid-template-columns: minmax(170px, 1.3fr) 120px minmax(120px, 1.3fr) minmax(140px, 200px); }
+  html[data-detail=technical] #tab-overview.wb-has-side .wb-grid, html[data-detail=technical] #tab-overview.wb-has-side .wb-row { grid-template-columns: minmax(170px, 1.3fr) 120px minmax(120px, 1.3fr) minmax(140px, 200px) 48px; }
   #tab-overview.wb-has-side .wb-c-ctx, #tab-overview.wb-has-side .wb-c-model, #tab-overview.wb-has-side .wb-row > .wb-context, #tab-overview.wb-has-side .wb-row > .wb-model { display: none; }
 }
 /* Drawer open on a medium screen: what is left of the board uses the stacked phone row. */
@@ -2475,12 +2465,28 @@ main:has(> #tab-components.active) { padding: 0; }
   --wb-control-compact: 32px; --wb-control-regular: 36px;
   padding: 24px 32px 0;
 }
-.wb-ov-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 24px; }
+/* Title row: the title with one secondary line under it (run mode and accounts); the time range and Host status at the right. */
+.wb-ov-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; margin-bottom: 24px; }
+.wb-ov-heading { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .wb-ov-h1 { margin: 0; font-size: var(--fs-page); line-height: var(--lh-page); font-weight: var(--fw-strong); }
-#tab-overview .wb-instance { flex: 1 1 auto; justify-content: flex-end; gap: 4px 12px; padding: 0; border: 0; font-size: var(--fs-text); line-height: var(--lh-text); }
-#tab-overview .wb-inst-item { padding: 0; }
+.wb-ov-actions { display: flex; align-items: center; gap: 8px; }
+.wb-host-slot { display: contents; }
+#tab-overview .wb-instance { gap: 4px 16px; padding: 0; border: 0; color: var(--text-dim); font-size: var(--fs-text); line-height: var(--lh-text); }
+#tab-overview .wb-inst-item { gap: 6px; padding: 0; }
 #tab-overview .wb-inst-item + .wb-inst-item { border-left: 0; }
-#tab-overview .wb-inst-more { margin-left: 4px; height: 36px; gap: 4px; padding: 0 16px; border-radius: 999px; background: var(--fill); color: var(--text); font-size: var(--fs-text); font-weight: var(--fw-strong); }
+#tab-overview .wb-inst-item b { font-weight: var(--fw-control); }
+#tab-overview .wb-meter { width: 40px; height: 4px; border-radius: 2px; background: var(--track); }
+#tab-overview .wb-meter > i { display: block; height: 100%; border-radius: 2px; background: var(--data); }
+#tab-overview .wb-meter.wb-hi > i { background: var(--warn); }
+#tab-overview .wb-account .wb-txt-warn { color: var(--warn-text); }
+/* Time range: a dropdown in the secondary button style, with a clock before the value. */
+.wb-range-wrap { flex: none; }
+.wb-range-wrap .wb-select { height: 36px; padding: 0 32px 0 38px; border: 0; border-radius: 999px; background: var(--fill); color: var(--text); font: inherit; font-size: var(--fs-text); font-weight: var(--fw-strong); }
+.wb-range-wrap .wb-select:hover { background: color-mix(in srgb, var(--text) 9%, var(--fill)); }
+.wb-range-wrap .wb-select:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.wb-range-wrap > .wb-range-clock { position: absolute; left: 16px; right: auto; top: 50%; width: 16px; height: 16px; margin-top: -8px; color: var(--text); transform: none; pointer-events: none; }
+.wb-range-wrap > .wb-ico-chev { right: 14px; color: var(--text-dim); }
+#tab-overview .wb-inst-more { height: 36px; gap: 4px; margin: 0; padding: 0 16px; border-radius: 999px; background: var(--fill); color: var(--text); font-size: var(--fs-text); font-weight: var(--fw-strong); }
 #tab-overview .wb-inst-more:hover, #tab-overview .wb-inst-more[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 9%, var(--fill)); }
 #tab-overview .wb-inst-more:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 
@@ -2523,6 +2529,12 @@ main:has(> #tab-components.active) { padding: 0; }
 .wb-ov-track > i { display: block; height: 100%; border-radius: 2px; background: var(--data); }
 .wb-ov-track.wb-hi > i { background: var(--warn); }
 .wb-ov-high { color: var(--warn-text); font-weight: var(--fw-strong); }
+/* Cost today: 24 hourly bars, earlier hours in the past shade, the current hour in the chart blue, later hours a flat track. */
+.wb-ov-hours { display: flex; align-items: flex-end; gap: 3px; height: 36px; }
+.wb-ov-hours > i { flex: 1 1 0; min-width: 2px; border-radius: 2px; background: var(--data-soft); }
+.wb-ov-hours > i.wb-now { background: var(--data); }
+.wb-ov-hours > i.wb-later { height: 2px; background: var(--track); }
+.wb-ov-axis { display: flex; justify-content: space-between; color: var(--text-muted); font-size: var(--fs-support); line-height: var(--lh-support); font-variant-numeric: tabular-nums; }
 .wb-ov-foot { display: flex; align-items: center; gap: 12px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--divider); color: var(--text-dim); }
 .wb-ov-foot-label { flex: none; }
 .wb-ov-foot > b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--text); font-weight: var(--fw-control); font-variant-numeric: tabular-nums; }
@@ -2530,39 +2542,115 @@ main:has(> #tab-components.active) { padding: 0; }
 
 /* Attention items and the All groups card sit on the same page margins. */
 #tab-overview #wb-attention { margin-bottom: 16px; padding: 0; border: 0; }
-#tab-overview .wb-board-wrap { overflow: clip; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
-#tab-overview .wb-bh { padding: 12px 24px; background: var(--bg-card); border-bottom-color: var(--divider); color: var(--text-dim); font-size: var(--fs-text); letter-spacing: 0; }
-#tab-overview .wb-group-sides { margin: 16px 24px 4px; }
-#tab-overview .wb-row { min-height: 64px; padding: 12px 24px; border-bottom-color: var(--divider); }
+/* All groups card: title row (title, count, caption; activity legend at the right), filter row, column names, rows.
+   The table sits inside the card padding, so its lines stop short of the card edges. */
+#tab-overview .wb-board-wrap { padding: 20px 24px 8px; overflow: clip; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.wb-tc-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; margin-bottom: 16px; }
+.wb-tc-titles { min-width: 0; }
+.wb-tc-title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-title); line-height: var(--lh-title); font-weight: var(--fw-strong); }
+#tab-overview .wb-dist { gap: 0; }
+#tab-overview .wb-dist-total { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--fill); color: var(--text-dim); font-size: var(--fs-support); line-height: 20px; font-weight: var(--fw-control); font-variant-numeric: tabular-nums; }
+.wb-tc-caption { margin: 4px 0 0; color: var(--text-dim); font-size: var(--fs-text); line-height: var(--lh-text); }
+#tab-overview .wb-legend { gap: 4px 12px; padding: 0; margin-top: 4px; color: var(--text-dim); font-size: var(--fs-support); line-height: var(--lh-support); }
+#tab-overview .wb-legend-item { flex-direction: row; gap: 4px; }
+#tab-overview .wb-legend .wb-dot { width: 8px; height: 8px; }
+#tab-overview .wb-legend .wb-dot.wb-busy { background: var(--wb-work); }
+#tab-overview .wb-legend .wb-dot.wb-waiting { background: var(--wb-wait); }
+#tab-overview .wb-legend .wb-dot.wb-error { background: var(--wb-err); }
+.wb-legend-inbound { width: 4px; height: 4px; margin: 0 2px; border-radius: 50%; background: var(--text-dim); }
+/* Filter row: the search field takes the free width; running / asleep and Auto name keep their size. */
+.wb-filters { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+#tab-overview .wb-filters .wb-search { flex: 1 1 auto; height: 36px; padding: 0 16px; gap: 8px; border-color: var(--input-line); background: var(--input-bg); }
+#tab-overview .wb-filters .wb-search:focus-within { border-color: var(--border-focus); outline: 1px solid var(--border-focus); }
+#tab-overview .wb-filters .wb-search .wb-ico { width: 16px; height: 16px; color: var(--text-muted); }
+#tab-overview .wb-filters .wb-search input { width: 100%; font-size: var(--fs-text); }
+#tab-overview .wb-filters .wb-group-sides { flex: none; margin: 0; }
+#tab-overview .wb-filters #wb-auto-name { flex: none; height: 36px; font-size: var(--fs-text); }
+/* Column names: plain secondary text on the card, one line under them. */
+#tab-overview .wb-bh { position: static; height: 44px; padding: 0 4px; background: none; border-bottom: 1px solid var(--divider); color: var(--text-dim); font-size: var(--fs-text); letter-spacing: 0; }
+#tab-overview .wb-bh-strip { justify-content: space-between; white-space: nowrap; }
+#tab-overview .wb-board-refresh { margin: 8px 4px; }
+/* Rows. */
+#tab-overview .wb-row { min-height: 64px; padding: 12px 4px; border-bottom-color: var(--divider); }
+#tab-overview #wb-board > .wb-row:last-of-type { border-bottom: 0; }
 #tab-overview .wb-row-origin { background: transparent; border-bottom-color: var(--divider); }
 #tab-overview .wb-row:hover { background: var(--wb-hover); }
-#tab-overview .wb-ch { width: 32px; height: 32px; border-radius: 50%; background: var(--fill); }
-#tab-overview .wb-legend { padding: 12px 24px 16px; }
-#tab-overview .wb-older { margin: 12px 24px; }
+#tab-overview .wb-row.wb-sel { background: var(--sel-bg); box-shadow: inset 0 0 0 1px var(--sel-line); }
+#tab-overview .wb-row.wb-sel::before { content: none; }
+#tab-overview .wb-name { gap: 12px; }
+#tab-overview .wb-nm { font-weight: var(--fw-control); }
+#tab-overview .wb-key { color: var(--text-muted); font-size: var(--fs-support); }
+/* Avatars: the first letter on one of six fills chosen by the name; Origin on the primary fill; asleep on the light fill. */
+#tab-overview .wb-gav { width: 32px; height: 32px; border-radius: 50%; background: var(--fill); color: var(--av-tx); font-size: var(--fs-text); line-height: 1; font-weight: var(--fw-strong); }
+#tab-overview .wb-gav-1 { background: var(--av-1); } #tab-overview .wb-gav-2 { background: var(--av-2); } #tab-overview .wb-gav-3 { background: var(--av-3); }
+#tab-overview .wb-gav-4 { background: var(--av-4); } #tab-overview .wb-gav-5 { background: var(--av-5); } #tab-overview .wb-gav-6 { background: var(--av-6); }
+#tab-overview .wb-gav-asleep { background: var(--fill); color: var(--text-dim); }
+#tab-overview .wb-gav-origin { background: var(--primary); color: var(--on-primary); }
+/* State: the word in its badge, the time beside it in secondary text, flags below. */
+.wb-state-line { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+#tab-overview .wb-state-stack > .wb-state-line > .wb-pill { flex: none; height: 24px; padding: 0 9px; border-radius: 999px; background: var(--fill); color: var(--text); font-size: var(--fs-support); font-weight: var(--fw-strong); white-space: nowrap; }
+#tab-overview .wb-state-line > .wb-pill.wb-busy, #tab-overview .wb-state-line > .wb-pill.wb-starting { background: var(--ok-fill); color: var(--ok-text); }
+#tab-overview .wb-state-line > .wb-pill.wb-waiting { background: var(--warn-fill); color: var(--warn-text); }
+#tab-overview .wb-state-line > .wb-pill.wb-error { background: var(--err-fill); color: var(--err-text); }
+#tab-overview .wb-state-line > .wb-pill.wb-not_running { height: auto; padding: 0; border: 0; background: none; color: var(--text-dim); font-size: var(--fs-text); font-weight: var(--fw-control); }
+#tab-overview .wb-state-line > .wb-pill.wb-unknown { border: 1px dashed var(--wb-line-strong); background: none; color: var(--text-dim); }
+#tab-overview .wb-state-line > .wb-dur, #tab-overview .wb-state-line > .wb-status-age { color: var(--text-muted); font-size: var(--fs-support); font-weight: var(--fw-body); font-variant-numeric: tabular-nums; }
+#tab-overview .wb-current { color: var(--text); font-size: var(--fs-text); }
+#tab-overview .wb-current > .wb-sub, #tab-overview .wb-current time { color: var(--text-dim); }
+/* Activity: a thin track that is always drawn; only busy, waiting and error time is coloured; a dot above marks an incoming message. */
+#tab-overview .wb-activity { position: relative; gap: 0; height: 16px; align-items: flex-end; }
+#tab-overview .wb-activity::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 6px; border-radius: 999px; background: var(--track); }
+#tab-overview .wb-bucket { height: 6px; }
+#tab-overview .wb-bucket::before { inset: 0; height: auto; border-radius: 0; background: transparent; }
+#tab-overview .wb-bucket.wb-busy::before { background: var(--wb-work); }
+#tab-overview .wb-bucket.wb-waiting::before { background: var(--wb-wait); }
+#tab-overview .wb-bucket.wb-error::before { background: var(--wb-err); }
+#tab-overview .wb-bucket:first-child::before { border-radius: 999px 0 0 999px; }
+#tab-overview .wb-bucket:last-of-type::before { border-radius: 0 999px 999px 0; }
+#tab-overview .wb-bucket.wb-inbound::after { top: -7px; }
+#tab-overview .wb-activity:hover .wb-bucket::before { opacity: 1; }
+/* Context (technical): a short bar and the percentage; amber with High at 80% or more. */
+.wb-context-bar { display: inline-flex; align-items: center; gap: 8px; width: auto; height: auto; color: var(--text); font-size: var(--fs-text); font-weight: var(--fw-body); white-space: nowrap; }
+.wb-context-track { flex: none; width: 32px; height: 4px; overflow: hidden; border-radius: 999px; background: var(--track); }
+.wb-context-track > i { display: block; height: 100%; border-radius: 999px; background: var(--data); }
+.wb-context-bar.wb-hi .wb-context-track > i { background: var(--warn); }
+.wb-context-high { color: var(--warn-text); font-size: var(--fs-support); font-weight: var(--fw-strong); }
+#tab-overview .wb-model { font-size: var(--fs-support); }
+#tab-overview .wb-older { margin: 12px 4px; }
 @media (min-width: 901px) {
   #tab-overview.wb-has-side .wb-ov-top, #tab-overview.wb-has-side .wb-ov-cards { margin-right: 480px; }
+}
+/* Drawer open on a medium screen: rows stack, so the column names step aside. */
+@media (min-width: 901px) and (max-width: 1399px) {
+  #tab-overview.wb-has-side .wb-bh { display: none; }
+  #tab-overview.wb-has-side .wb-filters { flex-wrap: wrap; }
+  #tab-overview.wb-has-side .wb-filters .wb-search { flex-basis: 100%; }
 }
 @media (max-width: 1100px) {
   #tab-overview { padding: 24px 24px 0; }
   .wb-ov-card { padding: 20px 20px 16px; }
+  #tab-overview .wb-board-wrap { padding: 20px 20px 8px; }
 }
 @media (max-width: 760px) {
   #tab-overview { padding: 16px 16px 0; }
   /* The phone header names the page and carries Host status at its right (mobile-navigation.js). */
   .wb-ov-h1 { display: none; }
-  .wb-ov-top { margin-bottom: 16px; }
-  #tab-overview .wb-instance { justify-content: flex-start; }
+  .wb-ov-top { align-items: center; margin-bottom: 16px; }
   html.wb-mobile-ready #tab-overview .wb-inst-more { display: none; }
   .wb-ov-cards { grid-template-columns: minmax(0, 1fr); }
   .wb-ov-card { padding: 16px; }
   .wb-ov-num { font-size: var(--fs-metric-phone); line-height: var(--lh-metric-phone); }
   .wb-ov-chart { height: auto; margin-top: 16px; }
   .wb-ov-card > :nth-last-child(2) { margin-bottom: 12px; }
-  #tab-overview .wb-bh { padding: 12px 16px; }
-  #tab-overview .wb-group-sides { margin: 12px 16px 4px; }
-  #tab-overview .wb-row { padding: 12px 16px; }
-  #tab-overview .wb-legend { padding: 12px 16px; }
-  /* The search row is 44px throughout: the range control beside it matches. */
-  #tab-overview .wb-search, #tab-overview .wb-bh .wb-seg-sm, #tab-overview #wb-auto-name { height: 44px; }
-  #tab-overview .wb-search input { font-size: var(--fs-input-mobile); }
+  #tab-overview .wb-board-wrap { padding: 16px 16px 4px; }
+  /* Filters: the search field has its own row; running / asleep and Auto name share the next. Inputs and their rows are 44px. */
+  .wb-filters { flex-wrap: wrap; }
+  #tab-overview .wb-filters .wb-search { flex-basis: 100%; height: 44px; }
+  #tab-overview .wb-filters .wb-search input { font-size: var(--fs-input-mobile); }
+  #tab-overview .wb-filters .wb-group-sides, #tab-overview .wb-filters #wb-auto-name { height: 44px; }
+  #tab-overview .wb-filters #wb-auto-name { margin-left: auto; }
+  .wb-range-wrap .wb-select { height: 44px; font-size: var(--fs-input-mobile); }
+  #tab-overview .wb-bh { display: none; }
+  #tab-overview .wb-row { padding: 12px 0; }
+  #tab-overview .wb-activity { height: 14px; }
 }

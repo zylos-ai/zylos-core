@@ -12,7 +12,7 @@ import { namePromptResult, renderNameResult, sendNamePrompt } from './auto-name.
 import { fetchJson } from './group-config.js';
 import { createHostPanel } from './host-panel.js';
 import { element, icon } from './plain-text.js';
-import { watchRows } from './label-fit.js';
+import { instantMs } from './api-time.js';
 
 const REQUEST_TIMEOUT_MS = 30000;
 
@@ -36,17 +36,18 @@ export function mountWorkbench({ document = globalThis.document, window = global
   pendingButton.addEventListener('click', () => refreshFirstPage());
   const sides = element(document, 'div', undefined, 'wb-seg wb-group-sides');
   sides.setAttribute('role', 'group'); sides.setAttribute('aria-label', t('wb.board.groupsLabel'));
-  board.parentNode?.insertBefore(sides, board);
+  // Running / asleep sits in the All groups filter row between the search field and Auto name.
+  const filters = document.querySelector('#wb-filters');
+  if (filters) filters.insertBefore(sides, document.querySelector('#wb-auto-name'));
+  else board.parentNode?.insertBefore(sides, board);
   board.parentNode?.insertBefore(pendingButton, board);
   let groupDetail = null, hostPanel = null, hostEntry = null, nameRequest = null;
   // The automatic-naming run on screen, from the question until its answer is closed; the button stays off meanwhile.
   let nameFlow = null;
   const nameButton = document.querySelector('#wb-auto-name');
   const nameDialog = document.querySelector('#wb-auto-name-dialog');
-  // State counts compact before wrapping; instance strip items wrap whole without measurement.
-  const labels = watchRows([document.querySelector('#wb-dist')], { document, window });
   let locateGeneration = 0, locatedGroup, snapshot = null, error = null, lastSuccess = null, activity = null, activityAt = 0,
-    range = '60m', activityGen = 0, cost = null, transition = null, owner = identity(), stopped = false;
+    range = '60m', activityGen = 0, cost = null, hourly = null, hourlyAt = 0, transition = null, owner = identity(), stopped = false;
   let activityRequest = null, activityQueued = false;
   let requestedActivityIds = new Set();
   try {
@@ -91,25 +92,34 @@ export function mountWorkbench({ document = globalThis.document, window = global
     const legend = document.querySelector('#wb-legend');
     if (legend) {
       legend.replaceChildren();
-      for (const state of ['busy', 'idle', 'waiting', 'error', 'none']) {
-        const item = element(document, 'span', t('wb.legend.' + state), 'wb-legend-item');
-        item.append(element(document, 'i', undefined, 'wb-bucket wb-' + state));
+      // The activity bars colour only busy, waiting and error time; idle and not-running time is the bare track.
+      legend.setAttribute('aria-label', t('wb.ov.legendLabel'));
+      for (const state of ['busy', 'waiting', 'error']) {
+        const item = element(document, 'span', undefined, 'wb-legend-item');
+        item.append(element(document, 'i', undefined, 'wb-dot wb-' + state), element(document, 'span', t('wb.legend.' + state)));
         legend.append(item);
       }
-      const inbound = element(document, 'span', t(activity?.inboundError ? 'wb.inboundUnknown' : 'wb.inboundLegend'), 'wb-legend-item');
-      if (!activity?.inboundError) inbound.append(element(document, 'i', undefined, 'wb-bucket wb-idle wb-inbound'));
-      legend.append(inbound, element(document, 'span', t(level === 'technical' ? 'wb.legend.cells.' + range : 'wb.legend.rightNow'), 'wb-legend-note'));
+      const inbound = element(document, 'span', undefined, 'wb-legend-item');
+      if (!activity?.inboundError) inbound.append(element(document, 'i', undefined, 'wb-legend-inbound'));
+      inbound.append(element(document, 'span', t(activity?.inboundError ? 'wb.inboundUnknown' : 'wb.ov.inbound')));
+      legend.append(inbound);
+      if (level === 'technical') legend.title = t('wb.legend.cells.' + range);
+      else legend.removeAttribute('title');
     }
     if (rangeInput) {
       rangeInput.replaceChildren();
       rangeInput.setAttribute('aria-label', t('wb.range'));
       for (const value of ['60m', '6h']) {
-        const button = element(document, 'button', t(value === '60m' ? 'wb.range60' : 'wb.range6'));
-        button.type = 'button'; button.dataset.range = value; button.setAttribute('aria-pressed', String(range === value));
-        button.addEventListener('click', () => changeRange(value));
-        rangeInput.append(button);
+        const option = element(document, 'option', t(value === '60m' ? 'wb.ov.range60' : 'wb.ov.range6'));
+        option.value = value; option.selected = range === value;
+        rangeInput.append(option);
       }
+      rangeInput.value = range;
     }
+    const caption = document.querySelector('#wb-tc-caption');
+    if (caption) caption.textContent = t('wb.ov.tableCaption.' + range);
+    const from = document.querySelector('#wb-act-from');
+    if (from) from.textContent = t('wb.ov.activityFrom.' + range);
     sides.replaceChildren();
     for (const side of ['running', 'offline']) {
       const count = snapshot?.groupCounts?.[side]?.total;
@@ -149,12 +159,11 @@ export function mountWorkbench({ document = globalThis.document, window = global
       board.replaceChildren(message);
       return;
     }
-    renderOverviewCards(document.querySelector('#wb-cards'), snapshot, { document, t, costSummary: cost, level,
+    renderOverviewCards(document.querySelector('#wb-cards'), snapshot, { document, t, costSummary: cost, hourly, level,
       onGroups: () => document.querySelector('.wb-board-wrap')?.scrollIntoView({ block: 'start' }), onCost: onUsage,
       onSystem: () => { if (!hostPanel.active) toggleHost('.wb-ov-system'); } });
-    instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, level,
+    instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, level, hostRoot: document.querySelector('#wb-host-slot'),
       hostOpen: Boolean(hostPanel?.active), onHost: () => toggleHost('#wb-host-open') });
-    labels.fit();
     const rows = locatedRow ? [snapshot.rows.find(row => row.sessionGroup === locatedRow.sessionGroup) ?? locatedRow]
       : searchPage?.rows ?? snapshot.rows;
     const displayedPage = locatedRow ? { ...snapshot, hasOlder: false, nextCursor: null }
@@ -245,7 +254,8 @@ export function mountWorkbench({ document = globalThis.document, window = global
     groupSide = 'running'; groupDepth = 1;
     transition = null;
     error = null;
-    for (const selector of ['#wb-board', '#wb-instance', '#wb-attention', '#wb-side']) {
+    hourly = null; hourlyAt = 0;
+    for (const selector of ['#wb-board', '#wb-instance', '#wb-host-slot', '#wb-attention', '#wb-side']) {
       document.querySelector(selector)?.replaceChildren();
     }
     document.querySelector('#wb-side').hidden = true;
@@ -371,9 +381,32 @@ export function mountWorkbench({ document = globalThis.document, window = global
   const costController = boardController({
     visible,
     fetchSnapshot: () => withRequestTimeout(signal => read('/api/usage/summary', { signal }), REQUEST_TIMEOUT_MS),
-    onSnapshot: value => { cost = value; redraw(); },
+    onSnapshot: value => { cost = value; redraw(); refreshHourly(); },
     onError: () => { cost = null; redraw(); },
   });
+  // Today's hourly cost for the Cost today bars: the last 24 hours read hour by hour, kept to the hours of today in
+  // the instance time zone. Read at most once a minute, after a cost summary arrives; a failed read leaves no bars.
+  let hourlyRequest = null;
+  async function refreshHourly() {
+    if (hourlyRequest || Date.now() - hourlyAt < 60000) return;
+    const captured = identity(), request = hourlyRequest = {};
+    hourlyAt = Date.now();
+    try {
+      const value = await withRequestTimeout(signal => read('/api/usage/series?range=24h', { signal }), REQUEST_TIMEOUT_MS);
+      if (stopped || captured !== identity() || hourlyRequest !== request) return;
+      const totals = new Map((value?.buckets ?? []).map(at => [at, 0]));
+      for (const row of value?.costByRuntime ?? []) {
+        if (totals.has(row.at) && Number.isFinite(Number(row.value))) totals.set(row.at, totals.get(row.at) + Number(row.value));
+      }
+      hourly = { buckets: [...totals].map(([at, cost]) => ({ at: instantMs(at), cost })).filter(item => Number.isFinite(item.at)) };
+    } catch {
+      if (stopped || captured !== identity() || hourlyRequest !== request) return;
+      hourly = null;
+    } finally {
+      if (hourlyRequest === request) hourlyRequest = null;
+    }
+    redraw();
+  }
   async function loadMore() {
     const target = searchPage ?? snapshot;
     if (locatedRow || moreRequest || !target?.nextCursor || searchPage?.q !== (search.query() || undefined)) return;
@@ -506,6 +539,8 @@ export function mountWorkbench({ document = globalThis.document, window = global
   toggle.addEventListener('change', changeDetail);
   const unsubscribe = mode.subscribe(redraw);
   searchInput.addEventListener('input', input);
+  const rangeChange = () => changeRange(rangeInput.value);
+  rangeInput?.addEventListener('change', rangeChange);
   document.addEventListener('keydown', keydown);
   document.addEventListener('visibilitychange', visibility);
   const localeChange = () => redraw();
@@ -544,7 +579,6 @@ export function mountWorkbench({ document = globalThis.document, window = global
     costController.stop();
     groupDetail.destroy();
     hostPanel.destroy();
-    labels.destroy();
     nameRequest?.abort();
     nameButton?.removeEventListener('click', autoName);
     clearInterval(modeTimer);
@@ -554,6 +588,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
     observer?.disconnect();
     toggle.removeEventListener('change', changeDetail);
     searchInput.removeEventListener('input', input);
+    rangeInput?.removeEventListener('change', rangeChange);
     document.removeEventListener('keydown', keydown);
     document.removeEventListener('visibilitychange', visibility);
     document.removeEventListener('dashboard-locale-change', localeChange);

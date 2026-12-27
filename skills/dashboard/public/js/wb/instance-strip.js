@@ -45,9 +45,11 @@ export function quotaReset(usage, t, now = Date.now()) {
   return { at, time, duration, text: t('wb.quotaReset', { time, duration }) };
 }
 export const money = value => value == null ? '—' : '$' + Number(value).toFixed(2);
+// Remaining allowance in the chart blue; 20% or less left (80% or more used) is the usage warning amber.
+export const QUOTA_LOW_PCT = 20;
 function meter(document, pct) {
-  const bar = element(document, 'span', undefined, 'wb-meter');
-  const fill = element(document, 'i'); fill.style.width = pct + '%'; fill.style.backgroundColor = quotaFillColor(pct);
+  const bar = element(document, 'span', undefined, 'wb-meter' + (pct <= QUOTA_LOW_PCT ? ' wb-hi' : ''));
+  const fill = element(document, 'i'); fill.style.width = pct + '%';
   bar.append(fill); return bar;
 }
 function item(document, ...children) {
@@ -77,9 +79,11 @@ export function systemValues(system, { t = key => key, readAt } = {}) {
     return { name, label, pct, amount, title, stale };
   });
 }
-/** Instance strip in the overview's title row: run mode and accounts, the host button at the right end. Pool, host, cost and services are in the overview cards. */
-export function instanceStrip(root, snapshot, { document = root.ownerDocument, t = key => key, onHost = () => {}, hostOpen = false, level = 'plain', now = Date.now() } = {}) {
-  root.replaceChildren(); const instance = snapshot.instance ?? {};
+/** The line under the Overview title: run mode and accounts. The Host status button goes to hostRoot (the title row's
+ * right end) or, without one, to the end of the line. Pool, host, cost and services are in the overview cards. */
+export function instanceStrip(root, snapshot, { document = root.ownerDocument, t = key => key, onHost = () => {}, hostOpen = false, hostRoot = null,
+  level = 'plain', now = Date.now() } = {}) {
+  root.replaceChildren(); hostRoot?.replaceChildren(); const instance = snapshot.instance ?? {};
   const technical = level === 'technical';
   // Run mode in both views: the raw value as a chip when technical, a plain name otherwise.
   const unreadable = snapshot.mode == null || snapshot.mode === 'unreadable';
@@ -108,8 +112,7 @@ export function instanceStrip(root, snapshot, { document = root.ownerDocument, t
     } else {
       const pct = usage?.pools && !reset ? null : remainingQuotaPercent(accountUsedPercent(usage));
       if (pct != null) box.append(meter(document, pct));
-      const amount = element(document, 'span', pct == null ? '—' : Math.round(pct) + '%');
-      if (pct != null) amount.style.color = quotaColor(pct);
+      const amount = element(document, 'span', pct == null ? '—' : Math.round(pct) + '%', pct != null && pct <= QUOTA_LOW_PCT ? 'wb-txt-warn' : undefined);
       box.append(amount);
       box.title = [name, t(health?.health === 'ok' ? 'wb.inst.ok' : 'wb.unknown'),
         pct == null ? t('wb.quotaUnknown') : t('wb.quotaRemaining', { pct: Math.round(pct) })].join(' · ');
@@ -123,5 +126,5 @@ export function instanceStrip(root, snapshot, { document = root.ownerDocument, t
     root.append(box);
   }
   const host = element(document, 'button', t('wb.host.open'), 'wb-inst-more'); host.type = 'button'; host.id = 'wb-host-open'; host.setAttribute('aria-expanded', String(hostOpen)); host.addEventListener('click', onHost);
-  root.append(host);
+  (hostRoot ?? root).append(host);
 }

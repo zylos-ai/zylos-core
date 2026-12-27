@@ -82,21 +82,31 @@
 
 <main>
   <section class="tab-panel active" id="tab-overview">
-    <div class="wb-ov-top"><h1 class="wb-ov-h1" data-i18n="wb.nav.overview">Overview</h1><div id="wb-instance" class="wb-instance"></div></div>
+    <div class="wb-ov-top">
+      <div class="wb-ov-heading"><h1 class="wb-ov-h1" data-i18n="wb.nav.overview">Overview</h1><div id="wb-instance" class="wb-instance"></div></div>
+      <div class="wb-ov-actions"><span class="wb-select-wrap wb-range-wrap"><i class="wb-range-clock wb-ico wb-ico-clock" aria-hidden="true"></i><select id="wb-range" class="wb-input wb-select" data-i18n-title="wb.range"></select><i class="wb-ico wb-ico-chev wb-ico-xs" aria-hidden="true"></i></span><span id="wb-host-slot" class="wb-host-slot"></span></div>
+    </div>
     <div id="wb-cards" class="wb-ov-cards"></div><div id="wb-attention" role="status"></div>
 <div class="wb-layout">
       <section class="wb-board-wrap" aria-label="Groups">
+        <div class="wb-tc-head">
+          <div class="wb-tc-titles"><h2 class="wb-tc-title"><span data-i18n="wb.ov.allGroups">All groups</span><span id="wb-dist" class="wb-dist"></span></h2><p id="wb-tc-caption" class="wb-tc-caption"></p></div>
+          <div id="wb-legend" class="wb-legend"></div>
+        </div>
+        <div class="wb-filters" id="wb-filters">
+          <label class="wb-search"><i class="wb-ico wb-ico-search wb-ico-xs" aria-hidden="true"></i><input id="wb-search" type="search" aria-label="Search groups" autocomplete="off"></label>
+          <button id="wb-auto-name" class="wb-btn wb-bot" type="button" data-i18n="wb.name.auto" data-i18n-title="wb.name.autoHint">Auto name</button>
+        </div>
         <div class="wb-bh wb-grid" id="wb-board-head">
-          <div class="wb-bh-name"><span id="wb-dist" class="wb-dist"></span><button id="wb-auto-name" class="wb-link-btn wb-bot" type="button" data-i18n="wb.name.auto" data-i18n-title="wb.name.autoHint">Auto name</button></div>
+          <div class="wb-bh-name" data-i18n="wb.ov.colGroup">Group</div>
           <div class="wb-bh-state" data-i18n="wb.col.state">State</div>
-          <div class="wb-bh-now"><span data-i18n="wb.col.now">Now</span><label class="wb-search"><i class="wb-ico wb-ico-search wb-ico-xs" aria-hidden="true"></i><input id="wb-search" type="search" aria-label="Search groups" autocomplete="off"></label></div>
-          <div class="wb-bh-strip"><span class="wb-seg-sm" id="wb-range" role="group"></span><span class="wb-bh-right" data-i18n="wb.col.now">Now</span></div>
+          <div class="wb-bh-now" data-i18n="wb.ov.colLatest">Latest</div>
+          <div class="wb-bh-strip"><span id="wb-act-from"></span><span class="wb-bh-right" data-i18n="wb.col.now">Now</span></div>
           <div class="wb-tech-col" data-i18n="wb.col.queue">Queue</div>
           <div class="wb-tech-col wb-c-ctx" data-i18n="wb.col.context">Context</div>
           <div class="wb-tech-col wb-c-model" data-i18n="wb.col.model">Model</div>
         </div>
         <div id="wb-board"></div>
-        <div id="wb-legend" class="wb-legend"></div>
       </section>
       <aside id="wb-side" class="wb-group-detail" aria-label="Group detail" hidden></aside>
     </div>

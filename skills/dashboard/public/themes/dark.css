@@ -46,6 +46,14 @@
   --track: #313030;
   --data: #7c9df2;
   --data-soft: #36415c;
+  /* Group avatars: six light fills chosen by name, a dark letter; the same in both themes. */
+  --av-1: #b19efa;
+  --av-2: #8fc3f5;
+  --av-3: #f5a37f;
+  --av-4: #7fd0a8;
+  --av-5: #f6cf6a;
+  --av-6: #f29bc0;
+  --av-tx: #1a1a1a;
   --bubble-own: #1f2a35;
   --bubble-ai: #242323;
   --bubble-own-line: #2b3947;

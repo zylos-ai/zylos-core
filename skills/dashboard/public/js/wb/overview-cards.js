@@ -2,6 +2,7 @@ import { countLabel } from '../count-label.js';
 import { element, fallbackName, icon } from './plain-text.js';
 import { money, systemValues } from './instance-strip.js';
 import { USAGE_WARN_PCT } from './board.js';
+import { formatZoned, zonedDay } from './instance-zone.js';
 
 // Three summary cards above the group table: groups by state, today's cost, the host.
 // Every number comes from the same snapshot and cost summary the rest of the overview reads.
@@ -30,6 +31,7 @@ function card(document, name, { title, caption, hero, heroNote, chart, footLabel
   const said = node => node.textContent.replace(/\s+/g, ' ').trim();
   const facts = [...root.querySelectorAll('.wb-ov-legend > span, .wb-ov-meter-h')]
     .map(node => [...node.children].map(said).filter(Boolean).join(' '));
+  for (const node of root.querySelectorAll('[data-fact]')) facts.push(node.dataset.fact);
   facts.push(footLabel + ': ' + said(footValue));
   const description = element(document, 'span', facts.join('; '), 'wb-vh');
   description.id = 'wb-ov-desc-' + name;
@@ -72,10 +74,35 @@ function groupsCard(document, snapshot, { t, onOpen }) {
   });
 }
 
-function costCard(document, costSummary, { t, onOpen }) {
+const zonedHour = at => Number(formatZoned(at, 'en-US', { hour: 'numeric', hourCycle: 'h23' }));
+// Today's 24 hours in the instance time zone: earlier hours in the past shade, the current hour in the current shade,
+// later hours a flat track. Hours without a reading are zero. Null when the hourly read is not available.
+function hourBars(document, hourly, { t, now = Date.now() }) {
+  if (!hourly?.buckets) return null;
+  const day = zonedDay(now), current = zonedHour(now), costs = new Array(24).fill(0);
+  for (const { at, cost } of hourly.buckets) if (zonedDay(at) === day) costs[zonedHour(at)] += cost;
+  const peak = Math.max(...costs.slice(0, current + 1));
+  const bars = element(document, 'span', undefined, 'wb-ov-hours');
+  bars.setAttribute('aria-hidden', 'true');
+  costs.forEach((cost, hour) => {
+    const bar = element(document, 'i', undefined, hour === current ? 'wb-now' : hour > current ? 'wb-later' : undefined);
+    if (hour <= current) bar.style.height = peak > 0 ? Math.max(6, Math.round(cost / peak * 100)) + '%' : '6%';
+    bar.title = `${String(hour).padStart(2, '0')}:00 · ${money(cost)}`;
+    bars.append(bar);
+  });
+  const axis = element(document, 'span', undefined, 'wb-ov-axis');
+  axis.setAttribute('aria-hidden', 'true');
+  for (const label of ['00:00', '12:00', '24:00']) axis.append(element(document, 'span', label));
+  const chart = element(document, 'span', undefined, 'wb-ov-chart wb-ov-cost-chart');
+  chart.dataset.fact = t('wb.ov.costThisHour', { cost: money(costs[current]) });
+  chart.append(bars, axis);
+  return chart;
+}
+
+function costCard(document, costSummary, { t, hourly, onOpen }) {
   const today = money(costSummary?.today?.cost);
   return card(document, 'cost', {
-    title: t('wb.cost'), caption: t('wb.usage.allGroups'), hero: today,
+    title: t('wb.cost'), caption: t('wb.usage.allGroups'), hero: today, chart: hourBars(document, hourly, { t }) ?? element(document, 'span', undefined, 'wb-ov-chart'),
     spoken: t('wb.ov.costSpoken', { cost: today }), onOpen,
     footLabel: t('wb.usage.range.7d'), footValue: element(document, 'b', money(costSummary?.sevenDay?.cost)),
   });
@@ -123,13 +150,13 @@ function systemCard(document, snapshot, { t, level, onOpen }) {
 }
 
 /** Render the three cards into root; empty until the first snapshot arrives. Each card opens what it summarises. */
-export function renderOverviewCards(root, snapshot, { document = root?.ownerDocument, t = key => key, costSummary = null, level = 'plain',
+export function renderOverviewCards(root, snapshot, { document = root?.ownerDocument, t = key => key, costSummary = null, hourly = null, level = 'plain',
   onGroups = () => {}, onCost = () => {}, onSystem = () => {} } = {}) {
   if (!root) return;
   const focused = root.contains(document.activeElement) ? [...root.children].indexOf(document.activeElement) : -1;
   root.replaceChildren();
   if (!snapshot) return;
-  root.append(groupsCard(document, snapshot, { t, onOpen: onGroups }), costCard(document, costSummary, { t, onOpen: onCost }),
+  root.append(groupsCard(document, snapshot, { t, onOpen: onGroups }), costCard(document, costSummary, { t, hourly, onOpen: onCost }),
     systemCard(document, snapshot, { t, level, onOpen: onSystem }));
   if (focused >= 0) root.children[focused]?.focus({ preventScroll: true });
 }
