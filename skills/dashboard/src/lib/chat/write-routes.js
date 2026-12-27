@@ -92,7 +92,7 @@ export async function handleChatConversations(req, res, url, { auth, config, con
           sendJson(res, 403, scopeRefusal(scope, 'groups.settings'));
           return true;
         }
-        if (id.startsWith('d:') && readMode() === 'single') {
+        if (id.startsWith('d:') && readMode() !== 'multi') {
           sendJson(res, 409, { error: 'not_multi', stored: false, preserveInput: true });
           return true;
         }

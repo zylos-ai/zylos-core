@@ -152,7 +152,7 @@ export function createStore(database, dependencies = {}) {
     read, write, snapshot, get, all, run, seconds, knownGroup, internalTarget,
     readSessionMode: dependencies.readSessionMode,
   });
-  function prepareInboundLaunch(c, group, direction, channel, endpointId, options) {
+  function validateInboundLaunch(direction, channel, endpointId, options) {
     const { launch, groupName } = options;
     if (direction !== 'in' || channel !== 'dashboard' || !endpointId || !groupName ||
         endpointId !== groupName || (options.status !== undefined && options.status !== 'pending') ||
@@ -161,6 +161,9 @@ export function createStore(database, dependencies = {}) {
         Object.keys(launch).some(key => !['runtime', 'model', 'effort'].includes(key))) {
       throw dataError('INVALID_ARGS', 'Launch configuration requires a Dashboard draft first message');
     }
+  }
+
+  function checkInboundLaunchTarget(c, group, channel, groupName) {
     const unavailable = reason => dataError('launch_target_unavailable', 'The first message requires a new Dashboard group', { reason });
     if (config.baseline().sessionMode !== 'multi') throw unavailable('not_multi');
     if (get(c, "SELECT 1 FROM mode_transitions WHERE phase<>'complete'") ||
@@ -177,7 +180,11 @@ export function createStore(database, dependencies = {}) {
         throw unavailable('GROUP_ALREADY_EXISTS');
       }
     }
-    try { return config.prepareStart(c, group, launch); }
+  }
+
+  function prepareInboundLaunch(launch) {
+    // A configured first send requires a fresh group, with no model to grandfather.
+    try { return read(c => config.prepareStart(c, null, launch)); }
     catch (error) {
       if (!['MODEL_CONFIG_INVALID', 'MODEL_PAIR_REQUIRED', 'RUNTIME_UNSUPPORTED'].includes(error.code)) throw error;
       throw dataError('launch_config_invalid', error.message, { reason: error.code, cause: error });
@@ -199,7 +206,7 @@ export function createStore(database, dependencies = {}) {
       return { componentName: name, namespace };
     }),
     resolveSessionGroup: (direction, channel, endpointId, options) => write(c => resolve(c, direction, channel, endpointId, options)),
-    insertConversation: (direction, channel, endpointId, content, options = {}) => write(c => {
+    insertConversation: (direction, channel, endpointId, content, options = {}) => {
       if (!options || typeof options !== 'object' || Array.isArray(options)) throw dataError('INVALID_ARGS', 'Expected message options');
       if (typeof content !== 'string') throw dataError('INVALID_ARGS', 'Message content must be a string');
       const allowed = new Set(['status', 'priority', 'requireIdle', 'deliveryAction', 'groupName', 'handoffGroup', 'wholeGroup', 'sessionId', 'recordGroup', 'launch']);
@@ -210,16 +217,23 @@ export function createStore(database, dependencies = {}) {
       if (recordGroup !== undefined && (!parseSessionGroup(recordGroup) || direction !== 'out' || channel === 'void')) {
         throw dataError('INVALID_ARGS', 'recordGroup is reserved for Core outbound recording');
       }
-      const group = resolve(c, direction, channel, endpointId, routing);
-      if (recordGroup && recordGroup !== 'origin' &&
-          (!exists(c, recordGroup) || hosting.effectiveGroup(c, group) !== recordGroup && group !== recordGroup)) {
-        throw dataError('CROSS_SESSION_OUTBOUND', `Address belongs to "${group}". Nothing was sent or recorded. Ask that thread to deliver the message.`);
+      let launchConfig;
+      if (launch !== undefined) {
+        validateInboundLaunch(direction, channel, endpointId, options);
+        launchConfig = prepareInboundLaunch(launch);
       }
-      const launchConfig = launch === undefined ? null : prepareInboundLaunch(c, group, direction, channel, endpointId, options);
-      const row = insert(c, direction, channel, endpointId, content, recordGroup ?? group, options);
-      if (launchConfig) config.applyStart(c, group, launchConfig);
-      return row;
-    }),
+      return write(c => {
+        const group = resolve(c, direction, channel, endpointId, routing);
+        if (recordGroup && recordGroup !== 'origin' &&
+            (!exists(c, recordGroup) || hosting.effectiveGroup(c, group) !== recordGroup && group !== recordGroup)) {
+          throw dataError('CROSS_SESSION_OUTBOUND', `Address belongs to "${group}". Nothing was sent or recorded. Ask that thread to deliver the message.`);
+        }
+        if (launchConfig) checkInboundLaunchTarget(c, group, channel, options.groupName);
+        const row = insert(c, direction, channel, endpointId, content, recordGroup ?? group, options);
+        if (launchConfig) config.applyStart(c, group, launchConfig);
+        return row;
+      });
+    },
     insertInternalMessage: (senderGroup, targetGroup, content, { sessionId } = {}) => write(c => {
       if (!senderGroup) throw dataError('NO_SENDER_GROUP', 'Sender session group is required');
       if (!parseSessionGroup(senderGroup) || !exists(c, senderGroup)) throw dataError('UNKNOWN_SENDER_GROUP', 'Unknown sender session group');

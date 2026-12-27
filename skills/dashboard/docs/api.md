@@ -57,7 +57,7 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `schedules.read` | `GET /api/schedules`, `/api/schedules/preview`, `/api/schedules/:id`, `/api/schedules/:id/history` |
 | `schedules.write` | `POST /api/schedules`, `PUT` and `DELETE /api/schedules/:id`, `POST /api/schedules/:id/actions/pause`, `resume` |
 | `conversations.read` | `GET` under `/api/conversations` (list, conversation, messages, status, activity, questions, attachments, upload configuration); `GET /api/stream?chat=1` |
-| `conversations.send` | `POST /api/conversations/:id/send` with text and no attachments |
+| `conversations.send` | `POST /api/conversations/:id/send` with text and no attachments. A request with `launchConfig` also requires `groups.settings`. |
 | `conversations.mark_read` | `PUT /api/conversations/:id/read` |
 | `terminal.read` | `GET /api/observer/status`, `GET /api/observer/history/...` |
 | `terminal.control` | `/observer/frame`, `/observer/stream`, `/api/observer/leases` and everything under it, `POST /api/observer/agent-size`, `POST /api/observer/install`, `enable`, `disable`, `DELETE /api/observer/install` |
@@ -1229,7 +1229,8 @@ frozen selection during reconciliation (otherwise `null`).
 
 While the first send is pending, retry with the original content and selection.
 A changed request returns HTTP 409 `launch_config_mismatch`, with
-`preserveInput:true` and the frozen `launchConfig` (which can be `null`).
+`preserveInput:true` and the frozen `launchConfig`. A value of `null` means the first request had no
+configuration. Omit the `launchConfig` field from the retry in this case.
 A matching retry after activation using the original draft address returns the
 first message ID. A different request on that address returns HTTP 409
 `chat_conversation_started`. Sending a configuration to a `g:` address
@@ -1244,6 +1245,8 @@ receipt. In that receipt, `error` is the string `launch_config_invalid` or
 `launch_target_unavailable`. Both responses include `stored:false`,
 `preserveInput:true`, and a separate `reason` with the underlying code.
 `launch_target_unavailable` is returned only in the HTTP 200 receipt.
+Other Core errors use the same receipt shape with their own code as the
+`error` string.
 
 Attachment thumbnails fit within 512 × 512 pixels without enlargement and
 respect EXIF orientation. Animated images use their first frame. Files that

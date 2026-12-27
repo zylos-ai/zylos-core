@@ -16,7 +16,7 @@ import { sendJson } from '../src/lib/http.js';
 // which chat-conversations.test.js exercises with two real private databases.
 // Run for write-route/auth/body/rename changes; unrelated UI may skip. Teardown
 // owns the listener, auth timer and DB; no Core, tmux, PM2 or external network.
-async function fixture(t) {
+async function fixture(t, { sendError } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-write-http-'));
   const store = new Store(path.join(root, 'dashboard.db'));
   const digest = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -49,6 +49,7 @@ async function fixture(t) {
       if (body.content === 'conflicting') throw Object.assign(new Error('chat_conversation_started'), {
         code: 'chat_conversation_started', statusCode: 409, conversationId: 'g:6F776E65643A6C6F63616C', preserveInput: true,
       });
+      if (sendError) throw sendError;
       calls++;
       return { localId: row.localId, content: body.content,
         ...(Object.hasOwn(body, 'quote') ? { quote: body.quote } : {}) };
@@ -152,3 +153,33 @@ test('draft GET and rename expose the pending selection and omit private attempt
   assert.equal(activeRename.body.conversation.displayName, 'Renamed after commit');
   assert.equal(Object.hasOwn(activeRename.body.conversation.lastOutcome, 'firstLaunchReceipt'), false);
 });
+
+test('configured draft send requires an explicit multi-session mode', async t => {
+  const f = await fixture(t);
+  f.setMode(undefined);
+  const draft = f.conversations.create();
+  const response = await f.request(`/api/conversations/${encodeURIComponent(draft.id)}/send`, {
+    body: { content: 'first', launchConfig: { runtime: 'codex' } },
+  });
+  assert.equal(response.status, 409);
+  assert.equal(response.body.error.code, 'not_multi');
+  assert.equal(f.calls(), 0);
+});
+
+for (const [statusCode, code, reason, extra] of [
+  [409, 'launch_config_mismatch', 'FROZEN_FIRST_SEND', { launchConfig: null }],
+  [400, 'launch_config_invalid', 'INVALID_ARGS', {}],
+]) {
+  test(`configured send serializes ${code} with its reason and input state`, async t => {
+    const f = await fixture(t, { sendError: Object.assign(new Error(code),
+      { statusCode, code, reason, stored: false, preserveInput: true, ...extra }) });
+    const draft = f.conversations.create();
+    const response = await f.request(`/api/conversations/${encodeURIComponent(draft.id)}/send`, {
+      body: { content: 'first', launchConfig: { runtime: 'codex' } },
+    });
+    assert.equal(response.status, statusCode);
+    assert.deepEqual(response.body, {
+      ok: false, error: { code, message: code }, reason, stored: false, preserveInput: true, ...extra,
+    });
+  });
+}

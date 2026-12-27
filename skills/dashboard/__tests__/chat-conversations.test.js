@@ -1,3 +1,4 @@
+import { getDashboardRuntime } from '../src/lib/runtime/index.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -48,6 +49,7 @@ function fixture(t, options = {}) {
   const reader = { _open() { if (queryError) throw Error('private reader unavailable'); return readonly; } };
   const realReceive = (args, _deps, options) => receive(args, {
     db: { ...c4, loadModelValidation: async () => {} },
+    runtimeExecutable: () => process.execPath,
     queryRoute: async request => {
       counts.routes++;
       return typeof route === 'function' ? route(request) : route;
@@ -387,7 +389,10 @@ test('a custom model object is encoded by its runtime adapter before the draft s
   const f = fixture(t), draft = f.conversations.create();
   const model = { id: 'orchestrator-custom', selections: ['gemini-4-carbon-medium', 'gemini-4-neon-xhigh'] };
   const config = { runtime: 'agy', model, effort: 'not_applicable' };
-  const expected = { ...config, model: 'orchestrator-custom:gemini-4-carbon-medium:gemini-4-neon-xhigh' };
+  const editor = (await getDashboardRuntime(config.runtime)).modelCatalog.sessionModel;
+  const encoded = editor.encode(model);
+  assert.ok(encoded);
+  const expected = { ...config, model: encoded };
   const receipt = await f.sender.send(draft.id, { content: 'custom model', launchConfig: config });
   assert.equal(receipt.stored, true);
   assert.deepEqual(receipt.launchConfig, expected);
@@ -466,4 +471,25 @@ test('a pre-upgrade sending outcome without a frozen attempt can retry with laun
   const receipt = await sender.send(draft.id, { ...configuredFirst, retry: true });
   assert.equal(receipt.stored, true);
   assert.deepEqual(receipt.launchConfig, configuredFirst.launchConfig);
+});
+
+test('a restarted sender rejects changes while the configured first result remains unknown', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  f.setInvoke(() => {
+    f.c4.insertConversation('in', 'dashboard', draft.localId, 'one', { groupName: draft.localId });
+    f.c4.insertConversation('in', 'dashboard', draft.localId, 'two', { groupName: draft.localId });
+    throw Error('fixture ambiguous first receive');
+  });
+  assert.equal((await f.sender.send(draft.id, configuredFirst)).stored, null);
+  const restarted = f.makeSender();
+  for (const input of [
+    { ...configuredFirst, content: 'different' },
+    { ...configuredFirst, launchConfig: { runtime: 'claude' } },
+  ]) {
+    await assert.rejects(restarted.send(draft.id, { ...input, retry: true }), {
+      statusCode: 409, code: 'launch_config_mismatch', launchConfig: configuredFirst.launchConfig,
+    });
+  }
+  assert.equal(f.counts.receive, 1);
+  assert.equal(f.conversations.get(draft.localId).state, 'unknown');
 });

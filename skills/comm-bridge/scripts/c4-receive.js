@@ -99,7 +99,26 @@ export async function receive(args, dependencies = {}, { launchConfig } = {}) {
         Object.keys(launchConfig).some(key => !['runtime', 'model', 'effort'].includes(key))) {
       throw dataError('INVALID_ARGS', 'Launch configuration requires a Dashboard draft first message');
     }
-    if (launchConfig.model !== undefined || launchConfig.effort !== undefined) await db.loadModelValidation();
+    const { assertNoUpgrade } = await loadCoreModule('upgrade-block.js');
+    try { assertNoUpgrade(); }
+    catch (cause) {
+      if (!['UPGRADE_IN_PROGRESS', 'UPGRADE_STATE_UNREADABLE'].includes(cause.code)) throw cause;
+      throw dataError('launch_target_unavailable', cause.message, { reason: cause.code, cause });
+    }
+    if (launchConfig.model !== undefined || launchConfig.effort !== undefined) {
+      await db.loadModelValidation();
+    } else {
+      const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
+      const { runtimeExecutable } = await loadCoreModule('runtime/session-command.js');
+      if (!SUPPORTED_RUNTIMES.includes(launchConfig.runtime)) {
+        throw dataError('launch_config_invalid', 'Unsupported runtime', { reason: 'RUNTIME_UNSUPPORTED' });
+      }
+      try { (dependencies.runtimeExecutable ?? runtimeExecutable)(launchConfig.runtime); }
+      catch (cause) {
+        if (cause.code !== 'RUNTIME_NOT_INSTALLED') throw cause;
+        throw dataError('launch_config_invalid', cause.message, { reason: cause.code, cause });
+      }
+    }
   }
   const channel = rawChannel || 'system';
   const binding = rawChannel ? db.getChannelNamespace(rawChannel) : null;

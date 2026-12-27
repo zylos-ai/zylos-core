@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import Database from '../sqlite-driver.js';
 import path from 'node:path';
 import { receive } from '../c4-receive.js';
 import { SKILLS_DIR } from '../c4-config.js';
@@ -140,6 +141,7 @@ test('configured first receive preserves the message ID when sending a status no
   const cause = new Error('fixture notice send failed');
   await assert.rejects(receive(['--channel', 'dashboard', '--endpoint', 'draft', '--session-group', 'draft', '--content', 'first'], {
     db: store,
+    runtimeExecutable: () => process.execPath,
     readSessionMode: () => ({ mode: 'multi', keyPresent: true }),
     queryRoute: async () => ({ decision: 'pending', runtime: 'codex', health: 'auth_failed' }),
     reserveStatusNotice: () => ({ suppressed: false }),
@@ -154,3 +156,41 @@ test('configured first receive preserves the message ID when sending a status no
     return true;
   });
 });
+
+test('model validation allows a different SQLite connection to write before first-send commit', t => {
+  const { store, filename } = fixture(t, { validateModel: () => {
+    other.prepare('INSERT INTO group_runtime_overrides VALUES(?,?)').run('dashboard:other', 'claude');
+    return true;
+  } }, true);
+  const other = new Database(filename);
+  t.after(() => other.close());
+  other.pragma('busy_timeout=0');
+  assert.equal(insert(store).session_group, group);
+});
+
+for (const [condition, code, reason] of [
+  ['upgrade in progress', 'launch_target_unavailable', 'UPGRADE_IN_PROGRESS'],
+  ['missing runtime CLI', 'launch_config_invalid', 'RUNTIME_NOT_INSTALLED'],
+]) {
+  test(`configured first receive refuses ${condition} before writing`, async t => {
+    const { db, store } = fixture(t);
+    mkdirSync(path.join(SKILLS_DIR, 'dashboard'), { recursive: true });
+    const mockHome = process.env.ZYLOS_DIR;
+    if (condition === 'upgrade in progress') {
+      const marker = path.join(mockHome, '.zylos', 'upgrade', 'active.json');
+      mkdirSync(path.dirname(marker), { recursive: true });
+      writeFileSync(marker, '{}', { flag: 'wx' });
+      t.after(() => rmSync(marker, { force: true }));
+    }
+    const previous = process.env.CODEX_BIN;
+    process.env.CODEX_BIN = condition === 'upgrade in progress' ? process.execPath : path.join(mockHome, 'missing-codex');
+    t.after(() => { if (previous === undefined) delete process.env.CODEX_BIN; else process.env.CODEX_BIN = previous; });
+    await assert.rejects(receive(['--channel', 'dashboard', '--endpoint', 'draft', '--session-group', 'draft', '--content', 'first'], {
+      db: store,
+      readSessionMode: () => ({ mode: 'multi' }),
+      queryRoute: async () => ({ decision: 'pending', runtime: 'codex' }),
+      appendEntryEvent: async () => {},
+    }, { launchConfig: { runtime: 'codex' } }), { code, reason, persisted: [] });
+    for (const table of tables) assert.equal(count(db, table), 0, table);
+  });
+}
