@@ -39,7 +39,12 @@ async function retry(call, input, parse) {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     let invocation;
     try { invocation = await call(input + correction); }
-    catch (error) { lastError = error; continue; }
+    catch (error) {
+      // As in Stage 2: a later attempt with the same input is unlikely to fit.
+      if (error.contextOverflow) throw error;
+      lastError = error;
+      continue;
+    }
     if (!parse) return invocation;
     try { return parse(invocation.answer); }
     catch (error) {

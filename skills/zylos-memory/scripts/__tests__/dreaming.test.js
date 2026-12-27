@@ -721,6 +721,39 @@ test('weekly tasks run after a partial Stage 1 failure and a successful Stage 2'
   assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone('2026-11-22'));
 });
 
+test('extraction, weekly tidy and page condensing stop at a recognized context overflow; extraction still retries other failures', async t => {
+  const fx = weeklyFixture(t);
+  const large = 'reference/projects/large.md';
+  createPage(fx.root, large, pageText('large', 'active', '2026-11-20', 'large', `## 当前状况\n${'y'.repeat(25 * 1024)}`));
+  rebuild(fx.root);
+  const db = fakeDatabase([
+    raw('overflow', [message(1, 'raw '.repeat(26000))]),
+    raw('failed', [message(2, 'raw '.repeat(26000))]),
+    raw('accepted', [message(3, 'raw '.repeat(26000))]),
+  ]);
+  const overflow = () => { throw Object.assign(new Error('Fixture context overflow'), { contextOverflow: true }); };
+  const result = await fx.run({ db, model: ({ stage, input }) => {
+    if (stage === 'stage1') {
+      if (input.includes('## Group overflow')) overflow();
+      if (input.includes('## Group failed')) throw new Error('Fixture extraction failure');
+      return responses(['accepted']);
+    }
+    if (stage === 'tidy' || stage === 'condense') overflow();
+    return JSON.stringify({ stage2: empty, ruleCleanup: { cleanup_candidates: [] } }[stage]);
+  } });
+  const count = (stage, text) => fx.calls.filter(call => call.stage === stage && call.input.includes(text)).length;
+  assert.equal(count('stage1', '## Group overflow'), 1);
+  assert.equal(count('stage1', '## Group failed'), 3);
+  assert.equal(count('stage1', '## Group accepted'), 1);
+  assert.equal(count('tidy', ''), 1);
+  assert.equal(count('condense', large), 1);
+  assert.deepEqual(result.failedBatches.map(({ groups, error }) => [groups.join(), error]).sort(),
+    [['failed', 'Fixture extraction failure'], ['overflow', 'Fixture context overflow']]);
+  assert.equal(db.getCoverageEnd('accepted'), 3);
+  assert.match(result.warnings.join('\n'), /Weekly memory tidy failed: Fixture context overflow/);
+  assert.match(result.warnings.join('\n'), /reference\/projects\/large\.md/);
+});
+
 test('weekly tasks remain due after Stage 2 exhausts retries for an ordinary failure', async t => {
   const fx = weeklyFixture(t);
   const db = fakeDatabase([raw('origin', [message(1, 'Fixture message')])]);
