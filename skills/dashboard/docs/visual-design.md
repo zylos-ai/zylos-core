@@ -10,83 +10,56 @@ In AI engine settings, show a warning below the model controls when the live cat
 
 [Current] On desktop, when model effort is hidden, the model and threshold grid uses the same column widths and gap as the custom role rows. The model aligns with the planner model and the threshold starts at the planner effort column.
 
-[Approved] Howard has approved the following 22 design decisions as the basis for subsequent implementation and review. This revision updates the specification only; it does not mean the product migration is complete. Subsequent height changes adjust only height and alignment, preserving the approved segmented-control colors and existing interactions.
+[Approved] The Dashboard follows one visual standard: a warm white page, white cards with a 1 px border and no shadow, near-black text, and black pill-shaped primary buttons. The top navigation and the page structure stay as they are. The design principles and sections 1–4 define the standard's colors, type, spacing, controls and dimensions; section 5 adds the Overview metric cards and the shared loading, empty and error states, and section 6 the phone rules. Pages migrate to the standard in stages. Until a page is migrated, its CSS keeps the previous values, and a change to an unmigrated page does not have to migrate it. A migrated page meets every [Approved] rule in this document.
 
-[Current] Styles are based on `8c08d822`. The sections below record maintainable tokens and control families. The complete value snapshot in the PR #1254 description is baseline evidence and is not copied into this specification for every visual change.
+[Approved] Rule status meanings: **[Current]** describes the interface as the code draws it today; **[Approved]** identifies implementation and review requirements. Where a [Current] rule names a size, color, height, or loading, empty or error treatment that an [Approved] rule replaces, it records today's code: a migrated page follows the [Approved] rule and keeps the rest of the [Current] rule's layout and behavior. All relative source links start from this file's directory; variable names help developers locate code, while the interface uses plain language.
 
-[Approved] Rule status meanings: **[Current]** describes the interface at the value baseline; **[Approved]** identifies implementation and review requirements. Decision-number references follow the decision list. Historical values do not represent approved targets. All relative source links start from this file's directory; variable names help developers locate code, while the interface uses plain language.
+## Design Principles
 
-## Decision List
+[Approved] Four principles (proximity, alignment, repetition, contrast) govern every page. Each comes with rules a reviewer can check.
 
-Claude rotation settings label the threshold as a percentage of the model window. Settings show any compaction warning or missing-estimate explanation in the save result. Group details show a running session's warning next to its configuration.
-
-[Approved] All 22 items follow Howard's reply in TG topic 16 msg 659. The scope of decision 4 also follows option B in msg 677 and the composer exception confirmed in msg 736. The table records approved requirements and migration effects. The originally proposed mobile sizes in decisions 3,4 have been changed to 36 px per the reply, and decision 13 again includes negative margins that extend mobile touch targets.
-
-| Decision | Subject | Historical values and page examples | Approved requirement | Effects and tradeoffs | Status / evidence |
-|---|---|---|---|---|---|
-| 1 | Regular desktop toolbar height | Usage switches and dates 32 px, Apply 30 px; settings inputs and buttons 32 px | Standardize on 30 px; measure segmented controls as the entire outer track at 30 px | Usage, settings, scheduled-task filters, and chat headers become more compact; existing 32/34 px values in regular toolbars require migration; large forms follow approved decision 3 | Approved (TG topic 16 msg 659) |
-| 2 | Compact desktop toolbar height | Overview search 26 px, short segmented outer track 22 px; small buttons and filter chips 26 px | Standardize on 26 px, including desktop Overview | Overview segmented controls grow by 4 px; small icon actions match their toolbar, without enlarging every small graphic | Approved (TG topic 16 msg 659) |
-| 3 | Large form height | Scheduled-task fields 34 px; conversation question fields and submit buttons 36 px on desktop, 40 px on mobile | Large fields and same-row buttons are 36 px on both desktop and mobile | Scheduled-task forms become taller; mobile question fields and submit buttons shrink from 40 px to 36 px, while textareas continue growing with content | Approved (TG topic 16 msg 659) |
-| 4 | Minimum ordinary mobile interaction target | Most workbench controls have a 40 px minimum, settings navigation and top-bar icons 44 px; Overview search outer frame remains 26 px | Ordinary single-line interaction frames have a 36 px minimum; standardize ordinary mobile single-line controls on 36 px; navigation elements such as settings navigation and top-bar icons remain 44 px | Ordinary mobile single-line controls (including search, filters, and buttons) become 36 px; mobile composer input, attachment, and send buttons retain current sizes as an exception (msg 736); navigation retains its own dimensions and multiline options are not compressed | Approved (TG topic 16 msg 659; msg 677 option B; msg 736 composer exception) |
-| 5 | Passive status pill height | Runtime pill minimum 24 px, connection pill 28 px, question status 24 px | Standardize passive pills on 24 px | Top-bar connection status becomes slightly more compact; clickable pills still follow their row and mobile touch-target tier | Approved (TG topic 16 msg 659) |
-| 6 | Control corner radius | Buttons and fields commonly 8 px; pricing inputs 6 px, conversation lists 9 px, local controls 7/10/11 px | Standardize single-line buttons, fields, and selectable list rows on 8 px | Settings, conversation lists, and local inputs gain consistent outlines; graphics and badges do not use this tier | Approved (TG topic 16 msg 659) |
-| 7 | Bottom-sheet top corners | Mobile More menu 16 px, local conversation sheets 14 px | Standardize bottom-sheet top corners on 16 px | Local conversation sheets become slightly rounder; other overlays retain their own family rules | Approved (TG topic 16 msg 659) |
-| 8 | Fully rounded component radius | Chip 13 px, pill 20 px, connection pill 999 px, dots 50% | Standardize capsules on 999 px; circles remain 50% | Remain fully rounded after height changes; avoid fixed 13/20 px radii becoming mismatched with height | Approved (TG topic 16 msg 659) |
-| 9 | Message composer container radius | Desktop composer 11 px; mobile input 22 px, send button fully rounded | Change desktop container to 12 px; mobile input remains 22 px | Slightly refine the desktop outline, preserving the mobile input's capsule appearance | Approved (TG topic 16 msg 659) |
-| 10 | Ordinary surface shadows | Base-card blur 42 px in light theme, 26 px in dark; rich-content cards use short shadows and fine outlines, with separate button shadows | Give cards the same short shadow and fine outline as rich conversation content; buttons and selected blocks retain their own light shadows | Memory and base cards become lighter; buttons and selected blocks remain distinct rather than sharing one shadow | Approved (TG topic 16 msg 659) |
-| 11 | Overlay shadows | Drawers inherit the theme's large shadow; local popups hard-code blur values such as 16/32 px | Drawers and popups share the same soft large shadow, retaining the current effect for each light and dark theme | Local popup shadows change; focus rings and selection side lines are not overlay shadows | Approved (TG topic 16 msg 659) |
-| 12 | Main spacing tiers | Root spacing 4/8/16/24/32 px; rich-content card padding 20 px desktop, 16 px mobile; form row spacing 14 px | Use main tiers 4/8/12/16/20/24/32 px | Move general spacing such as 14/18/22/28 px in forms to the nearest suitable tier; do not mechanically round safe-area or chart values | Approved (TG topic 16 msg 659) |
-| 13 | Micro spacing and compensation | Segmented padding 2 px, icon/text gaps commonly 3/5/6/7 px; negative margins extend mobile touch targets and center graphics | Consolidate icon/text gaps into 2 px and 6 px tiers; retain 1 px adjustments for graphic alignment; retain negative margins that enlarge mobile hit areas | Small actions become more consistent; retain precise values such as 1 px for decorative graphics, negative mobile touch-extension margins, and safe-area formulas | Approved (TG topic 16 msg 659) |
-| 14 | Font-size tiers | Headings 15/17/19/20 px; body 13/14 px; descriptions 11.5/12 px; tiny badges 9–10.5 px | Headings 16/18/20 px, body 13/14 px, controls 12/12.5 px, descriptions 11/12 px; mobile inputs retain 16 px | Consolidate heading and description sizes; chart ticks and tiny badges retain their dedicated sizes without enlargement | Approved (TG topic 16 msg 659) |
-| 15 | Line-height tiers | Root is 1.5 times font size; conversation body 24 px, field descriptions 18 px, labels 20 px; local values range 1–1.8 times | Retain root 1.5; body 14/24 px, descriptions 12/18 px, labels 13/20 px; vertically center single-line controls | Consolidate multiline content into the three combinations; graphics, chart ticks, and dedicated badges retain their own line heights | Approved (TG topic 16 msg 659) |
-| 16 | Panel-layer colors | Base cards use translucent white; workbench panels are solid; conversations have sunken and raised selected surfaces | Ordinary panels adopt the same hierarchy as rich conversation content: flat panels, sunken inputs, raised selected blocks | Unify ordinary panel layers; retain transparent navigation backgrounds, code backgrounds, and dedicated internal-forwarded-message colors | Approved (TG topic 16 msg 659) |
-| 17 | Secondary description text color | Base descriptions commonly use gray `--text-muted`; rich-form descriptions use darker `--c-ink-meta` | Make body descriptions one gray tier darker for readability in light theme; decorative ticks retain their colors | Improve light-theme descriptions without simultaneously recoloring body or emphasized text | Approved (TG topic 16 msg 659) |
-| 18 | Primary and destructive action colors | Workbench and questions already share primary, danger, and hover/pressed colors; old local rules still contain fixed colors | Standardize primary actions on deep teal in light theme and bright teal in dark theme, destructive actions on red; retain corresponding hover and pressed brightness changes | Remove duplicate local values while preserving existing light-theme deep teal, dark-theme bright teal, and danger red | Approved (TG topic 16 msg 659) |
-| 19 | Disabled appearance | Ordinary button opacity 0.5, icons 0.38, question buttons 0.45, options 0.55; fields include an opaque dashed exception | Standardize buttons and options on 0.5; input text remains opaque, with sunken backgrounds and muted text | Disabled icons become clearer; preserve readable field values, and do not express every disabled state solely through reduced opacity | Approved (TG topic 16 msg 659) |
-| 20 | External button focus | Workbench uses a 2 px outline with 2 px offset; question buttons use a double ring | External buttons use two focus rings: the inner ring separates button and outer ring, and the outer ring uses the accent color | Bring keyboard focus treatments closer across both button families; dark and destructive buttons retain semantic colors | Approved (TG topic 16 msg 659) |
-| 21 | Input focus | Workbench uses a 2 px outline; rich forms and mobile composer use a 3 px ring | Focused inputs use a 3 px outer ring, normally accent-colored and red on error | Change search, date, and ordinary input focus; retain danger-colored rings for invalid fields | Approved (TG topic 16 msg 659) |
-| 22 | Loading-copy punctuation | Both “…” and “...” ellipses exist; error descriptions vary in length | Standardize Chinese loading text on “…”; retain “...” in English; errors state the outcome before the action | Migrate only in PRs authorized to change copy, preserving interpolation and action conditions | Approved (TG topic 16 msg 659) |
+- **Proximity: related things sit together.** Content about one subject stays together, and the gap between groups is clearly larger than the gap inside a group: 8–12 px inside a card, 16 px between cards, 24–32 px between page sections. A label and its value share a row, label left and value right. One card covers one subject. A description sits 4 px below the title it describes.
+- **Alignment: everything lines up with something.** Layout spacing and regular control sizes use a 4 px grid; type sizes, line heights, borders, focus rings and radii follow their own tables (for example a 22 px message line height, 1 px borders, 2 px focus rings, 2 px chart radii). Content inside a card shares one left edge. Side-by-side cards line up layer by layer (title, number, chart, footer). Numbers use tabular figures; in tables, numbers align right and text left. Desktop mini charts share one height so card bottoms line up; on phones cards stack and have no fixed height.
+- **Repetition: one kind of thing has one look.** Every metric card uses the card skeleton (section 5.1). Buttons have one shape, the pill. Status has one presentation: a colored pill badge with its word. A color always means the same thing (section 1.1), and a new chart picks its colors from that table. A control looks and behaves the same on every page, including search, dropdowns and switches.
+- **Contrast: different things look clearly different.** Text uses only the type tiers in section 1.3, so hierarchy comes from steps between tiers, never from near sizes such as 15 px next to 16 px. Each screen has one most prominent element: the metric numbers on Overview, the messages on Conversations. Color goes only to things that carry meaning; everything else is black and gray. A row carries at most one red signal; a status dot and the status word beside it count as one signal, so a row with a red badge does not also turn its text or icons red. Text contrast is at least 4.5:1. A colored mark such as a chart segment or status dot always comes with text or a legend (for example “84% High” beside a usage bar, and an activity-bar legend in the table header).
 
 ## 1. Design Tokens: Consistent Appearance for Shared Purposes
 
-[Current] Page backgrounds, panels, sunken surfaces, and selected surfaces serve different layers. Light theme primarily distinguishes layers through pale backgrounds and borders; dark theme uses surface brightness. Simply replacing light-theme white backgrounds with black is insufficient.
+[Approved] Each color has one role. A new chart or control first finds its role in the table below; a need the table does not cover is proposed as a change to this table instead of a local color. In light theme, layers are told apart by the warm page, white cards and thin borders; in dark theme, by surface brightness and borders.
 
-[Approved → decisions 16,17,18] Migrate surfaces, description text, and action colors according to decisions 16,17,18. Runtime states and chart series retain their respective business mappings; other current theme values remain unchanged. Consult the value snapshot and source for complete local colors and formulas; identical color declarations do not necessarily serve the same purpose.
+### 1.1 Color Roles
 
-### 1.1 Theme Table
+[Approved] Values are light / dark.
 
-[Current] Each row below represents a purpose; the two value columns show current light and dark theme values, not new colors introduced by this revision.
+| Role | Light | Dark | Used for | Not used for |
+|---|---|---|---|---|
+| Primary text | `#1a1a1a` | `#f2f2f0` | Body, titles, values | — |
+| Secondary text | `#646462` | `#b4b4b0` | Descriptions, label names, table headers | — |
+| Tertiary text | `#6f6f6c` | `#969692` | Times, chart axes, placeholders | Body text that must be read |
+| Primary action / text on it | `#1a1a1a` / `#ffffff` | `#f2f2f0` / `#1a1a1a` | Primary buttons, switches that are on, selected radios and option frames, native checks and radios, unread counts | Charts, progress bars, activity bars |
+| Accent (orange) | `#ee621d` | `#f0743a` | Only the underline under the current page in the top navigation | Buttons, switches, radios, charts, icons |
+| Link (blue text) | `#175fc6` | `#6aa5ff` | Text links and keyboard focus rings | Charts |
+| Data (chart blue), current / past | `#4b74e6` / `#c7d5f7` | `#7c9df2` / `#36415c` | How much and how full: cost bars, CPU, memory and disk meters, context usage | Anything that shows a state |
+| Green: mark / badge fill / badge text | `#4fa04a` / `#d0f0ca` / `#1f5d17` | `#5cb352` / `#1f3b1c` / `#8ad97c` | States Busy, Ready and done; busy spans in activity bars | Decoration meaning “good” |
+| Amber: mark / badge fill / badge text | `#e2b23a` / `#fbedb6` / `#6b4f00` | `#d9ad3c` / `#3d3215` / `#f5d26b` | Two uses: (1) states Waiting and Awaiting your answer; (2) warning when usage reaches 80% or more (the bar turns amber and the value gets a “High” label) | Other reminders, which use text first |
+| Red: mark / badge fill / badge text | `#df5a57` / `#fde0dc` / `#b42318` | `#e06663` / `#4a1f1c` / `#ff8f85` | States Error and failed; the text of destructive menu items | A second red signal in the same row |
+| Danger button: fill / hover / pressed / text | `#c9302c` / `#b42318` / `#a8201a` / `#ffffff` | `#ef5a4f` / `#f27a70` / `#f59a92` / `#1a1a1a` | Buttons for irreversible actions such as delete, only inside confirmation dialogs | States; ordinary buttons outside dialogs |
+| Gray mark | `#b9b9b4` | `#5e5d5b` | States Idle and Asleep, one step lighter than the colored states | — |
+| Avatars | Fills `#b19efa`, `#8fc3f5`, `#f5a37f`, `#7fd0a8`, `#f6cf6a`, `#f29bc0`; letter `#1a1a1a` | Same | Six light fills with a dark letter, assigned by name and the same in both themes (letter contrast at least 7:1); an Asleep avatar uses the light gray fill with a secondary-text letter, never reduced opacity | States, which the dot and badge beside the avatar show |
+| Page / card | `#f7f7f2` / `#ffffff` | `#141313` / `#1d1c1c` | Page background; cards and panels | — |
+| Light fill | `#f0f1ef` | `#2c2b2b` | Secondary buttons, recessed segmented tracks, loading placeholders, disabled buttons | — |
+| Divider / card border / bar track | `#f0f0ed` / `#e9eae7` / `#ebebe7` | `#2c2b2b` / `#383837` / `#313030` | Rows and footers; card and menu outlines; empty part of meters | — |
+| Conversation list / own message / AI message | `#fbfbf9` / `#f0f6fa` / `#fbfbf9` | `#1a1919` / `#1f2a35` / `#242323` | Conversation list column; message bubbles, each with a thin border | — |
 
-| Purpose / variable | Light | Dark |
-|---|---|---|
-| Page `--bg` | `#f7faf9` | `#11171d` |
-| Secondary layer `--bg-secondary` | `rgba(255,255,255,.76)` | `#19222b` |
-| Base card `--bg-card` | `rgba(255,255,255,.88)` | `#19222b` |
-| Elevated panel `--bg-elevated` | `#ffffff` | `#202c37` |
-| Code background `--bg-code` | `rgba(241,245,249,.9)` | `#15202b` |
-| Body text `--text` | `#101827` | `#e6edf3` |
-| Secondary text `--text-dim` | `#526170` | `#b1bfcc` |
-| Muted text `--text-muted` | `#64717d` | `#93a4b5` |
-| Accent `--accent` | `#0d9488` | `#43c7b5` |
-| Accent hover `--accent-hover` | `#0f766e` | `#6cddcd` |
-| Pale accent background `--accent-dim` | `#ccfbf1` | `#173e3b` |
-| Purple / green `--purple/green` | `#6366f1` / `#059669` | `#b0a5ff` / `#50c996` |
-| Border `--border` | `rgba(15,118,110,.16)` | `#334656` |
-| Focus `--border-focus` | `rgba(14,165,163,.45)` | `#43c7b5` |
-| Navigation background `--nav-bg` | `rgba(255,255,255,.82)` | `#19222b` |
-| Sleeping (not running) / idle | `#64748b` / `#16a34a` | `#8b99a8` / `#50c996` |
-| Busy / waiting | `#a16207` / `#2563eb` | `#e9ba62` / `#70a9ff` |
-| Possibly stuck / stuck / unknown | `#ea580c` / `#dc2626` / `#6b7280` | `#f8a369` / `#f77c87` / `#9ba7b4` |
+[Approved] Contrast against the card surface (light / dark): primary text 17.4 / 15.2, secondary 5.9 / 8.2, tertiary 5.0 / 5.7, link 6.0 / 6.8; badge text on its badge fill 5.3–8.6; primary button 17.4 / 15.5; danger button 5.3 / 5.2; the High badge 7.7 / 11.6; an Asleep avatar letter 5.2 / 6.8. The amber and gray marks reach only 2.0:1 on white, so a mark never carries meaning without text or a legend.
 
-[Current] Workbench runtime colors are separately working `#1b9d75`, idle `#82b9ac`, waiting `#d69b35`, and error `#db5252`. Usage chart series use `#0d9488/#6366f1/#d97706`; conversation chart series use `#35a998/#e1a33d/#4f8cf7/#e06b83/#aa79e8/#73859f`. Quota bars change color continuously with the remaining proportion and must not become fixed success/failure colors.
+[Current] Workbench runtime colors are separately working `#1b9d75`, idle `#82b9ac`, waiting `#d69b35`, and error `#db5252`. Usage chart series use `#0d9488/#6366f1/#d97706`; conversation chart series use `#35a998/#e1a33d/#4f8cf7/#e06b83/#aa79e8/#73859f`. Quota bars change color continuously with the remaining proportion and must not become fixed success/failure colors. The table above does not yet cover multi-series charts or quota bars; these keep their current colors until their own rule is added.
 
 Host details use the existing account quota grid for named pools, with separate five-hour and seven-day readings and reset times. Each row wraps on narrow screens. Overview uses the primary weekly reading.
 
-[Current] Light-theme `--text-muted` is `#64717d` (4.8:1 on the page, 5.0:1 on cards; formerly `#7a8794`, 3.5:1) so captions, headers, timestamps and hints meet 4.5:1 on page and card surfaces (tinted selected and hover rows stay near 4.3:1). Chart ticks follow it in light theme. Browser-drawn surfaces (text selection, native checks and radios) use the theme accent; headings balance their line breaks and paragraphs avoid a lone last word. Group subtitles on Overview, task descriptions in the Schedule list and the conversation activity notes (more, thinking, handled) use the description tier `--c-ink-meta` (decision 17). (Howard, TG topic 5950 msg 9721)
+### 1.2 Where the Current Values Live
 
-### 1.2 Token and Formula Maintenance References
-
-[Current] When modifying a family, update only the table below and the approved decisions. Linked sources govern exact color mixing, theme overrides, and dedicated values, avoiding duplicate documentation of every CSS declaration.
+[Current] Today's values are spread over three overlapping sets: the theme files, the workbench `--wb-*` set and the rich-content `--c-*` set. Migration maps each role in section 1.1 to one shared variable and removes the duplicates. The table shows where today's values live.
 
 | Purpose | Current token / core value | Exact source |
 |---|---|---|
@@ -100,108 +73,105 @@ Host details use the existing account quota grid for named pools, with separate 
 | Rich-content radii and padding | Radii 6/8/12 px; padding 20 px desktop, 16 px mobile | [wb.css lines 35–42](../public/css/wb.css), [conversation.css line 1448](../public/css/conversation.css) |
 | Charts and quota bars | Series, axes, tooltips, and continuous-color formulas | [Usage](../public/js/wb/usage.js), [conversation charts](../public/js/wb/conversation-charts.js), [quota](../public/js/wb/instance-strip.js) |
 
-[Approved → decisions 6,7,8,9,10,11,12,13] Migrate affected control, bottom-sheet, capsule, and input-container radii, shadows, and spacing according to the approved decisions. Retain 1 px graphic-alignment adjustments and negative margins enlarging mobile hit areas. Card radius 12 px and segmented inner blocks at track radius minus 2 px are current values and remain. Selection side lines and focus rings retain their semantics and must not be bulk-replaced as ordinary shadows.
-
 ### 1.3 Fonts and Typography
 
-[Current] Body text uses the local Inter variable font, with Chinese falling back through system Chinese fonts. Monospaced content uses JetBrains Mono, falling back to system monospace when absent. [Font declarations](../public/css/style.css) and [font references](../public/index.html) are the maintenance entry points.
+[Current] Body text uses the local Inter variable font, with Chinese falling back through system Chinese fonts. Monospaced content uses JetBrains Mono, falling back to system monospace when absent. [Font declarations](../public/css/style.css) and [font references](../public/index.html) are the maintenance entry points. Headings balance their line breaks and paragraphs avoid a lone last word.
 
-[Approved → decision 14] Size tiers live in the shared `:root` in [style.css](../public/css/style.css).
+[Approved] Text uses five sizes, plus one phone-only size. No other size is used, including chart ticks, badges and monospace text.
 
-| Tier | Variable | Use |
-|---|---|---|
-| 9 px | `--fs-micro` | Smallest chart marks and badges |
-| 10 px | `--fs-tiny` | Tick labels and compact badges such as draft and fleet link badges |
-| 10.5 px | `--fs-badge` | Chart annotations and dedicated context, mode, and price badges |
-| 11 px | `--fs-caption` | Compact descriptions and metadata |
-| 12 px | `--fs-small` | Regular descriptions and compact controls |
-| 12.5 px | `--fs-control` | Compact controls such as filters, toolbar actions, and menu options |
-| 13 px | `--fs-body-sm` | Compact body text and field labels |
-| 14 px | `--fs-body` | Body text |
-| 16 px | `--fs-title-sm` | Small headings |
-| 18 px | `--fs-title-md` | Intermediate headings |
-| 20 px | `--fs-title-lg` | Page headings |
-| 16 px | `--fs-input-mobile` | Text fields and selects at 760 px and below |
-| 14 / 16 px | `--c-input-fs` | Rich conversation question fields use the body tier on desktop and the mobile input tier at 760 px and below. |
+| Size / line height | Use |
+|---|---|
+| 12 / 16 px | Supporting information: times, chart axes, status badges, counts, version numbers |
+| 14 / 20 px | Body text, tables (header and cells), button and input text, card descriptions and footers; desktop message body uses 14 / 22 px |
+| 16 / 24 px | Card and section titles, conversation titles, dialog titles; on phones, the message body and every input (message, search, rename), so focusing an input does not zoom the page on iPhone |
+| 24 / 32 px | Page titles, on desktop and phone |
+| 40 / 44 px | Metric card numbers, used only in metric cards |
+| 32 / 36 px | Metric card numbers on phones; the only phone-only size |
 
-[Approved] Weight uses three tiers (Howard, TG topic 5950 msg 9680). The variable font still declares its supported weight range of 100–900.
+[Approved] Weights:
 
-| Tier | Variable | Use |
-|---|---|---|
-| 400 | `--fw-body` | Regular text |
-| 500 | `--fw-control` | Controls, configuration labels and unselected segments |
-| 600 | `--fw-strong` | Titles, emphasized text and selected segments |
+| Weight | Use |
+|---|---|
+| 400 | Body text, descriptions, metric numbers |
+| 500 | Values in label/value rows, option names, links |
+| 600 | Titles, buttons, status badges, the current page in navigation |
 
-[Approved → decision 15] Multiline text uses the applicable size and line-height pair. Other text inherits the root ratio. Vertically center single-line controls in their existing frames.
+[Approved] Metric numbers use the regular 400 weight. Table headers use the same 14 px size as cells and are told apart by the secondary text color. Gray text has three tiers (primary, secondary, tertiary; section 1.1); the tertiary tier stays at or above 4.5:1 in both themes. Numbers use tabular figures.
 
-| Tier | Variable | Use |
-|---|---|---|
-| 1.5 | `--lh-root` | Root and other multiline text |
-| 14 / 24 px | `--lh-body` | Multiline body and conversation text |
-| 12 / 18 px | `--lh-caption` | Descriptions and help text |
-| 13 / 20 px | `--lh-label` | Multiline labels and compact body text |
-| 1.2 | `--lh-control` | Single-line buttons, segmented controls, tabs and chips in their existing vertically centered frames |
-| 1.3 | `--lh-chart-label` | Chart labels |
-| 22 px | `--lh-diagram` | Diagram connector glyphs |
-| 1 | `--lh-close-glyph` | Modal close glyph |
-| 1 | `--lh-activity-pill` | Compact phone conversation activity pills |
-| 1.2 | `--lh-pill` | Small fleet and memory badges |
-| 16 px | `--lh-badge` | Question status and mode badges |
-| 18 px | `--lh-badge-bordered` | Bordered badges and fixed annotation counters |
-| 15 px | `--lh-badge-price` | Price badges |
-| 22 px | `--lh-composer-mobile` | Decision 4 exception for the mobile message input. The line box preserves the 44 px frame with the existing padding and borders. |
+[Approved] CSS declarations and inline styles in HTML and JS take font size, weight and line height from shared variables. Numeric values belong in the shared token definitions. Inherited sizes, zero for hidden labels and the font face's supported weight range (a font descriptor) are exempt.
 
-[Approved] CSS declarations and inline styles in HTML and JS use these variables for font size, weight and line height. Retain inherited sizes, the existing relative `0.92em` size and zero for hidden labels. Numeric values belong in shared token definitions. The font face's supported weight range is a font descriptor.
+### 1.4 Spacing, Radii and Shadows
 
-[Current] See the complete value snapshot for long-tail radii, shadows, borders, spacing, and icon overrides. Geometry, column widths, safe areas, and chart-specific values are outside bulk font-size or spacing-tier migrations.
+[Approved] Layout spacing uses multiples of 4 px: 4, 8, 12, 16, 20, 24, 32 and 40.
+
+| Spacing | Use |
+|---|---|
+| 4 px | Title to its description |
+| 8 px | Legends, label to value |
+| 12 px | Between controls in a row, between groups inside a card |
+| 16 px | Between cards; phone page margins |
+| 32 px | Between page sections |
+
+[Approved] Card padding and the gaps inside a card are in section 5. Values such as 10, 14, 18 and 22 px move onto this scale during migration. Safe-area formulas, chart geometry, 1 px graphic-alignment adjustments and negative margins that enlarge phone hit areas are not rounded.
+
+[Approved] Radii:
+
+| Radius | Use |
+|---|---|
+| 2 px | Chart marks |
+| 8 px | Small blocks |
+| 12 px | Cards, menus |
+| 16 px | Dialogs, message bubbles, phone bottom sheets |
+| Pill (999 px) | Buttons, inputs, search, segmented tracks and their options, badges |
+| Circle | Avatars, status dots |
+
+[Approved] Cards and panels have a 1 px border and no shadow. Only layers that float above the page have a shadow: dropdown menus, dialogs and hovered cards. Selection side lines and focus rings keep their meaning and are not replaced by shadows.
 
 ## 2. Control Dimensions and Same-Row Alignment
 
-[Approved] Buttons, inputs, search, dropdowns, dates, and segmented controls on the same row use the same height tier and are vertically centered. Compare the segmented control's **outer track** with other controls' outer frames; the inner selected block is inset by the padding. Heights within each row must be equal, with vertical centerline deviation no greater than 1 px.
+[Approved] Buttons, inputs, search, dropdowns, dates, and segmented controls on the same row use the same height and are vertically centered. Compare the segmented control's **outer track** with other controls' outer frames; the inner selected block is inset by the padding. Heights within each row must be equal, with vertical centerline deviation no greater than 1 px.
 
-[Current] Desktop Overview search is 26 px high and the segmented outer track is 22 px, both centered at 146.5 px: sharing a centerline does not make their heights equal. The Usage row has 32 px range and date controls and a 30 px Apply button; the chat sidebar has a 34 px track and 28 px Refresh button. Check heights and centerlines separately in these cases too.
+[Approved] Heights:
 
-[Current] The historical columns below record the final effective dimensions in the baseline version. Later styles may override earlier declarations; one variable does not prove site-wide consistency. The convergence column contains approved targets; historical values are not exceptions.
+| Control | Desktop | Phone (760 px and below) |
+|---|---|---|
+| Buttons, inputs, search, dropdowns, dates, segmented outer tracks | 36 px; small variant 32 px | Visible 32 or 36 px; inputs and search 44 px |
+| Icon-only buttons | 36 × 36 px, always square | Visible 32 or 36 px |
+| Table rows | 64 px | — |
+| Hit area of anything tappable | — | At least 44 × 44 px |
 
-| Family | Historical desktop values | Historical mobile values | Convergence requirements |
-|---|---|---|---|
-| Ordinary, primary, destructive buttons | Regular 30 px, small 26 px, settings 32 px | Many workbench controls have a 40 px minimum | [Approved → decisions 1,2,4] Desktop regular 30 px, compact 26 px; standardize ordinary mobile single-line interaction frames on 36 px |
-| Inputs, search, dropdowns, dates | Inputs 28 px; Overview search 26 px; dropdowns and dates commonly 32 px | Some have a 40 px minimum; Overview search outer frame remains 26 px | [Approved → decisions 1,2,4] Desktop regular 30 px, compact 26 px; standardize ordinary mobile single-line interaction frames on 36 px |
-| Segmented controls | Regular track 32 px, compact track 22 px, chat-list track 34 px | Tracks commonly 44 px | [Approved → decisions 1,2,4] Desktop regular 30 px, compact 26 px; standardize ordinary mobile single-line interaction frames on 36 px |
-| Large fields, question submit buttons | Scheduled-task fields 34 px; question family `--c-h` is 36 px | **Question family `--c-h` is 40 px**; field font size 16 px | [Approved → decision 3] Large fields and same-row buttons are 36 px on desktop and mobile; mobile question fields and submit buttons shrink from 40 px to 36 px |
-| Multiline inputs | Task description minimum 120 px; question textarea minimum 88 px | Grow with content and dedicated rules | [Current] Single-line heights do not apply |
-| Message composer and send | **Final effective height 40 px**, overriding the earlier 30 px | **Final effective height 44 px**; attachment width 40 px, send 44 × 44 px | [Current] Separate from the question `--c-h` family; decision 04 exception (msg 736): mobile message input, attachment button, and send button retain current sizes |
-| Icon buttons, links | Icons 30 × 30 px, small 24 × 24 px, top bar 32 × 32 px; Refresh 26 × 28 px; links follow content | Existing mobile targets 40/44 px | [Approved → decisions 1,2,4; TG topic 15 addendum] Resized desktop icon buttons are square: compact 26 × 26 px, regular and top bar 30 × 30 px; ordinary mobile single-line interaction frames 36 px, top-bar navigation icons remain 44 px |
-| Chip, tag, pill | Chip 26 px; tag outer frame 20 px (retained); pill minimum 24 px, connection pill 28 px | Interactive chips follow mobile touch-target tiers; passive status is not treated as a button | [Approved → decisions 2,4,5] Desktop workbench toolbar chips 26 px, ordinary mobile single-line interaction frames 36 px; question option chips retain 32 px on desktop and 36 px on mobile, outside the compact toolbar tier; passive pills 24 px, tags retain current sizes |
-| Switches, check controls | Switches 36 × 20 px, micro switches 22 × 12 px, check controls 16 × 16 px | More-menu switches 40 × 24 px; question options minimum 48 px | [Current] |
-| Navigation, multiline lists | Top bar 48 px, tabs 30 px, settings navigation 34 px, conversation list minimum 58 px | Top bar 52 px, bottom navigation 56 px, settings navigation minimum 44 px, menu items minimum 52 px | [Approved → decision 4] Mobile navigation elements such as settings navigation and top-bar icons remain 44 px; multiline options are not compressed; adjust other navigation only for same-row misalignment |
+[Approved] On phones, a control whose visible frame is smaller than 44 px extends its hit area to 44 × 44 px without growing visibly, and adjacent hit areas do not overlap. Measure visible geometry and hit geometry separately. Multiline inputs and multiline options are not compressed; textareas grow with their content.
 
-[Current] Dimension references: [workbench controls and search](../public/css/wb.css) lines 141–179,303; [question fields](../public/css/conversation.css) lines 1288–1310,1448; [final composer overrides](../public/css/conversation.css) lines 824,1704–1709.
-
-[Approved; source: Howard, TG topic 15, “follow your suggestion”] Icon-only buttons whose height changes with a row tier remain square: compact desktop 26 × 26 px, regular desktop and top bar 30 × 30 px, ordinary mobile 36 × 36 px, and mobile navigation 44 × 44 px. Width follows height, including small icons, group actions, toolbar icons and conversation header actions. Dedicated controls whose height is unchanged, such as the composer attachment button (40 × 44 px on mobile), retain their approved geometry.
-
-[Approved; source: Howard, TG topic 15, “follow your suggestion”] Question option chips remain 32 px on desktop; the 26 px compact tier applies to toolbar controls, not question options. Mobile question chips retain the approved 36 px tier.
+[Current] The message composer is 40 px high on desktop. On phones its input is 44 px high, the attachment button 40 × 44 px and the circular send button 44 × 44 px. These sizes already meet the phone rules and stay.
 
 [Approved] When top navigation and detail tabs already occupy separate rows, adjust them only if they are misaligned with other controls on their row. After wrapping, check each actual row separately; do not offset individual controls to compensate for a particular language.
 
-[Approved] The AI engine dropdown and Set as default button share the regular desktop height. At phone widths the dropdown fills its row, and the button or Default badge moves below. The dropdown and button use the regular mobile touch height. In the mobile conversation header, busy/idle activity pills retain their existing visible dimensions (22 px high); a transparent extension provides a centered 44 px-high click target matching navigation controls. Measure visible geometry and hit geometry separately for this exception; do not enlarge the visible pill to 44 px.
+[Approved] The AI engine dropdown and Set as default button share the regular desktop height. At phone widths the dropdown fills its row, and the button or Default badge moves below. In the mobile conversation header, busy/idle activity pills retain their existing visible dimensions (22 px high); a transparent extension provides a centered 44 px-high click target matching navigation controls. Measure visible geometry and hit geometry separately for this exception; do not enlarge the visible pill to 44 px.
 
 ## 3. Control Families and Interaction States
 
-[Current] Ordinary, primary, and destructive buttons each have default, hover, and pressed appearances. Selected, keyboard focus, disabled, and loading are distinct states; do not describe unimplemented states as existing component capabilities.
+[Approved] Controls are implemented with native HTML, CSS and JS, without a UI framework, and follow the WAI-ARIA Authoring Practices patterns for keyboard behavior. Every control works with the keyboard. Keyboard focus is a 2 px ring in the link color with a 2 px offset; a text input shows focus by turning its border into the same blue ring.
 
-| Family | Current default, hover, pressed, and selected states | Current focus, disabled, and loading states |
+| Family | Appearance | Behavior |
 |---|---|---|
-| Secondary / icon / link buttons | Ordinary buttons have panel backgrounds and borders; hover uses a pale background, darkens icons, and underlines links | Shared outline focus. Disabled opacities are 0.5 and 0.38 respectively, and links become muted. Settings actions use the loading treatment below. |
-| Primary / destructive buttons | Use their respective semantic colors, with corresponding darker/brighter hover and pressed colors | Workbench and questions have two focus treatments; question disabled opacity 0.45; existing submission flows disable controls while submitting |
-| Inputs / dropdowns / dates / search | Panel backgrounds in light theme, recessed rich-form backgrounds in dark; rich-form borders darken on hover and use danger color on error | Workbench outlines and rich-form rings coexist; disabled fields retain readable values; loading hints are usually adjacent |
-| Menu rows (phone More menu) | Transparent rows with a dimmed icon; hover uses a pale background; switch rows show on/off with the switch | 2 px inner focus; disabled rows 0.5 opacity with a default cursor and no hover background; no loading state |
-| Segmented controls | Recessed track, transparent unselected options; pale hover background; raised selected option with a light shadow and heavier text | 2 px inner focus and disabled opacity 0.5. The Settings session-mode segment uses the loading treatment below. |
-| Chip / question options | Selected filter chips use a pale accent background; question options have hover, pressed, and selected borders and backgrounds | Question focus follows native check controls; disabled options 0.55, check controls 0.5; loading is handled by the owning submission flow |
-| Tag / pill | Tags are compact metadata; runtime pills combine dots, hollow or dashed styles with text | Passive labels have no interaction focus or loading state; clickable pills behave as actual buttons |
-| Switches | Gray track means off, accent means on; thumb moves; hovering the sound switch does not change its on/off meaning | Keyboard focus exists; disabled and loading appearances are not fully unified and must not be claimed as fully covered |
+| Buttons | Pill-shaped, 14 px text at weight 600. Primary: primary-action fill. Secondary: light fill, no border. Ghost: transparent. Text link: link color, no frame. At most one primary button per area | Hover darkens slightly. While busy, a spinner replaces or precedes the label, the button keeps its width and `aria-busy="true"`, and it cannot be pressed again |
+| Danger buttons | The danger-button colors in section 1.1 | Only inside confirmation dialogs |
+| Disabled controls | Disabled buttons use the light fill with tertiary text, without opacity; disabled switches fade to 50%; disabled fields keep their value readable | When a permission is the reason, the reason is written next to the control where it can be seen (for example “Requires owner” beside a switch), not only in a tooltip. Disabled text is exempt from the 4.5:1 rule |
+| Switches | On is the primary-action color (white in dark theme), never orange | Takes effect immediately; Space toggles; clicking the label toggles |
+| Segmented controls | Pill-shaped recessed track in the light fill; the selected option is a raised card-colored pill with a thin outline | Switches a view; Left and Right arrow keys move the selection |
+| Radio options (question cards) | Option cards; the selected option has a primary-action frame and dot | Arrow keys move the selection |
+| Inputs and search | Pill-shaped; tertiary-text placeholder | Focus turns the border into the blue ring |
+| Filter dropdowns (for example All states) | Pill button; a floating menu with a 12 px radius and a shadow; the selected item has a check | Enter, Space or Down on the button opens it with focus on the selected item (the first item when none); Up and Down move; Enter or Space chooses, closes the menu, shows the choice on the button and returns focus to it; Escape or Tab closes; Escape returns focus to the button; a click outside closes |
+| Action menus (⋯) | Same menu; no selected state; a destructive item comes last, in red text, below a separator | Same keys; choosing an item runs it and closes the menu; a destructive item asks for confirmation first |
+| Status badges | Pill with the state's badge fill and badge text, 12 px at weight 600, always with the state word | Passive; not focusable unless it is an actual button |
+| Counts and small tags | Neutral gray fill, 12 px | Passive |
+| Tooltips | Small label in the primary-action colors | Only for icon-only buttons; appears after 0.3 s of hover and on keyboard focus; adds information but never holds something the user must know |
+| Icon-only buttons | 36 × 36 px | Always have an accessible name; same focus ring |
+| Dialogs | Native `dialog`, 16 px radius, shadow | Opens with focus on Cancel; Escape closes; the page behind cannot be used; on close, focus returns to the control that opened it |
+| Top navigation | Current page: weight 600 and the orange underline, the only orange on the page | Desktop at the top; phones use the bottom bar (section 6) |
+| Chart pieces | States use green, amber, red and gray; quantities and usage use chart blue; usage at 80% or more turns amber | Activity bars draw only busy, waiting and error spans, not idle. Every mini chart has a text equivalent: a legend, a percentage or screen-reader text |
 
-[Approved] Segmented controls retain the established colors: recessed track, raised selected surface, light shadow, and normal/selected font weights 500/600. Do not restore a solid accent-colored selected background. [Shared rules](../public/css/wb.css) lines 1597–1633 define the colors; geometry follows section 2.
+[Approved] Segmented controls never use a solid accent-colored selected background. [Shared rules](../public/css/wb.css) lines 1597–1633 define the current colors; geometry follows section 2.
 
 [Current] In Settings, a confirmed engine upgrade, session-mode switch, default-engine change, or model and effort save disables its button while the request is pending. The loader replaces an existing button icon or appears before the label. The busy button has `aria-busy="true"`, and the loader stays visible without rotating when reduced motion is requested. During a session-mode switch only the chosen segment shows the loader and both segments are disabled. AI engine model settings feedback wraps below its action row. Other results wrap beside the associated control. Success clears after five seconds, and a failure with its reason stays until retry. Engine feedback is visible while that engine is selected. The upgrade button stays busy through Core restart admission. The upgrade result and any restart failures share one notice. See [Settings action styles](../public/css/wb.css) and [action feedback](../public/js/action-result.js).
 
@@ -210,8 +180,6 @@ Host details use the existing account quota grid for named pools, with separate 
 [Approved] Confirmation dialogs are titled with their action ("Switch session mode", "Uninstall terminal observer") and use the names shown on screen, never internal values such as `single`/`multi`. The red destructive confirm button is only for deleting, revoking, clearing revoked keys, uninstalling the terminal observer, removing a machine, detaching session hosting, and actions that interrupt running work (switching the default engine or the session mode, restarting a session, and upgrading an engine with affected or unverified running sessions). Saving default models, effort, idle reclaim or the time zone, restarting services for the time zone, upgrading with a known empty affected-session list, and disabling the terminal observer use the primary button. Approved (TG topic 5950).
 
 [Current] The conversation delete confirmation (not the draft one) shows one unticked option, 「先中断正在进行的工作」 / “Interrupt current work first”, between the text and the actions; its 16 px checkbox and label use the body-small size with an 8 px gap. Ticking it stops the running work at once and cancels queued messages for that deletion, and every retry of the same deletion keeps the choice without asking again. While such a deletion runs, the row reads 「正在停止当前工作并删除…」 instead of 「正在等待当前工作结束并删除…」.
-
-[Approved → decisions 19,20,21] Migrate disabled opacity, button focus, and input focus according to decisions 19,20,21; retain current segmented focus and loading treatments. Interaction-state source references: [workbench](../public/css/wb.css), [question controls](../public/css/conversation.css), [question submission](../public/js/wb/chat-questions.js).
 
 ## 4. Icons: One Set and Clear Click Targets
 
@@ -225,9 +193,54 @@ Host details use the existing account quota grid for named pools, with separate 
 
 ## 5. Layout: Readable Content and Discoverable Actions
 
+### 5.1 Overview Metric Cards
+
+[Approved] Below the page title, Overview shows three metric cards in one row, followed by an All groups card that holds the group table and its count:
+
+- **Groups:** running groups out of all groups, a status share bar with its legend (Busy, Waiting, Error, Idle, Asleep), and a footer naming the groups that need attention.
+- **Cost today:** cost since midnight with its change versus yesterday, 24 hourly bars (earlier hours in the past shade, the current hour in the current shade), and a footer with the last seven days' cost.
+- **System:** CPU, memory and disk meters, and a footer with the session pool.
+
+[Approved] The All groups table header carries the activity-bar legend, and each row has a screen-reader summary of its activity. A context value at 80% or more turns its bar amber and shows a High label. On phones the cards stack in the same order.
+
+[Approved] Every metric card has five layers, top to bottom:
+
+| Layer | Rule |
+|---|---|
+| Title row | 16 px at weight 600, single line with an ellipsis; a chevron at the right, always kept, shows that the whole card opens a page |
+| Description | 14 px secondary text stating the number's scope (for example Running now, Since 00:00); single line with an ellipsis |
+| Number | 40 px at weight 400 (32 px on phones); a unit in 14 px secondary text; an optional small trend beside it (for example ▲ 18% vs yesterday) |
+| Mini chart | One chart, 60 px high on desktop so card bottoms line up. States use a share bar with a legend, quantities use small bars, usage uses thin meters |
+| Footer | Above a divider, one most useful detail: label left, value right. The label does not shrink; the value stays on one line with an ellipsis, and its full text is in the tooltip and the screen-reader text. Everything else lives on the page the card opens |
+
+[Approved] Card geometry: padding 20 px top, 24 px left and right, 16 px bottom on desktop; 16 px on every side on phones. Radius 12 px, 16 px between cards. Inside a card: title to description 4 px, description to number 12 px, number to chart 20 px (16 px on phones), 8 px inside the chart, chart to divider 16 px (12 px on phones), divider to footer text 12 px.
+
+[Approved] The whole card is one link. On hover its border darkens and the chevron moves 2 px right; keyboard focus shows the 2 px blue ring; screen readers hear one sentence (for example “Groups: 4 running of 9. Open groups”).
+
+### 5.2 Conversations Page
+
+[Approved] The conversation list column is titled in the 24 px page-title size, like the Overview title. From 761 px wide (desktop layout) the column is a fixed 336 px and does not shrink, and the conversation area is at least 425 px wide. When the header row is short of space, the long title is cut with an ellipsis first; the New button does not shrink. Conversation names and previews are single lines with an ellipsis. The selected row is a card-colored block with a thin outline. An Asleep conversation's avatar uses the gray fill with a secondary-text letter beside the Asleep badge; the row is not faded with opacity.
+
+### 5.3 Loading, Empty and Error States
+
+[Approved] Every card, list and table handles these states the same way: first say what happened, then offer the next step.
+
+| Case | Treatment |
+|---|---|
+| First load | Gray placeholder bars with the same shape and height as the real content |
+| First load failed (nothing loaded yet) | The placeholders give way to an error explanation and a Retry button, for example “Couldn’t load groups. The Dashboard can’t reach the agent right now.” |
+| Refresh failed with earlier content | The earlier content stays; one line above it says so and offers Retry, for example “Couldn’t refresh · Showing data from 2 min ago” |
+| Nothing exists yet | One sentence and an optional next step, for example “No conversations yet” with New conversation |
+| A filter leaves no results | Say that the filter caused it and offer Clear filters, for example “No groups match ‘billing’” |
+| Sending failed, then retrying | The message stays in place, with Not sent below it and a separate Retry; while retrying it shows Sending… |
+
+[Approved] Placeholder bars wait only for content (a page, list or card loading for the first time); spinners wait only for the result of an action (send, save, submit). The two are never mixed. A page with content is never cleared: a failed refresh uses the third case, and a successful background refresh shows nothing. “Nothing exists yet” and “a filter leaves no results” use different copy, and the second always offers Clear filters. An error explanation says what failed and what it affects; Retry is a secondary button; one failure shows one message, never a stack of notices.
+
+### 5.4 Page and Feature Rules
+
 [Current] On desktop, hover or keyboard focus reveals Copy beside Quote for ordinary sent and received messages. Copy uses the message’s readable text, including attachment names. The action shows a checkmark and Copied for two seconds after success. Clipboard errors show a localized text-selection instruction.
 
-[Approved, zylos-core #2155 §8] Speech appears only when `GET /api/capabilities/v1` reports the capability available. With speech-to-text, an 18 px microphone icon button sits before Send at the control height (40 × 44 px transparent on phones, like Attach), only while the composer is writable. Clicking starts dictation; while listening the icon becomes Stop in the error color, and starting or finishing shows the spinning loader (static with reduced motion). During dictation the input is read-only and Send is disabled; the input's own text is transparent and an overlay aligned to it draws committed text in the normal color and not-yet-final text muted, so interim words appear inside the input. Only committed text enters the draft; unfinished words are dropped when dictation ends. Switching conversation or leaving the page cancels dictation and keeps what was committed. With text-to-speech, agent replies get a 13 px Read aloud icon before Quote, revealed with Quote on hover or focus (36 × 36 px and always visible on phones, before Copy); it shows the loader while preparing, Stop while playing, and one reply plays at a time. Read aloud speaks the reply's readable text without code blocks or Markdown markers. Dictation errors show one localized line in the composer's notice area; a read-aloud error shows as one caption-size line in the error color beside that reply's Read aloud button, so it is visible where the conversation has no composer.
+[Approved, zylos-core #2155 §8] Speech appears only when `GET /api/capabilities/v1` reports the capability available. With speech-to-text, an 18 px microphone icon button sits before Send at the control height (40 × 44 px transparent on phones, like Attach), only while the composer is writable. Clicking starts dictation; while listening the icon becomes Stop in the error color, and starting or finishing shows the spinning loader (static with reduced motion). During dictation the input is read-only and Send is disabled; the input's own text is transparent and an overlay aligned to it draws committed text in the normal color and not-yet-final text muted, so interim words appear inside the input. Only committed text enters the draft; unfinished words are dropped when dictation ends. Switching conversation or leaving the page cancels dictation and keeps what was committed. With text-to-speech, agent replies get a 13 px Read aloud icon before Quote, revealed with Quote on hover or focus (on phones it sits in the message’s ⋯ menu, section 6); it shows the loader while preparing, Stop while playing, and one reply plays at a time. Read aloud speaks the reply's readable text without code blocks or Markdown markers. Dictation errors show one localized line in the composer's notice area; a read-aloud error shows as one caption-size line in the error color beside that reply's Read aloud button, so it is visible where the conversation has no composer.
 
 [Current] On desktop, the live conversation activity area reuses the AI message avatar, author and time styles, with the same avatar and body columns. It has no quote action or delivery status. Its time is the later of the recorded activity start and the anchor message timestamp, so it never precedes the message immediately above it. The activity start comes from `working.main.since`, otherwise `working.since`; queued input uses the presentation's unanswered-message start, child-only work can use its subtask start, and handled input uses `awaiting.since`. A newer incoming message or interim reply advances the header time to that anchor's recorded timestamp when the activity started earlier. It uses the instance time zone, never the browser's current time, and adds no timestamp storage. The header is removed with the activity area when nothing remains to show.
 
@@ -259,7 +272,7 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Current] Workbench engine labels use the registered product names Claude, Codex, and Antigravity. Fleet quota bars identify the engine the quota belongs to. A newer peer’s unknown engine ID appears with its first letter capitalized.
 
-[Current] Cards and tables distinguish hierarchy through heading rows, borders, and whitespace. Empty states, errors, and loading hints belong in their page's content area; see section 7 for copy and section 3 for loading appearance.
+[Current] Cards and tables distinguish hierarchy through heading rows, borders, and whitespace. Empty states, errors, and loading hints belong in their page's content area; see section 5.3 for loading, empty and error states, section 7 for copy and section 3 for loading appearance.
 
 [Current] Overview separates running and offline groups with the existing segmented-control family. The mutually exclusive primary status and independent queue, blocking, capacity, start-failure, unreadable and no-response flags share the row's status area; flags stack or wrap within that cell. Loading more offline rows preserves the loaded depth on refresh. Fleet cost summaries and cards show today and seven-day costs; they have no session-cost cell or tooltip. Instance cards omit Origin child-agent badges and counts, model, effort, context percentage and rotation threshold in both plain and technical views; they require no Origin-detail request for those removed displays. Offline groups waiting for capacity keep the readable waiting-slot explanation in plain detail. Group details show today and seven-day usage; the Usage page includes the weighted cache-hit curve alongside the existing charts. In the Usage summary, the cost total's muted "Including Other $X" line folds open, with a trailing 13 px chevron that turns down, to one caption row per caller (components by name, memory dreaming, conversation naming, inference without a component, other callers by name, unlabeled) with its cost right-aligned in tabular figures, behind a 2 px line rule. It starts folded, keeps the reader's choice while the page stays open, and folds again when the page is left or another instance is chosen; at 390 px the rows span the card with costs under the number. An answer without the breakdown or with nothing to split shows the plain line; one without `otherCost` shows no line.
 
@@ -271,7 +284,7 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Approved] The 390 px mobile interface must not have unintended overflow, clipped text, or obscured actions. Check touch targets separately from visible graphics; wrapped toolbars must still satisfy same-row height and centerline requirements.
 
-[Current] At 760 px and below, bottom navigation shows Overview, Chats, Usage, and More. With another agent configured, Fleet appears first and takes the place of the Agent Fleet row in More. More lists Schedule, Memory, Settings, and, when applicable, Agent Fleet, followed by the Technical details and Dark theme switches. More stays selected on Schedule and Memory, and the top bar shows the current page title. The Terminal observer opens from session group details in Technical details mode on desktop and mobile.
+[Current] At 760 px and below, bottom navigation shows Overview, Chats, Usage, and More. With another agent configured, Fleet appears first and takes the place of the Agent Fleet row in More. More lists Schedule, Memory, Components, Settings, and, when applicable, Agent Fleet, followed by the Technical details and Dark theme switches. More stays selected on Schedule and Memory, and the top bar shows the current page title. The Terminal observer opens from session group details in Technical details mode on desktop and mobile.
 
 [Current] At 760 px and below, Schedule opens to Overview (statistics, seven-day deliveries, and the upcoming timeline). Tasks shows the filters and list, and its tab displays the total task count. Both tabs share the New task action when editing is allowed. Touching a timeline dot or band shows its task label beside it. Tapping the label opens the detail. At wider widths, both sections are visible together. Mouse and keyboard activation open the detail directly.
 
@@ -281,7 +294,7 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Current] More → Settings opens a full-width list of sections in desktop order. Each row has a section icon, title, short description and chevron, with an unsaved price count when applicable. The row and the square Back to sections button each have a minimum 44 px target. In a section, the Back button and title stay under the top bar while the page scrolls. Returning to the list keeps unsaved changes. Agent Fleet displays instance status and layout controls. Machine management is available in Settings under Other machines. Conversation focus mode hides the workbench top bar and bottom navigation; the message input area handles safe areas and keyboard space separately.
 
-[Approved → decisions 3,4,13] Ordinary mobile single-line controls (buttons, inputs, search, dropdowns, dates, segmented outer tracks, interactive chips, and icon actions) have a minimum interaction frame of 36 px and are standardized on 36 px; large fields and same-row submit buttons are also 36 px. Navigation elements such as settings navigation and top-bar icons remain 44 px. Mobile composer is the decision 04 exception (msg 736): retain the 44 px-high message input, 40 × 44 px attachment button, and circular 44 × 44 px send button. Do not compress multiline options; textareas continue growing with content. Retain negative margins that enlarge mobile hit areas; preserve existing page behavior for wrapping and grouping entry points.
+[Approved] At 760 px and below: cards stack with 16 px page margins; page titles are 24 px, metric numbers 32 px, and the message body and every input 16 px, while other text keeps its desktop size. Every tappable element has a hit area of at least 44 × 44 px (section 2); inputs and search are 44 px high. Host status sits to the right of the page title. The More panel closes on a tap on the scrim, on Escape, on choosing an item and on a second tap on More; while it is open, focus moves into it and Tab stays inside; when it closes, focus returns to More. A message's actions (Copy, Quote, Read aloud) sit behind one tappable ⋯ in its metadata row instead of relying on hover. Retain negative margins that enlarge phone hit areas; preserve existing page behavior for wrapping and grouping entry points.
 
 [Approved] Existing conversations with group details expose the same AI configuration editor beside Send on desktop, above the compact footer for external channels, and in a bottom sheet on phones. On phones, focusing the message input expands the composer to a full-width input row and an attachment, configuration and send row below. Closing the editor or leaving the composer restores the single row. External channels show the configuration button in a 40 px footer plus any safe-area inset. The button uses the group detail summary, and both surfaces reread saved settings. Read-only groups can open the editor with Save disabled. Drafts without a session group have no button.
 
@@ -289,11 +302,11 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Current] Dedicated layout references: [mobile navigation](../public/js/wb/mobile-navigation.js), [workbench media queries](../public/css/wb.css), [conversation media queries](../public/css/conversation.css). For fixed input areas, also check safe areas, visible height, back actions, and keyboard opening. Intentional internal scrolling in charts or tables must stay within their containers.
 
-[Current] On phones, Settings' price and key tables keep every column and scroll sideways inside their card. While columns are still hidden to the right, the right edge fades out ([scroll hint](../public/js/wb/scroll-hint.js) sets `data-more-right`); scrolled to the end, the fade is gone. Markdown tables in conversation messages scroll inside their own box, with cells at their natural width up to 18em, so a wide table does not squeeze its cells to one character per line. Text fields, number fields and dropdowns are 16 px on phones (decision 14), so focusing one does not zoom the page.
+[Current] On phones, Settings' price and key tables keep every column and scroll sideways inside their card. While columns are still hidden to the right, the right edge fades out ([scroll hint](../public/js/wb/scroll-hint.js) sets `data-more-right`); scrolled to the end, the fade is gone. Markdown tables in conversation messages scroll inside their own box, with cells at their natural width up to 18em, so a wide table does not squeeze its cells to one character per line. Text fields, number fields and dropdowns are 16 px on phones (section 1.3), so focusing one does not zoom the page.
 
-[Approved, TG topic 5950 msg 7034] At 760 px and below, ordinary AI replies fill the message stream. Plain text and Markdown use the stream surface, while forms, choices, charts and other rich blocks keep their own cards. The single metadata row follows the content with a 36 × 36 px Copy action, the time and the active quote marker. The working area also drops the avatar and author and places its time below the activity. AI reply text supports native selection, and swiping left still quotes it.
+[Approved, TG topic 5950 msg 7034] At 760 px and below, ordinary AI replies fill the message stream. Plain text and Markdown use the stream surface, while forms, choices, charts and other rich blocks keep their own cards. The single metadata row follows the content with the time, the active quote marker and the ⋯ action that holds Copy, Quote and Read aloud (section 6). The working area also drops the avatar and author and places its time below the activity. AI reply text supports native selection, and swiping left still quotes it.
 
-[Current] Multi-series conversation time charts use a wrapping HTML legend below the plot. The series buttons use the regular 30 px desktop and 36 px mobile minimum heights and keep the series swatches. A crossed-out label marks a hidden series, and the last visible series has a disabled button. Show all appears while any series is hidden. The data disclosure lists every series. When a chart repeats a series key, each button controls its own series by position and the selection lasts only while that chart is open.
+[Current] Multi-series conversation time charts use a wrapping HTML legend below the plot. The series buttons use the regular control height (section 2) and keep the series swatches. A crossed-out label marks a hidden series, and the last visible series has a disabled button. Show all appears while any series is hidden. The data disclosure lists every series. When a chart repeats a series key, each button controls its own series by position and the selection lasts only while that chart is open.
 
 [Current] Line charts label each visible series' last value 9 px right of its last point. When lines end close together, the labels are spread to keep their centres 15 px apart, in the same top-to-bottom order as the lines, centred on where the lines end and kept within the plot area. A moved label gets a 1 px leader in its series colour from the edge of the end point to just before the text; leaders are drawn beneath all labels. Labels that do not collide stay level with their points.
 
@@ -358,6 +371,8 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Current] A cancelled inbound message has a neutral close icon and the localized Cancelled label in the message status row. Its delivery state is final, so the row has no status-check action.
 
+Claude rotation settings label the threshold as a percentage of the model window. Settings show any compaction warning or missing-estimate explanation in the save result. Group details show a running session's warning next to its configuration.
+
 [Current] The AI engine card lists each engine and its sign-in state in one dropdown. It opens on the saved default, which is identified in the option text and with an adjacent Default badge. Selecting a different engine shows Set as default and switches the version and model settings shown. A successful switch moves the badge in place. A rejected switch shows the Core error beside the dropdown and keeps the selection available to retry. Model settings keep separate drafts and save or undo only the selected engine’s changes.
 
 [Current] Saving a default engine or model refreshes the running groups and their overrides before choosing whether to ask. If running sessions inherit the default engine, saving a different engine opens the restart confirmation with the affected count. With a complete list and zero affected sessions, the card saves directly. The saved result appears next to the engine selector and shows each rejected or unverified immediate restart with its session name and Core reason. Long names and reasons wrap inside the card.
@@ -374,7 +389,7 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 [Current] Runtime, connection, login, and delivery use distinct business copy; preserve the distinctions above.
 
-[Approved → decision 22] Standardize Chinese loading copy on “…”; retain “...” in English. Errors state the outcome before the action. Migrate only in PRs authorized to change copy, preserving interpolation and action conditions.
+[Approved] Chinese loading copy uses “…”; English keeps “...”. Errors state the outcome before the action. Copy changes only in PRs authorized to change copy, preserving interpolation and action conditions.
 
 [Current] Automatic naming and deletion safety checks explain permission refusals without suggesting a retry. Naming retains its existing network/unknown-result and temporary-failure messages; raw error details remain folded in the technical view. These explanations share the scheduled-task permission mapping. Scheduled-task permission refusals show only the localized explanation, without appending the raw server message; other error details retain their existing formatting.
 
@@ -390,16 +405,18 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 ## 8. Review Checklist and Browser Gates
 
-[Approved] Read this document before every visual change, check delivery against all eight sections, and update affected rules. The approved requirements in the decision list govern the 22 decisions; historical values help locate migrations. Documentation-only changes do not introduce product mechanisms or site-wide tests.
+[Approved] Read this document before every visual change, check the delivery against the design principles and sections 1–7, and update affected rules. Documentation-only changes do not introduce product mechanisms or site-wide tests.
 
 ### 8.1 Self-Review of All Affected Visual Areas
 
-- [ ] [Approved] Identify the rules for colors, radii, shadows, spacing, fonts, dimensions, states, icons, layout, responsiveness, and copy individually; changes match approved values, with a clear purpose for each exception.
+- [ ] [Approved] Each changed area passes the four design principles. Colors follow their roles in section 1.1; orange appears only under the current page in the top navigation; a row carries at most one red signal.
+- [ ] [Approved] On migrated pages, text uses only the sizes in section 1.3 (12, 14, 16, 24, 40 px and the phone 32 px) and the weights 400, 500 and 600. Spacing, radii and shadows follow section 1.4.
+- [ ] [Approved] Text contrast is at least 4.5:1 in both themes, measured with any opacity applied (disabled controls excepted); every colored mark comes with text or a legend.
 - [ ] [Approved] Record the page, row, controls, outer-frame heights, and centerlines for every actual row of mixed controls; outer-frame heights within each row are equal, centerline deviation ≤ 1 px, and segmented comparisons use the outer track rather than only the inner buttons.
 - [ ] [Approved] Provide static screenshots for each changed page at 1280/390 px × light/dark, without hover or focus; cover the pages, tabs, menus, and drawers actually changed, and put images and measurement tables in the PR description.
-- [ ] [Approved] Check actual hover, keyboard focus, selected, disabled, loading, and error states by family; mark families without the relevant capability as not applicable. Static styles alone do not prove interactions pass.
-- [ ] [Approved] At 390 px, verify no unintended horizontal scrolling, text clipping, or obscured buttons; menus open and close, and keyboard focus is visible. Record graphic dimensions and hit areas separately. Ordinary mobile single-line interaction frames are 36 px; large fields and same-row buttons are 36 px on desktop and mobile. Mobile navigation elements such as settings navigation and top-bar icons remain 44 px. Under the decision 04 exception (msg 736), mobile composer retains a 44 px-high input, 40 × 44 px attachment button, and circular 44 × 44 px send button. Do not compress multiline options; textareas grow with content, and negative margins for mobile touch-target expansion remain.
-- [ ] [Approved] UI uses a single icon set without emoji icons; icon-only actions have names and resized buttons have equal width and height (desktop compact 26 × 26 px, regular/top bar 30 × 30 px; TG topic 15); question option chips remain desktop 32 px; the interface has no development-plan numbers or internal jargon; delivery and execution states remain distinct.
+- [ ] [Approved] Check actual hover, keyboard focus, selected, disabled, loading, and error states by family (section 3), and the loading, empty and error cases in section 5.3 that the change touches; mark families without the relevant capability as not applicable. Static styles alone do not prove interactions pass.
+- [ ] [Approved] At 390 px, verify no unintended horizontal scrolling, text clipping, or obscured buttons; menus open and close, and keyboard focus is visible. Record visible dimensions and hit areas separately: every hit area is at least 44 × 44 px and adjacent ones do not overlap; inputs use 16 px text.
+- [ ] [Approved] UI uses a single icon set without emoji icons; icon-only actions have names and are square (36 × 36 px on desktop); the interface has no development-plan numbers or internal jargon; delivery and execution states remain distinct.
 - [ ] [Current] For charts, check text, gridlines, series, and tooltips in both themes; for existing animations, check that states remain readable with reduced motion.
 
 ### 8.2 Required Browser Assertions for Height Implementation
@@ -413,7 +430,7 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 | Scheduled tasks | Segmented outer track, dropdowns, search, or other controls in the filter row |
 | Conversations | Top switch outer track and same-row actions |
 
-[Approved] Also assert the approved size tier independently of the CSS tokens: desktop compact 26 px, regular 30 px, large fields 36 px; ordinary mobile controls 36 px and mobile navigation 44 px. Check search inputs remain inside their outer frame. Assert changed icon-only button widths equal their heights, and record their identities and dimensions in the survey. Include configuration and rename states, and record the engine dropdown row, activity visible/hit geometry, question family, composer, multiline, and content/navigation exceptions explicitly. Equal peer heights alone do not establish the correct tier.
+[Approved] Also assert the approved sizes independently of the CSS tokens: desktop controls 36 px, small controls 32 px, icon-only buttons 36 × 36 px; phone inputs 44 px and phone hit areas at least 44 × 44 px. Check search inputs remain inside their outer frame. Record changed icon-only buttons with their identities and dimensions. Include configuration and rename states, and record the engine dropdown row, activity visible/hit geometry, composer, multiline, and content/navigation exceptions explicitly. Equal peer heights alone do not establish the correct size.
 
 [Approved] The same assertions must fail against the old CSS. Review mutation tests provide the negative control; do not rewrite product source at runtime to introduce errors. Tests call actual product entry points rather than re-evaluating source code.
 
