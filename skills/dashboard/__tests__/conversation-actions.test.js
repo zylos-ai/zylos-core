@@ -133,6 +133,13 @@ test('a new conversation sends its chosen configuration with the first message o
   assert.equal(Object.hasOwn(posts(calls)[1], 'launchConfig'), false);
 });
 
+test('a page that cannot write, such as single-session mode, does not choose a configuration', async () => {
+  const { state } = fixture(path => path === '/api/instance' ? { session_mode: { sessionMode: 'single' } } : undefined);
+  await state.open(); await state.select('d:N');
+  assert.equal(state.snapshot().canWrite, false);
+  assert.equal(state.setLaunchConfig({ runtime: 'codex' }), false);
+});
+
 test('a first send with an open outcome freezes its configuration, and the retry repeats it', async () => {
   const pair = { runtime: 'codex', model: 'gpt-5', effort: 'low' };
   const { state, calls } = fixture((path, options) => options?.method === 'POST' && path.endsWith('/send')
