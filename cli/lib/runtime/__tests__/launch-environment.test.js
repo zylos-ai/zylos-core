@@ -21,13 +21,20 @@ function runLaunchScript(t, { root, env, childCode, shellEnv = {} }) {
   t.after(() => script.cleanup());
   const result = JSON.parse(execFileSync('/bin/sh', [script.file], {
     cwd: root,
-    env: { PATH: '/usr/bin:/bin', ZYLOS_RUN_ID: 'fixture', ZYLOS_MODEL_CONFIG: '{}', ...shellEnv },
+    env: { PATH: '/usr/bin:/bin', ...shellEnv, ZYLOS_RUN_ID: 'fixture', ZYLOS_MODEL_CONFIG: '{}' },
     encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL',
   }));
   assert.equal(fs.existsSync(script.file), false);
   return result;
 }
 
+// Integration boundary: fixed environment from the real Claude adapter ->
+// environment policy -> generated shell -> Node child, with no tmux, PM2,
+// database or native runtime. Run when runtime fixed values, environment
+// precedence, clean/compat selection or launch-script environment serialization
+// change. Otherwise these cases can be skipped in a targeted run.
+// Each case constructs its parent environment with a temporary HOME and
+// supplies it explicitly instead of reading process.env for those values.
 for (const [mode, modeDotenv] of [['clean', ''], ['compat', 'ZYLOS_CLEAN_ENV=false\n']]) {
   for (const [source, parentEnv, sourceDotenv] of [
     ['missing', {}, ''],
