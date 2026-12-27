@@ -324,7 +324,7 @@ export function mountConversationPage({
     }
   }, 'plus', 'wb-btn wb-btn-primary conversation-create');
   // The list heading shows the short label so the page title keeps its room; the button's name stays the full one.
-  create.querySelector('span').textContent = t('chat.createShort');
+  actions.find(entry => entry.button === create).shortKey = 'chat.createShort';
   const externalSection = node('div', undefined, 'conversation-external-section');
   externalSection.append(icon(document, 'lock'), node('span', t('chat.page.externalSection')));
   const searchInput = node('input', undefined, 'wb-input conversation-search');
@@ -2273,9 +2273,10 @@ export function mountConversationPage({
     for (const {
       button,
       title,
-      key
+      key,
+      shortKey
     } of actions) {
-      text(title, label(key));
+      text(title, label(shortKey ?? key));
       button.setAttribute('aria-label', label(key));
     }
     text(gapLabel, t('chat.page.historyGap'));
