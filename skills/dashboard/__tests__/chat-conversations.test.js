@@ -493,3 +493,16 @@ test('a restarted sender rejects changes while the configured first result remai
   assert.equal(f.counts.receive, 1);
   assert.equal(f.conversations.get(draft.localId).state, 'unknown');
 });
+
+test('configured first send checks draft authorization before validating the configuration', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  await assert.rejects(f.sender.send(draft.id, {
+    content: 'first', launchConfig: { runtime: 'codex', model: 'fixture-model' },
+  }, {
+    authorize: row => {
+      assert.equal(row.localId, draft.localId);
+      return { status: 403, error: 'chat_conversation_forbidden' };
+    },
+  }), { statusCode: 403, code: 'chat_conversation_forbidden' });
+  assert.equal(f.counts.receive, 0);
+});

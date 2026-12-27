@@ -216,3 +216,21 @@ test('configured first receive rejects a missing AGY CLI even with a valid model
   });
   for (const table of tables) assert.equal(count(db, table), 0, table);
 });
+
+test('configured first receive rejects unsupported runtime before looking up its CLI', async t => {
+  const { db, store } = fixture(t);
+  mkdirSync(path.join(SKILLS_DIR, 'dashboard'), { recursive: true });
+  const executableLookups = [];
+  await assert.rejects(receive(['--channel', 'dashboard', '--endpoint', 'draft', '--session-group', 'draft', '--content', 'first'], {
+    db: store,
+    readSessionMode: () => ({ mode: 'multi', keyPresent: true }),
+    runtimeExecutable: runtime => {
+      executableLookups.push(runtime);
+      throw Object.assign(new Error('fixture missing executable'), { code: 'RUNTIME_NOT_INSTALLED' });
+    },
+  }, { launchConfig: { runtime: 'no-such-runtime' } }), {
+    code: 'launch_config_invalid', reason: 'RUNTIME_UNSUPPORTED', persisted: [],
+  });
+  assert.deepEqual(executableLookups, []);
+  for (const table of tables) assert.equal(count(db, table), 0, table);
+});
