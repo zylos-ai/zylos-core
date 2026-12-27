@@ -89,12 +89,8 @@ export function createConversationConfig({ document, t, request, identity, writa
     if (current.draft) {
       anchor.hidden = !writable();
       button.disabled = draft.frozen;
-      void loadSummary(draft.launchConfig?.runtime ?? instance?.default_runtime);
-    } else {
-      button.disabled = false;
-      // A stopped conversation that follows its engine's default model names that engine's current default.
-      if (!['running', 'starting'].includes(row?.presence) && row?.target?.model === 'default') void loadSummary(row.target.runtime);
-    }
+    } else button.disabled = false;
+    void loadSummary(summaryRuntime());
     title.textContent = t(current.draft ? 'chat.launch.title' : 'chat.page.aiConfiguration');
     if (panel.hidden) return;
     if (phone?.matches) panel.setAttribute('aria-modal', 'true');
@@ -221,8 +217,17 @@ export function createConversationConfig({ document, t, request, identity, writa
     }
   }
   const loaded = meta => Object.fromEntries(Object.entries(meta ?? {}).filter(([, value]) => value));
-  // The summary names the global model and effort of the engine it shows; read once per engine each time a draft or
-  // conversation is opened. A read that fails is tried again on the next draw.
+  /**
+   * The engine whose default model and effort the summary names: a new conversation's chosen or global engine, or the
+   * engine of a stopped conversation that follows its default model (it then names that engine's current default).
+   */
+  function summaryRuntime() {
+    if (current?.draft) return draft.launchConfig?.runtime ?? instance?.default_runtime;
+    const row = current?.row;
+    return !['running', 'starting'].includes(row?.presence) && row?.target?.model === 'default' ? row.target.runtime : null;
+  }
+  // Read once per engine each time a draft or conversation is opened; a read that fails is tried again when the view
+  // is drawn or updated.
   async function loadSummary(runtime) {
     if (!runtime || runtime in summaryMeta) return;
     summaryMeta[runtime] = null;
@@ -274,14 +279,14 @@ export function createConversationConfig({ document, t, request, identity, writa
     update(nextKey, nextDraft = null) {
       const nextOwner = identity();
       if (nextKey === key && (nextDraft?.id ?? null) === (draft?.id ?? null) && nextOwner === owner) {
-        if (!draft || !nextDraft) return;
+        if (!draft || !nextDraft) return void loadSummary(summaryRuntime());
         const changed = !sameLaunchConfig(draft.launchConfig, nextDraft.launchConfig) || draft.frozen !== Boolean(nextDraft.frozen);
         draft.launchConfig = nextDraft.launchConfig ?? null;
         draft.frozen = Boolean(nextDraft.frozen);
         if (changed) {
           if (draft.frozen) close({ focus: false, force: true });
           draw();
-        }
+        } else void loadSummary(summaryRuntime());
         return;
       }
       close({ focus: false, force: true });
