@@ -55,7 +55,7 @@ In AI engine settings, show a warning below the model controls when the live cat
 
 [Approved] Contrast against the card surface (light / dark): primary text 17.4 / 15.2, secondary 5.9 / 8.2, tertiary 5.0 / 5.7, link 6.0 / 6.8; badge text on its badge fill 5.3–8.6; primary button 17.4 / 15.5; danger button 5.3 / 5.2; the High badge 7.7 / 11.6; an Asleep avatar letter 5.2 / 6.8. The amber and gray marks reach only 2.0:1 on white, so a mark never carries meaning without text or a legend.
 
-[Current] Workbench runtime colors are separately working `#1b9d75`, idle `#82b9ac`, waiting `#d69b35`, and error `#db5252`. Usage chart series use `#0d9488/#6366f1/#d97706`; conversation chart series use `#35a998/#e1a33d/#4f8cf7/#e06b83/#aa79e8/#73859f`. Quota bars change color continuously with the remaining proportion and must not become fixed success/failure colors. The table above does not yet cover multi-series charts or quota bars; these keep their current colors until their own rule is added.
+[Current] Workbench runtime colors are separately working `#1b9d75`, idle `#82b9ac`, waiting `#d69b35`, and error `#db5252`. Usage chart series use `#0d9488/#6366f1/#d97706`; conversation chart series use `#35a998/#e1a33d/#4f8cf7/#e06b83/#aa79e8/#73859f`. Agent Fleet quota bars change color continuously with the remaining proportion and must not become fixed success/failure colors. The Overview account line draws remaining quota in the chart blue and turns it amber, with the percentage in warning text, at 20% or less remaining. The table above does not yet cover multi-series charts or quota bars; these keep their current colors until their own rule is added.
 
 Host details use the existing account quota grid for named pools, with separate five-hour and seven-day readings and reset times. Each row wraps on narrow screens. Overview uses the primary weekly reading.
 
@@ -207,7 +207,9 @@ Host details use the existing account quota grid for named pools, with separate 
 
 [Approved] The All groups table header carries the activity-bar legend, and each row has a screen-reader summary of its activity. A context value at 80% or more turns its bar amber and shows a High label. On phones the cards stack in the same order. How a card shows data that is not available yet (such as the change versus yesterday or the hourly bars) is decided when Overview migrates.
 
-[Current] The Groups share bar and legend show the runtime states that currently have groups (Working, Starting and Stopping in the waiting colors, Idle, Unknown, Sleeping); the state counts have no error state, so groups with problems are named in the Needs attention footer instead of an Error segment. The cost summary does not yet provide the change versus yesterday or hourly costs, so the Cost today card shows the number and the footer only, and its chart area stays empty so card bottoms line up. The Groups card scrolls to the All groups table, Cost today opens Usage, and System opens the Host status panel.
+[Current] The Groups share bar and legend show the runtime states that currently have groups (Working, Starting and Stopping in the waiting colors, Idle, Unknown, Sleeping); the state counts have no error state, so groups with problems are named in the Needs attention footer instead of an Error segment. Cost today has no change versus yesterday (no such reading exists); its 24 hourly bars are today's hours in the instance time zone, read from the 24-hour usage series, and later hours of the day are a flat track. If that read fails the chart area stays empty and keeps its height so card bottoms line up. The Groups card scrolls to the All groups table, Cost today opens Usage, and System opens the Host status panel.
+
+[Current] The title row holds the time-range dropdown (last 60 minutes or last 6 hours) and Host status at its right; run mode and accounts form one secondary line under the title. The All groups card has a title row (title, group count, a caption naming the time range, the activity legend at the right), a filter row (search, running/asleep, Auto name), column names, and the rows: letter avatars, a state badge with the elapsed time beside it, and an activity track that is always drawn. Only busy, waiting and error time is coloured; idle and not-running time is the bare track. The technical view shows context as a short bar with its percentage.
 
 [Approved] Every metric card has five layers, top to bottom:
 
@@ -431,7 +433,7 @@ The AI engine dropdown initially shows State unknown for engines without a healt
 
 | Page | Same-row controls that must be compared |
 |---|---|
-| Overview | Host status button and the other instance-strip items in the strip row (on phones Host status sits in the page header); search field, time-range segmented control and Auto name button in the All groups table header row |
+| Overview | Time-range dropdown and Host status button at the right of the title row (on phones Host status sits in the page header); search field, running/asleep segmented control and Auto name button in the All groups filter row |
 | Usage and costs | Range segmented outer track, start/end dates, Apply button |
 | Scheduled tasks | Segmented outer track, dropdowns, search, or other controls in the filter row |
 | Conversations | Top switch outer track and same-row actions |

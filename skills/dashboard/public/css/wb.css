@@ -2564,7 +2564,7 @@ main:has(> #tab-components.active) { padding: 0; }
 #tab-overview .wb-filters .wb-search:focus-within { border-color: var(--border-focus); outline: 1px solid var(--border-focus); }
 #tab-overview .wb-filters .wb-search .wb-ico { width: 16px; height: 16px; color: var(--text-muted); }
 #tab-overview .wb-filters .wb-search input { width: 100%; font-size: var(--fs-text); }
-#tab-overview .wb-filters .wb-group-sides { flex: none; margin: 0; }
+#tab-overview .wb-filters .wb-group-sides { flex: none; height: 36px; margin: 0; }
 #tab-overview .wb-filters #wb-auto-name { flex: none; height: 36px; font-size: var(--fs-text); }
 /* Column names: plain secondary text on the card, one line under them. */
 #tab-overview .wb-bh { position: static; height: 44px; padding: 0 4px; background: none; border-bottom: 1px solid var(--divider); color: var(--text-dim); font-size: var(--fs-text); letter-spacing: 0; }
@@ -2610,7 +2610,7 @@ main:has(> #tab-components.active) { padding: 0; }
 #tab-overview .wb-bucket.wb-inbound::after { top: -7px; }
 #tab-overview .wb-activity:hover .wb-bucket::before { opacity: 1; }
 /* Context (technical): a short bar and the percentage; amber with High at 80% or more. */
-.wb-context-bar { display: inline-flex; align-items: center; gap: 8px; width: auto; height: auto; color: var(--text); font-size: var(--fs-text); font-weight: var(--fw-body); white-space: nowrap; }
+.wb-context-bar { display: inline-flex; align-items: center; justify-content: flex-start; gap: 8px; width: auto; height: auto; color: var(--text); font-size: var(--fs-text); font-weight: var(--fw-body); white-space: nowrap; }
 .wb-context-track { flex: none; width: 32px; height: 4px; overflow: hidden; border-radius: 999px; background: var(--track); }
 .wb-context-track > i { display: block; height: 100%; border-radius: 999px; background: var(--data); }
 .wb-context-bar.wb-hi .wb-context-track > i { background: var(--warn); }

@@ -83,6 +83,8 @@ export function systemValues(system, { t = key => key, readAt } = {}) {
  * right end) or, without one, to the end of the line. Pool, host, cost and services are in the overview cards. */
 export function instanceStrip(root, snapshot, { document = root.ownerDocument, t = key => key, onHost = () => {}, hostOpen = false, hostRoot = null,
   level = 'plain', now = Date.now() } = {}) {
+  // Every redraw rebuilds the line; a Host status button that had keyboard focus keeps it.
+  const hostFocused = document.activeElement?.id === 'wb-host-open';
   root.replaceChildren(); hostRoot?.replaceChildren(); const instance = snapshot.instance ?? {};
   const technical = level === 'technical';
   // Run mode in both views: the raw value as a chip when technical, a plain name otherwise.
@@ -127,4 +129,5 @@ export function instanceStrip(root, snapshot, { document = root.ownerDocument, t
   }
   const host = element(document, 'button', t('wb.host.open'), 'wb-inst-more'); host.type = 'button'; host.id = 'wb-host-open'; host.setAttribute('aria-expanded', String(hostOpen)); host.addEventListener('click', onHost);
   (hostRoot ?? root).append(host);
+  if (hostFocused) host.focus({ preventScroll: true });
 }
