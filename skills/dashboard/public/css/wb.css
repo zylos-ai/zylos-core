@@ -295,7 +295,7 @@ button.wb-attention-item:hover { background: var(--wb-hover); }
 
 /* ─── Board ─── */
 .wb-grid, .wb-row { display: grid; grid-template-columns: minmax(190px, 1.3fr) 128px minmax(150px, 2fr) 252px; align-items: center; column-gap: 14px; }
-html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(190px, 1.3fr) 128px minmax(150px, 1.6fr) 252px 62px 50px 168px; }
+html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(190px, 1.3fr) 128px minmax(150px, 1.6fr) 252px 62px 84px 168px; }
 html[data-detail=plain] .wb-tech-col { display: none; }
 /* Narrower screens: flexible activity and model columns; below 900px the technical view leaves context and model to the drawer. */
 @media (max-width: 1179px) {
@@ -303,7 +303,7 @@ html[data-detail=plain] .wb-tech-col { display: none; }
   .wb-search { flex: 0 1 150px; min-width: 0; }
   .wb-search input { width: 100%; }
   .wb-grid, .wb-row { grid-template-columns: minmax(150px, 1.3fr) 118px minmax(120px, 2fr) minmax(150px, 252px); column-gap: 12px; }
-  html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(150px, 1.3fr) 118px minmax(120px, 1.4fr) minmax(150px, 252px) 52px 46px minmax(104px, 150px); }
+  html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(150px, 1.3fr) 118px minmax(120px, 1.4fr) minmax(150px, 252px) 52px 80px minmax(104px, 150px); }
 }
 @media (min-width: 761px) and (max-width: 900px) {
   html[data-detail=technical] .wb-grid, html[data-detail=technical] .wb-row { grid-template-columns: minmax(150px, 1.3fr) 118px minmax(120px, 1.4fr) minmax(150px, 252px) 52px; }
@@ -321,8 +321,8 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 .wb-bh-now { justify-content: space-between; }
 .wb-bh-now > span, .wb-bh-state { white-space: nowrap; }
 .wb-bh-strip { justify-content: space-between; }
-.wb-search { height: var(--wb-control-compact); display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 1px solid var(--wb-line-strong); border-radius: var(--wb-r); background: var(--wb-panel); color: var(--text-muted); cursor: text; }
-.wb-search:focus-within { border-color: var(--accent); outline: 2px solid var(--wb-accent-line); }
+.wb-search { height: var(--wb-control-compact); display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border: 1px solid var(--c-line-input); border-radius: 999px; background: var(--c-input-bg); color: var(--text-muted); cursor: text; }
+.wb-search:focus-within { border-color: var(--border-focus); outline: 1px solid var(--border-focus); }
 .wb-search input { height: 100%; min-height: 0; width: 130px; min-width: 0; border: 0; outline: 0; padding: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--fs-small); letter-spacing: 0; }
 /* The auto-name button may wrap, but only between words: keep-all keeps "自动起名" whole, English breaks at spaces. */
 #wb-auto-name { font-size: var(--fs-small); letter-spacing: 0; word-break: keep-all; }
@@ -370,8 +370,10 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 .wb-queue { color: var(--text-dim); font-size: var(--fs-body-sm); font-variant-numeric: tabular-nums; }
 .wb-queue b { color: var(--text); font-weight: var(--fw-strong); }
 .wb-context { display: inline-grid; place-content: center; width: 32px; height: 32px; color: var(--text-muted); font-size: var(--fs-badge); font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; }
-.wb-context-ring { border-radius: 50%; color: var(--text); background: radial-gradient(circle, var(--bg) 62%, transparent 64%), conic-gradient(var(--text-dim) var(--context), var(--wb-off) 0); }
-.wb-context-ring.wb-hi { color: var(--warn-text); background: radial-gradient(circle, var(--bg) 62%, transparent 64%), conic-gradient(var(--wb-wait) var(--context), var(--wb-off) 0); }
+.wb-context-ring { position: relative; border-radius: 50%; color: var(--text); background: radial-gradient(circle, var(--bg) 62%, transparent 64%), conic-gradient(var(--data) var(--context), var(--track) 0); }
+.wb-context-ring.wb-hi { color: var(--warn-text); background: radial-gradient(circle, var(--bg) 62%, transparent 64%), conic-gradient(var(--warn) var(--context), var(--track) 0); }
+/* Usage at 80% or more also says so in words, to the right of the ring (the column leaves room for it). */
+.wb-context-ring.wb-hi::after { content: attr(data-high); position: absolute; left: calc(100% + 6px); top: 50%; transform: translateY(-50%); color: var(--warn-text); font-size: var(--fs-support, 12px); font-weight: var(--fw-strong); white-space: nowrap; }
 .wb-model { color: var(--text-dim); font-size: var(--fs-small); overflow: hidden; text-overflow: ellipsis; }
 .wb-pend { display: block; color: var(--warn-text); font-size: var(--fs-caption); }
 
@@ -394,7 +396,7 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 
 /* Selected row and drawer: the board yields 480px; context and model columns step aside. */
 @media (min-width: 901px) {
-  #tab-overview.wb-has-side .wb-instance, #tab-overview.wb-has-side #wb-attention, #tab-overview.wb-has-side .wb-board-wrap { margin-right: 480px; }
+  #tab-overview.wb-has-side #wb-attention, #tab-overview.wb-has-side .wb-board-wrap { margin-right: 480px; }
   #tab-overview.wb-has-side .wb-grid, #tab-overview.wb-has-side .wb-row { grid-template-columns: minmax(170px, 1.3fr) 118px minmax(120px, 1.3fr) 252px; }
   html[data-detail=technical] #tab-overview.wb-has-side .wb-grid, html[data-detail=technical] #tab-overview.wb-has-side .wb-row { grid-template-columns: minmax(170px, 1.3fr) 118px minmax(120px, 1.3fr) 252px 52px; }
   #tab-overview.wb-has-side .wb-c-ctx, #tab-overview.wb-has-side .wb-c-model, #tab-overview.wb-has-side .wb-row > .wb-context, #tab-overview.wb-has-side .wb-row > .wb-model { display: none; }
@@ -2046,7 +2048,7 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
     padding: 0; border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: var(--fs-caption); cursor: pointer;
   }
   .wb-mobile-tab .wb-ico { width: 22px; height: 22px; }
-  .wb-mobile-tab.active { color: var(--accent); }
+  .wb-mobile-tab.active { color: var(--text); font-weight: var(--fw-strong); }
   .wb-mobile-tab:disabled { opacity: .4; cursor: default; }
   .wb-mobile-tab > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   html.wb-mobile-ready .wb-mobile-scrim {
@@ -2560,6 +2562,6 @@ main:has(> #tab-components.active) { padding: 0; }
   #tab-overview .wb-row { padding: 12px 16px; }
   #tab-overview .wb-legend { padding: 12px 16px; }
   /* The search row is 44px throughout: the range control beside it matches. */
-  #tab-overview .wb-search, #tab-overview .wb-bh .wb-seg-sm { height: 44px; }
+  #tab-overview .wb-search, #tab-overview .wb-bh .wb-seg-sm, #tab-overview #wb-auto-name { height: 44px; }
   #tab-overview .wb-search input { font-size: var(--fs-input-mobile); }
 }

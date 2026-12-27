@@ -1,12 +1,11 @@
 import { countLabel } from '../count-label.js';
 import { element, fallbackName, icon } from './plain-text.js';
 import { money, systemValues } from './instance-strip.js';
+import { USAGE_WARN_PCT } from './board.js';
 
 // Three summary cards above the group table: groups by state, today's cost, the host.
 // Every number comes from the same snapshot and cost summary the rest of the overview reads.
 const STATES = [['working', 'busy'], ['starting', 'waiting'], ['stopping', 'waiting'], ['idle', 'idle'], ['unknown', 'unknown'], ['offline', 'not_running']];
-// Usage at or above this share is a warning (amber), the visual standard's second use of amber.
-export const USAGE_WARN_PCT = 80;
 
 // The whole card is one button (visual standard 5.1): spans instead of headings, one spoken sentence.
 function card(document, name, { title, caption, hero, heroNote, chart, footLabel, footValue, spoken, onOpen }) {
@@ -27,6 +26,15 @@ function card(document, name, { title, caption, hero, heroNote, chart, footLabel
   footValue.title = footValue.textContent;
   foot.append(element(document, 'span', footLabel, 'wb-ov-foot-label'), footValue);
   root.append(foot);
+  // The short name above is the button's name; the chart facts and the full footer are its description.
+  const said = node => node.textContent.replace(/\s+/g, ' ').trim();
+  const facts = [...root.querySelectorAll('.wb-ov-legend > span, .wb-ov-meter-h')]
+    .map(node => [...node.children].map(said).filter(Boolean).join(' '));
+  facts.push(footLabel + ': ' + said(footValue));
+  const description = element(document, 'span', facts.join('; '), 'wb-vh');
+  description.id = 'wb-ov-desc-' + name;
+  root.setAttribute('aria-describedby', description.id);
+  root.append(description);
   return root;
 }
 

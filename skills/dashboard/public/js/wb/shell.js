@@ -38,7 +38,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
   sides.setAttribute('role', 'group'); sides.setAttribute('aria-label', t('wb.board.groupsLabel'));
   board.parentNode?.insertBefore(sides, board);
   board.parentNode?.insertBefore(pendingButton, board);
-  let groupDetail = null, hostPanel = null, nameRequest = null;
+  let groupDetail = null, hostPanel = null, hostEntry = null, nameRequest = null;
   // The automatic-naming run on screen, from the question until its answer is closed; the button stays off meanwhile.
   let nameFlow = null;
   const nameButton = document.querySelector('#wb-auto-name');
@@ -149,12 +149,11 @@ export function mountWorkbench({ document = globalThis.document, window = global
       board.replaceChildren(message);
       return;
     }
-    const toggleHost = () => { if (hostPanel.active) hostPanel.close(); else { void hostPanel.open(); redraw(); } };
     renderOverviewCards(document.querySelector('#wb-cards'), snapshot, { document, t, costSummary: cost, level,
       onGroups: () => document.querySelector('.wb-board-wrap')?.scrollIntoView({ block: 'start' }), onCost: onUsage,
-      onSystem: () => { if (!hostPanel.active) toggleHost(); } });
+      onSystem: () => { if (!hostPanel.active) toggleHost('.wb-ov-system'); } });
     instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, level,
-      hostOpen: Boolean(hostPanel?.active), onHost: toggleHost });
+      hostOpen: Boolean(hostPanel?.active), onHost: () => toggleHost('#wb-host-open') });
     labels.fit();
     const rows = locatedRow ? [snapshot.rows.find(row => row.sessionGroup === locatedRow.sessionGroup) ?? locatedRow]
       : searchPage?.rows ?? snapshot.rows;
@@ -168,6 +167,23 @@ export function mountWorkbench({ document = globalThis.document, window = global
       onSelect: selectRow,
     });
     if (focusedGroup !== undefined) [...board.querySelectorAll('.wb-row')].find(node => node.dataset.group === focusedGroup)?.focus({ preventScroll: true });
+  }
+  // Host status opens from the System card or the Host status button (on phones its copy in the page header).
+  // Focus moves into the panel; when the panel closes and focus was left on nothing, it returns to the entry the
+  // user opened it from, looked up again because redraws rebuild the cards and the strip.
+  function toggleHost(entry) {
+    if (hostPanel.active) { hostPanel.close(); return; }
+    const mobile = document.querySelector('#wb-mobile-host-open');
+    hostEntry = entry === '#wb-host-open' && mobile?.getClientRects().length ? '#wb-mobile-host-open' : entry;
+    void hostPanel.open(); redraw();
+    document.querySelector('#wb-host-close')?.focus();
+  }
+  function restoreHostFocus() {
+    const entry = hostEntry; hostEntry = null;
+    if (!entry || (document.activeElement && document.activeElement !== document.body)) return;
+    const target = [entry, '#wb-mobile-host-open', '#wb-host-open'].map(selector => document.querySelector(selector))
+      .find(node => node?.getClientRects().length);
+    target?.focus({ preventScroll: true });
   }
   function selectRow(row) {
     locateGeneration++;
@@ -251,7 +267,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
     onInstance: applyInstance, onRename: () => controller.refresh(), onClose: () => { if (!stopped) redraw(); },
   });
   hostPanel = createHostPanel({ root: document.querySelector('#wb-side'), document, t, read, identity,
-    detail: () => mode.detailLevel(), onOpen: () => groupDetail.close(), onClose: () => { if (!stopped) redraw(); },
+    detail: () => mode.detailLevel(), onOpen: () => groupDetail.close(), onClose: () => { if (!stopped) { redraw(); restoreHostFocus(); } },
     meta: () => ({ ...instanceInfo(), mode: snapshot?.mode && snapshot.mode !== 'unreadable' ? t('wb.mode') + ' ' + snapshot.mode : null }),
     pool: () => snapshot && { mode: snapshot.mode, pool: snapshot.instance?.pool },
     accounts: () => snapshot?.instance?.accounts,

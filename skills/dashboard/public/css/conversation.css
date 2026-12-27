@@ -2468,6 +2468,8 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 @media (min-width: 761px) {
   .conversation-page .conversation-sidebar { width: 336px; min-width: 336px; padding: 0 12px 12px; gap: 8px; background: var(--list-bg); border-right-color: var(--border); }
   .conversation-page .conversation-detail { min-width: 425px; }
+  /* 336 + 425 = 761: the outer gutters shrink to nothing as the window approaches 761 px, so neither column is cut. */
+  main:has(#tab-chat:not([hidden]) .conversation-page) { padding-left: clamp(0px, (100vw - 761px) / 2, var(--space-lg)); padding-right: clamp(0px, (100vw - 761px) / 2, var(--space-lg)); }
   .conversation-list-head { display: flex; align-items: center; gap: 4px; height: 72px; flex: none; }
   .conversation-list-heading { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-page); line-height: var(--lh-page); font-weight: var(--fw-strong); letter-spacing: -.01em; }
   .conversation-page .conversation-list-head .conversation-reload { width: 32px; height: 32px; min-height: 32px; flex: none; color: var(--text-dim); }
@@ -2493,7 +2495,7 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-page .conversation-list-item .chat-preview { font-size: var(--fs-text); line-height: var(--lh-text); color: var(--text-dim); }
 .conversation-page .conversation-unread-dot { background: var(--c-primary); }
 .conversation-page .conversation-unread-dot.conversation-unread-count { color: var(--on-primary); font-size: var(--fs-support); }
-.conversation-page .conversation-draft { border: 0; padding: 0 6px; border-radius: 999px; background: var(--warn-fill); color: var(--warn-text); font-size: var(--fs-support); line-height: var(--lh-support); }
+.conversation-page .conversation-draft { border: 0; padding: 0 6px; border-radius: 999px; background: var(--fill); color: var(--text-dim); font-size: var(--fs-support); line-height: var(--lh-support); }
 .conversation-page .conversation-list-channel { font-size: var(--fs-support); }
 
 /* Thread header: title 16/600, subtitle 12 tertiary. */
@@ -2537,6 +2539,7 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-sidebar { background: var(--bg); }
   .conversation-page .conversation-list-item { padding: 12px 8px; }
   .conversation-page .conversation-list-icon { width: 36px; height: 36px; }
+  .conversation-page .conversation-draft { border: 0; }
   /* A row holding a search field is 44 px throughout. */
   .conversation-page .conversation-search-row .conversation-search { height: 44px; }
   .conversation-page .conversation-search-row .conversation-search-close { width: 44px; height: 44px; }

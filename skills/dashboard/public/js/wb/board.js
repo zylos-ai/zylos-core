@@ -79,11 +79,13 @@ export function statePill(document, row, { t = key => key, level = 'plain', now 
 export const channelIcons = { origin: 'origin', telegram: 'send', lark: 'msg', feishu: 'msg', wechat: 'msg', 'web-console': 'monitor', openmax: 'hex' };
 export const channelIcon = row => row.sessionGroup == null || row.sessionGroup === 'origin' ? 'origin'
   : channelIcons[platformOf(row)] ?? 'hex';
+// Usage at or above this share is a warning (amber, with a High label): the visual standard's second use of amber.
+export const USAGE_WARN_PCT = 80;
 export function contextRing(document, pct, reason = '') {
   const ring = element(document, 'span', pct == null ? '—' : String(Math.round(pct)), 'wb-context');
   if (pct == null) { ring.title = reason; return ring; }
   ring.classList.add('wb-context-ring');
-  if (pct >= 75) ring.classList.add('wb-hi');
+  if (pct >= USAGE_WARN_PCT) ring.classList.add('wb-hi');
   ring.style.setProperty('--context', `${Math.max(0, Math.min(100, pct))}%`);
   return ring;
 }
@@ -160,6 +162,7 @@ export function renderRow(row, { document, level = 'plain', activity, single = f
     }
     const context = contextRing(document, row.contextPct);
     context.title = row.contextPct == null ? t('wb.unknown') : t('wb.board.contextOfModel', { value: Math.round(row.contextPct) });
+    if (context.classList.contains('wb-hi')) { context.dataset.high = t('wb.board.contextHigh'); context.title += ' · ' + context.dataset.high; }
     context.setAttribute('aria-label', context.title);
     root.append(queue, context, model);
   }
