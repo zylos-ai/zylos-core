@@ -2574,6 +2574,9 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   inset: auto -2px -2px auto; width: 11px; height: 11px; box-sizing: border-box; border: 2px solid var(--list-bg); border-radius: 50%; background: var(--conversation-ring); -webkit-mask: none; mask: none; animation: none;
 }
 .conversation-page .conversation-list-item.selected .conversation-list-icon::after { border-color: var(--sel-bg); }
+/* Idle is a hollow ring in the tertiary text colour. */
+.conversation-page .conversation-list-icon[data-presence=idle]::after { background: var(--list-bg); box-shadow: inset 0 0 0 1.5px var(--text-muted); }
+.conversation-page .conversation-list-item.selected .conversation-list-icon[data-presence=idle]::after { background: var(--sel-bg); }
 /* Pinned rows, Origin included: a 12 px pin after the name. */
 .conversation-page .conversation-pin-badge:not([hidden]) { position: static; display: inline-flex; flex: none; width: auto; height: auto; background: none; clip-path: none; color: var(--text-muted); }
 .conversation-page .conversation-pin-badge > .wb-ico { width: 12px; height: 12px; }
@@ -2585,7 +2588,9 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 
 @media (min-width: 761px) {
   /* Thread header: title and subtitle on the left; the activity, live state and actions centred on both lines. */
-  .conversation-page .conversation-header { min-height: 72px; padding: 12px 20px 12px 16px; gap: 12px; }
+  .conversation-page .conversation-header { min-height: 64px; padding: 10px 20px 10px 16px; gap: 12px; }
+  .conversation-page .conversation-header :is(.conversation-title-row, .conversation-title-line) { height: 28px; }
+  .conversation-page .conversation-header .conversation-title-line .wb-icon-btn { width: 28px; height: 28px; min-height: 28px; }
   .conversation-page .conversation-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; row-gap: 0; }
   .conversation-page .conversation-title-row { display: contents; }
   .conversation-page .conversation-title-line { grid-column: 1; grid-row: 1; }
@@ -2623,7 +2628,7 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > .chat-message-author { font-weight: var(--fw-body); color: var(--text-muted); }
   .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta:has(> time:not(:empty)) > .chat-message-author:not(:empty)::before { content: "· "; }
   .conversation-page :is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side) > .conversation-avatar,
-  .conversation-page .conversation-activity-message > .conversation-avatar { width: 28px; height: 28px; margin: 0 0 22px; }
+  .conversation-page .conversation-activity-message > .conversation-avatar { width: 28px; height: 28px; margin: 0 0 28px; }
   .conversation-page .chat-out:not(.conversation-side, .conversation-internal) > .conversation-message-body,
   .conversation-page .conversation-activity-message > .conversation-message-body { flex: 1; max-width: 640px; }
   .conversation-page .chat-out:not(.conversation-side, .conversation-internal) > .conversation-message-body.conversation-message-body-wide { max-width: min(900px, 100% - 38px); }
@@ -2632,6 +2637,10 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-own > .conversation-avatar, .conversation-page .conversation-own .chat-message-author { display: none; }
   .conversation-page .conversation-own > .conversation-message-body { max-width: min(620px, 100% - 48px); }
   .conversation-page .conversation-message-status .wb-link-btn { font-size: var(--fs-support); }
+  /* The time line is as tall as its action buttons, so the avatar's foot meets the card's. */
+  .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta { min-height: 22px; }
+  .conversation-page :is(.chat-in, .chat-out):not(.conversation-internal, .conversation-side) > .conversation-message-body > :is(.conversation-message-meta, .conversation-message-status) { align-self: center; }
+  .conversation-page .conversation-message-status .wb-ico { width: 12px; height: 12px; }
   /* Read aloud, Quote and Copy sit before the time, so the time and author end at the message's right edge. */
   .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > :is(.conversation-read-button, .conversation-quote-button, .conversation-copy-action) { order: -2; }
   .conversation-page :is(.chat-in, .chat-out, .conversation-activity-message) .conversation-message-meta > .conversation-copy-action { flex: none; margin: 0; }
@@ -2640,7 +2649,8 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 
   /* Composer: a floating pill, no divider above; the hint is one short centred line. */
   .conversation-page .conversation-composer { padding: 0 48px max(16px, env(safe-area-inset-bottom)); border-top: 0; gap: 8px; }
-  .conversation-page .conversation-compose-box { align-items: center; padding: 8px; border-radius: 999px; }
+  .conversation-page .conversation-compose-box { align-items: center; padding: 8px; border-radius: 999px; background: var(--bg); }
+  .conversation-page .conversation-compose-box > .conversation-send[data-action=send] { width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 0; }
   .conversation-page .conversation-compose-box > .conversation-attach { border: 0; background: none; color: var(--text-dim); }
   .conversation-page .conversation-compose-hint { text-align: center; }
   .conversation-page .conversation-compose-box > .conversation-config-anchor { align-self: center; margin-bottom: 0; }
@@ -2663,9 +2673,10 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page.conversation-list-collapsed.conversation-has-side .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] > .wb-ico { display: inline-block; }
   .conversation-page.conversation-list-collapsed.conversation-has-side .conversation-header .conversation-header-actions > .wb-btn[data-action="page.groupInfo"] > span { display: none; }
 }
-/* Send: the primary circle with an up arrow; while nothing can be sent it is the disabled Light fill. */
+/* Send: the primary circle with an up arrow, also while nothing has been typed yet (it then does nothing); the disabled Light fill when it cannot send for another reason. */
 .conversation-page .conversation-compose-box > .conversation-send[data-action=send] { border: 0; border-radius: 50%; background: var(--primary); color: var(--on-primary); }
 .conversation-page .conversation-compose-box > .conversation-send[data-action=send]:disabled { background: var(--fill); color: var(--text-muted); opacity: 1; }
+.conversation-page .conversation-compose-box > .conversation-send[data-action=send]:disabled[data-waiting=empty] { background: var(--primary); color: var(--on-primary); cursor: default; }
 /* Markdown inside messages: tables span the card with horizontal rules only; headings are 16/600 with 8 px below. */
 .conversation-page .conversation-markdown table { width: max-content; min-width: 100%; border-collapse: collapse; }
 .conversation-page .conversation-markdown :is(th, td) { height: 40px; padding: 0 12px; border: 0; border-bottom: 1px solid var(--divider); text-align: left; }

@@ -2265,8 +2265,15 @@ export function mountConversationPage({
     text(composeNotice, composeMessages.join(' '));
     fitInput();
     // A quote alone is not a message: the text, an annotation or an attachment makes it sendable.
-    send.disabled = !s.canWrite || !!s.sending || s.retryRequired && !s.canRetry || tooLarge || dictation.state !== 'idle'
-      || !uploadTray.isSendable(s.pending || s.annotations.length ? outgoing : s.input);
+    const blocked = !s.canWrite || !!s.sending || s.retryRequired && !s.canRetry || tooLarge || dictation.state !== 'idle';
+    const sendable = uploadTray.isSendable(s.pending || s.annotations.length ? outgoing : s.input);
+    send.disabled = blocked || !sendable;
+    // Nothing typed yet keeps the primary look; any other reason shows the disabled fill.
+    if (!blocked && !sendable) {
+      send.dataset.waiting = 'empty';
+    } else {
+      delete send.dataset.waiting;
+    }
   }
   function redraw() {
     if (destroyed) {
