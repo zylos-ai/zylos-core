@@ -34,7 +34,8 @@ if (args[0] === 'jlist') console.log('[]');
       'ANTIGRAVITY_', 'AGY_', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'SSH_AUTH_SOCK',
     ] },
     { name: 'sandbox', script: process.execPath, interpreter: 'none',
-      args: [path.join(root, 'cli/lib/sandbox/runner.js'), '{}'] },
+      args: ['--disable-sigusr1', path.join(root, 'cli/lib/sandbox/runner.js'),
+        JSON.stringify({ root: zylosDir, name: 'sandbox', role: 'service' })] },
     { name: 'scheduler' },
   ];
   fs.writeFileSync(ecosystem, `module.exports = { apps: ${JSON.stringify(apps)} };`);
