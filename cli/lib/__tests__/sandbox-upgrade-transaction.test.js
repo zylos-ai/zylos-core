@@ -404,6 +404,49 @@ test('skipping a live transaction owner preserves the existing recovery alert', 
   assert.deepEqual(alerts, [alert]);
 });
 
+test('skipping a live restart receipt owner preserves the existing recovery alert', async t => {
+  const f = fixture(t);
+  f.options.serviceScript = 'service.js';
+  f.deps.reconcile = async () => ({ success: true, action: 'skipped' });
+  f.deps.spawnRun = () => ({});
+  f.deps.probe = async () => {};
+  const error = 'PM2 unavailable';
+  f.deps.startService = async () => { throw new Error(error); };
+  assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, f.deps)).status, 'restart_pending');
+  assert.equal(fs.existsSync(f.marker), false);
+
+  const alerts = captureRecoveryAlerts(f);
+  const alert = blockedAlert(f.name, error);
+  let now = 0;
+  let starts = 0;
+  f.deps.now = () => now;
+  f.deps.startService = async () => {
+    starts++;
+    throw new Error(error);
+  };
+  f.deps.ownerIsLive = () => false;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(starts, 1);
+  assert.deepEqual(alerts, [alert]);
+
+  const ownerPid = process.pid + 1;
+  const txn = JSON.parse(fs.readFileSync(f.receipt, 'utf8'));
+  const receipt = JSON.stringify({ ...txn, ownerPid });
+  fs.writeFileSync(f.receipt, receipt);
+  f.deps.ownerIsLive = owner => owner.ownerPid === ownerPid;
+  now += 5_000;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(starts, 1);
+  assert.equal(fs.readFileSync(f.receipt, 'utf8'), receipt);
+  assert.deepEqual(alerts, [alert]);
+
+  f.deps.ownerIsLive = () => false;
+  now += 5_000;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(starts, 2);
+  assert.deepEqual(alerts, [alert]);
+});
+
 test('blocked rollback recovery emits only the existing alert and can notify after it succeeds', async t => {
   const f = await abandonedUpgrade(t);
   f.deps.drain = async () => { throw new Error('unverifiable writer'); };
