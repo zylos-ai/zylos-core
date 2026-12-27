@@ -120,3 +120,24 @@ test('configured send requires both permissions and uses the single-session reje
   assert.equal(single.body.preserveInput, true);
   assert.equal(f.calls(), 2);
 });
+
+test('draft GET exposes the pending selection and omits private attempt bookkeeping', async t => {
+  const f = await fixture(t);
+  const draft = f.conversations.create();
+  const launchConfig = { runtime: 'codex' };
+  f.conversations.beginSend(draft.localId, {
+    content: 'hello', initial: true, launchConfig, attemptId: 'fixture-attempt', lowerBound: 123,
+  });
+  const route = `/api/conversations/${encodeURIComponent(draft.id)}`;
+  const pending = await f.request(route, { method: 'GET' });
+  assert.equal(pending.status, 200);
+  assert.deepEqual(pending.body.conversation.pendingLaunchConfig, launchConfig);
+  assert.equal(Object.hasOwn(pending.body.conversation.lastOutcome, 'attemptId'), false);
+  assert.equal(Object.hasOwn(pending.body.conversation.lastOutcome, 'lowerBound'), false);
+
+  f.conversations.bind(draft.localId, 'owned');
+  f.conversations.settleFirstSend(draft.localId, 'fixture-attempt', { id: 124, outcome: { kind: 'committed' } });
+  const committed = await f.request(route, { method: 'GET' });
+  assert.equal(committed.body.conversation.pendingLaunchConfig, null);
+  assert.equal(Object.hasOwn(committed.body.conversation.lastOutcome, 'firstLaunchReceipt'), false);
+});

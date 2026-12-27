@@ -326,3 +326,82 @@ for (const scenario of ['absent', 'unrelated head', 'ambiguous']) {
     assert.equal(f.counts.receive, 1);
   });
 }
+
+test('a reconciled plain first send permits a later canonical send with different content', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  f.setInvoke(async (...args) => {
+    await f.realReceive(...args);
+    throw Error('fixture lost first receipt');
+  });
+  const first = await f.sender.send(draft.id, { content: 'plain first' });
+  assert.equal(first.stored, true);
+  assert.equal(first.draft, false);
+  f.setInvoke(null);
+  const later = await f.makeSender().send(first.conversationId, { content: 'plain second' });
+  assert.equal(later.stored, true);
+  assert.deepEqual(f.rows(draft.localId).map(row => row.content), ['plain first', 'plain second']);
+});
+
+test('a reconciled plain first send that did not commit can retry with revised content', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  f.setInvoke(() => { throw Error('fixture failed before insert'); });
+  const first = await f.sender.send(draft.id, { content: 'original plain content' });
+  assert.equal(first.draft, true);
+  assert.equal(first.retryAllowed, true);
+  f.setInvoke(null);
+  const retry = await f.makeSender().send(draft.id, { content: 'revised plain content', retry: true });
+  assert.equal(retry.stored, true);
+  assert.deepEqual(f.rows(draft.localId).map(row => row.content), ['revised plain content']);
+});
+
+test('a completed uncertain configured attempt is reconciled before comparing a revised retry', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  f.setInvoke(() => { throw Error('fixture failed before insert'); });
+  assert.equal((await f.sender.send(draft.id, configuredFirst)).stored, null);
+  f.setInvoke(null);
+  const revised = { content: 'revised', launchConfig: { runtime: 'claude' }, retry: true };
+  const receipt = await f.makeSender().send(draft.id, revised);
+  assert.equal(receipt.stored, true);
+  assert.deepEqual(receipt.launchConfig, revised.launchConfig);
+});
+
+test('a custom model object is encoded by its runtime adapter before the draft send', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  const model = { id: 'orchestrator-custom', selections: ['gemini-4-carbon-medium', 'gemini-4-neon-xhigh'] };
+  const config = { runtime: 'agy', model, effort: 'not_applicable' };
+  const expected = { ...config, model: 'orchestrator-custom:gemini-4-carbon-medium:gemini-4-neon-xhigh' };
+  const receipt = await f.sender.send(draft.id, { content: 'custom model', launchConfig: config });
+  assert.equal(receipt.stored, true);
+  assert.deepEqual(receipt.launchConfig, expected);
+  assert.deepEqual(f.c4.resolveSessionLaunchConfig({
+    sessionGroup: f.rows(draft.localId)[0].session_group, sessionMode: 'multi',
+  }), { ...expected, mode: 'override' });
+});
+
+test('concurrent configured first sends share one receive and reject a different selection', { timeout: 3000 }, async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  let release, entered;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  f.setInvoke(async (...args) => {
+    entered();
+    await blocked;
+    return f.realReceive(...args);
+  });
+  const pending = f.sender.send(draft.id, configuredFirst);
+  try {
+    await Promise.race([started, pending.then(() => assert.fail('receive finished before barrier'))]);
+    const duplicate = await f.sender.send(draft.id, configuredFirst);
+    assert.equal(duplicate.stored, null);
+    assert.equal(duplicate.retryAllowed, false);
+    assert.equal(duplicate.needsReconciliation, true);
+    await assert.rejects(f.sender.send(draft.id, {
+      ...configuredFirst, launchConfig: { runtime: 'claude' },
+    }), { code: 'launch_config_mismatch', statusCode: 409 });
+    assert.equal(f.counts.receive, 1);
+  } finally {
+    release();
+    await pending;
+  }
+  assert.equal(f.rows(draft.localId).length, 1);
+});

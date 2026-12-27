@@ -45,7 +45,12 @@ export async function handleChatConversations(req, res, url, { auth, config, con
         if (error.code !== 'chat_conversation_not_found') throw error;
         row = await sender.resolve(id);
       }
-      sendJson(res, 200, { ...receipt, conversation: row });
+      let { lastOutcome } = row;
+      if (lastOutcome) {
+        const { attemptId, lowerBound, firstLaunchReceipt, ...publicOutcome } = lastOutcome;
+        lastOutcome = publicOutcome;
+      }
+      sendJson(res, 200, { ...receipt, conversation: { ...row, lastOutcome } });
       return true;
     }
     const body = await readJsonBody(req, 512 * 1024);

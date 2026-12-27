@@ -205,7 +205,7 @@ export class ChatSender {
         .all(conversationGroup(row.namespace, row.localId), row.localId, lowerBound, row.firstContent);
       if (rows.length === 1) {
         row = this.conversations.settleFirstSend(row.localId, attemptId, {
-          id: rows[0].id, outcome: { kind: 'committed', action: 'queued' },
+          id: rows[0].id, outcome: { kind: 'committed' },
         });
         return this._receipt(row, { initial });
       }
@@ -222,7 +222,7 @@ export class ChatSender {
   }
 
   _checkFrozen(row, content, launchConfig) {
-    if (!unknown(row.lastOutcome) || !row.lastOutcome.initial) return;
+    if (row.state === 'active' || !unknown(row.lastOutcome) || !row.lastOutcome.initial) return;
     const frozen = row.lastOutcome.launchConfig ?? null;
     if ((frozen || launchConfig || row.lastOutcome.attemptId) &&
         (row.firstContent !== content || !isDeepStrictEqual(frozen, launchConfig))) {
@@ -235,12 +235,17 @@ export class ChatSender {
       if (this.inflight.has(row.localId)) return this._receipt(row, { initial });
       if (row.lastOutcome.launchConfig) return this._reconcileConfigured(row, initial);
       try {
-        if (this._head(row)) {
-          row = this.conversations.markCommitted(row.localId);
-          return this._receipt(row, { initial });
+        const committed = Boolean(this._head(row));
+        const { attemptId } = row.lastOutcome;
+        if (attemptId) {
+          row = this.conversations.settleFirstSend(row.localId, attemptId, {
+            content: committed ? null : row.pendingContent,
+            outcome: { kind: committed ? 'committed' : 'not_stored' },
+          });
+        } else {
+          row = committed ? this.conversations.markCommitted(row.localId) : this.conversations.markDraft(row.localId);
         }
-        row = this.conversations.markDraft(row.localId);
-        return this._receipt(row, { initial, headMissing: true });
+        return this._receipt(row, { initial, headMissing: !committed });
       } catch (error) {
         if (error.code === 'chat_conversation_forbidden') throw error;
         return this._receipt(row, { initial, headFailed: true });
@@ -310,12 +315,15 @@ export class ChatSender {
     const initial = id.startsWith('d:');
     row = this.conversations.get(row.localId);
     if (initial && row.state === 'active') return this._initialReceipt(row, content, launchConfig);
-    this._checkFrozen(row, content, launchConfig);
-    if (this.inflight.has(row.localId)) return { ...this._receipt(row, { initial }), retryAllowed: false, preserveInput: true };
+    if (this.inflight.has(row.localId)) {
+      this._checkFrozen(row, content, launchConfig);
+      return { ...this._receipt(row, { initial }), retryAllowed: false, preserveInput: true };
+    }
     if (unknown(row.lastOutcome)) {
       const receipt = this._reconcile(row, initial);
       row = this.conversations.get(row.localId);
       if (initial && row.state === 'active') return this._initialReceipt(row, content, launchConfig);
+      this._checkFrozen(row, content, launchConfig);
       if (row.state === 'active' && row.lastOutcome?.initial === true) {
         if (content === row.firstContent) return this._receipt(row, { initial: true });
       } else if (!retry || (row.state !== 'active' && receipt.needsReconciliation)) return receipt;
