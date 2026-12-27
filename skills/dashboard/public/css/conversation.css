@@ -2719,10 +2719,19 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff))) { box-sizing: border-box; padding: 12px 16px 8px; border: 1px solid var(--bubble-ai-line); border-radius: 16px; background: var(--bubble-ai); row-gap: 4px; }
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff))) > .chat-message-content > :is(.chat-message-text, .chat-block-markdown) { padding: 0; border: 0; border-radius: 0; background: none; }
   .conversation-page .chat-out:not(.conversation-internal, .conversation-side):has(> .conversation-message-body:not(:has(> .chat-message-content > :is(.chat-block-choice, .chat-block-confirmation, .chat-block-form_intent, .chat-block-time_series, .chat-block-breakdown, .chat-block-category_series, .chat-block-diagram, .chat-block-diff)))) > .conversation-avatar { margin-bottom: 0; }
-  /* The owner's messages: the delivery line sits close under the bubble. */
-  .conversation-page .conversation-own > .conversation-message-body { row-gap: 4px; }
+  /* A folded reply's Show all / Collapse sits at the left of the card's time line rather than on a row of its own. */
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body { position: relative; }
+  .conversation-page .chat-out:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content > :last-child .conversation-message-fold + .wb-fold-toggle { position: absolute; left: 16px; bottom: 8px; height: 22px; min-height: 22px; }
+  /* While the list is shown, its Hide button sits before the list title; the header's Show button appears once it is hidden. */
+  .conversation-page:not(.conversation-list-collapsed) .conversation-header .conversation-list-toggle { display: none; }
+  .conversation-page .conversation-list-head .conversation-list-hide { width: 36px; height: 36px; min-height: 36px; flex: none; color: var(--text-dim); }
 }
+/* The owner's messages: the time and delivery line sits inside the bubble at its foot, as in an AI reply's card, so
+   it cannot be read as belonging to the next message. A folded message's Show all / Collapse shares that line. */
+.conversation-page .conversation-own:not(.conversation-internal, .conversation-side) > .conversation-message-body { position: relative; box-sizing: border-box; width: fit-content; margin-left: auto; padding: 12px 16px 8px; border: 1px solid var(--bubble-own-line); border-radius: 16px; background: var(--bubble-own); row-gap: 4px; }
+.conversation-page .conversation-own:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content { justify-self: start; padding: 0; border: 0; border-radius: 0; background: none; }
+.conversation-page .conversation-own:not(.conversation-internal, .conversation-side) > .conversation-message-body > .chat-message-content > :last-child .conversation-message-fold + .wb-fold-toggle { position: absolute; left: 16px; bottom: 8px; height: 22px; min-height: 22px; }
 @media (max-width: 760px) {
-  /* The connection notice is one quiet line under the header; the amber dot beside the title already marks it. */
-  .conversation-page .conversation-push-status { margin: 0; padding: 0 16px 6px; border-top: 0; background: none; color: var(--text-muted); font-size: var(--fs-support); line-height: var(--lh-support); }
+  /* The connection notice is one quiet line under the header, starting under the title; the amber dot beside the title already marks it. */
+  .conversation-page .conversation-push-status { grid-column: 3 / -1; margin: 0; padding: 0 4px 6px; border-top: 0; background: none; color: var(--text-muted); font-size: var(--fs-support); line-height: var(--lh-support); }
 }

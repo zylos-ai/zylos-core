@@ -369,8 +369,11 @@ export function mountConversationPage({
   deletionNotice.setAttribute('role', 'status');
   deletionNotice.hidden = true;
   // Desktop: the column title with Refresh and New on one row (phones name the page in the top bar instead).
+  // While the list is shown its Hide button sits before the title; once hidden, the one in the conversation header shows it.
+  const listHide = action('chat.page.hideList', () => toggleList(), 'panel', 'wb-icon-btn conversation-list-hide');
+  listHide.dataset.action = 'listHide';
   const listHead = node('div', undefined, 'conversation-list-head');
-  listHead.append(node('h2', t('chat.title'), 'conversation-list-heading'), reload, create);
+  listHead.append(listHide, node('h2', t('chat.title'), 'conversation-list-heading'), reload, create);
   sidebar.append(listHead, listToolbar, externalSection, searchRow, newConversations, list, deletionNotice, listNotice, searchOpen);
   const detail = node('section', undefined, 'conversation-detail');
   detail.setAttribute('aria-label', t('chat.history'));
@@ -928,6 +931,8 @@ export function mountConversationPage({
     listToggle.setAttribute('aria-label', label(listEntry.key));
     listToggle.title = label(listEntry.key);
     listToggle.setAttribute('aria-expanded', String(!listCollapsed));
+    listHide.title = label('chat.page.hideList');
+    listHide.hidden = header.hidden;
   }
   // Redrawn only when the avatar changes (another machine, a new picture), so a stream update does not reload it.
   function renderAvatar() {
@@ -939,7 +944,11 @@ export function mountConversationPage({
     listCollapsed = !listCollapsed;
     try { storage?.setItem(LIST_KEY, listCollapsed ? 'collapsed' : 'shown'); } catch {}
     // The conversation widens or narrows: keep the reading position, as for the side panel.
+    const from = document.activeElement;
     preserveAttachmentLayout(applyList);
+    // The pressed button disappears with the list (or with its return): keep focus on the one that took its place.
+    if (from === listHide && listCollapsed) listToggle.focus();
+    else if (from === listToggle && !listCollapsed && !listHide.hidden) listHide.focus();
   }
   function updateWorkingIndicator(s) {
     const rateWait = s.groupWait?.kind === 'rate_wait';
