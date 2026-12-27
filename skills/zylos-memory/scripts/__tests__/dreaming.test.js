@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { runDream } from '../dream.js';
-import { dreamLock, DREAM_LEASE_MS } from '../dream-lock.js';
+import { dreamLock, dreamRunDirectory, DREAM_LEASE_MS } from '../dream-lock.js';
+import { withMemoryLock } from '../memory-lock.js';
 import { createMemoryEditor } from '../memory-mcp-server.js';
 import { candidatePages, stageTwoInput, tidyReference, PAGE_SOFT_LIMIT } from '../dream-pages.js';
 import { createPage, rebuild } from '../reference-index.js';
@@ -27,6 +30,14 @@ function fixture(t) {
   }
   return { root, write, read: relative => fs.readFileSync(path.join(root, relative), 'utf8') };
 }
+
+const reviewDirectory = 'activity-monitor/memory-dreaming/reviews';
+const reviewPath = control => {
+  const match = / Read (.+?\/rule-review\.json) and follow references\//.exec(control[2]);
+  assert.ok(match, control[2]);
+  return match[1];
+};
+const reviewMaterial = control => JSON.parse(fs.readFileSync(reviewPath(control), 'utf8'));
 
 const message = (id, content) => ({ id, content, direction: 'out', timestamp: '2026-11-23 00:00:00' });
 const raw = (group, rows) => ({ group, rows });
@@ -293,13 +304,16 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   assert.equal(read('memory/sessions/2026-11-30.md'), `${legacyLog}\n\n${diary}`);
   assert.equal(notices.length, 0);
   assert.equal(controls.length, 1);
-  const materialPath = 'activity-monitor/memory-dreaming/2026-11-30/rule-review.json';
+  const materialPath = reviewPath(controls[0]);
   assert.deepEqual(controls[0].slice(0, 2), ['enqueue', '--content']);
   assert.match(controls[0][2], /^Memory dreaming found 2 rule candidate\(s\) and 0 identity/);
-  assert.ok(controls[0][2].includes(path.join(root, materialPath)));
+  assert.equal(path.dirname(path.dirname(materialPath)), path.join(root, reviewDirectory));
+  assert.match(path.basename(path.dirname(materialPath)), /^2026-11-30-[\da-f-]{36}$/);
+  assert.equal(fs.statSync(path.dirname(materialPath)).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(path.join(root, reviewDirectory)).mode & 0o777, 0o700);
   assert.match(controls[0][2], /zylos-memory/);
   assert.deepEqual(controls[0].slice(3), ['--no-ack-suffix']);
-  const { askOwnerVia, candidates } = JSON.parse(read(materialPath));
+  const { askOwnerVia, candidates } = reviewMaterial(controls[0]);
   assert.deepEqual(askOwnerVia, { channel: 'telegram', endpoint: 'fixture:owner' });
   const route = { root, candidates: rules, extracted: [], conversations: [] };
   assert.equal(ruleReviewMaterial(route).askOwnerVia, null);
@@ -617,8 +631,11 @@ test('corrections commit before coverage, prune older dates and review types obs
   assert.deepEqual(read(ledger).trim().split('\n').map(line => JSON.parse(line)),
     [recurring, boundary, earlierDate, sameDate, dated(correction), dated(single), dated(alreadyCountedDate)]);
   assert.equal(controls.length, 1);
-  const material = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-27/rule-review.json'));
+  const material = reviewMaterial(controls[0]);
   assert.deepEqual(material.personality_candidates, [{ type: recurring.type, records: [recurring, dated(correction)] }]);
+  assert.doesNotMatch(controls[0][2], /recovered from earlier runs/);
+  const run = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-27/run.json'));
+  assert.equal(Object.hasOwn(run, 'recoveredBy'), false);
   assert.deepEqual(material.candidates, []);
   assert.equal(notices.length, 2);
   assert.equal(notices[0], [
@@ -632,7 +649,7 @@ test('corrections commit before coverage, prune older dates and review types obs
 
 test('review approval setting selects the instructions and owner routing fields', async t => {
   for (const skip of [undefined, false, true]) {
-    const { root, read } = fixture(t);
+    const { root } = fixture(t);
     const controls = [];
     const rule = ruleItem('Check the final fixture', 'C4 #1', [1]);
     const config = { alert_target: 'telegram:fixture-owner' };
@@ -648,7 +665,7 @@ test('review approval setting selects the instructions and owner routing fields'
     assert.equal(controls.length, 1);
     const instructions = skip ? 'dream-review-automatic.md' : 'dream-rule-review.md';
     assert.ok(controls[0][2].includes(`references/${instructions}`));
-    const material = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-22/rule-review.json'));
+    const material = reviewMaterial(controls[0]);
     const route = { channel: 'telegram', endpoint: 'fixture-owner' };
     assert.deepEqual(material.askOwnerVia, skip ? undefined : route);
     assert.deepEqual(material.notifyOwnerVia, skip ? route : undefined);
@@ -693,10 +710,9 @@ function weeklyFixture(t, { split = true } = {}) {
     enqueue: args => { controls.push(args); return queueResult; },
     newModel: () => options => { calls.push(options); return model(options); },
   });
-  const materialPath = (date = '2026-11-21') => `activity-monitor/memory-dreaming/${date}/rule-review.json`;
   return {
-    root, read, write, run, calls, controls, notices, destination, docs, rules, materialPath: materialPath(),
-    material: date => JSON.parse(read(materialPath(date))),
+    root, read, write, run, calls, controls, notices, destination, docs, rules,
+    material: (index = 0) => reviewMaterial(controls[index]),
   };
 }
 
@@ -833,7 +849,7 @@ test('weekly cleanup and new rule candidates share one control, with deletion ap
     model: ({ stage }) => JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: [cleanupRows[2]] } : tidy),
   });
   assert.equal(fx.controls.length, 2);
-  const shorteningOnly = fx.material('2026-11-28');
+  const shorteningOnly = fx.material(1);
   assert.equal(Object.hasOwn(shorteningOnly, 'askOwnerVia'), false);
   assert.deepEqual(shorteningOnly.notifyOwnerVia, route);
   assert.deepEqual(shorteningOnly.cleanup_candidates, [{ ...cleanupRows[2], destination: fx.destination }]);
@@ -877,7 +893,7 @@ test('failed global rule review warns once and reference tidy still archives com
   assert.equal(fs.existsSync(path.join(fx.root, 'memory', archived)), false);
   assert.match(fx.read('memory/reference/projects/archive/finished.md'), /Fixture project finished/);
   assert.deepEqual(fx.controls, []);
-  assert.equal(fs.existsSync(path.join(fx.root, fx.materialPath)), false);
+  assert.equal(fs.existsSync(path.join(fx.root, reviewDirectory)), false);
   assert.equal(fx.read(fx.destination), fx.rules);
   assert.deepEqual(JSON.parse(fx.read(weeklyState)), { tidy_last_date: '2026-11-22' });
   fx.calls.length = 0;
@@ -895,7 +911,7 @@ test('an empty weekly cleanup result creates no review material or control', asy
   assert.deepEqual(result.warnings, []);
   assert.deepEqual(fx.calls.map(call => call.stage), ['ruleCleanup', 'tidy']);
   assert.deepEqual(fx.controls, []);
-  assert.equal(fs.existsSync(path.join(fx.root, fx.materialPath)), false);
+  assert.equal(fs.existsSync(path.join(fx.root, reviewDirectory)), false);
   assert.deepEqual(JSON.parse(fx.read(weeklyState)), weeklyDone('2026-11-22'));
   fx.calls.length = 0;
   assert.equal((await fx.run({ date: '2026-11-23' })).failed, false);
@@ -1258,7 +1274,7 @@ test('successful prefix is reviewed once and later groups remain uncovered after
   assert.equal(db.getCoverageEnd('a'), 2);
   assert.deepEqual(db.getDreamConversations()[0].rows.map(({ id }) => id), [3, 4]);
   assert.equal(controls.length, 1);
-  const review = JSON.parse(read('activity-monitor/memory-dreaming/2026-11-22/rule-review.json'));
+  const review = reviewMaterial(controls[0]);
   assert.deepEqual(review.candidates.map(({ c4_ids }) => c4_ids), [[1], [2]]);
   assert.deepEqual(review.personality_candidates[0].records.map(({ text }) => text),
     ['Earlier evidence', 'Evidence 1', 'Evidence 2']);
@@ -1268,4 +1284,438 @@ test('successful prefix is reviewed once and later groups remain uncovered after
   assert.equal(notices.filter(text => text.includes('New fixture')).length, 1);
   assert.ok(notices.some(text => text.endsWith(longError.slice(0, 200))));
   assert.ok(notices.every(text => !text.includes(longError.slice(0, 201))));
+});
+
+const recoveryDate = '2026-11-22';
+const recoveryRunDate = '2026-11-23';
+const nextRunDate = '2026-11-24';
+const ledgerPath = 'memory/reference/corrections.jsonl';
+const runPath = (name, file) => `activity-monitor/memory-dreaming/${name}/${file}`;
+const correction = (type, date, extra = {}) => ({ type, date, text: `Evidence for ${type}`, source: 'C4 #1', ...extra });
+const correctionItem = type => ({
+  about: 'agent', matter: 'Fixture', error_type: type, from: 'owner', text: `Evidence for ${type}`, source: 'C4 #1',
+});
+const ruleFixture = (text, overrides = {}) => ({
+  ...ruleCandidate(text, 'C4 #1', []), destination: 'memory/ZYLOS.md (source group unknown)',
+  originalMessages: [], ...overrides,
+});
+
+function recoveryFixture(t) {
+  const { root, read, write } = fixture(t);
+  const controls = [], notices = [];
+  const writeJson = (file, value) => write(file, JSON.stringify(value));
+  const record = name => JSON.parse(read(runPath(name, 'run.json')));
+  const ledger = rows => write(ledgerPath, rows.map(row => JSON.stringify(row) + '\n').join(''));
+  function seed(name, { rules, types, status = 'failed', review = 'pending' } = {}) {
+    writeJson(runPath(name, 'run.json'), { status, date: name.slice(0, 10), review });
+    if (rules !== undefined) writeJson(runPath(name, 'pending-rule-candidates.json'), rules);
+    if (types !== undefined) writeJson(runPath(name, 'pending-identity-types.json'), types);
+  }
+  const run = (date = recoveryRunDate, options = {}) => {
+    writeJson(weeklyState, weeklyDone(date));
+    return runDream({
+      root, date, timezone: 'Asia/Singapore', config: {}, database: () => fakeDatabase([]),
+      newModel: () => ({ stage }) => assert.fail(`Unexpected model stage ${stage}`),
+      send: message => notices.push(message),
+      enqueue: args => { controls.push(args); return { ok: true }; },
+      ...options,
+    });
+  };
+  return { root, read, write, run, seed, record, ledger, controls, notices };
+}
+
+function singlePart({ rules = [], items = [], db = fakeDatabase([raw('origin', [message(1, 'Fixture')])]), onMerge } = {}) {
+  return {
+    database: () => db,
+    newModel: () => ({ stage }) => {
+      if (stage === 'stage1') return JSON.stringify({ groups: [{ group: 'origin', summary: 'Fixture', items }] });
+      assert.equal(stage, 'stage2');
+      onMerge?.();
+      return JSON.stringify({ ...empty, rule_candidates: rules });
+    },
+  };
+}
+
+const dreamCommandUrl = new URL('../../../../cli/commands/dream.js', import.meta.url).href;
+const fixedCliDate = `globalThis.Date = class extends Date {
+  constructor(...args) { super(...(args.length ? args : ['2026-11-23T04:00:00.000Z'])); }
+};`;
+const cliInvocation = ['--input-type=module', '-e',
+  `${fixedCliDate} await (await import(${JSON.stringify(dreamCommandUrl)})).dreamCommand([])`];
+const execFileAsync = promisify(execFile);
+
+function archiveFixture(fx) {
+  // Only the spawned dream worker is a stand-in. The command and its archive code are real.
+  fx.write('.claude/skills/zylos-memory/scripts/dream.js', 'console.log("fixture worker reached");\n');
+  fx.write('.env', 'TZ=Asia/Singapore\n');
+  const archiveEnv = { ...process.env, HOME: fx.root, ZYLOS_DIR: fx.root, TZ: 'Asia/Singapore' };
+  return {
+    archiveEnv,
+    archive: () => execFileAsync(process.execPath, cliInvocation, { env: archiveEnv, timeout: 5000 }),
+  };
+}
+
+test('dream recovery: submits an older pending round once and records its provenance', async t => {
+  const fx = recoveryFixture(t);
+  const old = '2026-11-21';
+  const rules = [ruleFixture('First'), ruleFixture('Second')];
+  const evidence = [correction('A', '2026-11-20'), correction('A', old)];
+  fx.seed(old, { rules, types: ['A'] });
+  fx.ledger(evidence);
+  assert.equal((await fx.run()).failed, false);
+  assert.equal(fx.controls.length, 1);
+  assert.match(fx.controls[0][2], /2 rule candidate\(s\) and 1 identity type\(s\) recovered from earlier runs: 2026-11-21/);
+  const { candidates, personality_candidates } = reviewMaterial(fx.controls[0]);
+  assert.deepEqual(candidates, rules.map(rule => ({ ...rule, recoveredFrom: old })));
+  assert.deepEqual(personality_candidates, [{ type: 'A', records: evidence }]);
+  assert.deepEqual(fx.record(old), { status: 'failed', date: old, review: 'done', recoveredBy: recoveryDate });
+  await fx.run(nextRunDate);
+  assert.equal(fx.controls.length, 1);
+});
+
+test('dream recovery: resumes review after interruption without re-extracting committed messages', async t => {
+  const fx = recoveryFixture(t);
+  const db = fakeDatabase([raw('origin', [1, 2].map(id => message(id, 'fixture '.repeat(14000))))]);
+  fx.ledger([correction('A', '2026-11-21')]);
+  const controller = new AbortController();
+  const rule = ruleCandidate('First part rule', 'C4 #1', [1]);
+  const extracted = [];
+  function model({ stage, input }) {
+    if (stage === 'stage1') {
+      const id = Number(input.match(/C4 #(\d+)/)[1]);
+      extracted.push(id);
+      const items = [{ ...ruleItem('x'.repeat(275000), `fixture-${id}`, [id]), reusable: false }];
+      if (id === 1) items.push(ruleItem(rule.text, rule.source, [1]), correctionItem('A'));
+      return JSON.stringify({ groups: [{ group: 'origin', summary: 'Fixture', items }] });
+    }
+    assert.equal(stage, 'stage2');
+    if (input.includes('fixture-2')) {
+      if (!controller.signal.aborted) controller.abort(new Error('Interrupted in the second part'));
+      return JSON.stringify(empty);
+    }
+    return JSON.stringify({ ...empty, rule_candidates: [rule] });
+  }
+  const options = { database: () => db, newModel: () => model };
+  const result = await fx.run(recoveryRunDate, { ...options, signal: controller.signal });
+  assert.equal(result.error, 'Interrupted in the second part');
+  assert.equal(fx.controls.length, 0);
+  assert.equal(fx.record(recoveryDate).review, 'pending');
+  assert.equal(db.getCoverageEnd('origin'), 1);
+  assert.deepEqual(JSON.parse(fx.read(runPath(recoveryDate, 'pending-identity-types.json'))), ['A']);
+  assert.equal(JSON.parse(fx.read(runPath(recoveryDate, 'pending-rule-candidates.json')))[0].text, rule.text);
+  extracted.length = 0;
+  await fx.run(nextRunDate, options);
+  assert.deepEqual(extracted, [2]);
+  assert.equal(fx.controls.length, 1);
+  const material = reviewMaterial(fx.controls[0]);
+  assert.deepEqual(material.candidates.map(({ text, recoveredFrom }) => [text, recoveredFrom]), [[rule.text, recoveryDate]]);
+  assert.deepEqual(material.personality_candidates.map(({ type }) => type), ['A']);
+});
+
+test('dream recovery: the CLI can archive twice without moving review material or losing pending candidates', async t => {
+  const fx = recoveryFixture(t);
+  const { archive } = archiveFixture(fx);
+  const previous = recoveryDate;
+  await fx.run(recoveryRunDate, finishWithSummaryFailure(fx));
+  assert.deepEqual([fx.record(previous).status, fx.record(previous).review], ['failed', 'done']);
+  const originalMaterial = reviewMaterial(fx.controls[0]);
+  assert.equal(originalMaterial.candidates[0].text, 'Already sent');
+  assert.match((await archive()).stdout, /fixture worker reached/);
+  fx.seed(previous, { rules: [ruleFixture('Still pending')] });
+  assert.match((await archive()).stdout, /fixture worker reached/);
+  const archives = fs.readdirSync(dreamRunDirectory(fx.root)).filter(name => name.startsWith(previous + '.retry-'));
+  assert.equal(archives.length, 2);
+  const pending = archives.find(name => fx.record(name).review === 'pending');
+  assert.ok(pending);
+  await fx.run(recoveryRunDate);
+  assert.equal(fx.controls.length, 2);
+  assert.deepEqual(reviewMaterial(fx.controls[0]), originalMaterial);
+  assert.notEqual(reviewPath(fx.controls[0]), reviewPath(fx.controls[1]));
+  assert.deepEqual(reviewMaterial(fx.controls[1]).candidates, [{ ...ruleFixture('Still pending'), recoveredFrom: pending }]);
+  assert.equal(fx.record(pending).review, 'done');
+});
+
+test('dream recovery: folds only complete replays of rule candidates', async t => {
+  const fx = recoveryFixture(t);
+  const base = ruleCandidate('Base', 'C4 #1', [1, 2]);
+  const noIds = ruleCandidate('No IDs', 'Missing source', []);
+  const current = { ...base, destination: 'memory/ZYLOS.md or memory/session-groups/origin/rules.md' };
+  const sameNoIds = ruleFixture(noIds.text, { source: noIds.source });
+  const otherText = { ...current, text: 'Distinct text' };
+  const otherIds = { ...current, c4_ids: [2, 3] };
+  const otherSource = { ...sameNoIds, source: 'Another source' };
+  const otherTarget = { ...current, destination: 'memory/reference/preferences.md' };
+  const otherAuthority = { ...current, owner_stated: false };
+  const oldOnly = ruleFixture('Only in recovered rounds');
+  fx.seed('2026-11-19', { rules: [current, sameNoIds, otherText, otherIds, otherSource,
+    { ...current, c4_ids: [2, 1, 1] }, otherTarget, otherAuthority, oldOnly] });
+  fx.seed('2026-11-20', { rules: [oldOnly] });
+  const db = fakeDatabase([raw('origin', [message(1, 'One'), message(2, 'Two')])]);
+  await fx.run(recoveryRunDate, singlePart({ db, rules: [base, base, noIds], items: [ruleItem(base.text, base.source, [1, 2])] }));
+  const candidates = reviewMaterial(fx.controls[0]).candidates;
+  const fields = ({ text, source, destination, owner_stated, c4_ids, recoveredFrom }) =>
+    ({ text, source, destination, owner_stated, c4_ids, recoveredFrom });
+  assert.deepEqual(candidates.map(fields), [
+    ...[current, current, sameNoIds].map(fields),
+    ...[otherText, otherIds, otherSource, otherTarget, otherAuthority, oldOnly]
+      .map(rule => fields({ ...rule, recoveredFrom: '2026-11-19' })),
+  ]);
+});
+
+test('dream recovery: failed enqueue keeps both rounds pending and warns before retrying', async t => {
+  for (const fail of [() => ({ ok: false }), () => { throw new Error('Queue unavailable'); }]) {
+    const fx = recoveryFixture(t);
+    const current = ruleCandidate('Current', 'C4 #1', []);
+    const old = '2026-11-21';
+    fx.seed(old, { rules: [ruleFixture('Previous')] });
+    const result = await fx.run(recoveryRunDate, {
+      ...singlePart({ rules: [current] }),
+      enqueue: args => { fx.controls.push(args); return fail(); },
+    });
+    assert.deepEqual([fx.record(recoveryDate).review, fx.record(old).review], ['pending', 'pending']);
+    assert.deepEqual(result.warnings, [
+      `Memory dreaming could not queue the candidate review. It will retry the next time dreaming reaches the review step. Review material: ${reviewPath(fx.controls[0])}`,
+    ]);
+    await fx.run(nextRunDate);
+    assert.equal(fx.controls.length, 2);
+    assert.deepEqual(reviewMaterial(fx.controls[1]).candidates.map(({ text }) => text), ['Previous', 'Current']);
+    assert.deepEqual([fx.record(recoveryDate).review, fx.record(old).review], ['done', 'done']);
+  }
+});
+
+test('dream recovery: ignores valid older material when the run has no review marker', async t => {
+  const fx = recoveryFixture(t);
+  const old = '2026-11-21';
+  fx.seed(old, { review: null, rules: [ruleFixture('Legacy')] });
+  fx.write(runPath(old, 'run.json'), '{"status":"failed"}');
+  const pending = fx.read(runPath(old, 'pending-rule-candidates.json'));
+  await fx.run();
+  assert.deepEqual(fx.controls, []);
+  assert.equal(fx.read(runPath(old, 'run.json')), '{"status":"failed"}');
+  assert.equal(fx.read(runPath(old, 'pending-rule-candidates.json')), pending);
+});
+
+test('dream recovery: restores only the types recorded by the original run', async t => {
+  const fx = recoveryFixture(t);
+  const old = '2026-11-21';
+  fx.seed(old, { types: ['A'] });
+  fx.ledger(['A', 'B'].flatMap(type => [correction(type, '2026-11-20'), correction(type, old)]));
+  await fx.run();
+  assert.deepEqual(reviewMaterial(fx.controls[0]).personality_candidates.map(({ type }) => type), ['A']);
+});
+
+test('dream recovery: identity evidence excludes reviewed records and still needs two dates', async t => {
+  const fx = recoveryFixture(t);
+  const old = '2026-11-21';
+  fx.seed(old, { types: ['A', 'B', 'C'] });
+  const valid = [correction('A', '2026-11-20'), correction('A', old)];
+  fx.ledger([...valid, correction('A', '2026-11-19', { review_outcome: 'rejected' }),
+    correction('B', '2026-11-20', { review_outcome: 'applied' }), correction('B', old, { review_outcome: 'rejected' }),
+    correction('C', '2026-11-20', { review_outcome: 'applied' }), correction('C', old)]);
+  await fx.run();
+  assert.deepEqual(reviewMaterial(fx.controls[0]).personality_candidates, [{ type: 'A', records: valid }]);
+});
+
+function finishWithSummaryFailure(fx) {
+  fx.write('memory/references.md', '## Active IDs\n- Owner: Fixture owner\n');
+  const patterns = 'memory/users/fixture-owner/thinking-patterns.md';
+  fx.write(patterns, '## 1. Original pattern\n');
+  return {
+    ...singlePart({
+      rules: [ruleCandidate('Already sent', 'C4 #1', [])],
+      onMerge: () => fx.write(patterns, '## 1. Original pattern\n\n## 2. Added pattern\n'),
+    }),
+    send: text => {
+      assert.match(text, /Added: 2\. Added pattern/);
+      throw new Error('Fixture summary delivery failure');
+    },
+  };
+}
+
+test('dream recovery: normal and failed final records preserve the completed review', async t => {
+  for (const fail of [false, true]) {
+    const fx = recoveryFixture(t);
+    const options = fail ? finishWithSummaryFailure(fx) : singlePart({ rules: [ruleCandidate('Success', 'C4 #1', [])] });
+    const result = await fx.run(recoveryRunDate, options);
+    assert.equal(fx.controls.length, 1);
+    assert.equal(result.failed, fail);
+    const record = fx.record(recoveryDate);
+    assert.equal(record.status, fail ? 'failed' : 'ok');
+    assert.equal(record.error, fail ? 'Fixture summary delivery failure' : undefined);
+    assert.equal(record.review, 'done');
+  }
+});
+
+test('dream recovery: all-failed extraction leaves earlier review work pending', async t => {
+  const fx = recoveryFixture(t);
+  const old = '2026-11-21';
+  fx.seed(old, { rules: [ruleFixture('Previous')] });
+  const before = fx.record(old);
+  const result = await fx.run(recoveryRunDate, {
+    ...singlePart(),
+    newModel: () => () => { throw new Error('Fixture extraction failed'); },
+  });
+  assert.equal(result.failed, true);
+  assert.deepEqual(fx.controls, []);
+  assert.equal(fx.record(recoveryDate).review, 'pending');
+  assert.deepEqual(fx.record(old), before);
+  await fx.run(nextRunDate);
+  assert.deepEqual(reviewMaterial(fx.controls[0]).candidates.map(({ text }) => text), ['Previous']);
+  assert.equal(fx.record(old).review, 'done');
+});
+
+test('dream recovery: bad JSON and malformed candidate records do not block other rounds', async t => {
+  const fx = recoveryFixture(t);
+  fx.seed('2026-11-19');
+  fx.write(runPath('2026-11-19', 'pending-rule-candidates.json'), '[');
+  // A string is iterable, so normalization alone would silently accept it.
+  fx.seed('2026-11-20', { rules: [ruleFixture('Malformed', { c4_ids: '12' })] });
+  fx.seed('2026-11-21', { rules: [ruleFixture('Readable')] });
+  const result = await fx.run();
+  assert.equal(fx.controls.length, 1);
+  assert.deepEqual(reviewMaterial(fx.controls[0]).candidates.map(({ text }) => text), ['Readable']);
+  assert.equal(fx.record('2026-11-19').review, 'pending');
+  assert.equal(fx.record('2026-11-20').review, 'pending');
+  assert.equal(fx.record('2026-11-21').review, 'done');
+  assert.equal(result.warnings.length, 2);
+  assert.match(result.warnings[0], /2026-11-19.*pending-rule-candidates\.json/);
+  assert.match(result.warnings[1], /2026-11-20.*Invalid pending-rule-candidates\.json/);
+});
+
+test('dream recovery: persists identity triggers on both sides of the ledger write', async t => {
+  for (const beforeLedger of [true, false]) {
+    const fx = recoveryFixture(t);
+    const db = fakeDatabase([raw('origin', [message(1, 'Fixture correction')])]);
+    const earlier = correction('A', '2026-11-21');
+    fx.ledger([earlier]);
+    const options = singlePart({ db, items: [correctionItem('A')] });
+    let fault;
+    if (beforeLedger) {
+      const rename = fs.renameSync;
+      fault = t.mock.method(fs, 'renameSync', (source, destination) => {
+        if (destination === path.join(fx.root, ledgerPath)) throw new Error('Interrupted before publishing corrections');
+        return rename(source, destination);
+      });
+    } else {
+      fault = t.mock.method(db, 'createCheckpoint', () => { throw new Error('Interrupted after publishing corrections'); });
+    }
+    try {
+      const result = await fx.run(recoveryRunDate, options);
+      assert.match(result.error, new RegExp(beforeLedger ? 'Interrupted before' : 'Interrupted after'));
+    } finally {
+      fault.mock.restore();
+    }
+    assert.equal(db.getCoverageEnd('origin'), 0);
+    assert.equal(fx.record(recoveryDate).review, 'pending');
+    assert.deepEqual(JSON.parse(fx.read(runPath(recoveryDate, 'pending-identity-types.json'))), ['A']);
+    const ledgerRows = fx.read(ledgerPath).trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(ledgerRows, beforeLedger ? [earlier] : [earlier, correction('A', recoveryDate)]);
+    assert.deepEqual(fx.controls, []);
+    if (beforeLedger) {
+      await fx.run(nextRunDate);
+      assert.deepEqual(fx.controls, []);
+      assert.equal(fx.record(recoveryDate).review, 'done');
+    } else {
+      await archiveFixture(fx).archive();
+      await fx.run(recoveryRunDate, options);
+      assert.equal(db.getCoverageEnd('origin'), 1);
+      assert.equal(fs.existsSync(path.join(fx.root, runPath(recoveryDate, 'pending-identity-types.json'))), false);
+      assert.deepEqual(reviewMaterial(fx.controls[0]).personality_candidates, [{ type: 'A', records: ledgerRows }]);
+    }
+  }
+});
+
+test('dream recovery: an accepted control can be replayed with a separate readable material batch', async t => {
+  const fx = recoveryFixture(t);
+  const controller = new AbortController();
+  const candidate = ruleCandidate('Accepted before interruption', 'C4 #1', []);
+  const result = await fx.run(recoveryRunDate, {
+    ...singlePart({ rules: [candidate] }), signal: controller.signal,
+    enqueue: args => {
+      fx.controls.push(args);
+      controller.abort(new Error('Interrupted after enqueue'));
+      return { ok: true };
+    },
+  });
+  assert.equal(result.error, 'Interrupted after enqueue');
+  assert.equal(fx.record(recoveryDate).review, 'pending');
+  const original = reviewMaterial(fx.controls[0]);
+  assert.equal(original.candidates[0].text, candidate.text);
+  assert.equal(Object.hasOwn(original.candidates[0], 'recoveredFrom'), false);
+  await fx.run(nextRunDate);
+  assert.equal(fx.controls.length, 2);
+  assert.notEqual(reviewPath(fx.controls[0]), reviewPath(fx.controls[1]));
+  assert.deepEqual(reviewMaterial(fx.controls[0]), original);
+  assert.deepEqual(reviewMaterial(fx.controls[1]), {
+    ...original, candidates: original.candidates.map(row => ({ ...row, recoveredFrom: recoveryDate })),
+  });
+});
+
+test('dream recovery: the CLI waits on the shared lock before archiving even without a lease', {
+  skip: process.platform !== 'linux' && 'The fixture signals entry to Linux flock',
+}, async t => {
+  const fx = recoveryFixture(t);
+  const { archiveEnv, archive } = archiveFixture(fx);
+  const previous = recoveryDate;
+  const runDirectory = path.join(dreamRunDirectory(fx.root), previous);
+  fx.seed(previous);
+  const lease = dreamLock(fx.root);
+  const token = await lease.acquire();
+  try {
+    assert.match((await archive()).stdout, /Dream skipped: already running/);
+    assert.ok(fs.existsSync(runDirectory));
+  } finally {
+    await lease.release(token);
+  }
+  const flock = execFileSync('which', ['flock'], { encoding: 'utf8' }).trim();
+  const wrapper = path.join(fx.root, 'bin/flock');
+  fx.write('bin/flock', '#!/bin/sh\nprintf "archive requested lock\\n" > "$FIXTURE_LOCK_REQUEST"\nexec "$FIXTURE_FLOCK" "$@"\n');
+  fs.chmodSync(wrapper, 0o700);
+
+  const request = path.join(fx.root, 'bin/archive-lock-request');
+  let completion, watcher;
+  try {
+    await withMemoryLock(dreamRunDirectory(fx.root), async () => {
+      assert.equal(lease.isActive(), false);
+      const reachedLock = new Promise(resolve => {
+        watcher = fs.watch(path.dirname(request), (_event, name) => {
+          if (name === path.basename(request)) resolve(true);
+        });
+      });
+      const child = spawn(process.execPath, cliInvocation, {
+        env: { ...archiveEnv, PATH: path.dirname(wrapper) + path.delimiter + archiveEnv.PATH,
+          FIXTURE_FLOCK: flock, FIXTURE_LOCK_REQUEST: request },
+        timeout: 5000,
+      });
+      let stdout = '', stderr = '';
+      completion = new Promise(resolve => {
+        child.stdout.on('data', chunk => { stdout += chunk; });
+        child.stderr.on('data', chunk => { stderr += chunk; });
+        child.once('close', code => resolve({ code, stdout, stderr }));
+      });
+      const waited = await Promise.race([reachedLock, completion.then(() => false)]);
+      assert.equal(waited, true, 'CLI exited without requesting the shared lock');
+      assert.ok(fs.existsSync(runDirectory));
+    });
+  } finally {
+    watcher?.close();
+    if (completion) await completion;
+  }
+  const result = await completion;
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /fixture worker reached/);
+  assert.equal(fs.existsSync(runDirectory), false);
+  assert.equal(fs.readdirSync(dreamRunDirectory(fx.root)).filter(name => name.startsWith(previous + '.retry-')).length, 1);
+});
+
+test('dream recovery: closes successfully read empty pending rounds without queuing', async t => {
+  const fx = recoveryFixture(t);
+  const old = '2026-11-21';
+  fx.seed(old, { rules: [], types: [] });
+  await fx.run();
+  assert.equal(fx.record(recoveryDate).review, 'done');
+  assert.deepEqual(fx.record(old), { status: 'failed', date: old, review: 'done', recoveredBy: recoveryDate });
+  await fx.run(nextRunDate);
+  assert.deepEqual(fx.controls, []);
+  assert.equal(fx.record(old).recoveredBy, recoveryDate);
 });

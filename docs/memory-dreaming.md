@@ -33,7 +33,7 @@ Checkpoint rules:
 
 - Each part advances the checkpoints of its records only after its own
   second-stage call exits successfully. Within one commit, rule candidates,
-  corrections and the diary are written before the checkpoints. A crash between
+  triggered identity types, corrections and the diary are written before the checkpoints. A crash between
   those writes can repeat that part the next day, but does not lose it.
 - A failed first-stage batch defers its group from that batch onward, in both
   the second-stage input and checkpoint coverage.
@@ -51,6 +51,20 @@ Checkpoint rules:
   committed before it keep their coverage, and the remaining records wait for
   the next round. Rule review and identity candidates still cover the
   committed parts.
+
+## Candidate review recovery
+
+The next round to reach the review step picks up pending rule candidates and
+triggered identity types from interrupted rounds, including same-day retries.
+Identity review uses the latest unreviewed evidence from the corrections ledger.
+Each review batch is saved at
+`activity-monitor/memory-dreaming/reviews/<date>-<uuid>/rule-review.json`.
+That path remains valid if a retry moves the original round directory.
+
+If enqueue fails, dreaming warns with the saved material path and retries at
+the next review step. A round records review completion after enqueue succeeds.
+If a run ends between those operations, or the queue accepts a control but the
+caller sees a failure, a later round can enqueue the review again.
 
 The weekly global rules review and page tidy record completion separately in
 `activity-monitor/memory-dreaming/weekly-tidy.json`. If either step has not

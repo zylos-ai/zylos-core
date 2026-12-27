@@ -105,7 +105,7 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
     if (readRecord(record)) return { skipped: 'already attempted' };
     await mutate(() => {
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-      durableJson(record, { status: 'started', date });
+      durableJson(record, { status: 'started', date, review: 'pending' });
     });
     const weeklyFile = path.join(dreamRunDirectory(root), 'weekly-tidy.json');
     const { memory_tidy_weekday: tidyWeekday = 0 } = config;
@@ -160,7 +160,10 @@ export async function runDream({ root, config, date: runDate, timezone, signal: 
     }
     if (weeklyWarning) result.warnings.unshift(weeklyWarning);
     const status = result.failed ? 'failed' : 'ok';
-    await lock.guard(token, () => durableJson(record, { status, date, ...result, warnings: result.warnings.map(text => text.en), stats }));
+    await lock.guard(token, () => {
+      const { review, recoveredBy } = readRecord(record);
+      durableJson(record, { status, date, ...result, warnings: result.warnings.map(text => text.en), stats, review, recoveredBy });
+    });
     const calls = {};
     for (const attempt of stats.calls) {
       const totals = calls[attempt.stage] ??= { total: 0, failed: 0, peakOutputBytes: 0,
