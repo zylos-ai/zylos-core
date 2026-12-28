@@ -54,9 +54,9 @@ Exit status 1 means the request failed or was refused.
 | --- | --- |
 | `INVALID_ARGS` | The caller passed arguments. |
 | `AUTO_UPGRADE_DISABLED` | Automatic upgrades are disabled for this component. |
-| `UPGRADE_IN_PROGRESS` | A component upgrade or a Core upgrade (including pending session restarts) is in progress. Retry after the upgrade finishes. |
+| `UPGRADE_IN_PROGRESS` | A component upgrade is in progress. For host components, a Core upgrade (including pending session restarts) also returns this code. Retry after the upgrade finishes. |
 | `operation_in_progress` | A component operation such as a sandbox switch is active. Wait for it to finish before retrying. |
-| `UPGRADE_STATE_UNREADABLE` | Core upgrade state could not be verified. Retry when the state is readable. |
+| `UPGRADE_STATE_UNREADABLE` | Host components only: Core upgrade state could not be verified. Retry when the state is readable. |
 | `COMPONENT_IDENTITY_REQUIRED` | The host process lacks a component identity. |
 | `COMPONENT_IDENTITY_INVALID` | Core could not validate the installed host component. |
 | `INVALID_SANDBOX_PROFILE` | The profile is invalid or unreadable. |
