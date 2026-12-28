@@ -1,8 +1,9 @@
 // Boundary: real Chromium rendering the Dashboard's public/ files from the fixture server: measured control
 // geometry against visual-design.md sections 5.4 and 8.2 (conversation layout and shared controls),
 // plus the Overview live line on failed reads.
-// Run when: the top bar, Overview, Conversations or shared control CSS change, or section 8.2 changes.
-// Skip when: nothing under skills/dashboard/public or section 8.2 changed.
+// Run when: the top bar, Overview, Conversations, the Scheduled tasks timeline or shared control CSS change,
+// or section 8.2 changes.
+// Skip when: none of the above changed.
 // Running it: the default Node runner collects this file, but every case is skipped unless ZYLOS_CHAT_INTEGRATION=1;
 // it then needs ZYLOS_CHAT_BROWSER_MODULE (the Playwright module) and ZYLOS_CHAT_BROWSER_BIN (the Chromium binary).
 // Isolation: run only on the dedicated test runner under a test OS user with TZ=Asia/Singapore for the test process
@@ -10,16 +11,19 @@
 // case its own HOME, ZYLOS_DIR, PM2_HOME, short TMPDIR, tmux socket and test databases; the browser reaches only the
 // fixture server.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { groupId } from '../src/lib/chat/conversations.js';
 import { ORIGIN } from '../src/lib/chat/origin.js';
 import { workbenchAnswer } from './fixtures/workbench-browser-api.js';
-import { openDashboardTab } from './helpers/browser-navigation.js';
+import { conversationAction, openDashboardTab } from './helpers/browser-navigation.js';
 import { chatEnabled, createChatSandbox } from './helpers/chat-integration-harness.js';
 import { startPage } from './helpers/workbench-browser.js';
 
 const options = { skip: !chatEnabled(), timeout: 25_000 };
+// The run label follows the shipped English text rather than a copy of it.
+const en = JSON.parse(fs.readFileSync(new URL('../public/i18n/wb.en.json', import.meta.url), 'utf8'));
 
 async function openPage(t, width, { failGroupRead = () => false, seed, fixtureRoute, locale = 'en', theme = 'light' } = {}) {
   const sandbox = createChatSandbox(t);
@@ -165,6 +169,47 @@ test('Scheduled tasks filter controls and status track align on desktop', option
   assertRow(frames, frames[0].height);
   for (const frame of frames) assertPill(frame);
   assertInside(search, frames[2]);
+});
+
+test('Scheduled tasks phone timeline keeps a run at the end of the day whole', options, async t => {
+  const page = await openPage(t, 390);
+  // The top tabs are static markup; wait until the app has mounted so the click is handled.
+  await page.locator('#wb-board .wb-row').first().waitFor();
+  await openDashboardTab(page, 'schedule');
+  // The fixture's evening task has a run seconds before the timeline's end, so its dot sits at the right edge.
+  await page.locator('.wb-sched-timeline .wb-sched-dot').first().waitFor();
+  const result = await page.evaluate(() => {
+    const dots = [...document.querySelectorAll('.wb-sched-timeline .wb-sched-dot')];
+    const last = dots.reduce((a, b) => (b.getBoundingClientRect().x > a.getBoundingClientRect().x ? b : a));
+    const box = last.getBoundingClientRect();
+    const mark = getComputedStyle(last, '::before');
+    const radius = (parseFloat(mark.width) + 2 * parseFloat(mark.borderLeftWidth)) / 2;
+    const center = box.x + box.width / 2;
+    // The nearest ancestor that clips horizontally is where the visible mark would be cut.
+    let clip = last.parentElement;
+    while (clip && !/clip|hidden/.test(getComputedStyle(clip).overflowX)) clip = clip.parentElement;
+    const frame = clip.getBoundingClientRect();
+    return {
+      atEnd: last.parentElement.getBoundingClientRect().right - center <= 4,
+      markInside: center - radius >= frame.x + clip.clientLeft && center + radius <= frame.x + clip.clientLeft + clip.clientWidth,
+      pageOverflow: document.documentElement.scrollWidth - innerWidth,
+    };
+  });
+  assert.deepEqual(result, { atEnd: true, markInside: true, pageOverflow: 0 });
+});
+
+test('Conversation side panels use the page control height on desktop', options, async t => {
+  const { page, data } = await openPage(t, 1292, { seed: fixture => seedThread(fixture, () => ({})) });
+  await selectThread(page, data.thread);
+  // Images and files, then the group details: each close button is a generic icon button with no rule of its own.
+  await page.locator('#wb-chat [data-action="media.title"]').click();
+  const mediaClose = '.conversation-media-head .wb-d-top > .wb-icon-btn';
+  const [media] = await measure(page, [mediaClose]);
+  await page.locator(mediaClose).click();
+  await conversationAction(page, 'group');
+  const [group] = await measure(page, ['.wb-group-side-detail .wb-d-top > .wb-icon-btn']);
+  assert.deepEqual([media, group].map(({ width, height }) => ({ width, height })),
+    [{ width: 36, height: 36 }, { width: 36, height: 36 }]);
 });
 
 for (const width of [1292, 390]) {
@@ -358,7 +403,7 @@ async function inspectRun(page, firstId, count, phone) {
           .every(y => node.contains(document.elementFromPoint(x, y))),
     };
   });
-  assert.equal(summary.text, count + (count === 1 ? ' internal message' : ' internal messages'));
+  assert.equal(summary.text, count === 1 ? en['chat.run.internalOne'] : en['chat.run.internal'].replace('{count}', count));
   assert.equal(summary.background, 'rgba(0, 0, 0, 0)');
   assert.ok(summary.oneLine && summary.fontSize === 12 && summary.visibleHeight <= 24,
     'the source and count share one small line');
@@ -584,9 +629,12 @@ for (const width of [1292, 390]) {
     const save = panel.getByRole('button', { name: 'Save', exact: true });
     await save.and(panel.locator('button:enabled')).waitFor();
     const order = await panel.locator('.wb-cfg-actions > button').allTextContents();
+    const [cancelBox, saveBox] = [await cancel.boundingBox(), await save.boundingBox()];
+    const cancelFirstOnScreen = cancelBox.x + cancelBox.width <= saveBox.x;
     await cancel.press('Tab');
     const saveFocused = await save.evaluate(node => node === document.activeElement);
     // Cancel comes before Save on screen; page order must match, so Tab from Cancel lands on Save.
-    assert.deepEqual({ order, saveFocused }, { order: ['Cancel', 'Save'], saveFocused: true });
+    assert.deepEqual({ order, cancelFirstOnScreen, saveFocused },
+      { order: ['Cancel', 'Save'], cancelFirstOnScreen: true, saveFocused: true });
   });
 }

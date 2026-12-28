@@ -17,9 +17,9 @@ export function backlogAnswer({ groups = [], budgets = null }, url) {
 const iso = ms => new Date(ms).toISOString();
 const queue = (pending = 0, running = 0) => ({ pending: { count: pending, oldestAt: null, head: null }, running: { count: running }, fence: null });
 
-export const GROUP = 'telegram:dm-1001';
-export const LONG_FILE = 'state.md';
-export const GROUP_FILE = `session-groups/${GROUP}/state.md`;
+const GROUP = 'telegram:dm-1001';
+const LONG_FILE = 'state.md';
+const GROUP_FILE = `session-groups/${GROUP}/state.md`;
 
 function rows(now) {
   const sec = ms => Math.floor(ms / 1000);
@@ -254,7 +254,39 @@ function workbenchAnswerData(url, now) {
   if (p === '/api/usage/series') return { tz: 'UTC', bucket: 'day', buckets: [iso(now)], totals: { tokens: 8000, cost: 9.2, messages: { in: 3, out: 2 }, costByRuntime: { claude: 9.2 }, otherCost: 1.25, cacheHitRate: 0.65 }, cost: [{ at: iso(now), runtime: 'claude', value: 9.2 }], tokensByRuntime: [], messages: [], rotations: [], tools: [], projects: { items: [] }, cache: [{ at: iso(now), value: 0.65 }] };
   if (p === '/api/instance/resources') return { current: {}, pm2: { online: 6, total: 6 }, series: [] };
   if (p === '/api/health') return { status: 'ok' };
+  if (p === '/api/components') return components(now);
+  if (p === '/api/skills') return skills();
   return undefined;
+}
+
+// Installed components in each row state the Components page draws: an update waiting, local edits, a stopped
+// service, no service, a local install; plus leftovers that belong to no component. Ordered as the API orders them.
+function components(now) {
+  const github = name => ({ kind: 'github', repo: `zylos-ai/zylos-${name}` });
+  const item = (name, summary, fields) => ({ name, summary, version: '1.2.0', latestVersion: '1.2.0', updateAvailable: false,
+    source: github(name), service: { name: `zylos-${name}`, status: 'online' }, localChanges: 0, ...fields });
+  return { nextCursor: null, items: [
+    item('lark', 'Lark channel for messages and documents.', { version: '0.9.4', latestVersion: '0.10.0', updateAvailable: true }),
+    item('browser', 'Headless browser automation.', { service: { name: null, status: 'none' } }),
+    item('notes', 'A component installed from a local directory.', { source: { kind: 'local', path: '/home/ci/src/notes' }, latestVersion: null }),
+    item('pages', 'Registered Markdown, HTML and file pages.', { localChanges: 3 }),
+    item('telegram', 'Telegram channel for direct and group chats.', { service: { name: 'zylos-telegram', status: 'stopped' } }),
+  ], unowned: { services: [{ name: 'old-webhook', status: 'stopped' }], directories: [{ name: 'legacy-bot', path: '/home/ci/zylos/components/legacy-bot' }] },
+  updates: { checkedAt: iso(now - 3600e3), available: [{ name: 'lark', current: '0.9.4', latest: '0.10.0' }], failed: [] } };
+}
+
+function skills() {
+  const item = (name, group, summary, fields) => ({ name, group, component: null, summary, description: summary, version: '1.0.0', path: `/home/ci/zylos/.claude/skills/${name}`, ...fields });
+  const items = [
+    item('comm-bridge', 'core', 'Gateway for all external communication.'),
+    item('scheduler', 'core', 'Schedules one-time and recurring tasks.'),
+    item('lark', 'component', 'Lark channel.', { component: 'lark' }),
+    item('pages', 'component', 'Registered pages.', { component: 'pages' }),
+    item('weekly-report', 'custom', 'Drafts the weekly report.'),
+    item('scratch', 'invalid', '', { description: '', version: null }),
+  ];
+  const counts = Object.fromEntries(['core', 'component', 'custom', 'invalid'].map(group => [group, items.filter(row => row.group === group).length]));
+  return { items, nextCursor: null, counts };
 }
 
 // Project a scenario snapshot onto the independent object resources requested by the UI.

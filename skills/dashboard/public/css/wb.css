@@ -1961,8 +1961,9 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   /* Switch-style buttons keep their 36×20 look inside a transparent 40px frame. */
   .fleet-sound-toggle.wb-switch-btn { box-sizing: content-box; border: 10px solid transparent; background-clip: padding-box; }
   .fleet-sound-toggle.wb-switch-btn:hover { border: 10px solid transparent; }
-  /* Timeline dots: a 40px transparent target around the same 9px dot; the lane clips targets at its ends. */
-  .wb-sched-timeline { overflow-x: clip; }
+  /* Timeline dots: a 40px transparent target around the same 9px dot. The overview panel, not the timeline, clips
+     the targets at the ends, so a dot at either end stays whole inside the panel's side padding. */
+  .wb-sched-top { overflow-x: clip; }
   .wb-sched-timeline .wb-sched-marker-label {
     position: absolute;
     z-index: 1;
@@ -2470,14 +2471,13 @@ main:has(> #tab-components.active) { padding: 0; }
 .wb-dream-enabled[hidden] { display: none; }
 .wb-dream-enabled > .wb-note { margin: 0; }
 
+/* Pages on the visual standard use its control heights (visual-design.md section 2): 36 px, small 32 px. The older
+   type-size names already map onto the standard's scale at the root (style.css). */
+:where(#tab-overview, .conversation-page) { --wb-control-compact: 32px; --wb-control-regular: 36px; }
+
 /* ─── Overview on the visual standard (visual-design.md sections 1–6): page title, three metric cards,
-   then the All groups card. Legacy size variables map onto the standard's scale inside the page. ─── */
-#tab-overview {
-  --fs-micro: var(--fs-support); --fs-tiny: var(--fs-support); --fs-badge: var(--fs-support); --fs-caption: var(--fs-support);
-  --fs-small: var(--fs-support); --fs-control: var(--fs-text); --fs-body-sm: var(--fs-text); --fs-body: var(--fs-text);
-  --wb-control-compact: 32px; --wb-control-regular: 36px;
-  padding: 28px 40px 0;
-}
+   then the All groups card. ─── */
+#tab-overview { padding: 28px 40px 0; }
 /* Title row: the title with the live line under it; the time range and Host status at the right. */
 .wb-ov-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; margin-bottom: 24px; }
 .wb-ov-heading { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
