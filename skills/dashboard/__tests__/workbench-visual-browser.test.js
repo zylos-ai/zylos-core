@@ -489,9 +489,11 @@ test('External long messages and internal forwards offer Show all above the foll
     assert.ok(geometry.bottom <= geometry.nextTop + 0.5 && geometry.tailGap >= 0, JSON.stringify(geometry));
   }
   await page.locator(streamSelector).evaluate(stream => { stream.scrollTop = stream.scrollHeight; });
-  const [toggle, stream, nav] = await measure(page, [messageSelector(data.relay) + ' .wb-fold-toggle', streamSelector, '#wb-mobile-nav']);
-  assert.ok(toggle.y + toggle.height < Math.min(stream.y + stream.height, nav.y),
-    'the last expand button clears the bottom navigation');
+  // An opened phone conversation hides the bottom tabs, so the stream's own bottom edge is the limit.
+  assert.equal(await page.locator('#wb-mobile-nav').isVisible(), false, 'the bottom tabs give way to the conversation');
+  const [toggle, stream] = await measure(page, [messageSelector(data.relay) + ' .wb-fold-toggle', streamSelector]);
+  assert.ok(toggle.y + toggle.height <= stream.y + stream.height,
+    'the last expand button stays above the bottom of the conversation stream');
 });
 
 test('Wide Markdown table and code scroll sideways after unfolding', options, async t => {
