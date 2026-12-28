@@ -41,6 +41,7 @@ function fixture(t) {
 }
 
 const body = '<current-message>Attachment</current-message>';
+const rejection = "---- attachment rejected: not a file in the component's media directory";
 
 test('rewrites multiple inbound file and image segments using both sandbox paths and XML escaping', async t => {
   const { media, receive } = fixture(t);
@@ -60,7 +61,7 @@ test('preserves attachment-like text in message bodies and envelopes without a c
   assert.equal(await receive('Raw message' + marker), 'Raw message' + marker);
 });
 
-test('passes through links, directories, traversal, missing files and foreign component paths', async t => {
+test('replaces rejected links, directories, traversal, missing files and foreign component paths', async t => {
   const { receive } = fixture(t);
   const invalidPaths = [
     '/zylos/data/media/link.png',
@@ -76,6 +77,24 @@ test('passes through links, directories, traversal, missing files and foreign co
   ];
   for (const file of invalidPaths) {
     const content = body + ' ---- file: ' + file;
-    assert.equal(await receive(content), content, file);
+    const output = await receive(content);
+    assert.equal(output, body + ' ' + rejection, file);
+    assert.ok(!output.includes(file), file);
+  }
+});
+
+test('rewrites accepted attachments and marks rejected attachments in order with surrounding whitespace', async t => {
+  const { media, receive } = fixture(t);
+  const content = body + '\t ---- file: /zylos/data/media/a.png  \r\n\t---- image: /zylos/data/media/missing.png \t\r\n';
+  const expected = body + '\t ---- file: ' + path.join(media, 'a.png') + '  \r\n\t' + rejection + ' \t\r\n';
+  assert.equal(await receive(content), expected);
+});
+
+test('replaces attachment paths containing a newline with the rejection marker', async t => {
+  const { media, receive } = fixture(t);
+  writeFileSync(path.join(media, 'line\nbreak.png'), 'attachment');
+  for (const file of ['line\nbreak.png', 'line&#10;break.png']) {
+    const content = body + ' ---- image: /zylos/data/media/' + file + '  ';
+    assert.equal(await receive(content), body + ' ' + rejection + '  ');
   }
 });

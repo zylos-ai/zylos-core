@@ -44,11 +44,16 @@ export async function rewriteInboundAttachments(content, root, component) {
   for (let i = 1; i < segments.length; i += 2) {
     const original = segments[i + 1];
     const encodedPath = original.trimEnd();
-    if (/[\r\n]/.test(encodedPath)) continue;
-    const hostPath = await hostAttachmentPath(root, component, decodeXml(encodedPath));
+    const sandboxPath = decodeXml(encodedPath);
+    const hostPath = /[\r\n]/.test(sandboxPath) ? null : await hostAttachmentPath(root, component, sandboxPath);
+    const trailingWhitespace = original.slice(encodedPath.length);
     if (hostPath) {
-      segments[i + 1] = hostPath.replace(/[&<>"']/g, character => xmlEntities[character]) +
-        original.slice(encodedPath.length);
+      segments[i + 1] = hostPath.replace(/[&<>"']/g, character => xmlEntities[character]) + trailingWhitespace;
+    } else {
+      const marker = segments[i];
+      segments[i] = marker.slice(0, marker.indexOf('----')) +
+        "---- attachment rejected: not a file in the component's media directory";
+      segments[i + 1] = trailingWhitespace;
     }
   }
   return content.slice(0, start) + segments.join('');
