@@ -297,7 +297,7 @@ When a sandbox starts, the runner takes each approved value from the host's `.en
 
 **Who can mount it**: Core adds this mount when it generates the sandbox arguments (`mounts.js`); it does not go through the extra mounts in the component profile, and components cannot request it. Extra mounts the user adds in the Dashboard cannot overlap it.
 
-**Agent-side rule**: put files in `share/<component>/` and refer to them by filename only in the command; outputs are there too. For downloads, use a filename that does not already exist, or add `--overwrite` (lark-cli refuses to overwrite existing files by default). Files can be deleted after use; v1 adds no automatic cleanup.
+**Agent-side rule**: put files in `share/<component>/` and refer to them by filename only in the command; outputs are there too. For downloads, use a filename that does not already exist, or add `--overwrite` (lark-cli refuses to overwrite existing files by default). Files can be deleted after use; v1 adds no automatic cleanup. Uninstalling the component, even with `--purge`, does not delete `share/<component>/`, because it may hold the agent's own files; delete it by hand when no longer needed.
 
 **If the directory is replaced**: the service sandbox mounts this directory when it starts, and its exec listener records the directory's identity (device and inode) at that point. Before each exec command, the listener checks the directory again. If it is missing or not a directory, has a different device or inode (for example, the agent or the user deleted and recreated `share/<component>/`), or has been deleted (zero links), exec refuses to run the command (exit code 69) and asks to restart the component service. After the restart, commands run in the current directory.
 
@@ -310,7 +310,7 @@ When a sandbox starts, the runner takes each approved value from the host's `.en
 | Agent → component (e.g. upload) | The agent puts the file in `share/<component>/` and gives the filename in the command | The agent should not follow existing symlinks when writing; not enforced in v1 (7.1) |
 | Component → agent (e.g. download) | The component writes the output in the working directory (i.e. `share/<component>/`), and the agent reads it at the same path | The agent should not follow symlinks when reading; not enforced in v1 (7.1) |
 | External user → agent (inbound attachment) | The component saves received files to its own `media/`, and the attachment line at the end of the message contains the path inside the sandbox; the gateway translates it to the host path at `/c4/receive` | Gateway (see below) |
-| Agent → external user (outbound attachment) | The agent runs `c4-send --attach <host path>`; Core validates it on the host, copies it to `components/<component>/.c4-outbound/<id>/`, and passes the in-sandbox path to the component's `send.js`; deleted after sending, leftovers cleaned up after 1 hour | Core (existing `c4-outbound-media.js`) |
+| Agent → external user (outbound attachment) | The agent runs `c4-send --attach <host path>`; Core validates it on the host, copies it to `components/<component>/.c4-outbound/<id>/`, and passes the in-sandbox path to the component's `send.js`; the copy is kept for about an hour after sending, then removed automatically (removed at once if sending fails) | Core (existing `c4-outbound-media.js`) |
 
 **Inbound attachment translation** (new in v1): without it, the agent receives a sandbox path such as `/zylos/data/media/…`, which cannot be read on the host.
 
