@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Weekly memory tidy can now condense oversized pages with a missing blank line
-  after the header or an oversized header.
+- Weekly memory tidy can now condense oversized pages whose header is followed
+  directly by a section heading. It also shortens very long headers while
+  keeping the title, Status, and Updated.
 
 ## [1.3.3] - 2026-12-28
 

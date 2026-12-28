@@ -95,9 +95,11 @@ checkpoint processing continue, and the state file stays intact.
 Page tidy checks for duplicate pages and reviews active pages unchanged for over 30 days. After
 that review, the script archives completed and abandoned pages over 30 days
 old. Then each page over 24 KiB is condensed to fit that limit; the original is
-saved in the archive and the page header is kept. A project page is rewritten
-as a short `## Current`, an overview of older results and the recent results; a
-decision page keeps its dated sections. Pages that could not be condensed are
+saved in the archive. Headers are kept as written unless they exceed 12 KiB.
+Longer headers are shortened to at most 4 KiB and retain the title, entry
+marker, Status, and Updated fields. A project page is rewritten as a short
+`## Current`, an overview of older results, and the recent results. A decision
+page keeps its dated sections. Pages that could not be condensed are
 reported and tried again the next week. A page moved or shortened by a live
 session before its turn is left alone.
 

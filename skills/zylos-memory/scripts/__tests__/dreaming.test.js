@@ -874,19 +874,26 @@ test('condense output requires a string header and accepts an empty one', () => 
   assert.throws(() => parse({ header: 5 }), /header/);
 });
 
-test('weekly tidy rewrites a long header only on the final call after notes', async t => {
+test('weekly tidy rewrites a long decision page header only on the final call after notes', async t => {
   const fx = weeklyFixture(t);
-  const ref = 'reference/projects/oversized.md';
+  const ref = 'reference/decisions/oversized.md';
+  const header = [
+    '# Oversized decision header', '<!-- zylos:entry kind=decisions -->',
+    '- **Status:** active', '- **Updated:** 2026-11-20',
+  ].join('\n');
+  const oldHeader = `${header}\n- **Scope:** ${'旧'.repeat(4096)}`;
+  const newHeader = `${header}\n- **Scope:** current scope`;
+  const newBody = '## 2026-11-20\n### Decision\nCondensed decision';
   const entries = Array.from({ length: 240 }, (_, index) => `- Entry ${index}\n  ${'a'.repeat(740)}`);
-  const body = `## Current\n${entries.join('\n')}`;
-  fx.write(`memory/${ref}`, `${longHeader(12289)}\n\n${body}\n`);
+  const body = `## 2026-11-20\n${entries.join('\n')}`;
+  fx.write(`memory/${ref}`, `${oldHeader}\n\n${body}\n`);
   rebuild(fx.root);
   const result = await fx.run({ model: ({ stage, input }) => {
     if (stage === 'condense') {
       const part = /^## Body part (\d+) of \d+$/m.exec(input);
       const value = part
         ? { header: 'Ignore the header from a notes call', body: `## Notes\nSummary for part ${part[1]}` }
-        : { header: shortHeader, body: condensedBody };
+        : { header: newHeader, body: newBody };
       return JSON.stringify(value);
     }
     return JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: [] } : tidy);
@@ -903,7 +910,7 @@ test('weekly tidy rewrites a long header only on the final call after notes', as
   assert.match(final, /Summary for part 1[\s\S]*Summary for part 2/);
   assert.doesNotMatch(final, /Ignore the header from a notes call/);
   assert.deepEqual(result.warnings, []);
-  assert.equal(fx.read(`memory/${ref}`), `${shortHeader}\n\n${condensedBody}\n`);
+  assert.equal(fx.read(`memory/${ref}`), `${newHeader}\n\n${newBody}\n`);
 });
 
 test('weekly tasks run after a partial Stage 1 failure and a successful Stage 2', async t => {
