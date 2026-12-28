@@ -125,7 +125,7 @@ function replaceEnvFile(file, content) {
     }
     fs.renameSync(temp, target);
   } finally {
-    fs.rmSync(temp, { force: true });
+    try { fs.unlinkSync(temp); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
 }
 
