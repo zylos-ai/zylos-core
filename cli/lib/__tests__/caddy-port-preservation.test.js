@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   applyCaddyRoutes, generateManualRouteSnippet, inspectCaddyRouteMarkers,
-  removeCaddyRoutes, validateAndDeploy,
+  removeCaddyRoutes, resolvePublicWebSelection, selectPublicWebRoutes, validateAndDeploy,
 } from '../caddy.js';
 import { generateManifest, saveMergeBaseline } from '../manifest.js';
 import { validateComponentProfile } from '../sandbox/profile.js';
@@ -26,7 +26,7 @@ const webProfile = (name, routes) => ({
 
 test('sandbox routes only publish authorized declarations to the gateway and preserve prefix semantics', () => {
   const root = '/tmp/test-zylos';
-  const legacy = site(block('web', [route('/web/allowed/*', 3000)]));
+  const legacy = site(block('web', [route('/web/allowed/*', 3000), route('/web/allowed/assets/*', 3001)]));
   const routes = [route('/web/allowed/*', 3000, { strip_prefix: '/web/allowed' }), route('/web/private/*', 3000)];
   let deployed;
   const deps = {
@@ -245,6 +245,142 @@ function assertHostPort(content, pathname, port) {
   assert.notEqual(start, -1, `missing handle for ${pathname}`);
   assert.match(lines[start + 1], new RegExp(`^reverse_proxy 127\\.0\\.0\\.1:${port}(?: \\{)?$`));
 }
+
+const ingressA = '/foo/a/*';
+const ingressB = '/foo/b/*';
+const ingressGrants = ['/foo/a', '/foo/b'];
+const ingressProfile = webProfile('foo', ingressGrants);
+const ingressRoutes = [route(ingressA, 3000), route(ingressB, 3000)];
+const ingressPathsAndGrants = [[ingressA, ingressGrants[0]], [ingressB, ingressGrants[1]]];
+const differentManifestPorts = [route(ingressA, 3000), route(ingressB, 3001)];
+
+function selectedPathsAndGrants(selection) {
+  return selection.routes.map(({ path, publicGrant }) => [path, publicGrant]);
+}
+
+function sandboxBlock(hostPorts, routes = []) {
+  return generateManualRouteSnippet('foo', routes, true, hostPorts);
+}
+
+test('public web routing prefers recorded ports and falls back for null and missing entries', () => {
+  const usePort = hostPorts => selectPublicWebRoutes('foo', ingressRoutes, ingressProfile, '', hostPorts).port;
+  assert.equal(usePort({ [ingressA]: 9090, [ingressB]: 9090 }), 9090);
+  assert.equal(usePort({ [ingressA]: null }), 3000);
+  const invalidTarget = [{ ...ingressRoutes[0], target: 'invalid' }];
+  const selected = selectPublicWebRoutes('foo', invalidTarget, ingressProfile, '', { [ingressA]: 9090 });
+  assert.deepEqual(selected.routes, []);
+  assert.match(selected.notices.join(' '), /needs a valid port/);
+});
+
+test('public web routing rejects different actual ports with matching manifest ports', () => {
+  const selected = selectPublicWebRoutes('foo', ingressRoutes, ingressProfile, '', { [ingressA]: 9090, [ingressB]: 9091 });
+  assert.deepEqual(selected, { routes: [], notices: ['Public web routes must use the same port.'] });
+});
+
+test('public web routing accepts matching actual ports with different manifest ports', () => {
+  const selected = selectPublicWebRoutes('foo', differentManifestPorts, ingressProfile, '', {
+    [ingressA]: 9090, [ingressB]: 9090,
+  });
+  assert.equal(selected.port, 9090);
+  assert.deepEqual(selectedPathsAndGrants(selected), ingressPathsAndGrants);
+});
+
+test('public web selection agrees with routes deployed between probe and restart', async t => {
+  const legacy = sandboxBlock(undefined, [{ ...ingressRoutes[0], target: 'unix//legacy.sock', publicGrant: ingressGrants[0] }]);
+  const cases = [
+    { name: 'custom Host block', original: block('foo', [route(ingressA, 9090)]), port: 9090 },
+    { name: 'sandbox record', original: sandboxBlock({ [ingressA]: 9090, [ingressB]: 9090 }), port: 9090 },
+    { name: 'legacy socket block', original: legacy, port: 3000 },
+    { name: 'null and missing records', original: sandboxBlock({ [ingressA]: null }), port: 3000 },
+    { name: 'no block', port: 3000 },
+    {
+      name: 'mixed actual ports', original: sandboxBlock({ [ingressA]: 9090, [ingressB]: 9091 }),
+      port: undefined, expected: [],
+    },
+    {
+      name: 'matching actual ports', original: sandboxBlock({ [ingressA]: 9090, [ingressB]: 9090 }),
+      routes: differentManifestPorts, port: 9090,
+    },
+    {
+      name: 'one overlapping route', original: block('other', [route('/foo/a/child/*', 3000)]),
+      port: 3000, expected: [ingressPathsAndGrants[1]], notice: /route \/foo\/a overlaps a route for other/,
+    },
+  ];
+  for (const { name, original, routes = ingressRoutes, port, expected = ingressPathsAndGrants, notice } of cases) {
+    await t.test(name, t => {
+      const { root, apply, read } = caddyFixture(t, ...(original ? [original] : []));
+      const probe = resolvePublicWebSelection(root, 'foo', routes, ingressProfile);
+      assert.equal(probe.port, port);
+      assert.deepEqual(selectedPathsAndGrants(probe), expected);
+      const result = apply(routes, ingressProfile);
+      assert.equal(result.success, true, result.error);
+      const published = parsed('foo', read())[0].lines.join('\n');
+      const publishedPathsAndGrants = [...published.matchAll(/handle (\S+) \{[^}]*header_up X-Zylos-Public-Route (\S+)/g)]
+        .map(([, pathname, grant]) => [pathname, grant]);
+      assert.deepEqual(publishedPathsAndGrants, expected);
+      const restarted = resolvePublicWebSelection(root, 'foo', routes, ingressProfile);
+      assert.equal(restarted.port, port);
+      assert.deepEqual(selectedPathsAndGrants(restarted), publishedPathsAndGrants);
+      if (port === undefined) {
+        assert.match(result.notice, /Public web routes must use the same port/);
+        assert.deepEqual(recordedPorts(read()), { [ingressA]: 9090, [ingressB]: 9091 });
+        assert.doesNotMatch(published, /\bhandle\b/);
+      }
+      if (notice) {
+        assert.match(result.notice, notice);
+        assert.match(restarted.notices.join(' '), notice);
+        assert.ok(!published.includes('handle ' + ingressA));
+      }
+    });
+  }
+});
+
+test('public web selection uses manifest defaults when Caddyfile cannot supply ports', async t => {
+  for (const name of ['missing file', 'unreadable file', 'unpaired markers']) {
+    await t.test(name, t => {
+      const { root, caddyfile, apply } = caddyFixture(t);
+      if (name === 'unpaired markers') {
+        fs.writeFileSync(caddyfile, site('# BEGIN zylos-component:foo\n# zylos-host-ports {"' + ingressA + '":9090}'));
+      } else {
+        fs.unlinkSync(caddyfile);
+        if (name === 'unreadable file') fs.mkdirSync(caddyfile);
+      }
+      const checkDefault = () => {
+        const selection = resolvePublicWebSelection(root, 'foo', ingressRoutes, ingressProfile);
+        assert.equal(selection.port, 3000);
+        assert.deepEqual(selectedPathsAndGrants(selection), ingressPathsAndGrants);
+      };
+      checkDefault();
+      const result = apply(ingressRoutes, ingressProfile, { isCaddyAvailable: () => name === 'unpaired markers' });
+      assert.equal(result.success, false);
+      if (name === 'unpaired markers') {
+        assert.match(result.error, /Unpaired Caddy route markers/);
+      } else {
+        assert.equal(result.action, 'manual_required');
+        assert.match(result.manualConfig, /header_up X-Zylos-Public-Route \/foo\/a/);
+      }
+      checkDefault();
+    });
+  }
+});
+
+test('failed Caddy deployment leaves the Host port available for the service restart', t => {
+  const { root, caddyfile, read, apply } = caddyFixture(t, block('foo', [route(ingressA, 9090)]));
+  const original = read();
+  const select = () => resolvePublicWebSelection(root, 'foo', ingressRoutes, ingressProfile);
+  assert.equal(select().port, 9090);
+  const result = apply(ingressRoutes, ingressProfile, {
+    validateAndDeploy: (next, previous) => validateAndDeploy(next, previous, {
+      caddyfile,
+      validate: () => { throw new Error('test validation failed'); },
+      reload: () => assert.fail('Caddy reloaded after validation failed'),
+    }),
+  });
+  assert.equal(result.success, false);
+  assert.match(result.error, /test validation failed/);
+  assert.equal(read(), original);
+  assert.equal(select().port, 9090);
+});
 
 test('restores a custom Host port after sandbox mode with public web', t => {
   const { read, apply } = caddyFixture(t, block('foo', [route(fooRoute, 9090)]));

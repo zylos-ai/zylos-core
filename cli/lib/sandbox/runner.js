@@ -11,7 +11,7 @@ import { parse as parseDotenv } from 'dotenv';
 import { ZYLOS_DIR, readZylosConfigOrThrow } from '../config.js';
 import { readEnvFile } from '../env.js';
 import { parseSkillMd } from '../skill.js';
-import { selectPublicWebRoutes } from '../caddy.js';
+import { resolvePublicWebSelection } from '../caddy.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { hashComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
 import { assertTransactionAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS, withComponentAdmission } from './admission.js';
@@ -253,7 +253,7 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
         const env = projectedEnvironment(root, profile, { staging, hook });
         const routes = role === 'service' && !staging && !hook && profile.publicWeb?.enabled
           ? parseSkillMd(codeDirectory)?.frontmatter?.http_routes : undefined;
-        const { port } = selectPublicWebRoutes(name, Array.isArray(routes) ? routes : [], profile);
+        const { port } = resolvePublicWebSelection(root, name, Array.isArray(routes) ? routes : [], profile);
         const admitted = {
           id, state: 'admitted', kind: 'component', target: 'component:' + name, role,
           bootId: readBootId(), pgid: process.pid, runnerPid: process.pid, runnerPidStartTime: runnerStat.startTime,

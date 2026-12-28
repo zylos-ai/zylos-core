@@ -184,7 +184,7 @@ export function publicWebSocket(root = ZYLOS_DIR, name) {
   return path.join(root, 'sandbox/web', name + '.sock');
 }
 
-export function selectPublicWebRoutes(name, httpRoutes, profile, caddyfile = '') {
+export function selectPublicWebRoutes(name, httpRoutes, profile, caddyfile = '', hostPorts = {}) {
   const routes = [];
   const notices = [];
   const ports = new Set();
@@ -204,12 +204,13 @@ export function selectPublicWebRoutes(name, httpRoutes, profile, caddyfile = '')
       notices.push(`Public web route ${route.path} has an invalid strip prefix.`);
       continue;
     }
-    const port = parseTargetPort(route.target);
-    if (!port) {
+    const defaultPort = parseTargetPort(route.target);
+    if (!defaultPort) {
       notices.push(`Public web route ${route.path} needs a valid port.`);
       continue;
     }
-    ports.add(port);
+    const hostPort = hostPorts[route.path];
+    ports.add(Number.isInteger(hostPort) ? hostPort : defaultPort);
     routes.push({ ...route, publicGrant: grant });
   }
   if (ports.size > 1) {
@@ -311,6 +312,33 @@ function previousHostPort(old, pathname) {
   if (old.records.includes(null) || !old.records.length || old.legacySocketPaths.has(pathname)) return null;
   const values = old.records.map(record => Object.hasOwn(record, pathname) ? record[pathname] : undefined);
   return values.every(port => port === values[0]) ? values[0] : null;
+}
+
+function recordHostPorts(httpRoutes, blocks, unreadable) {
+  const old = readBlockPorts(blocks);
+  const entries = [];
+  for (const route of unreadable || blocks.length ? httpRoutes : []) {
+    if (route?.type !== 'reverse_proxy') continue;
+    const port = unreadable ? null : previousHostPort(old, route.path);
+    if (port !== undefined) entries.push([route.path, port]);
+  }
+  return Object.fromEntries(entries);
+}
+
+export function resolvePublicWebSelection(root, name, httpRoutes, profile) {
+  if (!profile?.enabled || !profile.publicWeb?.enabled || !httpRoutes.length) {
+    return selectPublicWebRoutes(name, httpRoutes, profile);
+  }
+  let caddyfile;
+  let unreadable;
+  try {
+    caddyfile = fs.readFileSync(path.join(root, 'http/Caddyfile'), 'utf8');
+  } catch (error) {
+    unreadable = error.code !== 'ENOENT';
+  }
+  const inspection = inspectCaddyRouteMarkers(caddyfile ?? '', name);
+  const hostPorts = recordHostPorts(httpRoutes, inspection.blocks ?? [], unreadable || !inspection.success);
+  return selectPublicWebRoutes(name, httpRoutes, profile, caddyfile, hostPorts);
 }
 
 /** Generate routes from the new manifest, substituting only known old ports. */
@@ -492,17 +520,9 @@ export function applyCaddyRoutes(componentName, httpRoutes, deps = {}) {
   let hostPorts;
   if (sandboxed) {
     const declared = Array.isArray(httpRoutes) ? httpRoutes : [];
-    const selected = selectPublicWebRoutes(componentName, declared, profile, original);
-    const old = readBlockPorts(inspection.blocks);
-    const unreadable = readError && readError.code !== 'ENOENT';
-    const entries = [];
-    for (const route of unreadable || inspection.blocks.length ? declared : []) {
-      if (route?.type !== 'reverse_proxy') continue;
-      const port = unreadable ? null : previousHostPort(old, route.path);
-      if (port !== undefined) entries.push([route.path, port]);
-    }
-    hostPorts = Object.fromEntries(entries);
-    if (!selected.routes.length && !entries.length) {
+    hostPorts = recordHostPorts(declared, inspection.blocks, readError && readError.code !== 'ENOENT');
+    const selected = selectPublicWebRoutes(componentName, declared, profile, original, hostPorts);
+    if (!selected.routes.length && !Object.keys(hostPorts).length) {
       const result = removeCaddyRoutes(componentName, deps);
       return { ...result, notice: [...selected.notices, result.notice].filter(Boolean).join(' ') || undefined };
     }
