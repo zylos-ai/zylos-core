@@ -348,6 +348,7 @@ for (const [description, blocks, expected] of [
     withRecord(hostFoo.replace('127.0.0.1:9090', '127.0.0.1:9090 127.0.0.1:9091'), '{"/foo/*":9090}'),
   ], null],
   ['a Host block beside a legacy socket block', [hostFoo, legacyFoo], 9090],
+  ['a saved port beside a legacy socket block for the same path', [savedFoo, legacyFoo], null],
   ['malformed JSON', [withRecord(legacyFoo, '{')], null],
   ['an out-of-range port', [withRecord(legacyFoo, '{"/foo/*":65536}')], null],
   ['two record lines in one block', [withRecord(savedFoo, '{"/foo/*":9090}')], null],
@@ -439,6 +440,19 @@ test('direct sandbox install with no previous routes or public web leaves no blo
   const original = read();
   assert.equal(apply(fooManifest, privateFoo).action, 'not_found');
   assert.equal(read(), original);
+});
+
+test('inherits the single Host port for a new path when entering the sandbox', t => {
+  const added = '/foo/added/*';
+  const { read, apply } = caddyFixture(t, hostFoo);
+  const next = [...fooManifest, route(added, 8081)];
+  assert.equal(apply(next, privateFoo).success, true);
+  assert.deepEqual(recordedPorts(read()), { [fooRoute]: 9090, [added]: 9090 });
+  const result = apply(next);
+  assert.equal(result.success, true);
+  assertHostPort(read(), fooRoute, 9090);
+  assertHostPort(read(), added, 9090);
+  assert.equal(result.notice, undefined);
 });
 
 test('uses the manifest default for paths added in the sandbox', t => {

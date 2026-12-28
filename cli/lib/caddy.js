@@ -259,7 +259,7 @@ function readBlockPorts(blocks) {
         continue;
       }
       const proxy = /^reverse_proxy\s+(\S+)(?:\s*\{)?$/.exec(text);
-      if (proxy || /^reverse_proxy(?:\s|$)/.test(text)) current.targets.push(proxy?.[1]);
+      if (proxy) current.targets.push(proxy[1]);
       depth += (text.match(/\{/g) || []).length - (text.match(/\}/g) || []).length;
       if (depth === 0) {
         const [target] = current.targets;

@@ -63,12 +63,19 @@ function reconcileExistingRoute({ name, caddyfile, source, env }) {
 }
 
 for (const invalidProfile of [false, true]) {
-  test(invalidProfile ? 'upgrade removes managed routes when the sandbox profile is unreadable' :
-    'upgrade route reconciliation removes a sandbox route without a grant', t => {
+  test(invalidProfile ? 'upgrade keeps a Host port record without publishing routes when the sandbox profile is unreadable' :
+    'upgrade keeps a Host port record without publishing sandbox routes without a grant', t => {
     const fixture = sandboxCaddyFixture(t);
     if (invalidProfile) fs.writeFileSync(fixture.profileFile, '{');
-    assert.equal(reconcileExistingRoute(fixture).caddy.action, 'removed');
-    assert.equal(inspectCaddyRouteMarkers(fs.readFileSync(fixture.caddyfile, 'utf8'), fixture.name).blocks.length, 0);
+    assert.equal(reconcileExistingRoute(fixture).caddy.action, 'updated');
+    const content = fs.readFileSync(fixture.caddyfile, 'utf8');
+    const { blocks } = inspectCaddyRouteMarkers(content, fixture.name);
+    assert.equal(blocks.length, 1);
+    const lines = blocks[0].lines.join('\n');
+    const record = /^\s*# zylos-host-ports (.+)$/m.exec(lines);
+    assert.ok(record, 'expected a Host port record');
+    assert.deepEqual(JSON.parse(record[1]), { '/example/*': 18081 });
+    assert.doesNotMatch(lines, /^\s*(?:handle|redir|reverse_proxy)\b/m);
   });
 }
 
