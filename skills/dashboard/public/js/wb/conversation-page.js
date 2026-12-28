@@ -92,7 +92,7 @@ export function mountConversationPage({
     fittedHeight = null;
   // The live activity area (created on first use) and the clock tick that keeps its running times current.
   let liveArea = null, liveItem = null;
-  // Long messages and runs of side messages fold (conversation-folds.js). AI replies newer than `liveFrom` show whole
+  // Long messages fold and side messages fold into runs (conversation-folds.js). AI replies newer than `liveFrom` show whole
   // until the conversation is left: those still unread when the history opened, and those that arrived while the owner
   // looked. `left` marks a conversation the phone went back from, which is shown afresh when opened again.
   let liveFrom = null, left = false;
@@ -241,7 +241,7 @@ export function mountConversationPage({
       && !(row.channel === 'dashboard' && row.endpoint_id?.split('|', 1)[0] === own);
   };
   // Beside the owner's own exchange: relays, scheduled-task runs, and messages to or from another channel (every row
-  // of a hosted conversation). They fold to two lines and, in the owner's conversations, fold together in runs.
+  // of a hosted conversation). They take the relay fill and, in the owner's conversations, fold into runs.
   const sideRow = (row, s) => row.channel === 'internal' || scheduledTaskText(row) !== null || externalRow(row, s);
   const QUESTION_BLOCKS = new Set(['choice', 'confirmation', 'form_intent']);
   /** Whether the message has a choice, confirmation or form card; such a message never folds. */
@@ -1387,8 +1387,8 @@ export function mountConversationPage({
       : 'monitor';
   }
   /** Folds a message's text inside its bubble with the shared fold, so the cut fades into the bubble's own fill. */
-  function foldText(part, side) {
-    const box = node('div', undefined, side ? 'conversation-side-fold' : 'conversation-message-fold');
+  function foldText(part) {
+    const box = node('div', undefined, 'conversation-message-fold');
     const inner = node('div', undefined, part.classList.contains('conversation-markdown') ? 'conversation-markdown' : undefined);
     inner.append(...part.childNodes);
     box.append(inner);
@@ -1476,14 +1476,14 @@ export function mountConversationPage({
       }
     });
     if (row.quote) content.prepend(quoteBlock(row.quote, s));
-    // A long message folds by kind: two lines beside the owner's exchange, twelve for the owner's messages and the AI's
-    // replies, except an AI reply still unread when the conversation was opened or that arrived while it was shown
-    // (Howard, Dashboard 2026-11-29 and 2026-12-02).
+    // A message longer than the fold height folds, except an AI reply still unread when the conversation was opened or
+    // that arrived while it was shown, and a side message of the owner's conversations, which shows whole once its run
+    // is opened (Howard, Dashboard 2026-11-29, 2026-12-02 and 2026-12-28).
     const side = sideRow(row, s);
     if (side) article.classList.add('conversation-side');
     const live = !side && row.direction === 'out' && liveFrom !== null && laterThan(row.id, liveFrom);
     const textPart = content.querySelector(':scope > .chat-message-text');
-    const fold = textPart && !live && !hasCard(row) ? foldText(textPart, side) : null;
+    const fold = textPart && !live && !hasCard(row) && !(side && s.tab === 'mine') ? foldText(textPart) : null;
     if (content.classList.contains('conversation-composed-content') || content.classList.contains('conversation-chart-content')) body.classList.add('conversation-message-body-wide');
     const status = node('span', undefined, 'chat-message-status conversation-message-status');
     status.setAttribute('role', 'status');
@@ -2020,7 +2020,9 @@ export function mountConversationPage({
     // Scheduled tasks count as internal (Howard, Dashboard 2026-11-30).
     const internal = members.filter(row => row.channel === 'internal' || scheduledTaskText(row) !== null).length;
     const count = { count: String(members.length) };
-    const what = t(internal === members.length ? 'chat.run.internal' : internal ? 'chat.run.mixed' : 'chat.run.otherChannels', count);
+    const what = members.length === 1
+      ? t(internal ? 'chat.run.internalOne' : 'chat.run.otherChannelOne')
+      : t(internal === members.length ? 'chat.run.internal' : internal ? 'chat.run.mixed' : 'chat.run.otherChannels', count);
     const sources = [];
     for (const row of members) {
       const info = row.internal ?? {};
@@ -2074,8 +2076,8 @@ export function mountConversationPage({
       }
     }
     const shown = s.messages.filter(row => !answersQuestion(row));
-    // Hosted conversations hold only side messages and are not grouped.
-    const runs = s.tab === 'mine' ? messageRuns(shown, row => sideRow(row, s) && !hasCard(row)) : [];
+    // In the owner's conversations even a single side message folds into a row of its own.
+    const runs = s.tab === 'mine' ? messageRuns(shown, row => sideRow(row, s) && !hasCard(row), 1) : [];
     const runOpen = new Map(), usedRuns = new Set();
     foldedInRun = new Map();
     for (const [index, row] of shown.entries()) {

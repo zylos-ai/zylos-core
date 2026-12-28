@@ -1495,6 +1495,8 @@
   "chat.run.internal": "{count} 条内部消息",
   "chat.run.otherChannels": "{count} 条其他渠道消息",
   "chat.run.mixed": "{count} 条内部和其他渠道消息",
+  "chat.run.internalOne": "1 条内部消息",
+  "chat.run.otherChannelOne": "1 条其他渠道消息",
   "chat.run.join": "、",
   "chat.run.andOthers": "{names}等",
   "wb.wait.pool_wait": "排队中 · 第 {position} 个",

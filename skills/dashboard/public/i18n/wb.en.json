@@ -1499,6 +1499,8 @@
   "chat.run.internal": "{count} internal messages",
   "chat.run.otherChannels": "{count} messages on other channels",
   "chat.run.mixed": "{count} internal and other-channel messages",
+  "chat.run.internalOne": "1 internal message",
+  "chat.run.otherChannelOne": "1 message on another channel",
   "chat.run.join": ", ",
   "chat.run.andOthers": "{names} and others",
   "wb.wait.pool_wait": "Queueing · position {position}",
