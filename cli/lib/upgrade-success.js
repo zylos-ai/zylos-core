@@ -9,17 +9,20 @@ import { renderProgramNotice } from '../../skills/comm-bridge/scripts/notice-lan
 
 const receive = fileURLToPath(new URL('../../skills/comm-bridge/scripts/c4-receive.js', import.meta.url));
 
-export async function notifyComponentUpgradeSuccess({ name, current, latest }, {
+export async function notifyComponentUpgradeSuccess({ name, current, latest, commandEntryError }, {
   execute = promisify(execFile),
   log = console.error,
   owner = message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, reportUnknown: true, log }),
 } = {}) {
   const component = formatUpgradeField(name);
   const transition = `${formatUpgradeField(current)} → ${formatUpgradeField(latest)}`;
-  const english = `Component ${component} was automatically upgraded from ${transition}.`;
+  const entryDetails = commandEntryError ? ' ' + commandEntryError.message : '';
+  const english = `Component ${component} was automatically upgraded from ${transition}.` + entryDetails;
   const message = renderProgramNotice({
     en: english,
-    zh: `组件 ${component} 已自动升级 ${transition}。`,
+    zh: `组件 ${component} 已自动升级 ${transition}。` + (commandEntryError
+      ? `命令入口未能更新${commandEntryError.commands?.length ? '（' + commandEntryError.commands.join('、') + '）' : ''}。运行 zylos doctor 可检查入口。下次组件操作会重新生成入口。`
+      : ''),
   });
   const ownerFailure = 'Owner notification failed. Tell the owner about this upgrade.';
   let ownerStatus = ownerFailure;

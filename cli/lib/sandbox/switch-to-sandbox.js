@@ -158,7 +158,8 @@ export async function executeSandboxSwitch(root, name, approval, declines = [], 
     const status = result.status === 'upgraded' ? 'switched' : result.status;
     record({ phase: status, failure: null, rollback: 'none' });
     return { component: name, action: 'sandbox_switch', status,
-      ...(result.caddy && { caddy: result.caddy }) };
+      ...(result.caddy && { caddy: result.caddy }),
+      ...(result.commandEntryError && { commandEntryError: result.commandEntryError }) };
   } catch (error) {
     error.code ||= 'sandbox_switch_failed';
     error.rollback = recovery.rollback;

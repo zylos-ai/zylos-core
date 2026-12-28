@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { accessSync, constants as fsConstants, realpathSync, statSync } from 'node:fs';
 import { constants } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeBinExecutable, resolveBinTarget, validBinEntry } from './bin.js';
+import { collisionMessage, commandProviders, isCoreCommandEntry, readCommandRegistry } from './bin-entries.js';
 import { componentSkillDirectory, loadComponents } from './components.js';
 import { parseSkillMd } from './skill.js';
 import { UPGRADE_BLOCKED_EXIT } from './sandbox/admission.js';
@@ -19,25 +20,70 @@ function fail(message, code = 125) {
   return code;
 }
 
-export async function componentExec(root, [name, separator, command, ...args]) {
+function printHostShareHint(directory) {
+  console.error('zylos-exec: If the command uses files, put them in ' + directory.replace(/[\r\n]+/g, ' ') + '.');
+}
+
+function findHostCommand(root, directory, command, registry) {
+  if (command.includes('/')) return command;
+  let denied = false;
+  for (const entry of (process.env.PATH ?? '/usr/bin:/bin').split(path.delimiter)) {
+    const candidate = path.resolve(directory, entry, command);
+    if (isCoreCommandEntry(root, candidate, registry)) continue;
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      accessSync(candidate, fsConstants.X_OK);
+      return candidate;
+    } catch (error) {
+      if (error.code === 'EACCES') denied = true;
+      else if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    }
+  }
+  throw Object.assign(new Error(command + (denied ? ': permission denied' : ': command not found')),
+    { exitCode: denied ? 126 : 127 });
+}
+
+export async function componentExec(root, invocation) {
+  const declared = invocation[0] === '--declared';
+  let [name, separator, command, ...args] = declared ? invocation.slice(1) : invocation;
+  root = path.resolve(root);
   let directory, sandbox, executable, options;
   try {
     if (!name || separator !== '--' || !command) throw new Error('Usage: ' + componentExecUsage);
     validateSandboxName(name);
-    const components = loadComponents(path.join(root, '.zylos/components.json'));
-    if (!Object.hasOwn(components, name)) throw new Error('Component is not installed: ' + name);
+    const components = declared
+      ? readCommandRegistry(root)
+      : loadComponents(path.join(root, '.zylos/components.json'));
+    let skillDir, target;
+    if (declared) {
+      const providers = commandProviders(root, components, command).get(command) ?? [];
+      if (providers.length > 1) {
+        console.error(collisionMessage(command, providers.map(provider => provider.component)));
+        return 125;
+      }
+      if (providers[0]?.component !== name) {
+        throw new Error('No current component bin entry for ' + name + ' -- ' + JSON.stringify(command));
+      }
+      ({ directory: skillDir, target } = providers[0]);
+    } else {
+      if (!Object.hasOwn(components, name)) throw new Error('Component is not installed: ' + name);
+      skillDir = componentSkillDirectory(root, name, components[name]);
+      const bins = parseSkillMd(skillDir)?.frontmatter?.bin;
+      if (bins && Object.hasOwn(bins, command)) {
+        const script = bins[command];
+        target = validBinEntry(command, script) && resolveBinTarget(skillDir, script);
+        if (!target) throw new Error('Invalid component bin entry: ' + JSON.stringify(command));
+      }
+    }
     directory = componentShareDirectory(root, name);
     sandbox = componentSandboxSelected(root, name);
-    const skillDir = componentSkillDirectory(root, name, components[name]);
-    const bins = parseSkillMd(skillDir)?.frontmatter?.bin;
     let argv0 = command;
-    if (bins && Object.hasOwn(bins, command)) {
-      const script = bins[command];
-      const target = validBinEntry(command, script) && resolveBinTarget(skillDir, script);
-      if (!target) throw new Error('Invalid component bin entry: ' + JSON.stringify(command));
+    if (target) {
       try { makeBinExecutable(target); }
       catch (error) { return fail(error.message, 126); }
       argv0 = sandbox ? '/zylos/component/' + path.relative(realpathSync(skillDir), target) : target;
+    } else if (!sandbox) {
+      argv0 = findHostCommand(root, directory, command, components);
     }
     if (sandbox) {
       executable = process.execPath;
@@ -51,7 +97,8 @@ export async function componentExec(root, [name, separator, command, ...args]) {
       options = { cwd: directory, env: { ...process.env, PWD: directory }, stdio: 'inherit', shell: false };
     }
   } catch (error) {
-    return fail(error.message);
+    if (directory && sandbox === false) printHostShareHint(directory);
+    return fail(error.message, error.exitCode);
   }
 
   try {
@@ -63,6 +110,7 @@ export async function componentExec(root, [name, separator, command, ...args]) {
         child.once('error', reject);
         child.once('exit', (code, signal) => resolve([code, signal]));
       });
+      if (!sandbox && (signal || code !== 0)) printHostShareHint(directory);
       if (signal) return 128 + constants.signals[signal];
       if (sandbox && code !== 0 && code !== EXEC_UNAVAILABLE && code !== UPGRADE_BLOCKED_EXIT) {
         return fail('Put input files in ' + directory + ' and pass only their filenames.', code);
@@ -72,6 +120,7 @@ export async function componentExec(root, [name, separator, command, ...args]) {
       for (const [signal, handler] of handlers) process.off(signal, handler);
     }
   } catch (error) {
+    if (!sandbox) printHostShareHint(directory);
     return fail(error.message, error.code === 'ENOENT' ? 127 : 126);
   }
 }

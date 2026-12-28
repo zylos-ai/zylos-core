@@ -15,8 +15,8 @@ import { readZylosConfigOrThrow } from '../config.js';
 import { serviceEnvironmentSnapshot, serviceStartEnvironment, componentPm2Environment } from '../pm2.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import maintenance from '../upgrade-maintenance.cjs';
-import { applyBinLinkChanges, ownedBinLinks } from '../bin.js';
-import { recordedSource } from '../components.js';
+import { commandDeclarations, commandEntryError, rebuildCommandEntries } from '../bin-entries.js';
+import { recordedSource, updateComponentRegistry } from '../components.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { advance as advanceComponentOperation } from './component-operation.js';
 import { componentSandboxCommand } from './component-command.js';
@@ -313,7 +313,7 @@ function writeRegistration(paths, txn, replacement) {
   const registry = JSON.parse(fs.readFileSync(paths.registry, 'utf8'));
   if (!Object.hasOwn(registry, txn.name)) throw new Error('Component registration disappeared');
   if (hashUpgradeProfile(registry[txn.name]) !== hashUpgradeProfile(replacement)) {
-    publishJson(paths.registry, { ...registry, [txn.name]: replacement });
+    updateComponentRegistry({ set: { [txn.name]: replacement } }, paths.registry);
   }
 }
 
@@ -338,13 +338,9 @@ async function restore(root, paths, txn, deps) {
   const profile = validateComponentProfile(JSON.parse(backup), { root, name: txn.name });
   if (hashUpgradeProfile(profile) !== txn.oldProfileHash) throw new Error('Previous component profile digest changed');
   publish(paths.profile, backup);
-  deps.admission(root, txn.name, () => {
-    if (txn.removedBinLinks?.length) {
-      applyBinLinkChanges(root, paths.liveDir, txn.removedBinLinks, true);
-      syncDir(path.join(root, 'bin'));
-    }
-    writeRegistration(paths, txn, txn.oldRegistration);
-  });
+  deps.admission(root, txn.name, () => writeRegistration(paths, txn, txn.oldRegistration));
+  try { if (txn.oldRegistration) rebuildCommandEntries(root); }
+  catch (error) { deps.log(error.message); }
   await reloadProfile(root, txn, deps);
 }
 
@@ -465,7 +461,7 @@ export async function commitComponentUpgrade(root, name, {
     if (exists(paths.receipt)) throw new Error('A component upgrade restart is pending');
     if (checkEligibility() instanceof Promise) throw new Error('Component upgrade gate must be synchronous');
     const oldProfile = readComponentProfile(root, name);
-    let oldRegistration, newRegistration, removedBinLinks;
+    let oldRegistration, newRegistration;
     if (switching || version !== undefined || source !== undefined) {
       const registry = JSON.parse(fs.readFileSync(paths.registry, 'utf8'));
       if (!Object.hasOwn(registry, name)) throw new Error('Component registration disappeared');
@@ -474,10 +470,7 @@ export async function commitComponentUpgrade(root, name, {
         ...oldRegistration, ...(version != null ? { version } : {}),
         ...(source ? { source: recordedSource(source, downloadResult) } : {}),
       };
-      if (switching) {
-        removedBinLinks = ownedBinLinks(root, paths.liveDir, oldRegistration.bin);
-        delete newRegistration.bin;
-      }
+      if (!switching) newRegistration.commandBins = commandDeclarations(paths.stagingDir) ?? {};
     }
     ensurePrivateDirectory(path.dirname(paths.file));
     const record = {
@@ -485,7 +478,7 @@ export async function commitComponentUpgrade(root, name, {
       bootId: deps.boot(), phase: 'draining', liveDir: paths.liveDir, previousDir: paths.previousDir,
       stagingDir: paths.stagingDir, dataDir: paths.dataDir, dataSnapshot: paths.dataSnapshot,
       profileBackup: paths.profileBackup, oldProfileHash: hashUpgradeProfile(oldProfile), newProfileHash,
-      previousServiceName, serviceName, wasRunning, oldRegistration, newRegistration, removedBinLinks,
+      previousServiceName, serviceName, wasRunning, oldRegistration, newRegistration,
     };
     publishJson(paths.file, record);
     return record;
@@ -524,13 +517,7 @@ export async function commitComponentUpgrade(root, name, {
       if (switching) await deps.deleteHostService(root, previousServiceName, name);
       if (txn.newRegistration) {
         advance(root, paths, txn, deps, 'publishing');
-        deps.admission(root, name, () => {
-          if (txn.removedBinLinks?.length) {
-            applyBinLinkChanges(root, paths.liveDir, txn.removedBinLinks);
-            syncDir(path.join(root, 'bin'));
-          }
-          writeRegistration(paths, txn, txn.newRegistration);
-        });
+        deps.admission(root, name, () => writeRegistration(paths, txn, txn.newRegistration));
       }
     } catch (error) {
       recovery.rollback = 'failed';
@@ -560,13 +547,17 @@ export async function commitComponentUpgrade(root, name, {
       throw error;
     }
     closeTransaction(root, paths, txn, wasRunning || (!switching && !previousServiceName) ? serviceName : null, txn.newProfileHash, deps);
+    let entryError;
+    try { if (txn.newRegistration) rebuildCommandEntries(root); }
+    catch (error) { entryError = commandEntryError(error); }
+    const entryResult = entryError ? { commandEntryError: entryError } : {};
     let caddy;
     try { caddy = await finishReceipt(root, paths, readTransaction(root, name, paths.receipt).txn, deps, serviceSnapshot); }
     catch (error) {
       deps.alert('Component upgrade committed, but its service restart or cleanup is pending for ' + name + ': ' + error.message);
-      return { opId, status: 'restart_pending' };
+      return { opId, status: 'restart_pending', ...entryResult };
     }
-    return { opId, status: 'upgraded', ...(caddy && { caddy }) };
+    return { opId, status: 'upgraded', ...entryResult, ...(caddy && { caddy }) };
   } finally {
     active.delete(paths.file);
   }
@@ -631,6 +622,8 @@ export async function recoverComponentUpgrades(root, overrides) {
             deps.log('Could not record interrupted sandbox switch for ' + name);
           }
         }
+        try { if (txn.newRegistration) rebuildCommandEntries(root); }
+        catch (error) { deps.log(error.message); }
         await finishReceipt(root, paths, txn, deps);
       }
       recoveryAlerts.delete(file);

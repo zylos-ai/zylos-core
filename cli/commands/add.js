@@ -37,7 +37,7 @@ import { assertStagedSourceHash, installStagedDependencies, prepareComponentStag
 import { probeSandboxSupport } from '../lib/sandbox/probe.js';
 import { execFileSync } from 'node:child_process';
 import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, BIN_DIR } from '../lib/config.js';
-import { loadComponents, saveComponents, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask, formatComponentSourceError } from '../lib/components.js';
+import { loadComponents, updateComponentRegistry, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask, formatComponentSourceError } from '../lib/components.js';
 import { acquireSource, resolveLocalPath } from '../lib/download.js';
 import { isGitSourceSpecifier } from '../lib/git-source.js';
 import { shellQuote } from '../lib/runtime/session-command.js';
@@ -45,7 +45,7 @@ import { sha256File, isValidSha256Hex } from '../lib/checksum.js';
 import { generateManifest, saveMergeBaseline } from '../lib/manifest.js';
 import { assertComponentCoreVersion } from '../lib/component-core-version.js';
 import { parseSkillMd, detectComponentType } from '../lib/skill.js';
-import { linkBins } from '../lib/bin.js';
+import { commandDeclarations, rebuildCommandEntries } from '../lib/bin-entries.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers } from '../lib/caddy.js';
 import { promptYesNo, prompt, promptSecret } from '../lib/prompts.js';
 import { hasConfigureHook } from '../lib/configure-hook.js';
@@ -824,7 +824,6 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   if (!jsonOutput) console.log(`  ${dim('Data directory:')} ${dim(dataDir)}`);
 
   // Step 3: Update components.json
-  const components = loadComponents();
   const componentEntry = {
     version: componentVersion,
     repo: resolved.repo,
@@ -834,33 +833,20 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
     skillDir,
     dataDir,
     source: recordedSource(resolved.source, acquired),
+    commandBins: commandDeclarations(skillDir) ?? {},
   };
   if (branch) componentEntry.branch = branch;
   if (resolved.deliveredVia) componentEntry.deliveredVia = resolved.deliveredVia;
-  components[resolved.name] = componentEntry;
   try {
-    registerProvider(resolved.name, readProvides(skillDir), () => saveComponents(components));
+    registerProvider(resolved.name, readProvides(skillDir), () => updateComponentRegistry({ set: { [resolved.name]: componentEntry } }));
   } catch (err) {
     cleanup(skillDir);
     throw err;
   }
 
-  // Step 4: Create bin symlinks
-  const binResult = staged ? null : linkBins(skillDir, fm.bin);
-  if (binResult) {
-    components[resolved.name].bin = binResult;
-    saveComponents(components);
-    if (!jsonOutput) {
-      for (const cmd of Object.keys(binResult)) {
-        console.log(`  ${success(`CLI command: ${bold(cmd)}`)}`);
-      }
-    }
-    // Ensure BIN_DIR is in current process PATH so post-install hooks
-    // and services can find newly created bin commands
-    if (!(process.env.PATH || '').split(':').includes(BIN_DIR)) {
-      process.env.PATH = `${BIN_DIR}:${process.env.PATH}`;
-    }
-  }
+  let entryError;
+  try { rebuildCommandEntries(ZYLOS_DIR); }
+  catch (cause) { entryError = cause; }
 
   // Step 5: Apply Caddy routes (if declared)
   const httpRoutes = fm.http_routes || fm['http_routes'];
@@ -917,10 +903,15 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
     if (caddyResult?.notice) reply += `\nCaddy routes: ${caddyResult.notice}`;
     const quotaHint = inferenceQuotaHint(ZYLOS_DIR, resolved.name, skillDir);
     if (sessionShardsSync.message) reply += `\n${sessionShardsSync.message}`;
+    if (entryError) {
+      process.exitCode = 1;
+      reply += '\n' + entryError.message;
+    }
     const output = {
       action: 'add',
       component: resolved.name,
-      success: true,
+      success: !entryError,
+      ...(entryError && { code: entryError.code, error: entryError.message }),
       version: componentVersion,
       branch: branch || null,
       skillDir,
@@ -942,7 +933,9 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
         ...(staged ? { postInstallResult } : {}),
         config: Object.keys(config).length > 0 ? config : null,
         service: lifecycle.service || null,
-        bin: binResult || null,
+        bin: Object.keys(componentEntry.commandBins).length
+          ? Object.fromEntries(Object.keys(componentEntry.commandBins).map(name => [name, path.join(BIN_DIR, name)]))
+          : null,
         caddy: caddyResult,
         nextSteps,
       },
@@ -1013,12 +1006,9 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
     console.log(`\n${bold('Next:')} ${nextSteps}`);
   }
 
-  // Show PATH hint if bin commands were linked
-  if (binResult && Object.keys(binResult).length > 0) {
-    const cmds = Object.keys(binResult).join(', ');
-    console.log(`\n${dim(`Note: Run the following to use ${bold(cmds)} in this terminal:`)}`);
-    console.log(dim('  export PATH="$HOME/zylos/bin:$PATH"'));
-    console.log(dim('Or restart your terminal for the change to take effect.'));
+  if (entryError) {
+    process.exitCode = 1;
+    console.error(entryError.message);
   }
 }
 
@@ -1047,7 +1037,6 @@ function installAI(resolved, skillDir, branch, acquired) {
     || '0.0.0';
 
   // Update components.json with basic info
-  const components = loadComponents();
   const aiEntry = {
     version: aiVersion,
     repo: resolved.repo,
@@ -1057,11 +1046,17 @@ function installAI(resolved, skillDir, branch, acquired) {
     skillDir,
     setupComplete: false,
     source: recordedSource(resolved.source, acquired),
+    commandBins: commandDeclarations(skillDir) ?? {},
   };
   if (branch) aiEntry.branch = branch;
   if (resolved.deliveredVia) aiEntry.deliveredVia = resolved.deliveredVia;
-  components[resolved.name] = aiEntry;
-  saveComponents(components);
+  updateComponentRegistry({ set: { [resolved.name]: aiEntry } });
+
+  try { rebuildCommandEntries(ZYLOS_DIR); }
+  catch (cause) {
+    process.exitCode = 1;
+    console.error(cause.message);
+  }
 
   // Output task for Claude to read README and finish setup
   outputTask('install', {

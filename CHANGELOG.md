@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Agent sessions route commands declared by installed components through `zylos component exec`. In Host mode, direct invocations now resolve relative paths from `~/zylos/workspace/share/<component>/`.
+- If two components provide the same command name, upgrade both together. During a mixed-version upgrade or rollback, a component without a declaration can have its direct calls routed to the other component. Once both declare the name, direct calls print the choices. Scripts and scheduled jobs whose PATH finds that entry must use `zylos component exec <component> -- <command>` to select a provider.
+- The entry applies through PATH. A full path to a component file or globally installed command can bypass it.
+
 ### Fixed
 
 - Custom web route ports are preserved when a component switches back from sandbox to Host mode. Components already in sandbox mode before this fix still use the default ports when switched back and need to be configured again (see [Component sandbox](docs/component-sandbox.md)).

@@ -76,10 +76,11 @@ export async function runHostUpgradeWorker(component, {
   } catch (error) {
     result = { success: false, error: error?.code };
   }
-  if (result.success) {
-    if (result.to) {
+  if (result.success || result.componentCommitted) {
+    if (result.commandEntryError || (result.to && result.status !== 'restart_pending')) {
       try {
-        await notifySuccess({ name: component, current: result.from ?? current, latest: result.to });
+        await notifySuccess({ name: component, current: result.from ?? current, latest: result.to ?? result.latest,
+          ...(result.commandEntryError && { commandEntryError: result.commandEntryError }) });
       } catch {
         logNoticeFailure('Host upgrade success notification failed');
       }

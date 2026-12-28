@@ -27,7 +27,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, readZylosConfigOrThrow } from '../lib/config.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
 import { loadRegistry } from '../lib/registry.js';
-import { formatComponentSourceError, isLocalPathSpecifier, loadComponents, recordedSource, resolveTarget, saveComponents } from '../lib/components.js';
+import { formatComponentSourceError, isLocalPathSpecifier, loadComponents, recordedSource, resolveTarget, updateComponentRegistry } from '../lib/components.js';
 import { checkForUpdates, isLocalComponentSource, getRepo, runUpgrade, downloadToTemp, readChangelog, filterChangelog, cleanupTemp } from '../lib/upgrade.js';
 import { syncSessionShards } from '../lib/sync-session-shards.js';
 import {
@@ -39,7 +39,7 @@ import {
 } from '../lib/self-upgrade.js';
 import { detectChanges } from '../lib/manifest.js';
 import { parseSkillMd } from '../lib/skill.js';
-import { linkBins, unlinkBins } from '../lib/bin.js';
+import { commandDeclarations, commandEntryError, rebuildCommandEntries } from '../lib/bin-entries.js';
 import { removeCaddyRoutes, checkCaddyRouteMarkers } from '../lib/caddy.js';
 import { acquireLock, releaseLock } from '../lib/lock.js';
 import { fetchRawFile } from '../lib/github.js';
@@ -137,7 +137,8 @@ export function formatC4Reply(type, data) {
       const { component, success, from, to, changelog, failedStep, error, rollback, mergeConflicts, mergedFiles, skill, warnings } = data;
       const syncFailure = data.sessionShardsSync?.message;
       if (!success) {
-        const failureLabel = failedStep === 0 ? 'upgrade preflight failed' : `upgrade failed (step ${failedStep})`;
+        const failureLabel = data.componentCommitted ? 'upgrade committed with command entry errors'
+          : failedStep === 0 ? 'upgrade preflight failed' : `upgrade failed (step ${failedStep})`;
         let r = `${component} ${failureLabel}: ${error}`;
         if (rollback?.performed) {
           r += '\nRollback: ' + (rollback.steps || []).map(s => `${s.success ? 'OK' : 'FAIL'}: ${s.action}`).join(', ');
@@ -1046,18 +1047,8 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
         // An earlier file delivery no longer describes the installed bytes.
         delete components[component].deliveredVia;
 
-        // Update bin symlinks (remove old, create new)
-        const oldBin = components[component].bin;
-        if (oldBin) unlinkBins(oldBin, skillDir);
-        const updatedSkill = parseSkillMd(skillDir);
-        const newBin = linkBins(skillDir, updatedSkill?.frontmatter?.bin);
-        if (newBin) {
-          components[component].bin = newBin;
-        } else {
-          delete components[component].bin;
-        }
-
-        saveComponents(components);
+        components[component].commandBins = commandDeclarations(skillDir) ?? {};
+        updateComponentRegistry({ set: { [component]: components[component] } });
       }
 
       // Clean old backups (keep only the latest)
@@ -1089,6 +1080,12 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       }
     }
 
+    let entryError;
+    if (result.success || result.rollback?.performed) {
+      try { rebuildCommandEntries(ZYLOS_DIR); }
+      catch (cause) { entryError = cause; }
+    }
+
     if (result.success || result.rollback?.performed) {
       result.sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks, {
         upgradedComponent: result.success ? component : undefined,
@@ -1096,6 +1093,18 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     }
 
     const quotaHint = result.success ? inferenceQuotaHint(ZYLOS_DIR, component, skillDir) : null;
+    if (entryError) {
+      if (result.success) {
+        result.success = false;
+        result.componentCommitted = true;
+        result.commandEntryError = commandEntryError(entryError);
+        result.code = entryError.code;
+        result.error = entryError.message;
+      } else {
+        result.error += '\n' + entryError.message;
+      }
+    }
+
     if (jsonOutput) {
       return {
         ...result,
@@ -1120,7 +1129,8 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       }
     } else {
       const failureLabel = result.failedStep === 0 ? 'Upgrade preflight failed' : `Upgrade failed (step ${result.failedStep})`;
-      console.log(`\n${error(`${failureLabel}: ${result.error}`)}`);
+      const label = result.componentCommitted ? 'Upgrade committed with command entry errors' : failureLabel;
+      console.error(`\n${error(`${label}: ${result.error}`)}`);
 
       if (result.rollback?.performed) {
         console.log(`\n${bold('Auto-rollback performed:')}`);
@@ -1709,7 +1719,7 @@ function handleUninstallCheck(target, { jsonOutput }) {
       service: serviceName,
       skillDir,
       dataDir,
-      bin: comp.bin || null,
+      bin: comp.commandBins ? Object.fromEntries(Object.keys(comp.commandBins).map(name => [name, path.join(ZYLOS_DIR, 'bin', name)])) : comp.bin || null,
       dependents,
     };
     output.reply = formatC4Reply('uninstall-check', {
@@ -1726,9 +1736,8 @@ function handleUninstallCheck(target, { jsonOutput }) {
     console.log(`  Service:   ${serviceName} (pm2)`);
     console.log(`  Skill dir: ${dim(skillDir)}`);
     console.log(`  Data dir:  ${dim(dataDir)} (kept)`);
-    if (comp.bin) {
-      console.log(`  Bin links: ${Object.keys(comp.bin).join(', ')}`);
-    }
+    const commands = Object.keys(comp.commandBins ?? comp.bin ?? {});
+    if (commands.length) console.log(`  Component commands: ${commands.join(', ')}`);
 
     if (dependents.length > 0) {
       console.log(`\n${warn(`These components depend on "${target}":`)}`);
@@ -1875,13 +1884,6 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
       if (!jsonOutput) console.log(`  ${dim('○')} ${dim(`PM2 service "${serviceName}" not found (skipped)`)}`);
     }
 
-    // 2. Remove bin symlinks
-    if (comp.bin) {
-      unlinkBins(comp.bin, comp.skillDir || path.join(SKILLS_DIR, target));
-      steps.push({ action: 'Bin symlinks removed', success: true });
-      if (!jsonOutput) console.log(`  ${success('Bin symlinks removed')}`);
-    }
-
     // 2.5. Remove Caddy routes and provider registrations
     try {
       registerProvider(target, null);
@@ -1955,8 +1957,7 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
     }
 
     // 5. Update components.json
-    delete current[target];
-    saveComponents(current);
+    updateComponentRegistry({ unset: [target] });
     steps.push({ action: 'Removed from components.json', success: true });
     if (!jsonOutput) console.log(`  ${success('Removed from components.json')}`);
   };
@@ -1964,6 +1965,13 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
     withComponentAdmission(ZYLOS_DIR, target, () => remove(true));
   } else {
     remove();
+  }
+
+  let entryError;
+  try { rebuildCommandEntries(ZYLOS_DIR); }
+  catch (cause) {
+    entryError = cause;
+    steps.push({ action: 'Update component command entries', success: false, error: cause.message });
   }
 
   const sessionShardsSync = await syncSessionShards(ZYLOS_DIR, syncRuntimeHooks);
@@ -1980,14 +1988,18 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
   catch { console.error('Could not reclaim the idle sandbox gateway'); }
 
   if (jsonOutput) {
-    const output = { action: 'uninstall', component: target, success: true, steps, sessionShardsSync };
+    const output = {
+      action: 'uninstall', component: target, success: !entryError, steps, sessionShardsSync,
+      ...(entryError && { code: entryError.code, error: entryError.message, componentCommitted: true }),
+    };
     output.reply = formatC4Reply('uninstall', output);
     console.log(JSON.stringify(output, null, 2));
   } else {
     console.log(`\n${success(`${bold(target)} uninstalled.`)}`);
+    if (entryError) console.error(entryError.message);
   }
 
-  return true;
+  return !entryError;
 }
 
 /**
