@@ -292,6 +292,13 @@ for (const width of [1292, 390]) {
       assert.equal(frame.height, 32);
       const gap = below.y - (frame.y + frame.height);
       assert.ok(gap >= 4, 'subtitle must start at least 4 px below the rename input, got ' + gap);
+      // Leaving the field with Tab saves and closes it but keeps focus where Tab moved it.
+      await page.locator(input).press('Tab');
+      await page.locator(input).waitFor({ state: 'hidden' });
+      assert.equal(await page.evaluate(() => {
+        const active = document.activeElement;
+        return !!active?.closest('.conversation-title-line') || active === document.body;
+      }), false, 'focus must move on from the rename field, not back to the rename entry');
     }
   });
 }

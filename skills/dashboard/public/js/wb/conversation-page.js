@@ -387,7 +387,8 @@ export function mountConversationPage({
     const current = currentSnapshot.conversation ?? currentSnapshot.items.find(item => item.id === currentSnapshot.selectedId);
     showGroupSide(current?.sessionGroup ?? current?.session_group, currentSnapshot.selectedId, { tab: 'timeline' });
   });
-  // Renaming edits the title in place: Enter or leaving the field saves, Esc cancels.
+  // Renaming edits the title in place: Enter or leaving the field saves, Esc cancels. Enter and Esc return focus to
+  // the rename entry; leaving the field keeps focus wherever the owner moved it.
   const closeRename = (focus = true) => {
     if (!renaming) return;
     renaming = false;
@@ -442,13 +443,13 @@ export function mountConversationPage({
   renameInput.setAttribute('aria-label', t('chat.name'));
   renameForm.append(renameInput);
   titleLine.insertBefore(renameForm, connectionDot);
-  const saveRename = () => {
+  const saveRename = (focus = true) => {
     const s = currentSnapshot;
     if (!renaming) return;
     if (s.canRename && !s.loading && !s.sending && renameInput.value.trim() !== nameOf(s.conversation)) {
       void state.rename(renameInput.value.trim() || null);
     }
-    closeRename();
+    closeRename(focus);
   };
   renameForm.addEventListener('submit', event => {
     event.preventDefault();
@@ -462,7 +463,7 @@ export function mountConversationPage({
     }
   });
   renameInput.addEventListener('blur', () => {
-    if (renaming) saveRename();
+    if (renaming) saveRename(false);
   });
   const notices = node('div', undefined, 'conversation-notices');
   const accessNotice = node('p', undefined, 'chat-notice conversation-single-warning'),
