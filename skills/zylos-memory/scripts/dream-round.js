@@ -344,7 +344,7 @@ export async function runDreamRound({ root, date, timezone, beforeTimestamp, wee
       const tidy = await tidyReference({ root, date, repair, mutate, stats: stats.tidy,
         call: input => retry(input => invoke('tidy', { input }), input, answer => parseDreamResult('tidy', answer)),
         condense: (input, check) => retry(input => invoke('condense', { input }), input,
-          answer => check(parseDreamResult('condense', answer).body)),
+          answer => check(parseDreamResult('condense', answer))),
       });
       tidyCompleted = tidy.completed;
       warnings.push(...tidy.warnings);

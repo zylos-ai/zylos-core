@@ -45,7 +45,7 @@ export const DREAM_RESULT_SCHEMAS = {
     reason: nonempty,
     owner_prediction: nonempty,
   })) }),
-  condense: object({ body: { ...string, minLength: 1 } }),
+  condense: object({ header: string, body: { ...string, minLength: 1 } }),
 };
 
 function validate(schema, value, location) {
