@@ -14,13 +14,14 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { groupId } from '../src/lib/chat/conversations.js';
 import { ORIGIN } from '../src/lib/chat/origin.js';
+import { workbenchAnswer } from './fixtures/workbench-browser-api.js';
 import { openDashboardTab } from './helpers/browser-navigation.js';
 import { chatEnabled, createChatSandbox } from './helpers/chat-integration-harness.js';
 import { startPage } from './helpers/workbench-browser.js';
 
 const options = { skip: !chatEnabled(), timeout: 25_000 };
 
-async function openPage(t, width, { failGroupRead = () => false, seed, locale = 'en', theme = 'light' } = {}) {
+async function openPage(t, width, { failGroupRead = () => false, seed, fixtureRoute, locale = 'en', theme = 'light' } = {}) {
   const sandbox = createChatSandbox(t);
   const fixture = seed ? await startConversationFixture(t, sandbox) : await startPage(sandbox);
   const { base, cookie } = fixture;
@@ -51,6 +52,7 @@ async function openPage(t, width, { failGroupRead = () => false, seed, locale = 
     if (url.pathname === '/api/groups' && failGroupRead(url.searchParams)) {
       return route.fulfill({ status: 503, json: { error: 'read_failed' } });
     }
+    if (fixtureRoute) return fixtureRoute(route, url, data);
     return route.continue();
   });
   await page.goto(base + (seed ? '/chat' : '/'));
@@ -235,7 +237,7 @@ async function seedThread(fixture, seedMessages) {
   const messageIds = await seedMessages(receipt.localId, group);
   fixture.db.prepare("UPDATE conversations SET status='delivered' WHERE direction='in'").run();
   fixture.history.markRead(receipt.conversationId, Math.max(owner, ...Object.values(messageIds)));
-  return { thread: receipt.conversationId, owner, ...messageIds };
+  return { thread: receipt.conversationId, group, owner, ...messageIds };
 }
 
 async function selectThread(page, id) {
@@ -527,3 +529,65 @@ test('Wide Markdown table and code scroll sideways after unfolding', options, as
     assert.ok(metrics.fits && metrics.range > 0 && Math.abs(metrics.position - metrics.range) <= 1, JSON.stringify(metrics));
   }
 });
+
+
+async function serveConversationConfig(route, url, { group }) {
+  // The HTTP fixture owns conversation storage but has no runtime to read model settings from.
+  if (url.pathname === '/api/instance/runtime-options') {
+    const meta = workbenchAnswer(url, Date.now());
+    return route.fulfill({ json: { ...meta, model_thresholds: { opus: 70, sonnet: 70 } } });
+  }
+  if (url.pathname === '/api/groups/' + encodeURIComponent(group) && url.searchParams.get('include') === 'config') {
+    const response = await route.fetch({ maxRedirects: 0 });
+    assert.equal(response.status(), 200);
+    const detail = await response.json();
+    const config = workbenchAnswer(new URL(url.pathname + '/config', url), Date.now());
+    return route.fulfill({ response, json: { ...detail, config, configError: undefined } });
+  }
+  return route.continue();
+}
+
+for (const width of [1292, 390]) {
+  test('Conversation AI configuration geometry and action order at ' + width + 'px', options, async t => {
+    const phone = width === 390;
+    const { page, data } = await openPage(t, width, {
+      seed: fixture => seedThread(fixture, () => ({})),
+      fixtureRoute: serveConversationConfig,
+    });
+    await selectThread(page, data.thread);
+    if (phone) await page.locator('.conversation-input').tap();
+    await page.locator('.conversation-config-button').click();
+    const panel = page.getByRole('dialog', { name: 'AI engine and model', exact: true });
+    const effort = panel.getByRole('combobox', { name: 'Reasoning effort', exact: true });
+    // Save starts disabled. Make a real edit through the select so Save can receive keyboard focus.
+    await effort.selectOption('medium');
+
+    const [frame, engine, model, effortFrame] = await measure(page, [
+      '#conversation-config-panel',
+      '#conversation-config-panel select[aria-label="AI engine"]',
+      '#conversation-config-panel select[aria-label="Model"]',
+      '#conversation-config-panel select[aria-label="Reasoning effort"]',
+    ]);
+    for (const field of [engine, model, effortFrame]) assert.equal(field.height, phone ? 44 : 36, field.selector);
+    assert.ok(engine.y + engine.height <= model.y && model.y + model.height <= effortFrame.y,
+      'the fields stack in engine, model, effort order');
+    if (phone) {
+      assert.equal(await panel.getAttribute('aria-modal'), 'true');
+      assert.equal(frame.x, 0);
+      assert.equal(frame.width, width);
+      const viewportBottom = await page.evaluate(() => innerHeight);
+      assert.ok(Math.abs(frame.y + frame.height - viewportBottom) <= 1, 'sheet meets the viewport bottom');
+    } else {
+      assert.equal(frame.width, 380);
+    }
+
+    const cancel = panel.getByRole('button', { name: 'Cancel', exact: true });
+    const save = panel.getByRole('button', { name: 'Save', exact: true });
+    await save.and(panel.locator('button:enabled')).waitFor();
+    const order = await panel.locator('.wb-cfg-actions > button').allTextContents();
+    await cancel.press('Tab');
+    const saveFocused = await save.evaluate(node => node === document.activeElement);
+    // On 5bc5c2a9 CSS visually reverses the buttons, but DOM order is Save, Cancel and Tab skips Save.
+    assert.deepEqual({ order, saveFocused }, { order: ['Cancel', 'Save'], saveFocused: true });
+  });
+}
