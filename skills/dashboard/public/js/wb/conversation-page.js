@@ -2081,7 +2081,7 @@ export function mountConversationPage({
     }
     const shown = s.messages.filter(row => !answersQuestion(row));
     // In the owner's conversations even a single side message folds into a row of its own.
-    const runs = s.tab === 'mine' ? messageRuns(shown, row => sideRow(row, s) && !hasCard(row), 1) : [];
+    const runs = s.tab === 'mine' ? messageRuns(shown, row => sideRow(row, s) && !hasCard(row)) : [];
     const runOpen = new Map(), usedRuns = new Set();
     foldedInRun = new Map();
     for (const [index, row] of shown.entries()) {

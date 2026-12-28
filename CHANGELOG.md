@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - On macOS, host components can use granted Dashboard capabilities such as inference and speech, and writing component permissions no longer fails with `ENOENT`.
+- Dashboard: on phones, a run at either end of the Scheduled tasks timeline is
+  no longer cut off. On the Conversations page, buttons that were still 30 px,
+  such as those in the group details and the images and files panels on
+  desktop, now use the page's 36 px size.
 - Weekly memory tidy can now condense oversized pages whose header is followed
   directly by a section heading. It also shortens very long headers while
   keeping the title, Status, and Updated.

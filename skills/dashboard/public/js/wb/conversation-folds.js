@@ -18,20 +18,18 @@ export function scheduledTaskText(row) {
 }
 
 /**
- * For each of the oldest-first `rows`, the run of at least `min` consecutive rows `grouped` accepts that it belongs to,
- * as `{ first, last }` indexes (one object per run), else null.
+ * For each of the oldest-first `rows`, the run of consecutive rows `grouped` accepts that it belongs to (a single
+ * such row is a run of its own), as `{ first, last }` indexes (one object per run), else null.
  */
-export function messageRuns(rows, grouped, min = 2) {
+export function messageRuns(rows, grouped) {
   const runs = new Array(rows.length).fill(null);
   let start = 0;
   while (start < rows.length) {
     if (!grouped(rows[start])) { start++; continue; }
     let end = start;
     while (end + 1 < rows.length && grouped(rows[end + 1])) end++;
-    if (end - start + 1 >= min) {
-      const run = { first: start, last: end };
-      for (let index = start; index <= end; index++) runs[index] = run;
-    }
+    const run = { first: start, last: end };
+    for (let index = start; index <= end; index++) runs[index] = run;
     start = end + 1;
   }
   return runs;
