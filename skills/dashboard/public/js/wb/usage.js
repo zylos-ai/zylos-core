@@ -156,9 +156,35 @@ export function usagePath({ range = '7d', since = '', until = '' } = {}) {
 
 const sum = rows => rows.reduce((total, value) => total + numeric(value), 0);
 
+/** Readable name of one item of Other: a component or an unknown caller by its own name. */
+export function otherItemLabel(item, t = key => key) {
+  if (item.category === 'component' || item.category === 'caller') return String(item.name ?? '');
+  return t('wb.usage.other.' + (['dreaming', 'naming', 'infer'].includes(item.category) ? item.category : 'unlabeled'));
+}
+
+// The Other line as a fold: the line itself toggles the list of its items,
+// each with its cost for the selected period.
+function otherBreakdown(document, { line, items, t, open, onToggle }) {
+  const fold = element(document, 'details', undefined, 'wb-usage-other-fold');
+  fold.open = Boolean(open);
+  const summary = element(document, 'summary', undefined, 'wb-usage-sub wb-usage-other');
+  summary.append(element(document, 'span', line), icon(document, 'chev', 'xs'));
+  const list = element(document, 'ul', undefined, 'wb-usage-other-items');
+  for (const item of items) {
+    const row = element(document, 'li');
+    row.dataset.key = String(item.key ?? '');
+    row.append(element(document, 'span', otherItemLabel(item, t), 'wb-usage-other-name'), element(document, 'span', money(item.cost), 'wb-usage-other-cost'));
+    list.append(row);
+  }
+  fold.append(summary, list);
+  fold.addEventListener('toggle', () => onToggle(fold.open));
+  return fold;
+}
+
 // Both views show costs and messages; all other usage details are technical only.
 export function renderUsage(root, value, { document = root.ownerDocument, t = key => key,
-  level = 'plain', chartFactory = defaultChart, now = Date.now(), cacheRate = null } = {}) {
+  level = 'plain', chartFactory = defaultChart, now = Date.now(), cacheRate = null,
+  otherOpen = false, onOtherToggle = () => {} } = {}) {
   root.replaceChildren();
   const charts = [];
   if (!value) return { destroy() {} };
@@ -183,9 +209,13 @@ export function renderUsage(root, value, { document = root.ownerDocument, t = ke
   const costBox = addTotal(t('wb.usage.cost'), totals.cost == null ? t('wb.unknown') : money(totals.cost),
     runtimesWith('usage').map(runtimeCost).join(' · '));
   // The part of the total that runtimes zylos starts itself spent, shown even at $0.
-  // An instance without this field (an older fleet member) shows no line.
+  // An instance without this field (an older fleet member) shows no line; one
+  // without the breakdown, or with nothing to split, shows the line alone.
   if (typeof totals.otherCost === 'number') {
-    costBox.append(element(document, 'small', t('wb.usage.otherCost', { amount: money(totals.otherCost) }), 'wb-usage-sub wb-usage-other'));
+    const line = t('wb.usage.otherCost', { amount: money(totals.otherCost) });
+    const items = Array.isArray(totals.otherBreakdown) ? totals.otherBreakdown.filter(item => typeof item?.cost === 'number') : [];
+    if (!items.length) costBox.append(element(document, 'small', line, 'wb-usage-sub wb-usage-other'));
+    else costBox.append(otherBreakdown(document, { line, items, t, open: otherOpen, onToggle: onOtherToggle }));
   }
   addTotal(t('wb.usage.received'), formatUsageCount(totals.messages?.in, t),
     `${t('wb.usage.sent')} ${formatUsageCount(totals.messages?.out, t)}`);
@@ -267,6 +297,10 @@ export function renderUsage(root, value, { document = root.ownerDocument, t = ke
 export function createUsagePage({ root, read, identity = () => '', detail = () => 'plain',
   document = root.ownerDocument, t = key => key, chartFactory = defaultChart } = {}) {
   let generation = 0, active = false, owner = null, data = null, rendered = null, range = '7d', cacheRate = null;
+  // The Other fold stays as the reader left it until the page closes: leaving the
+  // page or choosing another instance (which closes the page first) folds it again.
+  let otherOpen = false;
+  const onOtherToggle = open => { otherOpen = open; };
   root.classList?.add('wb-usage-page');
   const controls = element(document, 'div', undefined, 'wb-usage-controls');
   // Fixed ranges are a segmented control; the custom dates stay visible and apply on their own.
@@ -309,7 +343,7 @@ export function createUsagePage({ root, read, identity = () => '', detail = () =
     since.setAttribute('aria-label', t('wb.usage.since')); until.setAttribute('aria-label', t('wb.usage.until')); apply.textContent = t('wb.usage.apply');
     sinceField.sync(); untilField.sync();
     mark();
-    rendered?.destroy(); rendered = renderUsage(body, data, { document, t, level: detail(), chartFactory, cacheRate }); };
+    rendered?.destroy(); rendered = renderUsage(body, data, { document, t, level: detail(), chartFactory, cacheRate, otherOpen, onOtherToggle }); };
   const clear = () => { data = null; cacheRate = null; draw(); };
   async function refresh() {
     if (!active) return;
@@ -340,7 +374,7 @@ export function createUsagePage({ root, read, identity = () => '', detail = () =
   apply.addEventListener('click', applyCustom); mark();
   return {
     open() { active = true; return refresh(); }, refresh,
-    close() { active = false; generation++; clear(); status.textContent = ''; },
+    close() { active = false; generation++; otherOpen = false; clear(); status.textContent = ''; },
     setViewDetail() { if (active && owner === identity()) { draw(); } },
     destroy() { active = false; generation++; rendered?.destroy(); apply.removeEventListener('click', applyCustom); root.replaceChildren(); },
   };

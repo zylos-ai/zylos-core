@@ -5,7 +5,82 @@ import os from 'node:os';
 import path from 'node:path';
 import { routerFixture } from './helpers/router-fixture.js';
 import { SupervisorRunEndings } from '../../../activity-monitor/scripts/supervisor-run-endings.js';
+import { SupervisorLifecycle } from '../../../activity-monitor/scripts/supervisor-lifecycle.js';
 import { groupRunDir } from '../../../../cli/lib/session-group-paths.js';
+import { receive } from '../c4-receive.js';
+import { SKILLS_DIR } from '../c4-config.js';
+import { sendViaC4 } from '../../../scheduler/scripts/runtime.js';
+
+// Fake time and runtime I/O, real C4 ending/slot writes and Router dispatch.
+test('whole restart releases idle slots and delivers inbound work on either side of the ending', async t => {
+  const channelDirectory = path.join(SKILLS_DIR, 'team');
+  assert.ok(channelDirectory.startsWith(process.env.ZYLOS_DIR + path.sep));
+  await fs.mkdir(channelDirectory, { recursive: true });
+  t.after(() => fs.rmdir(channelDirectory));
+  for (const arrival of ['before check', 'during stop', 'after ending']) {
+    await t.test(arrival, async t => {
+      const f = routerFixture(t);
+      f.put('origin');
+      const group = 'team';
+      const run = f.put(group, { sessionGroup: group, createdAt: f.now() - 600000,
+        state: 'idle', idleSince: f.now() - 600000, processRunning: true });
+      const messages = [];
+      const enqueue = async () => {
+        messages.push(f.add(group).id);
+        const scheduled = await sendViaC4('scheduled work', { sessionComponent: group }, {
+          receivePath: 'c4-receive.js',
+          execute: async (_command, [, ...args]) => {
+            const receipt = await receive(args, { db: f.db, now: f.now,
+              queryRoute: () => ({ runtime: 'claude' }), appendEntryEvent: () => {},
+              readSessionMode: () => ({ mode: 'multi', keyPresent: true }) });
+            return { stdout: JSON.stringify(receipt) };
+          },
+        });
+        assert.equal(scheduled.category, 'success', JSON.stringify(scheduled));
+        assert.equal(scheduled.receipt.sessionGroup, group);
+        f.sqlite.prepare("UPDATE conversations SET timestamp=datetime(?,'unixepoch') WHERE id=?").run(f.now() / 1000, scheduled.receipt.id);
+        messages.push(scheduled.receipt.id);
+      };
+      if (arrival === 'before check') await enqueue();
+      let requests = [{ reason: 'upgrade', requestId: 'upgrade', runIds: [run.runId] }];
+      const lifecycle = new SupervisorLifecycle({ db: f.db,
+        requests: { read: () => requests, remove: () => { requests = []; } },
+        observeGroup: group => f.scene.get(group) ?? { present: false },
+        bindTarget: scene => ({ expectedRunId: scene.runId, expectedSessionId: scene.sessionId,
+          tmuxTarget: { serverGeneration: 'fixture', sessionId: '$1', paneId: '%1' } }),
+        stop: async scene => {
+          f.scene.delete(scene.sessionGroup);
+          if (arrival === 'during stop') await enqueue();
+          assert.equal(f.db.listPendingSessionGroups().length, 0, 'the drain fence hides pending work');
+        },
+        prompts: { UPGRADE_RESTART_CHECK_PROMPT: 'upgrade check' },
+      }, { now: f.now });
+      const context = () => ({ configuration: { mode: 'multi', evictMinIdleSeconds: 600 },
+        transition: null, fences: f.db.listDrainFences(), restartRequests: requests,
+        scenes: [...f.scene.values()] });
+      await lifecycle.advanceRestarts(context());
+      f.advance(5000);
+      f.sqlite.prepare("UPDATE control_queue SET status='done', updated_at=? WHERE session_group=?").run(f.now() / 1000, group);
+      await lifecycle.advanceRestarts(context());
+      assert.equal(await lifecycle.advanceReclaim(f.db.getDrainFence(group), context()), 'done');
+      const waiting = arrival === 'after ending';
+      assert.equal(f.db.listRunEndings([group])[0].continuationPending, Number(!waiting));
+      assert.equal(f.db.listSlotOccupancy().some(row => row.sessionGroup === group), !waiting);
+      f.create();
+      await f.router.initialize();
+      await f.rounds(4);
+      const launches = () => f.calls.filter(call => call[0] === 'launch' && call[1].sessionGroup === group);
+      if (waiting) {
+        assert.equal(launches().length, 0);
+        await enqueue();
+      }
+      f.advance(5000);
+      await f.rounds(8);
+      assert.equal(launches().length, 1);
+      for (const id of messages) assert.equal(f.row(id).status, 'delivered');
+    });
+  }
+});
 
 // Cross-module boundary: persistent current-session file -> Supervisor reconciliation -> real C4
 // records/marker -> Router activation. Run for changes to any of these contracts;

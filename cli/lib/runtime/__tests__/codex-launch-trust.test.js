@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import * as tmux from '../tmux-connection.js';
 import * as configLock from '../../config-lock.js';
+import { buildKickPrompt } from '../kick-prompt.js';
 import { codexHooksPath, codexTrustMarkerPath, isCodexTrustValid, readHooksState } from '../../runtime/codex/hooks.js';
 
 // Keep the real detector except in tests explicitly exercising the no-lock fallback.
@@ -20,6 +21,7 @@ mock.module('../tmux-connection.js', { namedExports: {
   runTmuxCommand: async () => { throw new Error(tmuxBoundary.message); },
 } });
 const { launchSession } = await import('../launch-flow.js');
+const { buildArgs, prepare } = await import('../codex/launch.js');
 
 const version = 'codex-cli 0.146.0';
 const launchArgs = { runtime: 'codex', sessionGroup: null, runId: 'trust-regression', sessionMode: 'single', launchConfig: { runtime: 'codex', mode: 'default' } };
@@ -102,6 +104,47 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 }
 
 
+
+test('Codex launch sets the project document budget before the kick prompt in both modes', () => {
+  for (const config of [{ mode: 'default' }, { mode: 'override', model: 'test', effort: 'low' }]) {
+    const args = buildArgs(config, {});
+    assert.deepEqual(args.slice(-3), ['-c', 'project_doc_max_bytes=65536', buildKickPrompt()]);
+    assert.equal(args.filter(arg => arg.startsWith('project_doc_max_bytes=')).length, 1);
+  }
+});
+
+for (const size of [65536, 65537]) {
+  test(`Codex prepares launch with a ${size}-byte AGENTS.md`, async t => {
+    const f = fixture(t);
+    const stderr = t.mock.method(process.stderr, 'write', () => true);
+    // Multibyte input distinguishes the on-disk byte limit from a character count.
+    fs.writeFileSync(path.join(f.root, 'AGENTS.md'), 'é'.repeat(32768) + 'a'.repeat(size - 65536));
+
+    await prepare(f.options);
+
+    const warnings = stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.includes('AGENTS.md'));
+    if (size === 65536) {
+      assert.deepEqual(warnings, []);
+    } else {
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /\b65537\b/);
+      assert.match(warnings[0], /\b65536\b/);
+    }
+  });
+}
+
+test('Codex prepares launch with one warning when the AGENTS.md stat fails', async t => {
+  const f = fixture(t);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  // A self-referential symlink reliably makes stat fail with ELOOP.
+  fs.symlinkSync('AGENTS.md', path.join(f.root, 'AGENTS.md'));
+
+  await prepare(f.options);
+
+  const warnings = stderr.mock.calls.map(call => call.arguments[0]).filter(line => line.includes('AGENTS.md'));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /\bELOOP\b/);
+});
 
 function tmuxPreflight(f, check = () => {}) {
   const calls = [];

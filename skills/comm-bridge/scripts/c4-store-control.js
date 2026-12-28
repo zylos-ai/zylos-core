@@ -124,9 +124,10 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
     insertControl: (content, options) => write(c => insert(c, content, options)),
     recordRunEnd: (sessionGroup, options = {}) => write(c => {
       requireGroup(sessionGroup);
-      if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(key => !['runId', 'reason', 'clearFence'].includes(key))) throw dataError('INVALID_ARGS', 'Invalid run ending options');
-      const { runId, reason, clearFence = false } = options;
+      if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(key => !['runId', 'reason', 'clearFence', 'skipContinuation'].includes(key))) throw dataError('INVALID_ARGS', 'Invalid run ending options');
+      const { runId, reason, clearFence = false, skipContinuation = false } = options;
       if (typeof runId !== 'string' || !runId.trim() || !['ttl', 'evict', 'release', 'upgrade', 'auth', 'model_config', 'mode_switch', 'manual_restart', 'unexpected', 'delete'].includes(reason)) throw dataError('INVALID_ARGS', 'Invalid run ending identity or reason');
+      if (typeof skipContinuation !== 'boolean' || skipContinuation && (reason !== 'upgrade' || sessionGroup === 'origin')) throw dataError('INVALID_ARGS', 'Only a non-Origin upgrade can skip continuation');
       if (typeof clearFence !== 'boolean' && (!clearFence || typeof clearFence !== 'object' || Array.isArray(clearFence) || Object.keys(clearFence).some(key => !['expectedReason', 'expectedRunId'].includes(key)) || typeof clearFence.expectedReason !== 'string' || typeof clearFence.expectedRunId !== 'string' || !clearFence.expectedRunId)) throw dataError('INVALID_ARGS', 'Invalid fence condition');
       const config = baseline();
       if (!config.keyPresent || (config.sessionMode === 'single' && sessionGroup !== 'origin')) throw dataError('INVALID_ARGS', 'Run endings require an active migrated session scope');
@@ -135,9 +136,20 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       if (recorded) {
         const current = seconds();
         const open = get(c, "SELECT 1 FROM mode_transitions WHERE phase<>'complete'");
-        const continuationPending = !open && (['upgrade', 'auth', 'model_config', 'unexpected'].includes(reason) || (reason === 'manual_restart' && sessionGroup !== 'origin')) ? 1 : 0;
-        run(c, 'INSERT INTO run_endings(session_group,run_id,reason,ended_at,continuation_pending) VALUES(?,?,?,?,?) ON CONFLICT(session_group) DO UPDATE SET run_id=excluded.run_id,reason=excluded.reason,ended_at=excluded.ended_at,continuation_pending=excluded.continuation_pending,evict_exempt=0,ttl_exempt=0', sessionGroup, runId, reason, current, continuationPending);
-        if (['ttl', 'evict', 'release'].includes(reason)) run(c, 'DELETE FROM slot_occupancy WHERE session_group=? AND run_id=?', sessionGroup, runId);
+        const resident = reason === 'upgrade' && sessionGroup !== 'origin' && get(c,
+          'SELECT evict_exempt, ttl_exempt FROM slot_occupancy WHERE session_group=? AND run_id=?', sessionGroup, runId);
+        // Pending work is hidden from the Router by the drain fence. Check it here
+        // so arrivals that race with the stop still get the normal continuation.
+        const skip = skipContinuation && !resident?.evict_exempt && !resident?.ttl_exempt && !get(c,
+          "SELECT 1 FROM conversations WHERE session_group=? AND direction='in' AND status IN ('pending','running') LIMIT 1", sessionGroup);
+        const continuationPending = !open && !skip && (['upgrade', 'auth', 'model_config', 'unexpected'].includes(reason) || (reason === 'manual_restart' && sessionGroup !== 'origin')) ? 1 : 0;
+        const evictExempt = continuationPending ? resident?.evict_exempt ?? 0 : 0;
+        const ttlExempt = continuationPending ? resident?.ttl_exempt ?? 0 : 0;
+        run(c, `INSERT INTO run_endings(session_group,run_id,reason,ended_at,continuation_pending,evict_exempt,ttl_exempt)
+          VALUES(?,?,?,?,?,?,?) ON CONFLICT(session_group) DO UPDATE SET run_id=excluded.run_id,reason=excluded.reason,
+          ended_at=excluded.ended_at,continuation_pending=excluded.continuation_pending,
+          evict_exempt=excluded.evict_exempt,ttl_exempt=excluded.ttl_exempt`, sessionGroup, runId, reason, current, continuationPending, evictExempt, ttlExempt);
+        if (skip || ['ttl', 'evict', 'release'].includes(reason)) run(c, 'DELETE FROM slot_occupancy WHERE session_group=? AND run_id=?', sessionGroup, runId);
         else run(c, "UPDATE slot_occupancy SET state='held',held_until=? WHERE session_group=? AND run_id=? AND state='running'", current + 120, sessionGroup, runId);
       }
       if (clearFence && reason !== 'delete') clear(c, sessionGroup, clearFence === true ? {} : clearFence, clearFence !== true);

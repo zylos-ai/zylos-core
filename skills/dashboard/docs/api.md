@@ -57,7 +57,7 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | `schedules.read` | `GET /api/schedules`, `/api/schedules/preview`, `/api/schedules/:id`, `/api/schedules/:id/history` |
 | `schedules.write` | `POST /api/schedules`, `PUT` and `DELETE /api/schedules/:id`, `POST /api/schedules/:id/actions/pause`, `resume` |
 | `conversations.read` | `GET` under `/api/conversations` (list, conversation, messages, status, activity, questions, attachments, upload configuration); `GET /api/stream?chat=1` |
-| `conversations.send` | `POST /api/conversations/:id/send` with text and no attachments |
+| `conversations.send` | `POST /api/conversations/:id/send` with text and no attachments. A request with `launchConfig` also requires `groups.settings`. |
 | `conversations.mark_read` | `PUT /api/conversations/:id/read` |
 | `terminal.read` | `GET /api/observer/status`, `GET /api/observer/history/...` |
 | `terminal.control` | `/observer/frame`, `/observer/stream`, `/api/observer/leases` and everything under it, `POST /api/observer/agent-size`, `POST /api/observer/install`, `enable`, `disable`, `DELETE /api/observer/install` |
@@ -139,6 +139,8 @@ Returns `ok:boolean` (true), `service:string` (`zylos-dashboard`) and `bootId:st
 
 Callers with access to health details also receive `threadpool`. Its `ok` flag is false after the asynchronous I/O watchdog detects a stall. `probe_pending_ms` is the current probe age in milliseconds, or zero if idle. `last_ok_at` is the Unix timestamp in milliseconds of the latest probe response, or `null` before the first response. After a stall, `wedged_at` records detection time in the same format, `kind` may include the observed marker outcome (`completion_lost` or `not_dispatched`), and `restart_suppressed` is present when automatic restart was suppressed. The endpoint still returns HTTP 200 for stall diagnostics.
 
+Callers with access to health details also receive `checkpoint` for Dashboard WAL maintenance. It reports `enabled:boolean` and the main connection's `auto_checkpoint:number` threshold in frames (0 or 1000). When enabled, it also reports `worker_failure:boolean`, `backlog:boolean`, `wal_not_reused:boolean` (the logical WAL remains above the high watermark after triggering the reuse fallback), and `last_checkpoint`. The latest result is null before the first response or an object with SQLite's `busy`, `log` and `checkpointed` values, `duration_ms:number`, and `at:number` (Unix milliseconds). For example, an enabled worker awaiting its first result returns `{"enabled":true,"auto_checkpoint":0,"worker_failure":false,"backlog":false,"wal_not_reused":false,"last_checkpoint":null}`.
+
 Missing, invalid or expired credentials receive the public response. Health
 authentication does not touch session activity or delete expired sessions.
 Responses are not cached. Process IDs are not returned over HTTP: no remaining
@@ -196,6 +198,7 @@ Session observations may be reused for up to five seconds. Current operation and
 | `public_address` | object | `{public_url:string\|null,listen:{domain:string\|null,protocol:string\|null,port:number\|null}}`. The recorded public address and listener settings |
 | `session_mode` | object | Core mode and transition state, described below |
 | `default_runtime` | string | Configured default runtime |
+| `dream_enabled` | boolean | Whether automatic dreaming is on for the workspace, as the supervisor reads `memory_dream_enabled` (unset means on) |
 | `operation_in_progress` | object / null | The default-runtime switch or runtime CLI upgrade this Dashboard is running: `{action:"switch-runtime"\|"upgrade-runtime",runtime:string,started_at:string}` (`started_at` is ISO 8601 UTC), or null when none runs. See [one runtime operation at a time](#one-runtime-operation-at-a-time) |
 | `defaults` | object | Runtime-keyed default objects described below |
 | `versions` | object | Runtime-keyed `zylos`, `claude`, `codex`, `agy` objects: `{installed:string\|null,latest:string\|null,update:string\|null}`. `update` identifies an available newer version. Runtimes without a supported version source on the current platform include `update_check:"unsupported"`. |
@@ -208,7 +211,7 @@ Session observations may be reused for up to five seconds. Current operation and
 
 The `defaults` keys are `claude`, `codex` and `agy`. Antigravity uses the saved default model and effort when configured, and session rotation uses the reported context window and model policy. Dashboard gets the installed Antigravity version from `agy --version` and the latest version from the official platform manifest. A failed manifest check retains the last known latest version, if available. A missing or failed installed-version probe retains the last installed version. For `versions.zylos`, `latest` and `update` follow [core-update](#get-apiinstancecore-update), the newest stable release within the installed major version.
 
-For runtimes with a custom model editor, `defaults[runtime].session_model` has the same shape as in [runtime-options](#get-apiinstanceruntime-options). Each `defaults[runtime]` contains `model:string|null`, `effort:string|null`, `threshold:number`, `model_thresholds:Record<string,number>`, `session_hot_ttl:object` (effective mode, keepalive seconds and configuration/environment provenance) and `dream:object` (the runtime's nightly dreaming model and effort, described under [runtime-options](#get-apiinstanceruntime-options)). CPU and memory limits are resolved independently: a limited resource uses its container quota, while an explicitly unlimited resource uses host values and labels that resource’s source `host`. `scope` is `mixed` when the two sources differ, otherwise it is their common source; each resource’s source remains authoritative. An unreadable container limit keeps that resource’s source `container` with unknown measurements rather than implying unlimited host fallback. CPU percentages use the selected CPU capacity (which can be fractional); memory percentages use the selected total bytes. Disk describes the filesystem visible at the instance data directory and is independent of the CPU/memory scope. Unreadable observations remain null. There is no duplicate `system` sample or `runtime_info` object. Origin’s current model, effort, running CLI version and restart-to-apply status belong to group detail; instance versions and defaults describe installed software and configuration. Session context, cost and pool counts belong to the group and usage APIs.
+For runtimes with a custom model editor, `defaults[runtime].session_model` has the same shape as in [runtime-options](#get-apiinstanceruntime-options). Each `defaults[runtime]` contains `model:string|null`, `effort:string|null`, `threshold:number`, `model_thresholds:Record<string,number>`, `session_hot_ttl:object` (effective mode, keepalive seconds and configuration/environment provenance) and `dream:object` (the runtime's daily dreaming model and effort, described under [runtime-options](#get-apiinstanceruntime-options)). CPU and memory limits are resolved independently: a limited resource uses its container quota, while an explicitly unlimited resource uses host values and labels that resource’s source `host`. `scope` is `mixed` when the two sources differ, otherwise it is their common source; each resource’s source remains authoritative. An unreadable container limit keeps that resource’s source `container` with unknown measurements rather than implying unlimited host fallback. CPU percentages use the selected CPU capacity (which can be fractional); memory percentages use the selected total bytes. Disk describes the filesystem visible at the instance data directory and is independent of the CPU/memory scope. Unreadable observations remain null. There is no duplicate `system` sample or `runtime_info` object. Origin’s current model, effort, running CLI version and restart-to-apply status belong to group detail; instance versions and defaults describe installed software and configuration. Session context, cost and pool counts belong to the group and usage APIs.
 
 `session_mode` carries Core’s existing status envelope:
 
@@ -278,11 +281,12 @@ Example: `GET /api/instance/runtime-options?runtime=codex`. Live check example: 
 | `effort` | `effort:string`, optional `runtime` | Change default effort within the model's supported options. With an explicit runtime, it applies at the next start |
 | `threshold` | `runtime:"claude"\|"codex"\|"agy"`, `model:string`, `value:number\|string` | Set this model's rotation threshold as an integer from 10 through 95 |
 | `session-hot-ttl` | `minutes:number\|string` | Set idle reclaim time for group sessions and Origin (Origin only in native single mode), within the limits reported by runtime options; pre-migration instances remain read-only |
-| `dream-model` | `runtime:"claude"\|"codex"\|"agy"`, `model:string\|null` | Save this runtime's nightly dreaming model; null restores the runtime default. Applies at the next dream |
+| `dream-model` | `runtime:"claude"\|"codex"\|"agy"`, `model:string\|null` | Save this runtime's daily dreaming model; null restores the runtime default. Applies at the next dream |
 | `dream-effort` | `runtime`, `effort:string\|null` | Save this runtime's dreaming effort, one of the runtime's `dream.efforts`; null restores the default. Applies at the next dream |
+| `dream-enabled` | `enabled:boolean` | Turn automatic dreaming (daily dreaming and the weekly tidy-up) on or off for the whole workspace, saved as `memory_dream_enabled`. Any other value returns 400 `invalid_dream_enabled`. Manual `zylos dream` is not affected |
 | `notice-language` | `language:string` | Save a supported system notification language. Applies on the next notice render |
 
-Returns `ok:boolean`, optional `runtime:string`, `model:string`, `value:number`, `previous:string|null`, `requires_restart:boolean`, `minutes:number`, `seconds:number`, `dream:object` (the runtime's updated `dream` settings, for `dream-model` and `dream-effort`), `language:string` (for `notice-language`), plus optional localized result metadata `message:string`, `messageKey:string`, `messageParams:object`. An explicit runtime model save reports immediate restart outcomes in `data.groups` using the same group result as the default runtime action below. Its `requires_restart` is false because Dashboard has already submitted the affected runs. Model and effort requests without an explicit runtime retain the Origin action contract via `requires_restart`.
+Returns `ok:boolean`, optional `runtime:string`, `model:string`, `value:number`, `previous:string|null`, `requires_restart:boolean`, `minutes:number`, `seconds:number`, `dream:object` (the runtime's updated `dream` settings, for `dream-model` and `dream-effort`), `dream_enabled:boolean` (the saved switch, for `dream-enabled`), `language:string` (for `notice-language`), plus optional localized result metadata `message:string`, `messageKey:string`, `messageParams:object`. An explicit runtime model save reports immediate restart outcomes in `data.groups` using the same group result as the default runtime action below. Its `requires_restart` is false because Dashboard has already submitted the affected runs. Model and effort requests without an explicit runtime retain the Origin action contract via `requires_restart`.
 
 For a runtime reporting `combined_model_effort:true`, supply a catalog effort with `kind:"model"` or `null` if the model has no independent effort. The server validates against a fresh catalog and saves the whole selection before restarting inherited runs. Catalog discovery failures return 503 with the catalog error code. For example, `{"kind":"model","runtime":"agy","model":"gemini-4-neon","effort":"high","confirmed":true}`.
 
@@ -800,7 +804,7 @@ Returns `range:string`, `since:string`, `until:string`, `tz:string`, `tzFallback
 
 | Field | Type | Meaning |
 |---|---|---|
-| `totals` | object | `tokens`, `inputTokens`, `cacheReadTokens`, `cacheHitRate`, `cost`, `costByRuntime`, `otherCost`, `messages:{in,out}`, `rotations`, `tools`; unavailable items nullable. `otherCost` is the part of `cost` spent by runtimes zylos starts itself (Other), counted in no group |
+| `totals` | object | `tokens`, `inputTokens`, `cacheReadTokens`, `cacheHitRate`, `cost`, `costByRuntime`, `otherCost`, `otherBreakdown`, `messages:{in,out}`, `rotations`, `tools`; unavailable items nullable. `otherCost` is the part of `cost` spent by runtimes zylos starts itself (Other), counted in no group. `otherBreakdown` splits it by caller for the whole period: `{key, category, name?, cost}[]` in descending cost, without zero-cost items; `category` is `component` (`name` is the component), `dreaming` (all `dream:*` stages), `naming`, `infer` (inference without a component name), `caller` (any other caller, `name` is the recorded caller without surrounding whitespace) or `unlabeled` (no caller, or a blank or non-string one). `key` is unique per item. `otherCost` is the sum of the items' costs in their returned order. Older instances answer in one of two shapes: without `otherBreakdown` but with `otherCost`, or without either |
 | `costByRuntime`, `tokensByRuntime` | `{runtime:string,at:string,value:number}[]` | Bucketed runtime cost/token series |
 | `cache` | `{at:string,inputTokens:number,cacheReadTokens:number,value:number\|null}[]` | Bucket-aligned weighted cache rates |
 | `messages` | `{at:string,in:number\|null,out:number\|null}[]` | Inbound/outbound message buckets |
@@ -934,7 +938,7 @@ The optional profile field `control.hostedTargets` is a list of up to 200 distin
 
 ### Sandbox internal channel
 
-A sandboxed component reaches Dashboard only through `sandbox-gateway`, which forwards its allowed requests to `~/zylos/sandbox/dashboard-internal.sock` ([internal-channel.js](../src/lib/sandbox/internal-channel.js)). Dashboard creates that socket at startup (directory 0700 and owned by this user, socket 0600; a stale socket is replaced, a live one or a non-socket refuses startup of the channel with a log line, and the rest of Dashboard runs on). The socket is never mounted into a sandbox and has no upgrade path.
+A sandboxed component reaches Dashboard only through `sandbox-gateway`, which forwards its allowed requests to `~/zylos/sandbox/dashboard-internal.sock` ([internal-channel.js](../src/lib/sandbox/internal-channel.js)). Dashboard creates that socket at startup (directory 0700 and owned by this user, socket 0600; a stale socket is replaced, a live one or a non-socket refuses startup of the channel with a log line, and the rest of Dashboard runs on). The socket is never mounted into a sandbox. Its only upgrade route is the [STT stream](#ws-apicapabilitiesv1sttstream). The gateway forwards that route for components with `stt.use`, and Dashboard requires a ticket whose issuing principal matches the gateway's component context.
 
 **Trusted context.** Only requests on this socket carry trusted context, in three headers the gateway sets after dropping the component's own `Authorization`, `Cookie` and every `X-Zylos-*` header:
 
@@ -1003,7 +1007,7 @@ are determined by the hosting platform.
 
 ### Host component socket
 
-A component that runs on the host (not in the sandbox) reaches the same routes on `~/zylos/sock/dashboard.sock`, the path a sandboxed component sees at `/zylos/sock/dashboard.sock`. Dashboard creates it at startup on the same terms as the internal socket (directory 0700 and owned by this user, socket 0600, no upgrade path; if it cannot be created a log line says so and the rest of Dashboard runs on). Core refuses a profile that mounts `~/zylos/sock` or anything under it, so no sandbox reaches this socket.
+A component that runs on the host (not in the sandbox) reaches the same routes on `~/zylos/sock/dashboard.sock`, the path a sandboxed component sees at `/zylos/sock/dashboard.sock`. Dashboard creates it at startup on the same terms as the internal socket (directory 0700 and owned by this user, socket 0600). If it cannot be created, Dashboard logs the failure and continues to run. Its only upgrade route is the [STT stream](#ws-apicapabilitiesv1sttstream), which authenticates using the ticket. The socket closes other upgrade requests. Core refuses a profile that mounts `~/zylos/sock` or anything under it, so no sandbox reaches this socket.
 
 **Identity.** The caller names itself in `X-Zylos-Component: <name>`, the `ZYLOS_COMPONENT` value Core starts host component processes with. The name is not a credential (any process of this user can already read the instance); it decides which grants and channel apply, so a component's bugs and mistakes stay within its own grants. Before anything reads the request, the socket drops every `X-Zylos-Sandbox-*` header the caller sent, and `Authorization` and `Cookie`; trusted context is never taken from the caller. Core resolves the name and its grants on every request:
 
@@ -1049,7 +1053,13 @@ path, permission, status and duration in milliseconds. Rotation at 10 MiB keeps 
 
 Full-access requests require a matching local process. On the host socket the peer is the component. On the internal socket the peer is Core's `sandbox-gateway` PM2 app, which carries an empty `ZYLOS_COMPONENT` value and forwards the sandbox identity. Own-channel requests keep their existing peer-check behavior. A program able to change component code or its launch configuration and restart it remains outside this check.
 
-Dashboard matches the Unix connection to a single holder using Linux `/proc` and `ss -xpnH` (iproute2). The holder must be a single online Node.js fork-mode PM2 process. Dashboard compares the kernel start time with PM2's launch time and requires `--disable-sigusr1` in PM2's Node arguments. It also checks the current process command line and Node options for inspector flags. PM2 can rewrite the process title, so the title marker is advisory. A missing or mismatched record allows a refresh once per identity every five seconds. Successful peer checks are cached per connection. The sandbox gateway opens a fresh upstream connection for each request.
+On Linux, Dashboard uses `/proc` and `ss -xpnH` (iproute2) to identify the sole holder of the connection. It matches that process to a single online Node.js fork-mode PM2 app, compares the kernel start time with PM2's launch time, and requires `--disable-sigusr1` in PM2's Node arguments. It checks PM2's Node arguments, the process command line, and the process's actual Node options in `/proc/<pid>/environ` for debug flags. PM2 can rewrite the process title, so the title marker is advisory. A missing or mismatched record allows a refresh once per identity every five seconds. Successful peer checks are cached per connection. The sandbox gateway uses Linux and opens a fresh upstream connection for each request.
+
+On macOS, Dashboard uses system Perl to read the kernel's PID for the process that most recently operated on the client side of the connection. It reads the PID and process start time twice, requires complete argument data, and matches the PID, Node executable, and start time to one online PM2 Node fork. The process must have started before Dashboard accepted the connection. Dashboard takes fresh kernel evidence on every full-access request. A missing or mismatched PM2 record allows a refresh once per identity every five seconds. The first lookup that finds the peer PID leaves this refresh available. Dashboard takes new kernel evidence after a PM2 refresh. Kernel evidence collection has been verified on Apple Silicon. Intel is unverified, and failed evidence collection returns HTTP 403.
+
+On a shared macOS connection, several processes can hold the socket, and Dashboard cannot attribute the request bytes to one of those holders. The start-time comparison reduces PID reuse risk, with a remaining window before Dashboard records acceptance and a dependency on the wall clock.
+
+macOS relies on the matching PM2 record to represent the startup configuration. It checks `node_args`, `NODE_OPTIONS`, and `PM2_NODE_OPTIONS` from that record, requires `--disable-sigusr1` in `node_args`, and checks kernel argv for additional evidence. Kernel argv can be rewritten. PID and start time associate the record with the process instance. The flag check covers Node arguments and options supplied through that PM2 record, so flags can be missed if the record differs from the actual launch. Core's generated launch configuration does not use Node configuration files. Changes to the PM2 daemon environment or other launch configuration, such as adding a Node configuration file, fall outside this guarantee.
 
 An unavailable or failed check returns HTTP 403. The audit entry includes the reason and any available peer PID and executable. Common reasons and remedies follow.
 
@@ -1057,11 +1067,13 @@ For entries without an explicit interpreter, Core adds the Node flag to `.js`, `
 
 | Reason | What to check |
 | --- | --- |
-| `linux_required`, `ss_or_socket_unavailable`, `process_unverifiable` | Use Linux with readable procfs, `ss` and `getconf`. The check also fails if a tool times out. |
+| `linux_required` | Use Linux, or macOS for a host component on `dashboard.sock`. |
+| `ss_or_socket_unavailable`, `process_unverifiable` | On Linux, check that procfs is readable and that `ss` and `getconf` are available. A tool timeout also causes a refusal. |
+| `macos_peer_unavailable` | On macOS, check that system Perl is available and can read the required peer and process data. A timeout or incomplete result also causes a refusal. |
 | `pm2_unavailable`, `single_pm2_node_fork_required`, `not_node` | Check PM2 availability and use one direct Node.js service. Shell wrappers, cluster mode and multiple online apps for the same component cannot use full access. |
-| `single_peer_required`, `peer_pid_mismatch`, `start_time_mismatch`, `peer_changed` | Open a fresh connection directly from the component's current main process. A child or a shared socket fails the initial check. |
+| `single_peer_required`, `peer_pid_mismatch`, `start_time_mismatch`, `peer_changed` | Open a fresh connection directly from the component's current main process. Linux also requires a single holder. |
 | `node_entry_requires_interpreter` | Use a `.js`, `.cjs` or `.mjs` entry or set the interpreter explicitly to `node`. Regenerate the PM2 configuration and restart the service. |
-| `unsafe_node_flags` with a restart instruction | Restart the component from the regenerated ecosystem with `--disable-sigusr1`. Remove inspector flags from Node arguments and `NODE_OPTIONS`. |
+| `unsafe_node_flags` with a restart instruction | Restart the component from the regenerated ecosystem with `--disable-sigusr1`. Remove debug flags from Node arguments, `NODE_OPTIONS`, and `PM2_NODE_OPTIONS`. |
 
 Dashboard rechecks grants after a profile save. While requests are open it also watches the component
 profile at 150 ms intervals for CLI changes. Losing a required grant closes the connection.
@@ -1079,7 +1091,7 @@ Read-scope callers can list entries and read the backlog. File bodies and Git me
 | `GET /api/memory/file` | Required `path`. Returns `{path,name,size_bytes,mtime,sha256,markdown,text}`. `mtime` is ISO; `sha256` is the optimistic-write version. | 400 `invalid_memory_path`, 404 `memory_file_not_found`, 413 `memory_file_too_large`, 415 `unsupported_memory_file` (not a supported text file name, or not valid UTF-8), 500 `memory_browser_failed`. Example: `GET /api/memory/file?path=identity.md`. |
 | `PUT /api/memory/file` | Required `path`; JSON `{text:string,sha256:string}`. Returns `{ok:true,...file}` after Core's lock, conflict check and atomic save. | 400 `invalid_memory_write` (body, text or sha256 invalid), `memory_write_empty`, `invalid_memory_path`; 404 `memory_file_not_found`; 409 `memory_conflict` (with current file); 413 `memory_file_too_large`; 415 `unsupported_memory_file`; 503 `memory_write_unavailable`, `memory_lock_timeout`; 502 `memory_write_unknown`; 500 `memory_write_failed` or `memory_browser_failed`. Example body: `{"text":"# Current work\n","sha256":"<64 hex characters>"}`. |
 | `GET /api/memory/git` | Required `path` (empty root allowed). Returns `{path,commit:null|{hash,short_hash,author_name,author_date,subject}}`. Missing Git history yields `commit:null`. | 400 `invalid_memory_path`, 404 `memory_file_not_found`, 500 `memory_browser_failed`. Example: `GET /api/memory/git?path=identity.md`. |
-| `GET /api/memory/backlog` | Accepts `q` (case-insensitive group ID or name), `limit=1..100` (default 50), and `cursor`. Returns `{items,nextCursor,summary,budgets}`. Each item has `sessionGroup,displayName,c4,count,firstAt,aged` and optional failure `reason`. Counts are delivered conversations awaiting a Dream checkpoint. Rows describe groups with pending conversations or a failed read. Order is groups waiting over 24 hours first, then count descending, oldest message ascending, then group ID ascending. Unknown count and time sort last. `summary:{groups,waiting,aged,unknown}` covers all listed groups before filtering and paging. | 400 `invalid_parameter` (with `error.param`) or `invalid_cursor`. 503 `unavailable` when the backlog cannot be read. Example `GET /api/memory/backlog?q=telegram&limit=50`. |
+| `GET /api/memory/backlog` | Accepts `q` (case-insensitive group ID or name), `limit=1..100` (default 50), and `cursor`. Returns `{items,nextCursor,summary,budgets}`. Each item has `sessionGroup,displayName,c4,count,firstAt,aged` and optional failure `reason`. `aged` is true once the Dream that should read the oldest pending message started more than an hour ago: Dream reads up to local midnight, so that is the first instant of the next local day at `memory_dream_hour` (default 8) in the workspace time zone. When the time zone or a Dream hour of 0-23 cannot be read, or the Dream time cannot be worked out, `aged` is true after 24 hours. While daily dreaming is turned off (as the supervisor reads `memory_dream_enabled`) no Dream is scheduled, so `aged` is false and counts are still reported. Counts are delivered conversations awaiting a Dream checkpoint. Rows describe groups with pending conversations or a failed read. Order is `aged` groups first, then count descending, oldest message ascending, then group ID ascending. Unknown count and time sort last. `summary:{groups,waiting,aged,unknown}` covers all listed groups before filtering and paging. | 400 `invalid_parameter` (with `error.param`) or `invalid_cursor`. 503 `unavailable` when the backlog cannot be read. Example `GET /api/memory/backlog?q=telegram&limit=50`. |
 
 Backlog counts and oldest timestamps can be null. `budgets` is an object or null. Its `limits` map gives byte limits for reference indexes and `{maxChars,maxTokens}` for the identity and references startup files. `warnings` gives byte thresholds for indexes and `{chars,estimatedTokens}` for startup files. `checks` gives current usage and status for the two startup files. These fields report usage independently of runtime.
 
@@ -1198,7 +1210,7 @@ Conversation IDs are opaque and must be URL-encoded; query parameters are valida
 | `GET /api/conversations/:id` | Returns reconciliation receipt plus conversation metadata. Example: `GET /api/conversations/g%3A6F726967696E`. |
 | `POST /api/conversations/drafts` | JSON `{displayName?}` → `{ok:true,conversation}` (201). Example body: `{}`. |
 | `PATCH /api/conversations/:id` | JSON `{displayName}` → `{ok:true,conversation}`. Example body: `{"displayName":"Work"}`. |
-| `POST /api/conversations/:id/send` | JSON `{content,retry?,attachments?,quote?}` → `{ok:true,...receipt}`. Uncertain delivery is not safe to repeat automatically. Example body: `{"content":"Hello"}`. |
+| `POST /api/conversations/:id/send` | JSON `{content,retry?,attachments?,quote?,launchConfig?}` → `{ok:true,...receipt}`. Uncertain delivery is not safe to repeat automatically. Example body: `{"content":"Hello"}`. |
 | `GET /api/conversations/:id/messages` | `tab`, `limit`, `cursor`, `direction` (`before` by default or `after`), and `recheckIds`. Mine supports `q` for message search and first-page `anchor=read` or `anchor=<messageId>` for an unfiltered page. Returns `items`, `nextCursor`, `afterCursor`, and `tz`. Anchored pages also return `readUpTo` and `unreadCount`. Example `GET /api/conversations/g%3A6F726967696E/messages?anchor=123`. |
 | `PUT /api/conversations/:id/read` | JSON `{upTo:number}` advances the recorded read position for a `mine` conversation, including Origin. Returns `{ok:true,readUpTo}`. The ID must belong to that conversation's message page. Example `PUT /api/conversations/g%3A6F726967696E/read` with `{"upTo":123}`. |
 | `GET /api/conversations/:id/status` | Optional `tab`; required `ids` is a comma-separated list of 1–100 distinct positive message IDs from `/messages` → `{items:Array<{id,direction,status,delivery_action,deliveryState}>}`. Example: after `/messages` returns an item with `id:123`, `GET /api/conversations/g%3A6F726967696E/status?ids=123`. |
@@ -1211,6 +1223,38 @@ Conversation IDs are opaque and must be URL-encoded; query parameters are valida
 | `GET /api/conversations/:id/attachments/:attachmentId` | Streams authorized file bytes with safe content type/disposition. Optional `thumbnail=true` serves an inline WebP when available. Example `GET /api/conversations/g%3A6F726967696E/attachments/<id>?thumbnail=true`. |
 | `GET /api/conversations/drafts/:id/deletion` | Local-owner-only draft deletion preview. Here `:id` is the bare `conversation.localId` returned by `POST /api/conversations/drafts`, also available as `items[].localId` on draft rows in the conversation list. Do not pass the `d:`-prefixed conversation ID. Example: with `localId:"550e8400-e29b-41d4-a716-446655440000"`, `GET /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000/deletion`. |
 | `DELETE /api/conversations/drafts/:id` | Local-owner-only; `:id` is the same bare `localId` used for the preview. JSON `{confirmed:true,operationId,cutoffId,interrupt?:boolean}` from the preview. An unbound draft has no running session to interrupt. Returns `{ok:true,...deletionResult}`. Example: `DELETE /api/conversations/drafts/550e8400-e29b-41d4-a716-446655440000` with the preview's confirmation values. Passing `d:<uuid>` returns 404 `chat_conversation_not_found`. |
+
+A first send in a draft (`d:<localId>`) can include
+`"launchConfig":{"runtime":"codex"}` or
+`"launchConfig":{"runtime":"codex","model":"<model-id>","effort":"<effort-id>"}`.
+An adapter that supports custom session models also accepts its model object.
+Model and effort must be provided together. Selecting only a runtime uses that
+runtime's current model and effort. This requires multi-session mode and both
+`conversations.send` and `groups.settings`. The message and overrides are
+committed together. The receipt includes the normalized `launchConfig` when
+supplied, and the draft detail's `conversation.pendingLaunchConfig` shows the
+frozen selection during reconciliation (otherwise `null`).
+
+While the first send is pending, retry with the original content and selection.
+A changed request returns HTTP 409 `launch_config_mismatch`, with
+`preserveInput:true` and the frozen `launchConfig`. A value of `null` means the first request had no
+configuration. Omit the `launchConfig` field from the retry in this case.
+A matching retry after activation using the original draft address returns the
+first message ID. A different request on that address returns HTTP 409
+`chat_conversation_started`. Sending a configuration to a `g:` address
+returns HTTP 400 `launch_config_not_draft`. Configured sends in single-session
+mode return HTTP 409 `not_multi`.
+
+Dashboard validation of the submitted launch configuration, including its
+shape and custom model encoding, returns HTTP 400 with
+`error.code:"launch_config_invalid"`. Here `error` is an object. A Core
+launch rejection after Dashboard validation returns HTTP 200 with the send
+receipt. In that receipt, `error` is the string `launch_config_invalid` or
+`launch_target_unavailable`. Both responses include `stored:false`,
+`preserveInput:true`, and a separate `reason` with the underlying code.
+`launch_target_unavailable` is returned only in the HTTP 200 receipt.
+Other Core errors use the same receipt shape with their own code as the
+`error` string.
 
 Attachment thumbnails fit within 512 × 512 pixels without enlargement and
 respect EXIF orientation. Animated images use their first frame. Files that
@@ -1607,6 +1651,15 @@ Offer the WebSocket protocols `zylos.stt.v1, ticket.<ticket>`. The server
 selects `zylos.stt.v1` and authenticates using the ticket only. The issuing
 principal must retain `stt.use` throughout the connection.
 
+The stream is available on the Dashboard TCP listener and on the component
+`dashboard.sock` in both host and sandbox environments. For sandboxed
+components, the gateway checks the component's `stt.use` grant and forwards
+the upgrade to Dashboard. The ticket must match that component's principal,
+and revoking the grant through the gateway closes the stream. Each sandbox
+stream uses one Dashboard RPC slot until the connection closes. A failed
+upstream handshake over the sandbox socket returns the Dashboard HTTP status
+with an empty response body.
+
 Send a JSON start event. Wait for `ready` before sending audio, `commit` or
 `end`. Send binary 16 kHz mono signed 16-bit little-endian PCM frames
 (maximum 64 KiB per message).
@@ -1665,19 +1718,43 @@ with `X-Zylos-Component: <component-name>`. Sandboxed components use
 Local sessions and admin keys can also call the route. Cookie-authenticated
 POST requests require the same origin.
 
-Core lists a built-in `runtime` profile when the default runtime supports
-inference and its executable is available. The entry has `provider: "core"`,
-`vision`, `runtime`, and `models: [{id, efforts}]`. Discovery filters out
-deprecated models and models requiring a newer installed CLI. The built-in
-entry has precedence over an external profile with the same name. It remains
-available when there are no external providers or all their info requests fail.
+Discovery at `GET /api/capabilities/v1` includes `infer.providers` for callers
+with `infer.use`. The built-in provider `core` comes first. Its `runtimes`
+list reports each runtime's `available` status, with `default: true` on the
+instance default and a `reason` of `runtime_unavailable` or `not_signed_in`
+when unavailable. Its `models` list excludes unavailable runtimes, deprecated
+models, and models requiring a newer installed CLI. Each Core model uses
+`<runtime>/<model ID>` and carries `runtime`, `vision` (the runtime adapter's
+declaration), and `efforts` (the supported values).
 
-A runtime request must supply a model ID from discovery. Supply a listed
-`effort` when the chosen model has efforts and omit it when its list is empty.
-External provider requests reject these fields. Runtime requests ignore
-`max_tokens` and use the selected model ID as `backend`. For JSON output,
-ask explicitly for a JSON object in the prompt. Runtime CLI startup can take
-several seconds, so consider `timeout_ms` of at least 30000.
+External providers follow in registration order and use the component name as
+their ID. Their model IDs are the exact profile names in their provider
+metadata, and their `efforts` arrays are empty. Each selectable model belongs
+to one provider. Core reserves the provider ID `core`.
+
+A provider is `available` when it has a selectable model. Core reports
+`no_runtime_available` when all runtimes are unavailable or `no_models` when
+its available runtimes offer no selectable models. An external provider can
+report `provider_unreachable` or `no_models`. The top-level `infer.available`
+is true when any provider is available. Otherwise its `reason` is
+`provider_not_configured` without external providers, or the first provider's
+reason when external providers are registered.
+
+Core checks local sign-in state without a model call, using the runtime's
+inference environment. Confirmed sign-out hides that runtime's models.
+An inconclusive check leaves them selectable. Status commands have a
+five-second timeout. Results are cached for 60 seconds. Credentials can
+expire between discovery and inference.
+
+Select a model with `provider` and `model`. Supply one listed `effort` when
+the selected model has efforts and omit it when the list is empty. Runtime
+requests ignore `max_tokens` and return the raw model ID as `backend`. For
+JSON output, ask explicitly for a JSON object in the prompt. Runtime CLI
+startup can take several seconds, so consider `timeout_ms` of at least 30000.
+
+The `providers` array replaces the `profiles` discovery field from v1.2.2.
+Requests containing `profile` return 400. Update consumers such as Desk v0.4.2
+to use the new API when upgrading Core.
 
 Runtime inference uses the owner's runtime account and retains per-caller
 quotas. The instance-wide concurrency limit defaults to two and applies only
@@ -1700,34 +1777,20 @@ disables tools and MCP and starts in an empty temporary directory. It runs
 without Core OS sandboxing, so a CLI that bypasses its tool restrictions can
 access files available to the owner.
 
-`GET /api/capabilities/v1` includes `infer` for callers with `infer.use`.
-
-```json
-{"infer":{"available":true,"profiles":[{"name":"fast-vision","vision":true,"provider":"local-models"}]}}
-```
-
-The built-in profile appears first, followed by profiles in provider registration order. A repeated name is routed to
-the first provider listing it. Later entries include `"available":false`
-and `"reason":"name_conflict"`. If the first provider is temporarily
-unreachable, the next reachable provider listing the same name handles the
-request. Without a built-in profile or a registered provider, `infer` is
-`{"available":false,"reason":"provider_not_configured"}`. Without a built-in profile, when all registered
-providers' metadata reads fail, the reason is `provider_unreachable`.
-
-Send a JSON object up to 8 MiB. The required `profile` is the profile name.
+Send a JSON object up to 8 MiB with the provider ID and model ID.
 Optional fields include a string `system`, a `messages` array, positive integer
 `max_tokens`, and `response_format` with value `"text"` or `"json"`.
 Each message has a string `role` and `content` containing a string or an array
 of typed blocks. A text block has `type: "text"` and a string `text`. An image
 block has `type: "image_base64"`, `media_type: "image/jpeg"` or
-`"image/png"`, and a base64 `data` string. Use images with vision profiles.
+`"image/png"`, and a base64 `data` string. Use images with vision models.
 The optional integer `timeout_ms` defaults to 15000 and accepts 1 through
 60000 ms. This timeout covers the inference call itself. Provider metadata
 lookup precedes it and has a separate 5-second timeout. Successful metadata
 reads are cached for 60 seconds.
 
 ```json
-{"profile":"fast-vision","messages":[{"role":"user","content":[{"type":"text","text":"Summarize this."}]}]}
+{"provider":"model-provider","model":"fast-vision","messages":[{"role":"user","content":"Summarize this."}]}
 ```
 
 A successful response has HTTP 200 and this shape.
@@ -1740,10 +1803,13 @@ Core measures `latency_ms` and adds `json` by parsing `text` when the request
 asks for `"json"`. Failures use the Dashboard error envelope. Malformed input
 and oversized bodies return 400 `invalid_request` and 413 `input_too_long`
 when handled by Dashboard. Permission failures use the existing access-check
-error format. A missing profile returns 404 `profile_not_found` when all
-registered providers report their metadata successfully. If any metadata read
-fails and no matching profile is found, Core returns the retryable 502
-`provider_unreachable`. Invalid JSON output returns 502 `output_not_json`,
+error format. An unknown provider, runtime or model returns 404
+`model_not_found` with `recoverable:false`. A known Core model returns 503
+`provider_not_configured` when its runtime is unavailable or 502
+`provider_auth_failed` when the local check confirms sign-out. Unreadable
+metadata from the selected external provider returns 502
+`provider_unreachable`. CLI execution failures return `provider_error`.
+Invalid JSON output returns 502 `output_not_json`,
 and an expired inference returns 504 `provider_timeout`.
 Other provider errors follow the speech error mapping.
 
@@ -1774,7 +1840,7 @@ requested values.
 The provider protocol uses `GET /v1/info` with protocol 1 and
 `infer: {batch:true, profiles:[{name, vision}]}`. Each profile
 uses a boolean `vision`. Other profile fields are ignored.
-Core sends the validated request and an absolute Unix millisecond
-`deadline_ms` to `POST /v1/infer`. The provider response uses the success
+Core sends the selected model ID as `profile` with the validated request
+and an absolute Unix millisecond `deadline_ms` to `POST /v1/infer`. The provider response uses the success
 shape above without Core's `latency_ms`. An unknown provider error is
 reported as `provider_error`.

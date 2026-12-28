@@ -112,3 +112,114 @@ test('the unread divider and local decrement use only replies at the selected Da
   await state.markRead(5);
   assert.equal(localUnread, 1);
 });
+
+// A new conversation's AI configuration rides on its first send; a send whose outcome is open freezes it.
+const posts = calls => calls.filter(call => call.options?.method === 'POST' && call.path.endsWith('/send')).map(call => call.options.body);
+const draftPath = `/api/conversations/${encodeURIComponent('d:N')}`;
+
+test('a new conversation sends its chosen configuration with the first message only', async () => {
+  const { state, calls } = fixture((path, options) => options?.method === 'POST' && path.endsWith('/send')
+    ? { stored: true, conversationId: 'g:41', messageId: 5 } : undefined);
+  await state.open(); await state.select('d:N');
+  assert.equal(state.setLaunchConfig({ runtime: 'codex', model: 'gpt-5' }), false, 'an incomplete model pair is not chosen');
+  assert.equal(state.setLaunchConfig({ runtime: 'codex' }), true);
+  assert.deepEqual(state.snapshot().launch, { selected: { runtime: 'codex' }, frozen: undefined });
+  state.setInput('hi'); await state.send();
+  assert.deepEqual(posts(calls)[0].launchConfig, { runtime: 'codex' });
+  assert.equal(state.snapshot().selectedId, 'g:41');
+  assert.deepEqual(state.snapshot().launch, { selected: null, frozen: undefined });
+  assert.equal(state.setLaunchConfig({ runtime: 'claude' }), false, 'a started conversation has its saved configuration');
+  state.setInput('again'); await state.send();
+  assert.equal(Object.hasOwn(posts(calls)[1], 'launchConfig'), false);
+});
+
+test('a first send with an open outcome freezes its configuration, and the retry repeats it', async () => {
+  const pair = { runtime: 'codex', model: 'gpt-5', effort: 'low' };
+  const { state, calls } = fixture((path, options) => options?.method === 'POST' && path.endsWith('/send')
+    ? { stored: null, needsReconciliation: true, preserveInput: true, retryAllowed: true } : undefined);
+  await state.open(); await state.select('d:N');
+  state.setLaunchConfig(pair); state.setInput('hi'); await state.send();
+  assert.deepEqual(state.snapshot().launch.frozen, pair);
+  assert.equal(state.setLaunchConfig({ runtime: 'claude' }), false);
+  await state.send({ retry: true });
+  assert.deepEqual(posts(calls).map(body => [body.launchConfig, body.retry]), [[pair, undefined], [pair, true]]);
+});
+
+test('a reloaded open first send stored without its configuration retries with the one the server froze', async () => {
+  const stored = { text: 'hi', quote: null, annotations: [], seq: 0, pending: { content: 'hi', quote: null, answered: true } };
+  const calls = [];
+  const state = createConversationState({ ...timers,
+    draftScope: () => ({ authRoot: 'root', instance: 'local' }),
+    composeDrafts: { load: () => structuredClone(stored), save: () => ({ saved: true }), remove() {} },
+    request: async (path, options) => {
+      calls.push({ path, options });
+      if (path === '/api/instance') return { session_mode: { sessionMode: 'multi' } };
+      if (path.endsWith('/send')) return { stored: true, conversationId: 'g:41', messageId: 5 };
+      if (path === draftPath) return { conversation: { id: 'd:N', state: 'active', pendingContent: 'hi', pendingLaunchConfig: { runtime: 'codex' } },
+        conversationId: 'd:N', stored: null, retryAllowed: true, preserveInput: true };
+      if (path.includes('/messages?')) return { items: [], nextCursor: null, afterCursor: 'after' };
+      if (path.includes('?')) return { items: [], nextCursor: null };
+      const id = decodeURIComponent(path.split('/').at(-1)); return { conversation: { id, state: 'active' }, conversationId: id, stored: false };
+    } });
+  controllers.add(state);
+  await state.open(); await state.select('d:N');
+  assert.deepEqual(state.snapshot().launch.frozen, { runtime: 'codex' });
+  await state.send({ retry: true });
+  assert.deepEqual(posts(calls)[0], { content: 'hi', launchConfig: { runtime: 'codex' }, retry: true });
+});
+
+test('an open first send with no local copy and no configuration on the server stays at the global defaults', async () => {
+  const { state, calls } = fixture((path, options) => {
+    if (options?.method === 'POST' && path.endsWith('/send')) return { stored: true, conversationId: 'g:41', messageId: 5 };
+    // Another browser made the first send without a configuration; this page has no copy of it.
+    if (path === draftPath) return { conversation: { id: 'd:N', state: 'active', pendingContent: 'hi', pendingLaunchConfig: null },
+      conversationId: 'd:N', stored: null, retryAllowed: true, preserveInput: true };
+  });
+  await state.open(); await state.select('d:N');
+  assert.equal(state.snapshot().launch.frozen, null);
+  assert.equal(state.setLaunchConfig({ runtime: 'codex' }), false, 'the open send keeps the configuration it was made with');
+  await state.send({ retry: true });
+  assert.deepEqual(posts(calls)[0], { content: 'hi', retry: true });
+});
+
+test('a mismatched first send restores the text and configuration the server froze for the retry', async () => {
+  let sent = 0;
+  const { state, calls } = fixture((path, options) => {
+    if (options?.method === 'POST' && path.endsWith('/send')) {
+      if (++sent === 1) throw { code: 'launch_config_mismatch', status: 409, payload: { ok: false,
+        error: { code: 'launch_config_mismatch' }, launchConfig: { runtime: 'claude' }, preserveInput: true, stored: false } };
+      return { stored: true, conversationId: 'g:41', messageId: 5 };
+    }
+    if (sent && path === draftPath) return { conversation: { id: 'd:N', state: 'active', pendingContent: 'earlier',
+      pendingLaunchConfig: { runtime: 'claude' } }, conversationId: 'd:N', stored: null, retryAllowed: true, preserveInput: true };
+  });
+  await state.open(); await state.select('d:N');
+  state.setLaunchConfig({ runtime: 'codex' }); state.setInput('mine'); await state.send();
+  const s = state.snapshot();
+  assert.equal(s.error, 'launch_config_mismatch');
+  assert.equal(s.input, 'earlier');
+  assert.deepEqual(s.launch.frozen, { runtime: 'claude' });
+  assert.equal(s.canRetry, true);
+  await state.send({ retry: true });
+  assert.deepEqual(posts(calls)[1], { content: 'earlier', launchConfig: { runtime: 'claude' }, retry: true });
+});
+
+test('a configuration refused as invalid keeps the text and choice, gives the reason and counts each refusal', async () => {
+  let sent = 0;
+  const { state } = fixture((path, options) => {
+    if (!(options?.method === 'POST' && path.endsWith('/send'))) return undefined;
+    if (++sent === 1) throw { code: 'launch_config_invalid', status: 400, payload: { ok: false,
+      error: { code: 'launch_config_invalid' }, reason: 'MODEL_NOT_FOUND', stored: false, preserveInput: true } };
+    return { stored: false, error: 'launch_config_invalid', reason: 'RUNTIME_NOT_INSTALLED', preserveInput: true, conversationId: 'd:N' };
+  });
+  await state.open(); await state.select('d:N');
+  state.setLaunchConfig({ runtime: 'codex', model: 'gpt-5', effort: 'low' }); state.setInput('hi'); await state.send();
+  let s = state.snapshot();
+  assert.deepEqual([s.error, s.errorReason, s.launchRefusals, s.input], ['launch_config_invalid', 'MODEL_NOT_FOUND', 1, 'hi']);
+  assert.deepEqual(s.launch, { selected: { runtime: 'codex', model: 'gpt-5', effort: 'low' }, frozen: undefined });
+  assert.equal(state.setLaunchConfig({ runtime: 'claude' }), true, 'a refused send leaves the choice editable');
+  await state.send();
+  s = state.snapshot();
+  assert.deepEqual([s.error, s.errorReason, s.launchRefusals, s.input], ['launch_config_invalid', 'RUNTIME_NOT_INSTALLED', 2, 'hi']);
+  assert.deepEqual(s.launch.selected, { runtime: 'claude' });
+});

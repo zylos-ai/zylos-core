@@ -223,14 +223,17 @@ test('reject mismatched start, cluster, shell, ambiguous and unavailable process
   }
 });
 
-test('refuses peer verification when the ss command fails', {
+test('refuses peer verification when the platform evidence is unavailable', {
   skip: process.platform === 'linux' && linuxProcSkip, timeout: 15000,
 }, async t => {
   const { socket, app } = await connection(t);
   const { check, calls } = checker([app], { ss: true });
-  const result = await check(socket, 'demo');
+  const result = process.platform === 'darwin'
+    ? await createHostPeerCheck({ run: async () => JSON.stringify([app]), macPeer: async () => null })(socket, 'demo')
+    : await check(socket, 'demo');
   assert.equal(result.peerMatches, false);
-  assert.equal(result.reason, process.platform === 'linux' ? 'ss_or_socket_unavailable' : 'linux_required');
+  const reasons = { linux: 'ss_or_socket_unavailable', darwin: 'macos_peer_unavailable' };
+  assert.equal(result.reason, reasons[process.platform] ?? 'linux_required');
   assert.equal(calls.ss ?? 0, process.platform === 'linux' ? 1 : 0);
 });
 

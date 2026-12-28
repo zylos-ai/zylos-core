@@ -2,7 +2,7 @@ import { dashboardConversationId, dashboardConversationIdSql } from '../../../..
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import Database from '../../../../comm-bridge/scripts/sqlite-driver.js';
+import { openDashboardDatabase } from '../wal-settings.js';
 import { C4Reader } from '../c4-reader.js';
 import { registerExistingChatGroup } from './conversations.js';
 import { sameSourceFile } from '../source-file-identity.js';
@@ -594,7 +594,7 @@ export class ChatAttachments {
 }
 
 function openStorage(zylosDir, readonly) {
-  const db = new Database(path.join(zylosDir, 'components', 'dashboard', 'dashboard.db'), { readonly, fileMustExist: true });
+  const db = openDashboardDatabase(path.join(zylosDir, 'components', 'dashboard', 'dashboard.db'), { readonly, fileMustExist: true });
   let compatible = false;
   try { compatible = inspectDatabase(db).currentVersion === TARGET_SCHEMA_VERSION; }
   catch { /* Unsupported schema metadata or layout is a service failure. */ }

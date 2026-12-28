@@ -58,6 +58,7 @@ import { SystemCollector } from './lib/collectors/system-collector.js';
 import { UsageTranscripts } from './lib/collectors/usage-transcripts.js';
 import { StateEngine } from './lib/state-engine.js';
 import { runMetricMaintenance } from './lib/metric-maintenance.js';
+import { createCheckpointService } from './lib/checkpoint-service.js';
 import { EventLoopMonitor } from './lib/event-loop-monitor.js';
 import { SseHub } from './lib/sse.js';
 import { FleetPoller, stateToFleetRecord, fleetStateFromObjects } from './lib/fleet-poller.js';
@@ -123,14 +124,14 @@ import { createRuntimeInfer } from './lib/infer-runtime.js';
 import { createInferLimiter } from './lib/infer-limiter.js';
 import { handleSpeechRoutes } from './lib/speech-routes.js';
 import { createSpeechTickets } from './lib/speech-tickets.js';
-import { createSttStream } from './lib/speech-stt-stream.js';
+import { createSttStream, STT_STREAM_PATH } from './lib/speech-stt-stream.js';
 import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent } from './lib/api-key-scope.js';
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
 import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-requests.js';
 import { notifySettingsRequest } from './lib/settings-request-notice.js';
-import { handleAction } from './lib/actions.js';
+import { dreamEnabledSetting, handleAction } from './lib/actions.js';
 import { VersionChecker } from './lib/version-checker.js';
 import { groupRuntimeInfo } from './lib/group-model-state.js';
 import { DASHBOARD_RUNTIMES, runtimeVersionRecord as projectRuntimeVersion, runtimeDefaults, handleRuntimeOptions } from './lib/runtime-api.js';
@@ -181,6 +182,13 @@ try {
   process.exit(1);
 }
 
+const checkpoints = createCheckpointService({
+  store, dbPath,
+  onEvent(event, details) {
+    if (event === 'checkpoint' && details.duration_ms < 1_000) return;
+    process.stderr.write(`[checkpoint] ${event} ${JSON.stringify(details)}\n`);
+  },
+});
 const workbenchReads = createWorkbenchReadWorkers(dbPath, config.zylosDir);
 const usageSeriesRevision = store.db.prepare('SELECT version FROM usage_series_revision WHERE id = 1').pluck();
 const readCachedUsageSeries = createUsageSeriesReader(options => workbenchReads.report('usageSeries', options), {
@@ -193,7 +201,7 @@ const coreState = new CoreState({ zylosDir: config.zylosDir, sessionObservations
 const auth = new AuthGate(config, store);
 const inferLimiter = createInferLimiter();
 const runtimeInfer = createRuntimeInfer({
-  root: config.zylosDir, runtimeId: () => defaultRuntime(),
+  root: config.zylosDir, defaultRuntimeId: () => defaultRuntime(),
   readConfig: () => loadZylosConfig(config.zylosDir), installedVersions,
 });
 const memoryBrowser = new MemoryBrowser({ zylosDir: config.zylosDir });
@@ -435,7 +443,12 @@ const groupRuns = createRuns({ store, getSnapshot: getDetailSnapshot });
 const groupConfig = createGroupConfig({ zylosDir: config.zylosDir });
 const groupBacklog = createGroupBacklog({ c4Reader,
   readConfig: () => readConfigStrict(path.join(config.zylosDir, '.zylos', 'config.json')) });
-const memoryBacklog = createMemoryBacklog({ zylosDir: config.zylosDir, getSnapshot: at => workbench.getSnapshot(at), groupBacklog });
+// The supervisor's Dream schedule: the instance time zone and memory_dream_hour (default 08:00). Unknown zone: none.
+// It schedules no Dream while daily dreaming is turned off.
+const memoryBacklog = createMemoryBacklog({ zylosDir: config.zylosDir, getSnapshot: at => workbench.getSnapshot(at), groupBacklog,
+  dreamSchedule: () => { const timeZone = instanceTz();
+    return timeZone ? { timeZone, hour: Number(loadZylosConfig(config.zylosDir).memory_dream_hour ?? 8) } : null; },
+  dreamEnabled: () => dreamEnabledSetting(loadZylosConfig(config.zylosDir)) });
 function recordDashboardInterrupt(record) {
   recordGroupInterrupt(store, record);
 }
@@ -515,6 +528,7 @@ function buildInstancePayload() {
   const { avatar, ...identity } = config.agent;
   return { agent: { ...identity, ...agentColor(identity.name), avatar_version: avatarFileInfo(avatar)?.version ?? null },
     tz: instanceTz(), public_address: publicAddress(zylosConfig),
+    dream_enabled: dreamEnabledSetting(zylosConfig),
     session_mode: observed.sessionModeStatus ?? { sessionMode: readFleetSessionMode(), transition: null, globalGate: null, blocked: null, supervisor: 'unknown', lastCompleted: null, lastEvents: [] }, default_runtime: defaultRuntime(zylosConfig), defaults,
     operation_in_progress: runtimeOperation,
     versions: Object.fromEntries(['zylos', ...DASHBOARD_RUNTIMES].map(runtime => [runtime, runtimeVersionRecord(runtime)])),
@@ -1069,6 +1083,7 @@ async function handleApi(req, res, pathname, url, history) {
         uptimeSeconds: Math.round(process.uptime()),
         event_loop: eventLoopMonitor.snapshot(),
         threadpool: threadpoolWatchdog.snapshot(),
+        checkpoint: checkpoints.snapshot(),
         source: stateEngine.getSourceHealth()
       } : {})
     });
@@ -1690,8 +1705,9 @@ export function createServer() {
         const body = await readJsonBody(req, 4096, { allowEmpty: Boolean(instanceAction) });
         const action = instanceAction ? (instanceAction[1] === 'upgrade-runtime' ? 'upgrade-cc' : instanceAction[1])
           : ({ model: 'switch-model', effort: 'switch-effort', threshold: 'set-threshold', 'session-hot-ttl': 'set-session-hot-ttl',
-            'dream-model': 'set-dream-model', 'dream-effort': 'set-dream-effort', 'notice-language': 'set-notice-language' }[body?.kind]);
-        if (!action) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_DEFAULT', message: 'Choose model, effort, threshold, session-hot-ttl, dream-model, dream-effort or notice-language' } }); return; }
+            'dream-model': 'set-dream-model', 'dream-effort': 'set-dream-effort', 'dream-enabled': 'set-dream-enabled',
+            'notice-language': 'set-notice-language' }[body?.kind]);
+        if (!action) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_DEFAULT', message: 'Choose model, effort, threshold, session-hot-ttl, dream-model, dream-effort, dream-enabled or notice-language' } }); return; }
         const operation = ['switch-runtime', 'upgrade-runtime'].includes(instanceAction?.[1]) ? instanceAction[1] : null;
         if (operation && runtimeOperation) {
           sendCommandJson(res, 409, { ok: false, error: 'operation_in_progress', messageKey: 'result.operation_in_progress', operation: runtimeOperation });
@@ -1900,12 +1916,12 @@ export function createServer() {
       if (!profile.enabled) throw new Error('The sandbox profile is disabled');
       return profile.dashboardApi;
     },
-    track: hostComponents.track,
+    track: hostComponents.track, sttStream: speechStream,
   });
   // Served on the host component socket (listenHostComponent): the same routes, the caller named by its own header.
   server.hostComponent = createHostComponentHandler(internalHandlers, {
     resolve: hostComponents.resolve, admit: hostComponents.admit, track: hostComponents.track,
-    main: serveRequest, root: config.zylosDir,
+    main: serveRequest, root: config.zylosDir, sttStream: speechStream,
     log: message => process.stderr.write(message + '\n'), singleSession: explicitSingleSession,
   });
   let attachmentClose = null;
@@ -1918,9 +1934,12 @@ export function createServer() {
     clearInterval(namingTimer);
     return namingClose ??= Promise.allSettled([firstReplyNaming.close(), namingBatches.close()]);
   };
-  server.on('close', () => {
-    speechTickets.clear();
+  server.closeSpeech = () => {
     speechStream.close();
+    speechTickets.clear();
+  };
+  server.on('close', () => {
+    server.closeSpeech();
     void server.closeNaming();
     chatObserver.close();
     server.closeAttachments().catch(() => {
@@ -1935,7 +1954,7 @@ export function createServer() {
       rejectObserverUpgrade(socket, 400, 'invalid_request');
       return;
     }
-    if (url.pathname === '/api/capabilities/v1/stt/stream') {
+    if (url.pathname === STT_STREAM_PATH) {
       speechStream.upgrade(req, socket, head);
       return;
     }
@@ -1968,6 +1987,7 @@ if (isMain && process.argv.includes('--smoke')) {
     state: coreState.getState().state
   }, null, 2));
   workbenchReads.close();
+  await checkpoints.close();
   store.close();
 } else if (isMain) {
   await observerService.startup();
@@ -2010,6 +2030,7 @@ if (isMain && process.argv.includes('--smoke')) {
   server.listen(config.port, config.host, () => {
     threadpoolWake.start();
     threadpoolWatchdog.start(shutdownDashboard);
+    checkpoints.start();
     coreLogImporter.start();
     console.log(`zylos-dashboard listening on http://${config.host}:${config.port}`);
     setTimeout(() => {
@@ -2035,6 +2056,7 @@ if (isMain && process.argv.includes('--smoke')) {
           if (retentionRun || retentionAbort.signal.aborted) return;
           retentionRun = eventLoopMonitor.runTask('metrics.retention', () => runMetricMaintenance(store, {
             configPath: config.configPath,
+            requestCheckpoint: store.checkpointWorkerEnabled ? checkpoints.request : undefined,
             lastConversionDate, signal: retentionAbort.signal,
           })).then((result) => {
             lastConversionDate = result.lastConversionDate;
@@ -2056,9 +2078,13 @@ if (isMain && process.argv.includes('--smoke')) {
   async function shutdownDashboard(exitCode = 0) {
     if (shuttingDown) return;
     shuttingDown = true;
+    server.closeSpeech();
     const shutdownDeadline = performance.now() + 10_000;
     threadpoolWake.stop();
     threadpoolWatchdog.stop();
+    if (retentionTimer) clearInterval(retentionTimer);
+    retentionAbort.abort();
+    const checkpointShutdown = checkpoints.close();
     const pendingNaming = server.closeNaming();
     pm2Collector.stop();
     systemCollector.stop();
@@ -2066,8 +2092,6 @@ if (isMain && process.argv.includes('--smoke')) {
     await usageTranscripts.stop();
     stateEngine.stopSnapshotTimer();
     await coreState.stop();
-    if (retentionTimer) clearInterval(retentionTimer);
-    retentionAbort.abort();
     await retentionRun;
     fleetPoller.stop();
     sse.closeAll();
@@ -2097,6 +2121,7 @@ if (isMain && process.argv.includes('--smoke')) {
     await pendingNaming;
     eventLoopMonitor.stop();
     c4Reader.close();
+    await checkpointShutdown;
     store.close();
     process.exit(exitCode);
   }

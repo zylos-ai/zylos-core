@@ -47,6 +47,11 @@ export function dreamLock(root, { now = Date.now, alive = processAlive, pid = pr
 
   return {
     isActive: () => Boolean(fresh(read())),
+    whileIdle: action => withMemoryLock(directory, () => {
+      if (fresh(read())) return false;
+      action();
+      return true;
+    }),
     acquire: () => withMemoryLock(directory, () => {
       if (fresh(read())) return null;
       const token = randomBytes(16).toString('hex');

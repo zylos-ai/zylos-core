@@ -54,16 +54,26 @@ export function annotateStatus(document, target, row, options = {}) {
   if (annotation.title) target.title = annotation.title;
   return annotation;
 }
-export function statePill(document, row, { t = key => key, level = 'plain', now = Date.now() } = {}) {
+// badge: the All groups table form (visual standard 5.1): the state word alone in its coloured badge, the elapsed
+// time in secondary text beside it, flags on the line below. Elsewhere the dot and the time stay inside the pill.
+export function statePill(document, row, { t = key => key, level = 'plain', now = Date.now(), badge = false } = {}) {
   const kind = row.state?.kind ?? 'unknown';
   const tone = { working: 'busy', offline: 'not_running', stopping: 'waiting', starting: 'waiting' }[kind] ?? kind;
   const pill = element(document, 'span', undefined, `wb-state wb-pill wb-${tone}`);
-  pill.append(element(document, 'i', undefined, 'wb-dot'), element(document, 'span', t(`wb.state.${kind}`)));
-  if (!row.state?.stale && row.duration != null && !['offline', 'unknown'].includes(kind)) pill.append(element(document, 'span', shortDuration(row.duration), 'wb-dur'));
+  if (!badge) pill.append(element(document, 'i', undefined, 'wb-dot'));
+  pill.append(element(document, 'span', t(`wb.state.${kind}`)));
+  const duration = !row.state?.stale && row.duration != null && !['offline', 'unknown'].includes(kind)
+    ? element(document, 'span', shortDuration(row.duration), 'wb-dur') : null;
+  if (duration && !badge) pill.append(duration);
   if (level === 'technical') pill.title = [row.state?.reason ?? row.state?.reasonCode, row.state?.sampledAt == null ? null : formatZoned(row.state.sampledAt)].filter(v => v != null).join(' · ');
   const stack = element(document, 'span', undefined, 'wb-state-stack wb-' + tone);
   const flags = element(document, 'span', undefined, 'wb-state-flags');
-  stack.append(pill);
+  if (badge) {
+    const line = element(document, 'span', undefined, 'wb-state-line');
+    line.append(pill);
+    if (duration) line.append(duration);
+    stack.append(line);
+  } else stack.append(pill);
   for (const [flag, value] of Object.entries(row.flags ?? {})) {
     if (!value) continue;
     const label = t('wb.flags.' + flag, { count: value.count ?? '', position: value.position ?? '' });
@@ -71,30 +81,56 @@ export function statePill(document, row, { t = key => key, level = 'plain', now 
     mark.title = [value.reason, ...(value.reasons ?? []), value.recoveryAt == null ? null : formatZoned(value.recoveryAt), flag === 'noResponse' && value.since != null ? formatZoned(value.since) : null].filter(Boolean).join(' · ');
     flags.append(mark);
   }
-  annotateStatus(document, pill, row, { t, now });
-  stack.title = pill.title;
+  // The age note goes after the elapsed time; the hover title is the technical reason or, when set, the last-status note.
+  const target = badge ? pill.parentNode : pill;
+  annotateStatus(document, target, row, { t, now });
+  stack.title = target.title || pill.title;
   if (flags.children.length) stack.append(flags);
   return stack;
 }
 export const channelIcons = { origin: 'origin', telegram: 'send', lark: 'msg', feishu: 'msg', wechat: 'msg', 'web-console': 'monitor', openmax: 'hex' };
 export const channelIcon = row => row.sessionGroup == null || row.sessionGroup === 'origin' ? 'origin'
   : channelIcons[platformOf(row)] ?? 'hex';
-export function contextRing(document, pct, reason = '') {
-  const ring = element(document, 'span', pct == null ? '—' : String(Math.round(pct)), 'wb-context');
-  if (pct == null) { ring.title = reason; return ring; }
-  ring.classList.add('wb-context-ring');
-  if (pct >= 75) ring.classList.add('wb-hi');
-  ring.style.setProperty('--context', `${Math.max(0, Math.min(100, pct))}%`);
-  return ring;
+// Usage at or above this share is a warning (amber, with a High label): the visual standard's second use of amber.
+export const USAGE_WARN_PCT = 80;
+// The All groups table draws context as a short bar and its percentage (visual standard 1.1, usage bars).
+export function contextBar(document, pct) {
+  const root = element(document, 'span', undefined, 'wb-context');
+  if (pct == null) { root.textContent = '—'; return root; }
+  const value = Math.max(0, Math.min(100, pct));
+  root.classList.add('wb-context-bar');
+  const track = element(document, 'span', undefined, 'wb-context-track');
+  const fill = element(document, 'i');
+  fill.style.width = value + '%';
+  track.append(fill);
+  root.append(track, element(document, 'span', Math.round(pct) + '%', 'wb-context-n'));
+  if (pct >= USAGE_WARN_PCT) root.classList.add('wb-hi');
+  return root;
+}
+// Group avatars: the first letter of the shown name on one of six fills chosen by that name (visual standard 1.1);
+// Origin keeps its own mark on the primary fill, and an asleep group's avatar is the light fill.
+export function avatarTone(name) {
+  let hash = 0;
+  for (const char of String(name ?? '')) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return hash % 6 + 1;
+}
+function groupAvatar(document, row, shown) {
+  const origin = row.sessionGroup == null || row.sessionGroup === 'origin';
+  const box = element(document, 'span', undefined, 'wb-ch wb-gav');
+  box.setAttribute('aria-hidden', 'true');
+  if (origin) { box.classList.add('wb-gav-origin'); box.append(icon(document, 'origin')); return box; }
+  box.classList.add(row.state?.kind === 'offline' ? 'wb-gav-asleep' : 'wb-gav-' + avatarTone(shown));
+  box.textContent = (Array.from(String(shown ?? '').trim())[0] ?? '?').toUpperCase();
+  return box;
 }
 function nameCell(document, row, { level, single, t }) {
   const cell = element(document, 'span', undefined, 'wb-name');
   const origin = row.sessionGroup == null || row.sessionGroup === 'origin';
-  const box = element(document, 'span', undefined, 'wb-ch');
-  box.append(icon(document, channelIcon(row)));
+  const shown = single ? t('wb.single') : row.name?.displayName ??
+    (level === 'technical' ? row.sessionGroup : fallbackName(row, t)) ?? t('wb.single');
+  const box = groupAvatar(document, row, row.name?.displayName ?? fallbackName(row, t) ?? shown);
   const text = element(document, 'span', undefined, 'wb-name-text');
-  const name = element(document, 'span', single ? t('wb.single') : row.name?.displayName ??
-    (level === 'technical' ? row.sessionGroup : fallbackName(row, t)) ?? t('wb.single'), 'wb-nm');
+  const name = element(document, 'span', shown, 'wb-nm');
   if (origin && !single && level === 'technical') name.append(element(document, 'small', t('wb.board.noPool'), 'wb-tag'));
   const sub = level === 'technical'
     ? (origin ? (single ? null : t('wb.board.originTech')) : row.name?.displayName ? row.sessionGroup : null)
@@ -144,8 +180,8 @@ export function renderRow(row, { document, level = 'plain', activity, single = f
   if (row.sessionGroup == null || row.sessionGroup === 'origin') root.classList.add('wb-row-origin');
   if (selected) { root.classList.add('wb-sel'); root.setAttribute('aria-current', 'true'); }
   root.dataset.group = row.sessionGroup ?? '';
-  root.append(nameCell(document, row, { level, single, t }), statePill(document, row, { t, level }),
-    nowCell(document, row, { level, t }), activityStrip(document, activity, { inboundUnknown: activity?.inboundUnknown, t }));
+  root.append(nameCell(document, row, { level, single, t }), statePill(document, row, { t, level, badge: true }),
+    nowCell(document, row, { level, t }), activityStrip(document, activity, { inboundUnknown: activity?.inboundUnknown, t, summary: true }));
   if (level === 'technical') {
     const queue = element(document, 'span', undefined, 'wb-queue');
     if (!row.queue) queue.textContent = row.flags?.queued?.count ?? '—';
@@ -158,9 +194,10 @@ export function renderRow(row, { document, level = 'plain', activity, single = f
       const value = desired?.mode === 'override' ? [desired.model, visibleEffort(desired.effort)].filter(Boolean).join(' · ') : desired ? t('wb.term.inherit') : '';
       model.append(element(document, 'small', t('wb.pending') + (value ? '：' + value : ''), 'wb-pend'));
     }
-    const context = contextRing(document, row.contextPct);
+    const context = contextBar(document, row.contextPct);
     context.title = row.contextPct == null ? t('wb.unknown') : t('wb.board.contextOfModel', { value: Math.round(row.contextPct) });
-    context.setAttribute('aria-label', context.title);
+    // At 80% or more the bar turns amber and says High in words (visual standard, colour roles).
+    if (context.classList.contains('wb-hi')) { context.append(element(document, 'span', t('wb.board.usageHigh'), 'wb-context-high')); context.title += ' · ' + t('wb.board.usageHigh'); }
     root.append(queue, context, model);
   }
   root.addEventListener('click', () => onSelect(row));
@@ -199,26 +236,15 @@ export function renderBoard(root, snapshot, { rows = snapshot?.rows ?? [], query
     older.addEventListener('click', onMore); root.append(older);
   }
 }
-const distOrder = ['working', 'idle', 'starting', 'stopping', 'unknown', 'offline'];
-/** Header summary: listed groups by state; only the listed active groups are counted. */
-export function renderDistribution(root, snapshot, { document = root.ownerDocument, t = key => key, level = 'plain' } = {}) {
+/** The All groups count chip: every listed group, running and asleep. */
+export function renderDistribution(root, snapshot, { document = root.ownerDocument, t = key => key } = {}) {
   root.replaceChildren();
   if (!snapshot) return;
-  const counts = snapshot.counts ?? {};
   const total = snapshot.groupCounts ? (snapshot.groupCounts.running?.total ?? 0) + (snapshot.groupCounts.offline?.total ?? 0) : (snapshot.rows ?? []).length;
-  root.append(element(document, 'span', countLabel(t, 'wb.board.groups', total), 'wb-dist-total'));
-  for (const kind of distOrder) {
-    const count = counts[kind] ?? 0;
-    if (!count) continue;
-    const tone = { working: 'busy', offline: 'not_running', stopping: 'waiting', starting: 'waiting' }[kind] ?? kind;
-    const item = element(document, 'span', undefined, 'wb-dist-item wb-' + tone);
-    // The state word is always in the label's accessible text. The technical view shows only the number;
-    // the plain view drops the word visually when the row has to be compact (see label-fit.js).
-    item.append(element(document, 'i', undefined, 'wb-dot'), element(document, 'span', String(count), 'wb-dist-n'),
-      element(document, 'span', ' ' + t('wb.state.' + kind), level === 'technical' ? 'wb-dist-word wb-vh' : 'wb-dist-word'));
-    item.title = `${t('wb.state.' + kind)} ${count}`;
-    root.append(item);
-  }
+  const chip = element(document, 'span', String(total), 'wb-dist-total');
+  chip.title = countLabel(t, 'wb.board.groups', total);
+  chip.setAttribute('aria-label', chip.title);
+  root.append(chip);
 }
 export function boardController({ fetchSnapshot, onSnapshot, onError, visible = () => true, now = Date.now,
   setTimer = setInterval, clearTimer = clearInterval }) {

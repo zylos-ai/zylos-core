@@ -107,6 +107,62 @@ export function costRows(store, { since, until, bucket = 'day', tz = 'UTC', byMo
   `).all({ since, until, ...groups.params, ...(group === undefined || other ? {} : { group }) });
 }
 
+// Other's cost per raw caller (`dimensions.caller`, written by model calls
+// zylos makes itself), for the selected period. One row per distinct value and
+// SQL type, so a non-string caller is never mistaken for a string one.
+export function otherCostByCaller(store, { since, until }) {
+  return store.db.prepare(`
+    SELECT caller, kind, SUM(cost) AS value
+    FROM (
+      SELECT json_extract(dimensions, '$.caller') AS caller, json_type(dimensions, '$.caller') AS kind, metric_value AS cost
+      FROM metric_points
+      WHERE metric_name = 'api_request_cost' AND timestamp BETWEEN @since AND @until AND ${OTHER_USAGE_SQL}
+      UNION ALL
+      SELECT json_extract(dimensions, '$.caller'), json_type(dimensions, '$.caller'), json_extract(dimensions, '$.cost')
+      FROM metric_points
+      WHERE metric_name = 'usage_event' AND json_extract(dimensions, '$.cost') IS NOT NULL
+        AND timestamp BETWEEN @since AND @until AND ${OTHER_USAGE_SQL}
+    ) GROUP BY caller, kind
+  `).all({ since, until });
+}
+
+// The category of a caller. A component's inference is `infer:<component>`,
+// memory dreaming is `dream:<stage>`, conversation naming is `naming`. A caller
+// that is missing, not a string or blank is unlabeled; any other caller keeps
+// its own name. Keys pair the category with the name, so a component named
+// like a built-in category stays its own item.
+export function otherCallerItem(caller, kind) {
+  const value = kind === 'text' && typeof caller === 'string' ? caller.trim() : '';
+  if (!value) return { key: 'unlabeled', category: 'unlabeled' };
+  if (value === 'naming') return { key: 'naming', category: 'naming' };
+  if (value.startsWith('dream:')) return { key: 'dreaming', category: 'dreaming' };
+  if (value === 'infer') return { key: 'infer', category: 'infer' };
+  if (value.startsWith('infer:') && value.slice(6).trim()) {
+    const name = value.slice(6).trim();
+    return { key: 'component:' + name, category: 'component', name };
+  }
+  return { key: 'caller:' + value, category: 'caller', name: value };
+}
+
+// Items in descending cost order; zero-cost items are left out. The total is
+// added up from the returned items in their order, so a reader adding the items
+// gets exactly the total. Summing per caller first can move the last bit of a
+// float, so at an exact half cent the total may format one cent away from a
+// single SQL sum over the same rows.
+export function summarizeOtherCost(rows) {
+  const items = new Map();
+  for (const row of rows) {
+    const cost = Number(row.value) || 0;
+    const item = otherCallerItem(row.caller, row.kind);
+    const entry = items.get(item.key) ?? { ...item, cost: 0 };
+    entry.cost += cost;
+    items.set(item.key, entry);
+  }
+  const breakdown = [...items.values()].filter(item => item.cost !== 0)
+    .sort((a, b) => b.cost - a.cost || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return { total: breakdown.reduce((total, item) => total + item.cost, 0), breakdown };
+}
+
 // Both stored forms represent request usage. Legacy rows have no group and
 // belong to Origin; token counts come from dimensions, never cache percentages.
 export function usageTokenRows(store, { since, until, bucket = 'day', tz = 'UTC', intervals, group }) {

@@ -109,7 +109,10 @@ for (const failure of [null, 'missing', 'long', 'state']) test(failure === 'stat
     pm2Command: path.join(bin, 'pm2'), tmuxCommand: path.join(bin, 'tmux'), tmux: 'stubbed; no server' }));
   const entry = fileURLToPath(new URL('../src/index.js', import.meta.url));
   const script = `console.log(JSON.stringify({testEnvironment:Object.fromEntries(${JSON.stringify(keys)}.map(key=>[key,process.env[key]]))}));process.argv=[process.execPath,${JSON.stringify(entry)}];await import(${JSON.stringify(new URL('../src/index.js', import.meta.url).href)});`;
-  child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+  // Workers inherit execArgv, so start from a module file like the service does.
+  const launcher = path.join(root, 'start-dashboard.mjs');
+  fs.writeFileSync(launcher, script, { mode: 0o600 });
+  child = spawn(process.execPath, [launcher], {
     env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, killSignal: 'SIGKILL',
   });
   let logs = '', overflow = false;
@@ -164,6 +167,26 @@ for (const failure of [null, 'missing', 'long', 'state']) test(failure === 'stat
     else assert.equal(fs.readdirSync(temporary).length, 0);
     return;
   }
+  // Run for changes to the production checkpoint startup or authenticated health
+  // response. Rendering-only changes may skip this case. The enclosing fixture
+  // owns cleanup and uses private HOME, ZYLOS_DIR and PM2_HOME, a short TMPDIR,
+  // a test database, and PM2/tmux stubs to keep the case off live instances.
+  // Run under a dedicated test system user with TZ=Asia/Singapore.
+  await t.test('authenticated health reports the scheduled WAL checkpoint', async () => {
+    const deadline = Date.now() + 7_000;
+    let checkpoint;
+    do {
+      const response = await request('/api/health', { headers });
+      assert.equal(response.status, 200);
+      checkpoint = (await response.json()).checkpoint;
+      assert.equal(checkpoint?.enabled, true);
+      if (checkpoint.last_checkpoint != null) break;
+      assert.equal(child.exitCode, null);
+      assert.equal(child.signalCode, null);
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    assert.ok(checkpoint.last_checkpoint, `a scheduled checkpoint completes within the first interval plus startup allowance\n${logs}`);
+  });
   assert.equal(fs.statSync(lockPath).ino, lockInode);
   await owner.close();
   const recovered = await request('/api/observer/disable', { method: 'POST', headers });

@@ -12,7 +12,7 @@ export function conversationErrorKey(code) {
   if (['chat_auth_required', 'chat_conversation_forbidden', 'insufficient_scope'].includes(code)) {
     return 'chat.error.forbidden';
   }
-  if (code === 'chat_requires_multi') {
+  if (code === 'chat_requires_multi' || code === 'not_multi') {
     return 'chat.error.requiresMulti';
   }
   if (code === 'chat_conversation_started') {
@@ -29,6 +29,15 @@ export function conversationErrorKey(code) {
   }
   if (code === 'invalid_chat_quote') {
     return 'chat.error.invalidQuote';
+  }
+  if (code === 'launch_config_invalid') {
+    return 'chat.error.launchConfigInvalid';
+  }
+  if (code === 'launch_target_unavailable') {
+    return 'chat.error.launchTargetUnavailable';
+  }
+  if (code === 'launch_config_mismatch') {
+    return 'chat.error.launchConfigMismatch';
   }
   return 'chat.error.requestFailed';
 }

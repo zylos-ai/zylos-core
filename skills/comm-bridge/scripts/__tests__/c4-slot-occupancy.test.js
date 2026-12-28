@@ -18,6 +18,32 @@ const start = 1800000000;
 const take = (store, group = 'test:a', runId = 'first', k = 2) => store.takeSlot(group, { runId, k });
 const rows = db => db.prepare('SELECT * FROM slot_occupancy ORDER BY session_group').all();
 
+test('whole restart preserves either resident mark after the held slot expires', t => {
+  let now = start * 1000;
+  const { store } = fixture(t, { now: () => now });
+  for (const [group, option, mark] of [
+    ['test:ttl', 'markSlotTtlExempt', 'ttlExempt'],
+    ['test:evict', 'markSlotEvictExempt', 'evictExempt'],
+  ]) {
+    const runId = group + '-old';
+    assert.equal(take(store, group, runId).taken, true);
+    assert.equal(store[option](group, { runId }).marked, true);
+    store.recordRunEnd(group, { runId, reason: 'upgrade', skipContinuation: true });
+    assert.equal(store.listRunEndings([group])[0].continuationPending, 1);
+    now += 121000;
+    assert.equal(take(store, group, group + '-new').taken, true);
+    assert.equal(store.listSlotOccupancy().find(row => row.sessionGroup === group)[mark], true);
+  }
+});
+
+test('recordRunEnd rejects skipContinuation for Origin and non-upgrade endings', t => {
+  const { store } = fixture(t);
+  for (const [group, reason] of [['origin', 'upgrade'], ['test:a', 'auth']]) {
+    assert.throws(() => store.recordRunEnd(group, { runId: 'first', reason, skipContinuation: true }),
+      { code: 'INVALID_ARGS' });
+  }
+});
+
 test('slot creation uses the transaction clock and blocks an existing running identity', t => {
   let db, samples = 0;
   const f = fixture(t, { now: () => { assert.equal(db.inTransaction, true); samples++; return start * 1000 + 999; } });
@@ -135,7 +161,7 @@ test('the capacity-eviction exemption follows the occupancy row across run hando
   assert.equal(exempt('test:a'), false);
   // A held row that nobody takes over expires with its exemption.
   store.markSlotEvictExempt('test:a', { runId: 'fourth' });
-  store.recordRunEnd('test:a', { runId: 'fourth', reason: 'upgrade' });
+  store.recordRunEnd('test:a', { runId: 'fourth', reason: 'unexpected' });
   now += 121000;
   assert.equal(take(store, 'test:b', 'other').taken, true);
   assert.equal(take(store, 'test:a', 'fifth').taken, true);
@@ -226,7 +252,7 @@ test('the idle-TTL exemption follows the occupancy row like the eviction exempti
     run = next;
   }
   // A held row that nobody takes over expires with its mark.
-  store.recordRunEnd('test:a', { runId: run, reason: 'upgrade' });
+  store.recordRunEnd('test:a', { runId: run, reason: 'unexpected' });
   now += 121000;
   assert.equal(take(store, 'test:b', 'other').taken, true);
   assert.equal(take(store, 'test:a', 'fifth').taken, true);

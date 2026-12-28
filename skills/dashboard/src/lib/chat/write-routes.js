@@ -1,3 +1,4 @@
+import { hasPermission, scopeRefusal } from '../api-key-scope.js';
 import { requireChatAccess, requireChatWrite, requireChatWritePreflight } from './access.js';
 import { readJsonBody, sendJson } from '../http.js';
 import { attachmentPrincipal } from './attachment-routes.js';
@@ -9,6 +10,12 @@ const deniedResponse = (res, denied) => {
   sendJson(res, status, body);
 };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function publicConversation(row) {
+  if (!row.lastOutcome) return row;
+  const { attemptId, lowerBound, firstLaunchReceipt, ...lastOutcome } = row.lastOutcome;
+  return { ...row, lastOutcome };
+}
 
 /** Only registered Dashboard conversations can be written; routing never comes from the body. */
 export async function handleChatConversations(req, res, url, { auth, config, conversations, sender, history, readMode }) {
@@ -44,7 +51,7 @@ export async function handleChatConversations(req, res, url, { auth, config, con
         if (error.code !== 'chat_conversation_not_found') throw error;
         row = await sender.resolve(id);
       }
-      sendJson(res, 200, { ...receipt, conversation: row });
+      sendJson(res, 200, { ...receipt, conversation: publicConversation(row) });
       return true;
     }
     const body = await readJsonBody(req, 512 * 1024);
@@ -62,7 +69,7 @@ export async function handleChatConversations(req, res, url, { auth, config, con
       sendJson(res, 200, { ids: history.replacePins(body.ids, pinTab) });
       return true;
     }
-    const permitted = draft ? ['displayName'] : match[2] ? ['content', 'retry', 'attachments', 'quote'] : ['displayName'];
+    const permitted = draft ? ['displayName'] : match[2] ? ['content', 'retry', 'attachments', 'quote', 'launchConfig'] : ['displayName'];
     if (!object(body) || Object.keys(body).some(key => !permitted.includes(key))
         || (Object.hasOwn(body, 'retry') && typeof body.retry !== 'boolean')
         || (!draft && !match[2] && !Object.hasOwn(body, 'displayName'))) {
@@ -79,6 +86,17 @@ export async function handleChatConversations(req, res, url, { auth, config, con
       draft: record.namespace === null && record.state !== 'active',
     });
     if (match[2]) {
+      if (Object.hasOwn(body, 'launchConfig')) {
+        const { scope } = req._authContext;
+        if (!hasPermission(scope, 'groups.settings')) {
+          sendJson(res, 403, scopeRefusal(scope, 'groups.settings'));
+          return true;
+        }
+        if (id.startsWith('d:') && readMode() !== 'multi') {
+          sendJson(res, 409, { error: 'not_multi', stored: false, preserveInput: true });
+          return true;
+        }
+      }
       if (req._authContext.scope !== 'admin' && Array.isArray(body.attachments) && body.attachments.length) {
         sendJson(res, 403, { error: 'insufficient_scope', required: 'admin' });
         return true;
@@ -97,7 +115,7 @@ export async function handleChatConversations(req, res, url, { auth, config, con
       const row = await sender.resolve(id);
       const denied = authorize(row);
       if (denied) { deniedResponse(res, denied); return true; }
-      sendJson(res, 200, { conversation: conversations.rename(row.localId, body.displayName) });
+      sendJson(res, 200, { conversation: publicConversation(conversations.rename(row.localId, body.displayName)) });
     }
   } catch (error) {
     if (markRead) {
@@ -109,6 +127,10 @@ export async function handleChatConversations(req, res, url, { auth, config, con
     }
     sendJson(res, error.statusCode || error.status || 502, {
       error: error.code || error.message || 'chat_write_failed',
+      ...(error.reason ? { reason: error.reason } : {}),
+      ...(error.launchConfig !== undefined ? { launchConfig: error.launchConfig } : {}),
+      ...(error.preserveInput ? { preserveInput: true } : {}),
+      ...(error.stored === false ? { stored: false } : {}),
       ...(error.statusCode === 409 && typeof error.conversationId === 'string'
         ? { conversationId: error.conversationId, preserveInput: true } : {}),
     });

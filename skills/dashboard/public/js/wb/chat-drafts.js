@@ -1,3 +1,4 @@
+import { validLaunchConfig } from './launch-config.js';
 const PREFIX = 'zylos-dashboard-form-draft:';
 export const MAX_DRAFTS = 64;
 export const MAX_DRAFT_BYTES = 16 * 1024;
@@ -133,8 +134,10 @@ const validAnnotation = item => !!item && Number.isSafeInteger(item.key) && /^[1
   && ['in', 'out'].includes(item.direction) && isText(item.timestamp) && isText(item.excerpt) && isText(item.comment)
   && Number.isSafeInteger(item.part) && item.part >= 0 && Number.isSafeInteger(item.start) && Number.isSafeInteger(item.end)
   && item.start >= 0 && item.end > item.start && Number.isSafeInteger(item.length) && item.length > 0;
+// A new conversation's first send also keeps the AI configuration it carried (null for the global defaults).
 const validPending = pending => pending === null || !!pending && isText(pending.content)
-  && (pending.quote === null || /^[1-9][0-9]{0,18}$/.test(String(pending.quote))) && typeof pending.answered === 'boolean';
+  && (pending.quote === null || /^[1-9][0-9]{0,18}$/.test(String(pending.quote))) && typeof pending.answered === 'boolean'
+  && (!Object.hasOwn(pending, 'launchConfig') || validLaunchConfig(pending.launchConfig));
 /** A stored draft is used only when every part has its expected shape. */
 export function validComposeDraft(draft) {
   return !!draft && typeof draft === 'object' && isText(draft.text) && validQuote(draft.quote) && Array.isArray(draft.annotations)

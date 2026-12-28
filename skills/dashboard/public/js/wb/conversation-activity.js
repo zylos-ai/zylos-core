@@ -105,9 +105,21 @@ export function createLiveArea({ document, t = key => key, locale, onToggle, onD
   const node = (tag, text, cls) => element(document, tag, text, cls);
   const root = node('div', undefined, 'conversation-activity conversation-activity-live');
   root.setAttribute('aria-live', 'polite');
-  const head = node('div', undefined, 'conversation-activity-head');
-  const headText = node('span');
-  head.append(icon(document, 'loader'), headText);
+  // The work shows as one line (state, elapsed time, the current step); the steps open under it when it is clicked.
+  const head = node('button', undefined, 'conversation-activity-head');
+  head.type = 'button';
+  head.dataset.action = 'toggleActivitySteps';
+  head.setAttribute('aria-expanded', 'false');
+  const headText = node('span', undefined, 'conversation-activity-head-text');
+  const headStep = node('span', '', 'conversation-activity-head-step');
+  head.append(icon(document, 'loader'), headText, headStep, icon(document, 'chev'));
+  let stepsOpen = false;
+  head.addEventListener('click', () => {
+    stepsOpen = !stepsOpen;
+    if (current) update(current, lastOptions);
+    // The window was measured while it was out of the page.
+    if (stepsOpen) fold.update();
+  });
   const list = node('div', undefined, 'conversation-activity-steps');
   // The steps sit in a window of about seven rows showing the newest, until clicked; the waiting line stays
   // under it (Howard, Dashboard 2026-11-26).
@@ -123,7 +135,7 @@ export function createLiveArea({ document, t = key => key, locale, onToggle, onD
   const waitList = node('div', undefined, 'conversation-activity-steps conversation-activity-wait');
   const rows = node('div', undefined, 'conversation-activity-subtasks');
   const note = node('div', undefined, 'conversation-activity-handled');
-  let structure = null, times = [], subtaskNodes = new Map(), current = null;
+  let structure = null, times = [], subtaskNodes = new Map(), current = null, lastOptions = {};
   const clock = at => formatZoned(new Date(at), locale, { hour: '2-digit', minute: '2-digit' });
 
   function stepRow(step, into) {
@@ -215,8 +227,10 @@ export function createLiveArea({ document, t = key => key, locale, onToggle, onD
     });
     rows.hidden = !view.subtasks.length;
   }
-  function update(view, { now, open, details } = {}) {
+  function update(view, options = {}) {
+    const { now, open, details } = options;
     current = view;
+    lastOptions = options;
     root.dataset.under = view.under;
     if (view.handled) {
       if (!note.children.length) {
@@ -233,12 +247,19 @@ export function createLiveArea({ document, t = key => key, locale, onToggle, onD
       root.replaceChildren(note);
       root.dataset.state = 'handled';
       structure = null;
+      // The work is over: the next run starts as one closed line.
+      fold.reset();
+      stepsOpen = false;
       return;
     }
     root.dataset.state = view.head ?? 'subtasks';
-    if (!view.head) fold.reset();
-    const parts = view.head ? [head, fold.toggle, stepWindow, waitList, rows] : [rows];
-    if (root.children.length !== parts.length || parts.some((part, index) => root.children[index] !== part)) root.replaceChildren(...parts);
+    if (!view.head) { fold.reset(); stepsOpen = false; }
+    const parts = !view.head ? [rows] : stepsOpen ? [head, fold.toggle, stepWindow, waitList, rows] : [head, rows];
+    head.setAttribute('aria-expanded', String(stepsOpen));
+    root.toggleAttribute('data-steps-open', stepsOpen);
+    // Add and remove around the nodes already shown: re-inserting the focused head would drop keyboard focus.
+    for (const child of [...root.children]) if (!parts.includes(child)) child.remove();
+    parts.forEach((part, index) => { if (root.children[index] !== part) root.insertBefore(part, root.children[index] ?? null); });
     if (view.head) {
       const state = t(`chat.activity.${view.head}`);
       const text = Number.isFinite(view.since) ? t('chat.activity.elapsed').replace('{state}', state).replace('{time}', formatDuration(now - view.since, t)) : state;
@@ -256,8 +277,13 @@ export function createLiveArea({ document, t = key => key, locale, onToggle, onD
         waitList.replaceChildren(...(view.waiting ? [waitingRow(view.waiting)] : []));
       }
       for (const { step, time } of times) { const text = stepTime(step, now); if (time.textContent !== text) time.textContent = text; }
+      // The current step is the running tool; between steps there is none.
+      const currentStep = view.steps.findLast(step => step.kind === 'tool' && step.status === 'running');
+      const stepLabel = currentStep ? `· ${stepText(currentStep, t)}` : '';
+      if (headStep.textContent !== stepLabel) headStep.textContent = stepLabel;
+      headStep.hidden = !stepLabel;
     }
     updateSubtasks(view, { now, open, details });
   }
-  return { node: root, update, refold: () => fold.reset(), get view() { return current; } };
+  return { node: root, update, refold: () => { fold.reset(); stepsOpen = false; }, get view() { return current; } };
 }

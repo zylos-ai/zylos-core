@@ -42,7 +42,10 @@ export function mountMobileNavigation({ document, t, getView = () => ({ tab: 'ov
   listSearch.id = 'wb-mobile-list-search';
   const listCreate = button('wb-mobile-icon-button', 'plus', 'chat.create');
   listCreate.id = 'wb-mobile-list-create';
-  topbar.append(listSearch, listCreate);
+  // Overview keeps Host status to the right of the page title (the strip's own button is hidden on the phone).
+  const hostOpen = button('wb-mobile-text-button', null, 'wb.host.open');
+  hostOpen.id = 'wb-mobile-host-open';
+  topbar.append(listSearch, listCreate, hostOpen);
 
   const nav = node('nav', undefined, 'wb-mobile-tabs'); nav.id = 'wb-mobile-nav';
   const fleetSelector = '#fleet-manage-btn';
@@ -120,6 +123,7 @@ export function mountMobileNavigation({ document, t, getView = () => ({ tab: 'ov
     });
   };
   proxyList(listSearch, '.conversation-search-open'); proxyList(listCreate, '.conversation-create');
+  proxyList(hostOpen, '#wb-host-open');
   const setText = (el, value) => { if (el.textContent !== value) el.textContent = value; };
   function sync() {
     const current = getView(), active = current.fleet ? 'fleet' : current.tab;
@@ -163,6 +167,11 @@ export function mountMobileNavigation({ document, t, getView = () => ({ tab: 'ov
       const label = target?.getAttribute('aria-label') || target?.getAttribute('title');
       if (label) proxy.setAttribute('aria-label', label);
     }
+    // The strip re-renders its button with each snapshot, so look it up on every sync.
+    const hostTarget = original('#wb-host-open');
+    hostOpen.hidden = active !== 'overview' || !hostTarget || hostTarget.hidden;
+    hostOpen.disabled = Boolean(hostTarget?.disabled);
+    hostOpen.setAttribute('aria-expanded', hostTarget?.getAttribute('aria-expanded') ?? 'false');
     if (document.documentElement.dataset.conversationFocus === 'true' || view.innerWidth > 760) close(false);
   }
   original('.app-header')?.after(topbar); document.body.append(nav, scrim, sheet);
@@ -183,6 +192,11 @@ export function mountMobileNavigation({ document, t, getView = () => ({ tab: 'ov
     mutations?.observe(control, { attributes: true, attributeFilter: ['hidden', 'disabled'] });
   }
   controls.forEach(watch);
+  // The Overview redraws the Host status button into its own slot with each snapshot.
+  for (const selector of ['#wb-instance', '#wb-host-slot']) {
+    const strip = original(selector);
+    if (strip) mutations?.observe(strip, { childList: true });
+  }
   const detailToggle = original('#wb-detail-toggle'); detailToggle?.addEventListener('change', sync);
   document.addEventListener('dashboard-locale-change', sync); document.addEventListener('keydown', keydown);
   view.addEventListener('resize', sync);
