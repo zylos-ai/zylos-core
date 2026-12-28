@@ -11,6 +11,9 @@ const halfDay = 12 * 60 * 60 * 1000;
 // Line end labels: 12px text starts endLabelOffset px right of the last point, whose drawn radius with its ring is
 // endPointRadius; centres of neighbouring labels stay endLabelGap px apart.
 const endLabelOffset = 9, endPointRadius = 4.5, endLabelGap = 15;
+// Room the end labels need right of the plot. With a right-hand y axis it sits between the plot and that axis (as an
+// unseen tick mark of the innermost right axis), not outside the axis where Chart.js would put layout padding.
+const endLabelRoom = new WeakMap();
 
 const dayFormats = new Map();
 
@@ -137,7 +140,9 @@ const valueMarks = {
       else right = Math.max(right, width);
     }
     ctx.restore();
-    chart.options.layout.padding.right = Math.ceil(right);
+    const room = kind === 'line' && chart.options.scales?.y1?.position === 'right' ? Math.ceil(right) : 0;
+    endLabelRoom.set(chart, room);
+    chart.options.layout.padding.right = room ? 0 : Math.ceil(right);
     chart.options.layout.padding.left = Math.ceil(left);
   },
   afterDatasetsDraw(chart, args, presentation) {
@@ -265,9 +270,18 @@ export function conversationChartConfig(block, { text = '#526170', muted = '#647
     for (const [index, series] of data.series.entries()) {
       const unit = series.unit ?? data.yUnit ?? '', unitIndex = units.indexOf(unit), yAxisID = unitIndex ? 'y' + unitIndex : 'y';
       if (!scales[yAxisID]) {
-        scales[yAxisID] = { ...axis(units.length > 1 ? [data.yLabel, unit].filter(Boolean).join(' · ') : data.yLabel, unit),
-          position: unitIndex % 2 ? 'right' : 'left', stacked, beginAtZero: true };
+        // With several units each tick already names its unit, so a title that would only repeat it is left out;
+        // duration ticks carry no unit and keep it.
+        const title = units.length > 1 ? data.yLabel ? [data.yLabel, unit].filter(Boolean).join(' · ')
+          : data.format?.style === 'duration' ? unit : '' : data.yLabel;
+        scales[yAxisID] = { ...axis(title, unit), position: unitIndex % 2 ? 'right' : 'left', stacked, beginAtZero: true };
         if (unitIndex) scales[yAxisID].grid.drawOnChartArea = false;
+        if (unitIndex === 1 && !category) {
+          // The end labels' room is an unseen tick mark, so the ticks are drawn right of it. Chart.js caps each y axis
+          // at a share of half the width; the room is added to that cap so it never squeezes this axis's ticks.
+          Object.assign(scales.y1.grid, { drawTicks: true, tickColor: 'transparent', tickLength: ({ chart }) => endLabelRoom.get(chart) ?? 0 });
+          scales.y1.beforeFit = scale => { scale.maxWidth += endLabelRoom.get(scale.chart) ?? 0; };
+        }
       }
       const values = new Map(points[index].map(point => [point.categoryKey, point.y]));
       const color = colors[index % colors.length];
