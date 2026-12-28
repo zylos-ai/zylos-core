@@ -13,12 +13,12 @@ const runTool = async (file, args, timeout) => {
 };
 
 const macPeerScript = fileURLToPath(new URL('./macos-peer.pl', import.meta.url));
-export async function readMacPeer(socket, script = macPeerScript) {
+export async function readMacPeer(socket, script = macPeerScript, launch = spawn) {
   const wasFlowing = socket.readableFlowing === true;
   let child;
   try {
-    child = spawn('/usr/bin/perl', [script], {
-      env: { HOME: process.env.HOME }, stdio: ['ignore', 'pipe', 'ignore', socket], timeout: 1500, killSignal: 'SIGKILL',
+    child = launch('/usr/bin/perl', [script], {
+      env: {}, stdio: ['ignore', 'pipe', 'ignore', socket], timeout: 1500, killSignal: 'SIGKILL',
     });
   } finally {
     // Node pauses a stream passed as stdio. The helper only queries fd 3.

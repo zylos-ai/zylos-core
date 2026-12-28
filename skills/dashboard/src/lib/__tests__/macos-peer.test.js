@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -275,6 +275,14 @@ test('the Perl probe refuses a changed PID or start time on its second read', ()
   assert.deepEqual(results, [{ complete: 1, pid: 42, start: 100, node: 1, argvDebug: 0 }, null, null]);
 });
 
+function readStubPeer(socket, script) {
+  return readMacPeer(socket, script, (file, args, options) => {
+    assert.deepEqual(options.env, {});
+    // The test child guard requires the isolated HOME even for Perl.
+    return spawn(file, args, { ...options, env: { HOME: process.env.HOME } });
+  });
+}
+
 const evidenceJson = JSON.stringify({ complete: 1, pid, start: started, node: 1, argvDebug: 0 });
 async function stubPerl(root, source, socketPath) {
   const script = join(root, 'peer.pl');
@@ -312,7 +320,7 @@ test('infer receives the entire POST body when the client finishes writing after
     platform: 'darwin',
     run: async () => JSON.stringify(state.apps),
     async macPeer(socket) {
-      const result = await readMacPeer(socket, script);
+      const result = await readStubPeer(socket, script);
       if (++probes === 2 || !result) release(result);
       return result;
     },
@@ -353,11 +361,23 @@ test('infer receives the entire POST body when the client finishes writing after
   assert.equal(probes, 2);
 });
 
+test('a flowing socket reads client data after Perl exits', { timeout: 6000 }, async t => {
+  const { root, path, peer, client } = await pausedSocket(t);
+  const script = await stubPerl(root, 'print q|' + evidenceJson + '|;', path);
+  const received = once(peer, 'data', { signal: AbortSignal.timeout(1500) });
+  void received.catch(() => {});
+  peer.resume();
+  assert.equal(peer.readableFlowing, true);
+  assert.deepEqual(await readStubPeer(peer, script), JSON.parse(evidenceJson));
+  client.write('after Perl');
+  assert.equal((await received)[0].toString(), 'after Perl');
+});
+
 test('Perl gets fd 3 and keeps a paused socket paused', { timeout: 6000 }, async t => {
   const socket = await pausedSocket(t);
   const script = await stubPerl(socket.root, 'print q|' + evidenceJson + '|;', socket.path);
   assert.equal(socket.peer.readableFlowing, false);
-  assert.deepEqual(await readMacPeer(socket.peer, script), JSON.parse(evidenceJson));
+  assert.deepEqual(await readStubPeer(socket.peer, script), JSON.parse(evidenceJson));
   assert.equal(socket.peer.readableFlowing, false);
 });
 
@@ -378,7 +398,7 @@ for (const [name, source] of [
         return '[]';
       },
       async macPeer(peer) {
-        evidence = await readMacPeer(peer, script);
+        evidence = await readStubPeer(peer, script);
         return evidence;
       },
     });
@@ -408,5 +428,5 @@ async function pausedSocket(t) {
   client = net.connect(path);
   [peer] = await connected;
   peer.pause();
-  return { root, peer, path };
+  return { root, peer, path, client };
 }
