@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Uninstalling a component with public web access no longer warns that sandbox web routes could not be reloaded when the sandbox gateway was idle.
 - On macOS, host components can use granted Dashboard capabilities such as inference and speech, and writing component permissions no longer fails with `ENOENT`.
 - Dashboard: on phones, a run at either end of the Scheduled tasks timeline is
   no longer cut off. On the Conversations page, buttons that were still 30 px,

@@ -8,10 +8,18 @@ const exec = promisify(execFile);
 const service = 'sandbox-gateway';
 const unavailable = reason => ({ status: 503, error: 'GATEWAY_RELOAD_FAILED', reason });
 
-export async function gatewayExited() {
+export async function gatewayExited({ runPm2 = exec } = {}) {
   try {
-    const { stdout } = await exec(toolPath('pm2'), ['jlist'], { timeout: 1000, maxBuffer: 2 * 1024 * 1024 });
-    const matches = JSON.parse(stdout).filter(row => row.name === service);
+    const { stdout } = await runPm2(toolPath('pm2'), ['jlist'], { timeout: 1000, maxBuffer: 2 * 1024 * 1024 });
+    // A cold PM2 daemon prints its startup notice before the list.
+    const listStart = stdout.search(/(?:^|\n)\s*\[(?:\s*\{|\s*\])/);
+    if (listStart < 0) return false;
+    const list = JSON.parse(stdout.slice(listStart));
+    // A row without a process name could be the gateway, so the list proves nothing.
+    if (list.some(row => typeof row?.name !== 'string')) return false;
+    const matches = list.filter(row => row.name === service);
+    // The idle gateway is deleted from PM2, so a missing entry means it is not running.
+    if (matches.length === 0) return true;
     return matches.length === 1 && matches[0].pid === 0 && ['stopped', 'errored'].includes(matches[0].pm2_env?.status);
   } catch {
     return false;
