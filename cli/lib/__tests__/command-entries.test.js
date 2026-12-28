@@ -205,3 +205,19 @@ test('rebuilding after interleaved commits publishes the latest complete provide
   assert.match(result.stderr, /beta -- demo-cli/);
   assert.equal(fs.existsSync(f.marker), false);
 });
+
+test('declared dispatch and rebuilding require a matching committed command', t => {
+  const f = fixture(t);
+  const record = f.install('alpha');
+  f.commit({ alpha: record });
+  rebuildCommandEntries(f.root);
+  assert.equal(fs.lstatSync(f.entry).isFile(), true);
+  for (const commandBins of [{}, { 'demo-cli': 'previous' }]) {
+    f.commit({ alpha: { ...record, commandBins } });
+    const result = f.explicit(['--declared', 'alpha', '--', 'demo-cli']);
+    assert.equal(result.status, 125, result.stderr);
+    assert.equal(fs.existsSync(f.marker), false);
+    rebuildCommandEntries(f.root);
+    assert.equal(fs.existsSync(f.entry), false);
+  }
+});

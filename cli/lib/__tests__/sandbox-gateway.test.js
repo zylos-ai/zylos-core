@@ -1675,7 +1675,13 @@ test('sandbox CLI reads status, profiles and denials and applies profile and gat
   t.after(gateway.close);
   const log = t.mock.method(console, 'log', () => {});
   await mkdir(path.join(root, '.zylos'));
-  await writeFile(path.join(root, '.zylos/components.json'), '{"test":{}}');
+  const skillDir = path.join(root, 'test-skill');
+  await mkdir(skillDir);
+  await writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: test\n---\n');
+  await writeFile(path.join(root, '.zylos/components.json'), JSON.stringify({ test: { skillDir } }));
+  const previousExitCode = process.exitCode;
+  t.after(() => { process.exitCode = previousExitCode; });
+  process.exitCode = 0;
   const restart = root => restartSandboxGateway(root, { runPm2: async (command, args) => {
     assert.equal(command, 'pm2');
     if (args[0] !== 'save') assert.deepEqual(args.slice(2), ['--only', 'sandbox-gateway', '--update-env']);
@@ -1689,7 +1695,12 @@ test('sandbox CLI reads status, profiles and denials and applies profile and gat
   assert.deepEqual((await run('denied')).entries, []);
   for (const [command, ...args] of [['auto-upgrade', 'test', 'on'], ['auto-upgrade', 'test', 'off'],
     ['disable', 'test']]) {
-    assert.equal((await run(command, ...args)).status, 200);
+    const result = await run(command, ...args);
+    assert.equal(result.status, 200);
+    if (command === 'disable') {
+      assert.equal(process.exitCode, 0);
+      assert.equal(Object.hasOwn(result, 'commandEntryError'), false);
+    }
     const saved = await run('profile', 'test');
     assert.equal(saved.enabled, command !== 'disable');
     assert.equal(saved.autoUpgrade, args[1] === 'on');

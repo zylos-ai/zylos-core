@@ -663,10 +663,15 @@ test('previous-boot records are removed without consulting process IDs', async t
   assert.deepEqual(released, [f.record.id]);
 });
 
-test('service restart failure retains a receipt and recovery retries the committed version', async t => {
+test('committed upgrade reports entry write failure and restart recovery rebuilds entries', async t => {
   const f = fixture(t);
   const registry = path.join(f.root, '.zylos/components.json');
   const registration = { version: '1.0.0', enabled: true, repo: 'example/demo' };
+  const other = path.join(f.root, '.claude/skills/other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'SKILL.md'), '---\nname: other\n---\n');
+  fs.writeFileSync(path.join(f.live, 'SKILL.md'), '---\nname: demo\n---\n');
+  fs.writeFileSync(path.join(f.staged, 'SKILL.md'), '---\nbin: {demo-cli: version}\n---\n');
   fs.writeFileSync(registry, JSON.stringify({ demo: registration, other: { version: '9' } }));
   Object.assign(f.options, {
     version: '1.1.0',
@@ -681,19 +686,31 @@ test('service restart failure retains a receipt and recovery retries the committ
     assert.equal(fs.existsSync(f.marker), true);
   };
   f.deps.startService = async () => { throw new Error('PM2 unavailable'); };
-  assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, f.deps)).status, 'restart_pending');
+  const entry = path.join(f.root, 'bin/demo-cli');
+  const renameSync = fs.renameSync;
+  const rename = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === entry) throw Object.assign(new Error('entry write failed'), { code: 'ENOSPC' });
+    return renameSync(from, to);
+  });
+  const committed = await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+  rename.mock.restore();
+  assert.equal(committed.status, 'restart_pending');
+  assert.equal(committed.commandEntryError?.code, 'BIN_ENTRY_UPDATE_FAILED');
+  assert.deepEqual(committed.commandEntryError.commands, ['demo-cli']);
+  assert.equal(fs.existsSync(entry), false);
   assert.equal(fs.existsSync(f.marker), false);
   const receipt = path.join(path.dirname(f.marker), 'demo.restart');
   assert.equal(fs.existsSync(receipt), true);
   f.deps.startService = async () => { f.events.push('start'); };
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(fs.existsSync(receipt), false);
+  assert.match(fs.readFileSync(entry, 'utf8'), /--declared demo -- demo-cli/);
   assert.deepEqual(f.notices, []);
   assert.equal(f.events.at(-1), 'start');
   const installed = JSON.parse(fs.readFileSync(registry, 'utf8'));
   assert.deepEqual(installed, {
     demo: {
-      ...registration, version: '1.1.0', commandBins: {},
+      ...registration, version: '1.1.0', commandBins: { 'demo-cli': 'version' },
       source: { type: 'github-release', repo: 'example/demo', ref: 'v1.1.0', refType: 'tag', commit: 'abc123' },
     },
     other: { version: '9' },
