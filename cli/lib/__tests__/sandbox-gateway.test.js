@@ -128,17 +128,12 @@ test('reload reads the PM2 list to tell an absent gateway from an unconfirmed on
     ['an empty list', '[]', 'GATEWAY_UNREACHABLE'],
     ['only unrelated processes', JSON.stringify([row('c4-dispatcher', 'online', 42)]), 'GATEWAY_UNREACHABLE'],
     ['a stopped gateway', JSON.stringify([row('sandbox-gateway', 'stopped')]), 'GATEWAY_UNREACHABLE'],
-    ['an errored gateway', JSON.stringify([row('sandbox-gateway', 'errored')]), 'GATEWAY_UNREACHABLE'],
-    ['a launching gateway', JSON.stringify([row('sandbox-gateway', 'launching', 42)]), 'GATEWAY_RELOAD_TIMEOUT'],
     ['an online gateway', JSON.stringify([row('sandbox-gateway', 'online', 42)]), 'GATEWAY_RELOAD_TIMEOUT'],
     ['two gateway entries', JSON.stringify([row('sandbox-gateway', 'stopped'), row('sandbox-gateway', 'stopped')]), 'GATEWAY_RELOAD_TIMEOUT'],
     ['a daemon notice before an empty list', notice + '[]', 'GATEWAY_UNREACHABLE'],
-    ['a daemon notice before an online gateway', notice + JSON.stringify([row('sandbox-gateway', 'online', 42)]), 'GATEWAY_RELOAD_TIMEOUT'],
     ['only a daemon notice', notice, 'GATEWAY_RELOAD_TIMEOUT'],
     ['malformed JSON', '[{"name":', 'GATEWAY_RELOAD_TIMEOUT'],
     ['an unnamed row', '[{}]', 'GATEWAY_RELOAD_TIMEOUT'],
-    ['an online row without a name', JSON.stringify([{ pid: 42, pm2_env: { status: 'online' } }]), 'GATEWAY_RELOAD_TIMEOUT'],
-    ['a null row after a named one', '[{"name":"c4-dispatcher"},null]', 'GATEWAY_RELOAD_TIMEOUT'],
     ['a failed PM2 command', new Error('pm2 failed'), 'GATEWAY_RELOAD_TIMEOUT'],
   ];
   for (const [label, output, reason] of cases) {

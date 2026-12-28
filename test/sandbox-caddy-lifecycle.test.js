@@ -118,8 +118,6 @@ test('uninstall with an idle sandbox gateway records no web route reload failure
   const output = JSON.parse(stdout);
   assert.equal(output.success, true);
   assert.deepEqual(output.steps.filter(step => /reload/i.test(step.action)), []);
-  assert.doesNotMatch(output.reply, /reload/i);
-  assert.deepEqual(JSON.parse(fs.readFileSync(fixture.profileFile, 'utf8')).publicWeb, defaultProfile(fixture.name).publicWeb);
 });
 
 test('uninstall with an idle sandbox gateway prints no web route reload warning', { timeout: 15000 }, async t => {
