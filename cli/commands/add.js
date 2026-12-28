@@ -847,6 +847,10 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   let entryError;
   try { rebuildCommandEntries(ZYLOS_DIR); }
   catch (cause) { entryError = cause; }
+  const commands = !staged && !entryError ? Object.keys(componentEntry.commandBins) : [];
+  if (!jsonOutput) {
+    for (const command of commands) console.log(`  ${success(`CLI command: ${bold(command)}`)}`);
+  }
   // Host hooks and services started by this install inherit the bin directory.
   if (!staged && Object.keys(componentEntry.commandBins).length) {
     const entries = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
@@ -1009,6 +1013,12 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
 
   if (nextSteps) {
     console.log(`\n${bold('Next:')} ${nextSteps}`);
+  }
+
+  if (commands.length) {
+    console.log(`\n${dim(`Note: Run the following to use ${bold(commands.join(', '))} in this terminal:`)}`);
+    console.log(dim('  export PATH="$HOME/zylos/bin:$PATH"'));
+    console.log(dim('Or restart your terminal for the change to take effect.'));
   }
 
   if (entryError) {

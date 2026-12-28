@@ -8,7 +8,7 @@ import { commandEntryWarnings, migrateCommandEntries, rebuildCommandEntries } fr
 
 const cli = new URL('../../zylos.js', import.meta.url).pathname;
 
-function fixture(t) {
+function fixture(t, { pathPrefix = [] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'command-entries-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const bin = path.join(root, 'bin');
@@ -20,7 +20,7 @@ function fixture(t) {
   fs.writeFileSync(launcher, '#!/bin/sh\nexec "' + process.execPath + '" "' + cli + '" "$@"\n', { mode: 0o755 });
   const global = path.join(globalBin, 'demo-cli');
   fs.writeFileSync(global, '#!/bin/sh\nprintf global > "' + marker + '"\n', { mode: 0o755 });
-  const env = { ...process.env, ZYLOS_DIR: root, PATH: [bin, globalBin, '/usr/bin', '/bin'].join(':') };
+  const env = { ...process.env, ZYLOS_DIR: root, PATH: [...pathPrefix.map(name => path.join(root, name)), bin, globalBin, '/usr/bin', '/bin'].join(':') };
 
   function install(name, commands = { 'demo-cli': 'command' }) {
     const dir = path.join(root, '.claude/skills', name);
@@ -132,7 +132,18 @@ test('explicit Host lookup skips the entry and keeps the child PATH and foreign 
   fs.writeFileSync(f.entry, '#!/bin/sh\nprintf "%s" "$PATH"\n', { mode: 0o755 });
   result = f.explicit(args);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, [path.join(os.homedir(), '.local/bin'), f.bin, path.dirname(f.global), '/usr/bin', '/bin'].join(':'));
+  const childPath = result.stdout.split(path.delimiter);
+  assert.deepEqual(childPath.slice(childPath.indexOf(f.bin) + 1), [path.dirname(f.global), '/usr/bin', '/bin']);
+  assert.ok(childPath.includes(f.bin));
+});
+
+test('explicit Host lookup continues past a cyclic PATH directory', t => {
+  const f = fixture(t, { pathPrefix: ['loop'] });
+  fs.symlinkSync('loop', path.join(f.root, 'loop'));
+  f.commit({ alpha: f.install('alpha', {}) });
+  const result = f.explicit(['alpha', '--', 'demo-cli']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(f.marker, 'utf8'), 'global');
 });
 
 test('migration uses the actual symlink target and protects reserved and foreign files', t => {

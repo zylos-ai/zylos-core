@@ -118,9 +118,8 @@ export function isCoreCommandEntry(root, candidate, registry) {
   if (!eligible(name)) return false;
   try {
     if (fs.realpathSync(path.dirname(candidate)) !== fs.realpathSync(binDir)) return false;
-  } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
-    throw error;
+  } catch {
+    return false;
   }
   const file = path.join(binDir, name);
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });

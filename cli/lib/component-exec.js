@@ -21,7 +21,7 @@ function fail(message, code = 125) {
 }
 
 function printHostShareHint(directory) {
-  console.error('zylos-exec: If the command uses files, put them in ' + directory.replace(/[\r\n]+/g, ' ') + '.');
+  console.error('zylos-exec: If the command uses files, put them in ' + directory.replace(/[\r\n]+/g, ' ') + ' and pass only their filenames.');
 }
 
 function findHostCommand(root, directory, command, registry) {
@@ -36,7 +36,7 @@ function findHostCommand(root, directory, command, registry) {
       return candidate;
     } catch (error) {
       if (error.code === 'EACCES') denied = true;
-      else if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      else if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR' && error.code !== 'ELOOP') throw error;
     }
   }
   throw Object.assign(new Error(command + (denied ? ': permission denied' : ': command not found')),

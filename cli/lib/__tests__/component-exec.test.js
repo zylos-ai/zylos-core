@@ -65,7 +65,7 @@ test('Host exec preserves streams, EOF and a nonzero child exit', t => {
     const result = run(f, args, Buffer.alloc(length));
     assert.equal(result.status, 3);
     assert.equal(result.stdout, length + '\n');
-    assert.equal(result.stderr, 'child stderr\nzylos-exec: If the command uses files, put them in ' + f.share + '.\n');
+    assert.equal(result.stderr, 'child stderr\nzylos-exec: If the command uses files, put them in ' + f.share + ' and pass only their filenames.\n');
   }
 });
 
@@ -282,5 +282,5 @@ test('Host exec forwards SIGTERM and waits for the child to exit', { timeout: 50
   assert.equal(output, 'ready\nreceived\n');
   const signaled = run(f, ['sample', '--', process.execPath, '-e', 'process.kill(process.pid, "SIGTERM")']);
   assert.equal(signaled.status, 128 + os.constants.signals.SIGTERM);
-  assert.equal(signaled.stderr, 'zylos-exec: If the command uses files, put them in ' + f.share + '.\n');
+  assert.equal(signaled.stderr, 'zylos-exec: If the command uses files, put them in ' + f.share + ' and pass only their filenames.\n');
 });

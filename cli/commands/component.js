@@ -218,7 +218,10 @@ export function formatC4Reply(type, data) {
     }
     case 'uninstall': {
       const { component, success, steps, error } = data;
-      if (!success) return `${component} uninstall failed: ${error}`;
+      if (!success) {
+        const label = data.componentCommitted ? 'uninstalled with command entry errors' : 'uninstall failed';
+        return `${component} ${label}: ${error}`;
+      }
       let r = `${component} uninstalled.`;
       if (steps) {
         for (const s of steps) {
@@ -1130,7 +1133,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     } else {
       const failureLabel = result.failedStep === 0 ? 'Upgrade preflight failed' : `Upgrade failed (step ${result.failedStep})`;
       const label = result.componentCommitted ? 'Upgrade committed with command entry errors' : failureLabel;
-      console.error(`\n${error(`${label}: ${result.error}`)}`);
+      console[result.componentCommitted ? 'error' : 'log'](`\n${error(`${label}: ${result.error}`)}`);
 
       if (result.rollback?.performed) {
         console.log(`\n${bold('Auto-rollback performed:')}`);

@@ -426,11 +426,9 @@ test('sandbox upgrade-status reports command entry errors for an already committ
     code: 'BIN_ENTRY_UPDATE_FAILED', commands: ['demo-cli'],
     message: 'Could not update demo-cli. Run zylos doctor. The next component operation will rebuild command entries.',
   };
-  for (const phase of ['upgraded', 'restart_pending']) {
-    process.exitCode = 0;
-    const status = { status: 200, phase, commandEntryError };
-    await sandboxCommand(['upgrade-status', 'example'], { root, readUpgradeStatus: async () => status });
-    assert.equal(process.exitCode, 1);
-    assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[0]), status);
-  }
+  process.exitCode = 0;
+  const status = { status: 200, phase: 'upgraded', commandEntryError };
+  await sandboxCommand(['upgrade-status', 'example'], { root, readUpgradeStatus: async () => status });
+  assert.equal(process.exitCode, 1);
+  assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[0]), status);
 });

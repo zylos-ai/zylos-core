@@ -278,6 +278,9 @@ test('Host upgrade and uninstall report entry write failures after committing re
     assert.equal(result.componentCommitted, true);
     assert.equal(result.code, 'BIN_ENTRY_UPDATE_FAILED');
     assert.match(result.error, /remaining-command/);
+    if (action === 'uninstall') {
+      assert.match(result.reply, /uninstalled with command entry errors.*zylos doctor/);
+    }
     const registration = JSON.parse(fs.readFileSync(componentsFile, 'utf8'));
     assert.equal(registration[component]?.version, action === 'upgrade' ? '2.0.0' : undefined);
     assert.equal(registration[other].version, '1.0.0');

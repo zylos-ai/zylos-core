@@ -49,21 +49,6 @@ describe('zylos add next-steps', () => {
   // which the install flow hands to the agent. Run it when the add output in
   // cli/commands/add.js or SKILL.md parsing in cli/lib/skill.js changes; it can
   // be skipped otherwise.
-  it('exits nonzero and keeps the installation when command entries cannot be written', () => {
-    const fixture = makeFixture('entry-failure', 'bin: {fixture-cli: command.sh}\n');
-    fs.writeFileSync(path.join(fixture.root, fixture.target, 'command.sh'), '#!/bin/sh\nexit 0\n');
-    const bin = path.join(fixture.zylosDir, 'bin');
-    fs.writeFileSync(bin, 'user file');
-    const output = runAddJson(fixture, 1);
-    assert.equal(output.success, false);
-    assert.equal(output.code, 'BIN_ENTRY_UPDATE_FAILED');
-    assert.match(output.error, /fixture-cli.*zylos doctor.*next component operation/);
-    assert.equal(fs.readFileSync(bin, 'utf8'), 'user file');
-    const registry = JSON.parse(fs.readFileSync(path.join(fixture.zylosDir, '.zylos/components.json'), 'utf8'));
-    assert.deepEqual(registry['entry-failure'].commandBins, { 'fixture-cli': 'command.sh' });
-    assert.ok(fs.existsSync(path.join(output.skillDir, 'command.sh')));
-  });
-
   it('reports top-level next-steps in skill.nextSteps and the reply', () => {
     const fixture = makeFixture('top-level-steps', 'next-steps: "Ask the user for the verification token, then pm2 restart zylos-top"\n');
     const output = runAddJson(fixture);
@@ -99,5 +84,25 @@ describe('zylos add next-steps', () => {
 
   it('hands off setup hooks after direct Host JSON install without required configuration', () => {
     checkSetupHandoff(false);
+  });
+});
+
+// Run in an isolated test root. Covers the JSON and exit-status boundary when
+// registration commits and command entry publication fails. Run for changes
+// to add, registry publication or entry rebuilding. Skip for unrelated changes.
+describe('zylos add command entry publication', () => {
+  it('exits nonzero and keeps the installation when command entries cannot be written', () => {
+    const fixture = makeFixture('entry-failure', 'bin: {fixture-cli: command.sh}\n');
+    fs.writeFileSync(path.join(fixture.root, fixture.target, 'command.sh'), '#!/bin/sh\nexit 0\n');
+    const bin = path.join(fixture.zylosDir, 'bin');
+    fs.writeFileSync(bin, 'user file');
+    const output = runAddJson(fixture, 1);
+    assert.equal(output.success, false);
+    assert.equal(output.code, 'BIN_ENTRY_UPDATE_FAILED');
+    assert.match(output.error, /fixture-cli.*zylos doctor.*next component operation/);
+    assert.equal(fs.readFileSync(bin, 'utf8'), 'user file');
+    const registry = JSON.parse(fs.readFileSync(path.join(fixture.zylosDir, '.zylos/components.json'), 'utf8'));
+    assert.deepEqual(registry['entry-failure'].commandBins, { 'fixture-cli': 'command.sh' });
+    assert.ok(fs.existsSync(path.join(output.skillDir, 'command.sh')));
   });
 });
