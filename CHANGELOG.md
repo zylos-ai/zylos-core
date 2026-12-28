@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Weekly memory tidy can now condense oversized pages with a missing blank line
+  after the header or an oversized header.
+
 ## [1.3.3] - 2026-12-28
 
 Patch release on top of 1.3.2. In multi-session mode, a new Dashboard
