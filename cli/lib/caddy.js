@@ -77,6 +77,8 @@ const hostPortsComment = '# zylos-host-ports';
  *
  * @param {string} componentName
  * @param {Array} httpRoutes - Array of { path, type, target, strip_prefix? }
+ * @param {boolean} [publicWeb] - Include the public web grant header on sandbox routes.
+ * @param {Object<string, number|null>} [hostPorts] - Host ports by route path, with null for unknown ports. An empty record is valid.
  * @returns {string} Caddy configuration snippet with zylos markers
  */
 export function generateManualRouteSnippet(componentName, httpRoutes, publicWeb, hostPorts) {

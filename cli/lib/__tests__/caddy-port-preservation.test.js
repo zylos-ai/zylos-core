@@ -435,6 +435,19 @@ test('reconcilePublicWebRoutes restores the custom Host port on disk', t => {
   assertHostPort(read(), fooRoute, 9090);
 });
 
+test('direct sandbox install with public web records an empty Host port map', t => {
+  const { read, apply } = caddyFixture(t);
+  assert.equal(apply(fooManifest, publicFoo).success, true);
+  assert.deepEqual(recordedPorts(read()), {});
+  assert.match(routeLines(read()), /reverse_proxy "unix\/.*\/foo\.sock"/);
+
+  const result = apply(fooManifest);
+  assert.equal(result.success, true);
+  assertHostPort(read(), fooRoute, 8080);
+  assert.equal(result.portSource, 'default');
+  assert.doesNotMatch(result.notice ?? '', /Could not determine the existing port/);
+});
+
 test('direct sandbox install with no previous routes or public web leaves no block', t => {
   const { read, apply } = caddyFixture(t);
   const original = read();
