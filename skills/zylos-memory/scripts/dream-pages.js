@@ -36,7 +36,7 @@ function candidateIdentifiers({ matter = '', text, source }) {
 }
 
 export function candidatePages(pages) {
-  const body = pages.map(page => normalize(page.text.replace(/^[\s\S]*?\r?\n\s*\r?\n/, '')));
+  const body = pages.map(page => normalize(splitHeader(page.text).body));
   const hits = new Map();
   function counts(term) {
     if (!hits.has(term)) {
@@ -191,8 +191,9 @@ function pairsFor(pages) {
 }
 
 function splitHeader(text) {
-  const blank = /\r?\n[ \t]*\r?\n/.exec(text);
-  return blank ? { header: text.slice(0, blank.index), body: text.slice(blank.index + blank[0].length) } : { header: text, body: '' };
+  const boundary = /\r?\n(?:[ \t]*\r?\n|(?=## ))/.exec(text);
+  if (!boundary) return { header: text, body: '' };
+  return { header: text.slice(0, boundary.index), body: text.slice(boundary.index + boundary[0].length) };
 }
 
 function largePages(root) {

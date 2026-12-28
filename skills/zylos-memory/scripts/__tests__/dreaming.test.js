@@ -414,6 +414,51 @@ test('candidate search ranks shared identifiers by rarity and ignores ordinary n
   ]);
 });
 
+test('candidate search includes body identifiers after a heading with no separator', () => {
+  const relative = 'reference/projects/missing-separator.md';
+  const text = pageText('Fixture', 'active', '2026-11-20', 'META-8219',
+    'BODY-8218 is recorded here.\n\nMore details.').replace('\n\n## Current', '\n## Current');
+  const search = candidatePages([{ relative, text }]);
+  assert.deepEqual(search({ text: 'BODY-8218', source: '' }), [`${relative} (body 8218)`]);
+  assert.deepEqual(search({ text: 'META-8219', source: '' }), []);
+});
+
+for (const { label, newline, description } of [
+  { label: 'LF', newline: '\n', description: [] },
+  { label: 'multiline Description', newline: '\n', description: ['- **Description:** A fixture', '  with a continuation'] },
+  { label: 'CRLF', newline: '\r\n', description: [] },
+]) {
+  test(`weekly tidy restores a missing separator (${label})`, async t => {
+    const { root, read } = fixture(t);
+    const ref = 'reference/projects/missing-separator.md';
+    const header = ['# Fixture', '<!-- zylos:entry kind=projects -->', '- **Status:** active',
+      '- **Updated:** 2026-11-20', '- **Keys:** fixture', ...description].join(newline);
+    const body = ['## Current', 'x'.repeat(27 * 1024), '', '## Results', 'Old result', ''].join(newline);
+    const original = header + newline + body;
+    const rewrittenBody = '## Current\nRewritten body';
+    createPage(root, ref, original);
+    rebuild(root);
+    const inputs = [];
+    const stats = { merged: 0, archived: 0, condensed: 0, condenseFailed: 0 };
+    const { warnings } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(),
+      repair: () => [], call: async () => tidy, stats,
+      condense: async (input, check) => {
+        inputs.push(input);
+        assert.equal(read(`memory/archive/dreaming/2026-11-22/${ref}`), original);
+        return check(rewrittenBody);
+      },
+    });
+    assert.equal(inputs.length, 1);
+    const budget = 24576 - Buffer.byteLength(header) - 3;
+    assert.match(inputs[0], new RegExp(`^Body size limit: ${budget} bytes`, 'm'));
+    assert.ok(inputs[0].endsWith(`## Header (kept as is by the script)\n${header}\n\n## Body\n${body}`));
+    assert.doesNotMatch(inputs[0], /header to rewrite/i);
+    assert.deepEqual(warnings, []);
+    assert.equal(stats.condensed, 1);
+    assert.equal(read(`memory/${ref}`), `${header}\n\n${rewrittenBody}\n`);
+  });
+}
+
 test('weekly tidy reviews once, archives by refreshed status, then condenses each large page in its own call', async t => {
   const { root, read } = fixture(t);
   const ref = name => `reference/projects/${name}.md`;
