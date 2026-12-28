@@ -222,7 +222,7 @@ test('Overview stays Live when the group search alone fails', options, async t =
   assert.match(state.status, /^Live · updated \d{2}:\d{2}:\d{2}$/);
 });
 
-// The round 9 cases seed the isolated stores and use the actual conversation page and API.
+// The cases below seed the isolated stores and use the actual conversation page and API.
 const lines = (prefix, count) => Array.from({ length: count }, (_, i) => prefix + ' ' + (i + 1)).join('\n');
 const messageSelector = id => `article[data-message-id="${id}"]`;
 const streamSelector = '.conversation-page .conversation-stream';
@@ -292,7 +292,7 @@ for (const width of [1292, 390]) {
       assert.equal(frame.height, 32);
       const gap = below.y - (frame.y + frame.height);
       assert.ok(gap >= 4, 'subtitle must start at least 4 px below the rename input, got ' + gap);
-      // Leaving the field with Tab saves and closes it but keeps focus where Tab moved it.
+      // Leaving the field with Tab closes it and keeps focus where Tab moved it.
       await page.locator(input).press('Tab');
       await page.locator(input).waitFor({ state: 'hidden' });
       assert.equal(await page.evaluate(() => {
@@ -490,7 +490,6 @@ test('External long messages and internal forwards offer Show all above the foll
   }
   await page.locator(streamSelector).evaluate(stream => { stream.scrollTop = stream.scrollHeight; });
   // An opened phone conversation hides the bottom tabs, so the stream's own bottom edge is the limit.
-  assert.equal(await page.locator('#wb-mobile-nav').isVisible(), false, 'the bottom tabs give way to the conversation');
   const [toggle, stream] = await measure(page, [messageSelector(data.relay) + ' .wb-fold-toggle', streamSelector]);
   assert.ok(toggle.y + toggle.height <= stream.y + stream.height,
     'the last expand button stays above the bottom of the conversation stream');

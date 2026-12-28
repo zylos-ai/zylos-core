@@ -17,7 +17,7 @@
   --fs-page: 24px; --lh-page: 32px;
   --fs-metric: 40px; --lh-metric: 44px;
   --fs-metric-phone: 32px; --lh-metric-phone: 36px;
-  /* Older names, each mapped onto the scale above so no page uses an off-scale size. */
+  /* Older names, each mapped onto the scale above so pages that use them stay on it. */
   --fs-micro: var(--fs-support);
   --fs-tiny: var(--fs-support);
   --fs-badge: var(--fs-support);

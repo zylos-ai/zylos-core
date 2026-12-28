@@ -446,7 +446,9 @@ export function mountConversationPage({
   const saveRename = (focus = true) => {
     const s = currentSnapshot;
     if (!renaming) return;
-    if (s.canRename && !s.loading && !s.sending && renameInput.value.trim() !== nameOf(s.conversation)) {
+    if (s.canRename && renameInput.value.trim() !== nameOf(s.conversation)) {
+      // While the conversation loads or a message is sending, keep the field open so the typed name is not lost.
+      if (s.loading || s.sending) return;
       void state.rename(renameInput.value.trim() || null);
     }
     closeRename(focus);
@@ -456,14 +458,15 @@ export function mountConversationPage({
     saveRename();
   });
   renameInput.addEventListener('keydown', event => {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault();
       event.stopPropagation();
       closeRename();
     }
   });
   renameInput.addEventListener('blur', () => {
-    if (renaming) saveRename(false);
+    // Switching to another window also blurs the field; the field keeps its text and gets focus back on return.
+    if (renaming && document.hasFocus()) saveRename(false);
   });
   const notices = node('div', undefined, 'conversation-notices');
   const accessNotice = node('p', undefined, 'chat-notice conversation-single-warning'),
