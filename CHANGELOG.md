@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Weekly memory tidy can now condense oversized pages whose header is followed
+  directly by a section heading. It also shortens very long headers while
+  keeping the title, Status, and Updated.
+
 ## [1.3.3] - 2026-12-28
 
 Patch release on top of 1.3.2. In multi-session mode, a new Dashboard
