@@ -1,3 +1,6 @@
+import { EventEmitter } from 'node:events';
+import { requestHostUpgrade } from '../../../../cli/lib/sandbox/host-upgrade-request.js';
+import { upgradeRestartState } from '../../../../test/helpers/upgrade-restart-state.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -81,6 +84,35 @@ for (const [label, grants, expectedMode] of [
     assert.doesNotMatch(check.logs.join('\n'), /failed to read autoUpgrade/);
   });
 }
+
+test('the real Host guard defers daily upgrades and reminders until Core restarts finish', async t => {
+  const launch = t.mock.fn(() => {
+    const child = new EventEmitter();
+    child.unref = () => {};
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  });
+  const check = fixture(t, {
+    readAutoUpgrade: undefined,
+    latestTag: repo => ({ version: repo === 'test/example' ? '1.1.0' : '1.0.0' }),
+    requestHost: (name, root) => requestHostUpgrade(name, { root, launch, checkLock: () => ({ locked: false }) }),
+  });
+  const directory = path.join(check.root, 'sandbox/profiles/components');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const { profile } = previewComponentProfile(check.root, 'example', check.root, null);
+  fs.writeFileSync(path.join(directory, 'example.json'), JSON.stringify({ ...profile, enabled: false, autoUpgrade: true }), { mode: 0o600 });
+
+  const clear = upgradeRestartState(check.root);
+  await check.run();
+  assert.equal(launch.mock.callCount(), 0);
+  assert.deepEqual(check.reminders, []);
+  assert.match(check.logs.join('\n'), /automatic upgrade for example was not started \(UPGRADE_IN_PROGRESS\)/);
+  clear();
+  await check.run();
+  assert.equal(launch.mock.callCount(), 1);
+  assert.deepEqual(check.reminders, []);
+  assert.equal(check.readState().example.autoStarted, '1.1.0');
+});
 
 for (const mode of ['host', 'sandbox']) {
   test(`the daily check starts an opted-in ${mode} upgrade and only reminds about Core`, async t => {

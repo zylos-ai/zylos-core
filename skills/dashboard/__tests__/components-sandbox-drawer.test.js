@@ -808,14 +808,19 @@ test('a refused switch shows its reason in both locales and keeps the dialog ope
   t.mock.timers.enable({ apis: ['setTimeout'] });
   // Each refusal as the route sends it: invalid_request is a bare string, the others carry a code and a message.
   const refusals = [[400, 'invalid_request'], [409, 'already_sandboxed'], [409, 'switch_items_changed'],
-    [400, 'unknown_item'], [409, 'operation_in_progress'], [409, 'UPGRADE_IN_PROGRESS'], [409, 'core_upgrade_in_progress'],
+    [400, 'unknown_item'], [409, 'operation_in_progress'], [409, 'UPGRADE_IN_PROGRESS'], [409, 'UPGRADE_IN_PROGRESS', { phase: 'install' }, 'wb.cs.sbx.err.core_upgrading'],
+    [409, 'UPGRADE_IN_PROGRESS', { phase: 'restart', waiting: 2 }, 'wb.cs.sbx.err.core_upgrading'],
+    [503, 'UPGRADE_STATE_UNREADABLE', {}, 'result.upgrade_state_unreadable'],
     [502, 'switch_start_failed']];
   for (const lang of ['en', 'zh']) {
     // Real messages: an error code is shown by its own text only when the page has a translation for it.
-    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
-    for (const [status, code] of refusals) {
-      assert.ok(messages[`wb.cs.sbx.err.${code}`], `${lang} ${code}`);
-      const body = code === 'invalid_request' ? { error: code } : { error: { code, message: `Core text for ${code}` } };
+    const messages = Object.assign(
+      JSON.parse(readFileSync(new URL(`../public/i18n/${lang}.json`, import.meta.url), 'utf8')),
+      JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8')),
+    );
+    for (const [status, code, details, key = `wb.cs.sbx.err.${code}`] of refusals) {
+      assert.ok(messages[key], `${lang} ${key}`);
+      const body = code === 'invalid_request' ? { error: code } : { error: { code, message: `Core text for ${code}`, ...details } };
       const f = drawer(switchDetail(), { allowDialogs: true, t: key => messages[key] ?? key,
         postAnswer: () => ({ ok: false, status, body }) });
       await f.ui.openComponent('openmax');
@@ -824,7 +829,7 @@ test('a refused switch shows its reason in both locales and keeps the dialog ope
       change(f.checkbox(allNodes(dialog.content).find(el => el.classList.contains('cs-sbx-warn'))), true);
       dialog.ok.dispatch('click');
       await tick();
-      assert.equal(dialog.result.textContent, messages[`wb.cs.sbx.err.${code}`], `${lang} ${code}`);
+      assert.equal(dialog.result.textContent, messages[key], `${lang} ${key}`);
       assert.equal(dialog.closed, false);
       assert.equal(dialog.ok.disabled, false);
       assert.ok(buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']));

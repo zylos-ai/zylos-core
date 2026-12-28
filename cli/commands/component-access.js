@@ -7,7 +7,7 @@ import { runComponentSetup } from '../lib/component-setup.js';
 import { parseSkillMd } from '../lib/skill.js';
 import { assertComponentAdmission } from '../lib/sandbox/admission.js';
 import { componentSandboxSelected } from '../lib/sandbox/component-command.js';
-import { assertNoCoreUpgrade } from '../lib/upgrade-admission.js';
+import { assertNoUpgrade, upgradeErrorDetails } from '../lib/upgrade-block.js';
 import { loadComponents } from '../lib/components.js';
 import { hostComponentGrants } from '../lib/sandbox/host-component.js';
 import { readComponentProfile, validateSandboxName } from '../lib/sandbox/profile.js';
@@ -130,7 +130,7 @@ function setupComponent(args) {
     if (!values || typeof values !== 'object' || Array.isArray(values)) {
       throw new Error('Setup input must be a JSON object.');
     }
-    assertNoCoreUpgrade(ZYLOS_DIR);
+    assertNoUpgrade({ zylosDir: ZYLOS_DIR });
     assertComponentAdmission(ZYLOS_DIR, name);
     const skillDir = installed(ZYLOS_DIR, name);
     const fm = parseSkillMd(skillDir)?.frontmatter ?? {};
@@ -160,6 +160,7 @@ function setupComponent(args) {
     process.exitCode = 1;
     console.log(JSON.stringify({
       action: 'setup', component: name, success: false, error: error.code ?? 'setup_failed', message: error.message,
+      ...upgradeErrorDetails(error),
     }, null, 2));
   }
 }

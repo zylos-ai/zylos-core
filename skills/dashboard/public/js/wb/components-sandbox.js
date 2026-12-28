@@ -79,6 +79,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       return error.field ? t('wb.cs.sbx.err.invalid', { field: error.field, detail }) :
         t('wb.cs.sbx.err.invalidDetail', { detail });
     }
+    if (code === 'UPGRADE_IN_PROGRESS' && error.phase !== undefined) return t('wb.cs.sbx.err.core_upgrading');
+    if (code === 'UPGRADE_STATE_UNREADABLE') return t('result.upgrade_state_unreadable');
     if (code && t(`wb.cs.sbx.err.${code}`) !== `wb.cs.sbx.err.${code}`) return t(`wb.cs.sbx.err.${code}`);
     return (typeof error === 'object' && error?.message) || t('wb.cs.err.generic');
   };

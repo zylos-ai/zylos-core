@@ -74,7 +74,7 @@ const FAILURES = {
   switch_not_eligible: 'This component cannot switch to Sandbox.',
   already_sandboxed: 'This component is already assigned to the sandbox.',
   operation_in_progress: 'A component operation is already in progress.',
-  core_upgrade_in_progress: 'Core is being upgraded.',
+  UPGRADE_STATE_UNREADABLE: 'Cannot verify Core upgrade state. Retry when the state is readable.',
   bin_conflict: 'A host command with the same name already exists.',
   switch_items_changed: 'The sandbox permissions changed. Review them again.',
   switch_start_failed: 'The sandbox switch worker did not start.',
@@ -89,6 +89,25 @@ const RELOAD_MESSAGE = {
 
 function fail(res, status, code, extra = {}) {
   sendJson(res, status, { error: { code, message: FAILURES[code] ?? code, ...extra } });
+}
+
+function failAdmission(res, { code, phase, waiting }) {
+  if (code === 'UPGRADE_STATE_UNREADABLE') {
+    fail(res, 503, code);
+    return true;
+  }
+  if (code === 'UPGRADE_IN_PROGRESS') {
+    fail(res, 409, code, {
+      ...(phase !== undefined && { phase, message: 'Core is being upgraded.' }),
+      ...(waiting !== undefined && { waiting }),
+    });
+    return true;
+  }
+  if (code === 'operation_in_progress') {
+    fail(res, 409, code);
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -232,7 +251,8 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       }
     }
     catch (error) {
-      if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress', 'core_upgrade_in_progress', 'bin_conflict', 'sandbox_switch_required'].includes(error.code)) throw error;
+      if (failAdmission(res, error)) return;
+      if (!['bin_conflict', 'sandbox_switch_required'].includes(error.code)) throw error;
       fail(res, 409, error.code);
       return;
     }
@@ -503,9 +523,8 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
           request: { approval: preview.approvalDigest, decline },
         });
       } catch (error) {
-        if (!['operation_in_progress', 'UPGRADE_IN_PROGRESS', 'core_upgrade_in_progress'].includes(error.code)) throw error;
-        fail(res, 409, error.code);
-        return true;
+        if (failAdmission(res, error)) return true;
+        throw error;
       }
       const respondAccepted = () => {
         const operation = operations.read(zylosDir, name);
@@ -540,9 +559,8 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       // restart
       try { await withAdmission(name); }
       catch (error) {
-        if (!['UPGRADE_IN_PROGRESS', 'operation_in_progress', 'core_upgrade_in_progress'].includes(error.code)) throw error;
-        fail(res, 409, error.code);
-        return true;
+        if (failAdmission(res, error)) return true;
+        throw error;
       }
       const service = (await frontmatter(name, registry[name]))?.lifecycle?.service?.name;
       if (typeof service !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(service)) {
@@ -554,7 +572,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         await restartService(service);
       }
       catch (error) {
-        if (['UPGRADE_IN_PROGRESS', 'operation_in_progress', 'core_upgrade_in_progress'].includes(error.code)) { fail(res, 409, error.code); return true; }
+        if (failAdmission(res, error)) return true;
         log(`[sandbox] restart_failed ${service}: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
       const saved = savedProfile(res, name);
       if (!saved) return true;

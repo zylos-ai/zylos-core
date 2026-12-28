@@ -1,3 +1,4 @@
+import { upgradeRestartState } from '../../../test/helpers/upgrade-restart-state.js';
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -28,6 +29,25 @@ import { repairComponentProfiles } from '../sandbox/profile-upgrade.js';
 import { dashboardRequestDecision } from '../sandbox/dashboard-policy.js';
 import { allows } from '../sandbox/policy.js';
 
+test('pending Core restarts prevent writing a changed profile until cleared', { skip: process.platform !== 'linux' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-restart-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'sandbox/profiles/components/example.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const original = JSON.stringify(defaultProfile('example'));
+  fs.writeFileSync(file, original, { mode: 0o600 });
+  const clear = upgradeRestartState(root);
+  const update = () => updateSandboxProfile(root, 'example', { autoUpgrade: true }, {
+    needed: async () => false,
+    health: async () => ({ status: 503 }),
+  });
+  await assert.rejects(update(), { code: 'UPGRADE_IN_PROGRESS', phase: 'restart', waiting: 2 });
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  clear();
+  assert.equal((await update()).profile.autoUpgrade, true);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).autoUpgrade, true);
+});
+
 for (const coreUpgradeAlreadyActive of [true, false]) {
   const timing = coreUpgradeAlreadyActive ? 'before profile admission' : 'after the first admission check';
   test('profile update refuses a Core upgrade that starts ' + timing, { skip: process.platform !== 'linux' }, async t => {
@@ -49,7 +69,7 @@ for (const coreUpgradeAlreadyActive of [true, false]) {
     await assert.rejects(updateSandboxProfile(root, 'example', { autoUpgrade: true }, {
       needed: async () => false,
       health: async () => ({ status: 503 }),
-    }), { code: 'core_upgrade_in_progress', status: 409 });
+    }), { code: 'UPGRADE_IN_PROGRESS', phase: 'install' });
     assert.deepEqual(fs.readFileSync(file), before);
     const lock = path.join(root, 'sandbox/admission/example.lock');
     assert.equal(fs.existsSync(lock), !coreUpgradeAlreadyActive);

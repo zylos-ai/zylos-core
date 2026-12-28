@@ -1,3 +1,4 @@
+import { upgradeRestartState } from '../../../test/helpers/upgrade-restart-state.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -80,9 +81,21 @@ test('Core upgrade admission refuses a new operation and preserves the previous 
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   fs.writeFileSync(marker, '{}');
   assert.throws(() => begin(root, name, { ...input, opId: 'switch-new' }), {
-    code: 'core_upgrade_in_progress', status: 409,
+    code: 'UPGRADE_IN_PROGRESS', phase: 'install',
   });
   assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
+test('pending Core restarts prevent a new operation record until cleared', t => {
+  const { root, file } = fixture(t);
+  const clear = upgradeRestartState(root);
+  assert.throws(() => begin(root, name, input), {
+    code: 'UPGRADE_IN_PROGRESS', phase: 'restart', waiting: 2,
+  });
+  assert.equal(fs.existsSync(file), false);
+  clear();
+  assert.equal(begin(root, name, input).opId, input.opId);
+  assert.equal(read(root, name).opId, input.opId);
 });
 
 test('claim and expiry accept only the pending operation with the matching ID', async t => {
