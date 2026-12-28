@@ -87,9 +87,10 @@ describe('zylos add next-steps', () => {
   });
 });
 
-// Run in an isolated test root. Covers the JSON and exit-status boundary when
-// registration commits and command entry publication fails. Run for changes
-// to add, registry publication or entry rebuilding. Skip for unrelated changes.
+// Uses a temporary ZYLOS_DIR and inherits the caller's HOME. The fixture writes
+// no files under HOME outside that test root and starts no services. Covers the
+// JSON and exit status when registration commits and entry publication fails.
+// Run for changes to add, registry publication or entry rebuilding. Skip otherwise.
 describe('zylos add command entry publication', () => {
   it('exits nonzero and keeps the installation when command entries cannot be written', () => {
     const fixture = makeFixture('entry-failure', 'bin: {fixture-cli: command.sh}\n');
@@ -99,6 +100,7 @@ describe('zylos add command entry publication', () => {
     const output = runAddJson(fixture, 1);
     assert.equal(output.success, false);
     assert.equal(output.code, 'BIN_ENTRY_UPDATE_FAILED');
+    assert.equal(output.componentCommitted, true);
     assert.match(output.error, /fixture-cli.*zylos doctor.*next component operation/);
     assert.equal(fs.readFileSync(bin, 'utf8'), 'user file');
     const registry = JSON.parse(fs.readFileSync(path.join(fixture.zylosDir, '.zylos/components.json'), 'utf8'));

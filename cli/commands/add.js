@@ -833,11 +833,11 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
     skillDir,
     dataDir,
     source: recordedSource(resolved.source, acquired),
-    commandBins: commandDeclarations(skillDir) ?? {},
   };
   if (branch) componentEntry.branch = branch;
   if (resolved.deliveredVia) componentEntry.deliveredVia = resolved.deliveredVia;
   try {
+    componentEntry.commandBins = commandDeclarations(skillDir) ?? {};
     registerProvider(resolved.name, readProvides(skillDir), () => updateComponentRegistry({ set: { [resolved.name]: componentEntry } }));
   } catch (err) {
     cleanup(skillDir);
@@ -920,7 +920,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
       action: 'add',
       component: resolved.name,
       success: !entryError,
-      ...(entryError && { code: entryError.code, error: entryError.message }),
+      ...(entryError && { code: entryError.code, error: entryError.message, componentCommitted: true }),
       version: componentVersion,
       branch: branch || null,
       skillDir,

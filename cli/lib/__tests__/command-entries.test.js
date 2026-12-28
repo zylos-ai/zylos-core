@@ -232,3 +232,23 @@ test('declared dispatch and rebuilding require a matching committed command', t 
     assert.equal(fs.existsSync(f.entry), false);
   }
 });
+
+test('legacy component names leave old links alone and allow other commands to run', t => {
+  const f = fixture(t);
+  const normal = f.install('alpha');
+  const { skillDir } = f.install('MyTool', { 'old-cli': 'command', 'demo-cli': 'command' });
+  const legacyTarget = path.join(skillDir, 'command');
+  const legacyLink = path.join(f.bin, 'old-cli');
+  fs.symlinkSync(legacyTarget, legacyLink);
+  f.commit({ MyTool: { skillDir, bin: { 'old-cli': legacyLink } }, alpha: normal });
+
+  migrateCommandEntries(f.root);
+  assert.equal(fs.readlinkSync(legacyLink), legacyTarget);
+  assert.equal(fs.lstatSync(f.entry).isFile(), true);
+  const result = f.run(f.entry);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(f.marker, 'utf8'), path.join(f.root, 'workspace/share/alpha') + '\n');
+  assert.deepEqual(commandEntryWarnings(f.root), [
+    'Unsupported component name "MyTool". Core command entries and explicit component exec are unavailable.',
+  ]);
+});

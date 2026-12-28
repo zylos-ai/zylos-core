@@ -36,9 +36,10 @@ export function commandProviders(root, registry, onlyCommand) {
   const commands = new Map();
   for (const component of Object.keys(registry).sort()) {
     const record = registry[component];
-    if (!validIdentifier(component) || !record || typeof record !== 'object' || Array.isArray(record)) {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
       throw new Error('Invalid component registration for ' + JSON.stringify(component));
     }
+    if (!validIdentifier(component)) continue;
     const directory = componentSkillDirectory(root, component, record);
     const bins = commandDeclarations(directory);
     if (!bins && record.type === 'ai') continue;
@@ -83,7 +84,7 @@ function legacyEntry(binDir, file, name, registry, stat) {
   if (!stat?.isSymbolicLink()) return false;
   const target = path.resolve(binDir, fs.readlinkSync(file));
   return Object.entries(registry).some(([component, record]) => {
-    if (record?.bin?.[name] !== file) return false;
+    if (!validIdentifier(component) || record?.bin?.[name] !== file) return false;
     const directory = componentSkillDirectory(path.dirname(binDir), component, record);
     try {
       const realDirectory = fs.realpathSync(directory);
@@ -102,7 +103,7 @@ export function migrateCommandEntries(root) {
     throw new Error(error.message + '. ' + recoveryHint, { cause: error });
   }
   const set = Object.fromEntries(Object.entries(registry)
-    .filter(([, record]) => record.commandBins === undefined)
+    .filter(([component, record]) => validIdentifier(component) && record.commandBins === undefined)
     .map(([name, record]) => [name, {
       ...record, commandBins: commandDeclarations(componentSkillDirectory(root, name, record)) ?? {},
     }]));
@@ -148,7 +149,8 @@ function reconcile(root, { write = false, registry = readCommandRegistry(root), 
     if (error.code !== 'ENOENT') throw error;
     files = [];
   }
-  const warnings = [];
+  const warnings = Object.keys(registry).filter(component => !validIdentifier(component)).sort().map(component =>
+    'Unsupported component name ' + JSON.stringify(component) + '. Core command entries and explicit component exec are unavailable.');
   const failures = [];
   const failedCommands = [];
   for (const name of new Set([...commands.keys(), ...files.filter(eligible)])) {
