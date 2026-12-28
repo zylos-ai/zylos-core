@@ -260,6 +260,11 @@ test('axis titles of a multi-unit chart only repeat the unit when the ticks do n
   const duration = twoUnits();
   duration.data.format = { style: 'duration' };
   assert.deepEqual(titles(duration), ['USD', '次']);
+  // Time-series bars print the unit on their ticks the same way.
+  const bars = twoUnits();
+  bars.data.xType = 'category';
+  for (const series of bars.data.series) series.points = series.points.map((point, index) => ({ ...point, x: `w${index}` }));
+  assert.deepEqual(titles(bars), [null, null]);
   const single = { type: 'time_series', data: { xType: 'number', yLabel: 'Cost', yUnit: 'USD', series: [series('a', [1, 2])] } };
   assert.deepEqual(titles(single), ['Cost']);
 });
@@ -276,28 +281,31 @@ test('a one-unit line chart keeps the end label room as right padding', () => {
 });
 
 test('the room right of the plot follows the visible end labels on every update', () => {
-  const { chart, drawn } = renderChart(twoUnits({ spend: [120, 250, 1298] }), 680);
+  const block = twoUnits({ spend: [120, 250, 12345678] });
+  const { chart, drawn } = renderChart(block, 680);
   const room = () => {
     const y1 = chart.scales.y1, ticks = drawn().filter(text => tickFont(text) && inside(text, y1));
     return Math.round(Math.min(...ticks.map(text => text.left)) - y1.left - 8);
   };
-  const wide = Math.ceil(emWidth('1,298 USD', '600 12px x') + 14), narrow = Math.ceil(emWidth('30 次', '600 12px x') + 14);
+  const labelRoom = text => Math.ceil(emWidth(text, '600 12px x') + 14);
+  const wide = labelRoom('12,345,678 USD'), narrow = labelRoom('30 次');
   assert.equal(room(), wide);
   // Hiding the only line on the right-hand axis keeps the room there, sized for the line still shown.
   chart.setDatasetVisibility(1, false); chart.update('none');
   assert.equal(room(), wide);
   chart.setDatasetVisibility(1, true); chart.setDatasetVisibility(0, false); chart.update('none');
   assert.equal(room(), narrow);
-  // A theme or language change replaces the options and keeps the room.
-  chart.options = conversationChartConfig(twoUnits({ spend: [120, 250, 1298] }), { locale: 'en-US', text: '#d0d7de' }).options;
-  chart.update('none');
-  assert.equal(room(), narrow);
   chart.setDatasetVisibility(0, true); chart.update('none');
   assert.equal(room(), wide);
+  // A theme or language change replaces the options; the room is sized for the labels in the new language.
+  const indian = labelRoom('1,23,45,678 USD');
+  assert.notEqual(indian, wide);
+  chart.options = conversationChartConfig(block, { locale: 'en-IN', text: '#d0d7de' }).options;
+  chart.update('none');
+  assert.equal(room(), indian);
+  // Once no line has a last value there is no label and the room is gone.
+  for (const dataset of chart.data.datasets) for (const point of dataset.data) point.y = null;
+  chart.update('none');
+  assert.equal(room(), 0);
   chart.destroy();
-  // Without a last value there is no label and no room.
-  const empty = renderChart(twoUnits({ spend: [null, null, null], runs: [null, null, null] }), 680);
-  const y1 = empty.chart.scales.y1, ticks = empty.drawn().filter(text => tickFont(text) && inside(text, y1));
-  assert.equal(Math.round(Math.min(...ticks.map(text => text.left)) - y1.left), 8);
-  empty.chart.destroy();
 });
