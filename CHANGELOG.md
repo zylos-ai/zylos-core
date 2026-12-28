@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Custom web route ports are preserved when a component switches back from sandbox to Host mode. Components already in sandbox mode before this fix still use the default ports when switched back and need to be configured again (see [Component sandbox](docs/component-sandbox.md)).
+- Public web requests now reach a sandboxed component on the custom port it used in Host mode.
 - Blocked sandbox component upgrades no longer send the owner the same alert on every retry.
 - Component services recreated during upgrades and sandbox transitions keep their existing environment and no longer pick up variables set only in the shell running the upgrade. To keep using a proxy, configure it in `.env` for sandboxed components and Host components that read `.env`. For other Host components, use the component's own proxy settings.
   Services keep values they already inherited. To clear unwanted values, run `pm2 kill` followed by `zylos start` from a clean shell.

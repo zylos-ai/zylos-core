@@ -691,15 +691,15 @@ test('runner roles control public ingress and preserve PM2 compatibility', { ski
     return readJson(dir + '.admitted.json');
   }
 
-  async function checkRun(record, role, hasExec = role === 'service') {
+  async function checkRun(record, role, hasExec = role === 'service', port = role === 'service' ? '18081' : null) {
     assert.equal(record.role, role);
     assert.deepEqual(readJson(record.socketDir + '.child.json'), {
-      port: role === 'service' ? '18081' : null,
-      socket: role === 'service',
-      hasIngressFd: role === 'service',
+      port,
+      socket: port !== null,
+      hasIngressFd: port !== null,
       execSocket: hasExec, execFd: hasExec,
     });
-    if (role === 'service') assert.deepEqual(record.publicWebRoutes, ['/sample']);
+    if (port !== null) assert.deepEqual(record.publicWebRoutes, ['/sample']);
     else assert.equal(Object.hasOwn(record, 'publicWebRoutes'), false);
     await assert.rejects(readSandboxRun(root, record.id), { code: 'ENOENT' });
     assert.equal(fs.existsSync(path.join(record.socketDir, 'exec.sock')), false);
@@ -781,6 +781,22 @@ test('runner roles control public ingress and preserve PM2 compatibility', { ski
       }).on('error', reject);
     });
     assert.deepEqual(response, { status: 200, body: 'sample service' });
+  });
+  const caddyfile = path.join(root, 'http/Caddyfile');
+  fs.mkdirSync(path.dirname(caddyfile), { recursive: true });
+  const writeHostPorts = ports => fs.writeFileSync(caddyfile,
+    'localhost {\n# BEGIN zylos-component:sample\n# zylos-host-ports ' + JSON.stringify(ports) +
+    '\n# END zylos-component:sample\n}\n');
+  await t.test('PM2 service binds ingress on its recorded Host port', async () => {
+    writeHostPorts({ '/sample/*': 9090 });
+    await checkRun(launchAndReadAdmission('custom-port-sample', pm2Options, [nodeFlag]), 'service', true, '9090');
+  });
+  await t.test('PM2 service still starts when different recorded ports prevent ingress', async () => {
+    const skillFile = path.join(component, 'SKILL.md');
+    const skill = fs.readFileSync(skillFile, 'utf8');
+    fs.writeFileSync(skillFile, skill.replace(/---\n$/, '  - path: /sample/alternate/*\n    type: reverse_proxy\n    target: 127.0.0.1:18081\n---\n'));
+    writeHostPorts({ '/sample/*': 9090, '/sample/alternate/*': 9091 });
+    await checkRun(launchAndReadAdmission('mixed-port-sample', pm2Options, [nodeFlag]), 'service', true, null);
   });
 });
 
