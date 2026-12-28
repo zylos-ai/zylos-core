@@ -6,7 +6,7 @@ import { createChatAttachment } from './chat-attachments.js';
 import { copyText, element, icon } from './plain-text.js';
 import { asDate } from './conversation-time.js';
 import { formatZoned, zonedDay } from './instance-zone.js';
-import { channelIcon, channelIcons } from './board.js';
+import { avatarTone, channelIcon, channelIcons } from './board.js';
 import { answersQuestion, countsUnread, createConversationState, isOriginConversation, isOwnChatMessage } from './conversation-state.js';
 import { createListPresence } from './conversation-presence.js';
 import { messageState, receiptState } from './chat-delivery-state.js';
@@ -77,8 +77,6 @@ export function mountConversationPage({
   onStreamSubscription = () => {},
   // The viewed instance refused remote access (its switch is off); the host hides this page's tab.
   onRemoteDisabled = () => {},
-  // The avatar of the agent the conversations are with, for the header (null while unknown).
-  agentAvatar = () => null,
   storage = globalThis.localStorage
 } = {}) {
   let autoSelectPending = false, opened = false, selectionIdentity;
@@ -94,7 +92,7 @@ export function mountConversationPage({
     fittedHeight = null;
   // The live activity area (created on first use) and the clock tick that keeps its running times current.
   let liveArea = null, liveItem = null;
-  // Long messages and runs of side messages fold (conversation-folds.js). AI replies newer than `liveFrom` show whole
+  // Long messages fold and side messages fold into runs (conversation-folds.js). AI replies newer than `liveFrom` show whole
   // until the conversation is left: those still unread when the history opened, and those that arrived while the owner
   // looked. `left` marks a conversation the phone went back from, which is shown afresh when opened again.
   let liveFrom = null, left = false;
@@ -243,7 +241,7 @@ export function mountConversationPage({
       && !(row.channel === 'dashboard' && row.endpoint_id?.split('|', 1)[0] === own);
   };
   // Beside the owner's own exchange: relays, scheduled-task runs, and messages to or from another channel (every row
-  // of a hosted conversation). They fold to two lines and, in the owner's conversations, fold together in runs.
+  // of a hosted conversation). They take the relay fill and, in the owner's conversations, fold into runs.
   const sideRow = (row, s) => row.channel === 'internal' || scheduledTaskText(row) !== null || externalRow(row, s);
   const QUESTION_BLOCKS = new Set(['choice', 'confirmation', 'form_intent']);
   /** Whether the message has a choice, confirmation or form card; such a message never folds. */
@@ -262,6 +260,7 @@ export function mountConversationPage({
     ? t(row.direction === 'in' ? 'chat.external.received' : 'chat.external.sent', { channel: channelLabel(row.channel ?? '') })
     : originPage(s) || foreignRow(row, s) ? t('chat.page.dashboardRow', { channel: channelLabel('dashboard'), name: row.conversationName ?? t('chat.unnamed') })
       : t(row.direction === 'in' ? 'chat.page.you' : 'chat.page.ai');
+  const ownRow = (row, s) => row.direction === 'in' && !externalRow(row, s) && !originPage(s) && !foreignRow(row, s);
   const relativeTime = date => {
     const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
     if (seconds >= 3600 && seconds < 86400) {
@@ -308,7 +307,7 @@ export function mountConversationPage({
   const externalTabLabel = node('span', t('chat.external'), 'conversation-mobile-label');
   tabButtons.external.append(externalTabLabel);
   const reload = action('refresh', () => state.refresh(), 'restart', 'wb-icon-btn conversation-reload');
-  listToolbar.append(tabs, reload);
+  listToolbar.append(tabs);
   const create = action('create', async () => {
     if (creationPending || state.snapshot().creatingDraft || !state.snapshot().canCreate) {
       return;
@@ -323,6 +322,8 @@ export function mountConversationPage({
       redraw();
     }
   }, 'plus', 'wb-btn wb-btn-primary conversation-create');
+  // The list heading shows the short label so the page title keeps its room; the button's name stays the full one.
+  actions.find(entry => entry.button === create).shortKey = 'chat.createShort';
   const externalSection = node('div', undefined, 'conversation-external-section');
   externalSection.append(icon(document, 'lock'), node('span', t('chat.page.externalSection')));
   const searchInput = node('input', undefined, 'wb-input conversation-search');
@@ -356,8 +357,7 @@ export function mountConversationPage({
   }, undefined, 'wb-btn conversation-list-update');
   const list = node('div', undefined, 'conversation-items');
   list.addEventListener('scroll', () => {
-    // Phones lay the list out bottom-up (column-reverse), where scrollTop runs negative towards the older rows.
-    if (opened && list.clientHeight > 0 && list.scrollHeight - Math.abs(list.scrollTop) - list.clientHeight <= 24) {
+    if (opened && list.clientHeight > 0 && list.scrollHeight - list.scrollTop - list.clientHeight <= 24) {
       void state.loadMore();
     }
   }, { passive: true });
@@ -365,13 +365,18 @@ export function mountConversationPage({
   const deletionNotice = node('p', undefined, 'chat-notice conversation-deletion-notice');
   deletionNotice.setAttribute('role', 'status');
   deletionNotice.hidden = true;
-  sidebar.append(listToolbar, create, externalSection, searchRow, newConversations, list, deletionNotice, listNotice, searchOpen);
+  // Desktop: the column title with Refresh and New on one row (phones name the page in the top bar instead).
+  // While the list is shown its Hide button sits before the title; once hidden, the one in the conversation header shows it.
+  const listHide = action('chat.page.hideList', () => toggleList(), 'panel', 'wb-icon-btn conversation-list-hide');
+  listHide.dataset.action = 'listHide';
+  const listHead = node('div', undefined, 'conversation-list-head');
+  const listHeading = node('h2', t('chat.title'), 'conversation-list-heading');
+  listHead.append(listHide, listHeading, reload, create);
+  sidebar.append(listHead, listToolbar, externalSection, searchRow, newConversations, list, deletionNotice, listNotice, searchOpen);
   const detail = node('section', undefined, 'conversation-detail');
   detail.setAttribute('aria-label', t('chat.history'));
   const header = node('header', undefined, 'conversation-header');
   const back = action('chat.page.back', () => backToList(), 'back', 'wb-icon-btn conversation-back');
-  const headerAvatar = node('span', undefined, 'conversation-agent-avatar');
-  headerAvatar.hidden = true;
   const heading = node('div', undefined, 'conversation-heading'),
     titleLine = node('div', undefined, 'conversation-title-line');
   const title = node('h2'),
@@ -382,14 +387,26 @@ export function mountConversationPage({
     const current = currentSnapshot.conversation ?? currentSnapshot.items.find(item => item.id === currentSnapshot.selectedId);
     showGroupSide(current?.sessionGroup ?? current?.session_group, currentSnapshot.selectedId, { tab: 'timeline' });
   });
+  // Renaming edits the title in place: Enter or leaving the field saves, Esc cancels. Enter and Esc return focus to
+  // the rename entry; leaving the field keeps focus wherever the owner moved it.
+  const closeRename = (focus = true) => {
+    if (!renaming) return;
+    renaming = false;
+    renameForm.hidden = true;
+    titleLine.classList.remove('is-renaming');
+    if (focus) (view?.innerWidth <= 760 ? menuToggle : renameToggle).focus();
+  };
   const toggleRename = () => {
-    renaming = !renaming;
-    renameForm.hidden = !renaming;
     if (renaming) {
-      renameInput.value = nameOf(currentSnapshot.conversation);
-      renameInput.focus();
-      renameInput.select();
+      closeRename();
+      return;
     }
+    renaming = true;
+    renameForm.hidden = false;
+    titleLine.classList.add('is-renaming');
+    renameInput.value = nameOf(currentSnapshot.conversation);
+    renameInput.focus();
+    renameInput.select();
   };
   const renameToggle = action('rename', toggleRename, 'edit', 'wb-icon-btn');
   const connectionDot = node('span', undefined, 'conversation-connection-dot');
@@ -404,38 +421,52 @@ export function mountConversationPage({
   // Search and the images and files of a Dashboard conversation; on phones they are in the conversation menu.
   const searchTool = action('chat.media.search', () => toggleMedia('search'), 'search');
   const mediaTool = action('chat.media.title', () => toggleMedia('media'), 'image');
+  // On desktop both show as round icon buttons, so the label also becomes their tooltip.
+  for (const tool of [searchTool, mediaTool]) actions.find(entry => entry.button === tool).tip = true;
   const menuToggle = action('chat.page.menu', () => openConversationMenu(), 'more', 'wb-icon-btn conversation-menu-toggle');
   menuToggle.setAttribute('aria-haspopup', 'dialog');
   menuToggle.setAttribute('aria-expanded', 'false');
   headerActions.append(running, streamHint, searchTool, mediaTool, group, menuToggle);
   titleRow.append(titleLine, headerActions);
   // Collapses the conversation list on wider screens; remembered like the dashboard's other view preferences.
-  const listToggle = action('chat.page.hideList', () => toggleList(), 'menu', 'wb-icon-btn conversation-list-toggle');
+  const listToggle = action('chat.page.hideList', () => toggleList(), 'panel', 'wb-icon-btn conversation-list-toggle');
   listToggle.dataset.action = 'listToggle';
   const listEntry = actions.at(-1);
   let listCollapsed = false;
   try { listCollapsed = storage?.getItem(LIST_KEY) === 'collapsed'; } catch {}
-  header.append(listToggle, back, headerAvatar, heading);
+  header.append(listToggle, back, heading);
   const renameForm = node('form', undefined, 'conversation-rename');
   renameForm.hidden = true;
-  const renameInput = node('input', undefined, 'wb-input');
+  const renameInput = node('input', undefined, 'conversation-rename-input');
   renameInput.maxLength = 40;
+  renameInput.enterKeyHint = 'done';
   renameInput.setAttribute('aria-label', t('chat.name'));
-  const renameSave = action('rename', () => {});
-  renameSave.type = 'submit';
-  const renameCancel = action('chat.page.cancel', () => {
-    renaming = false;
-    renameForm.hidden = true;
-    (view?.innerWidth <= 760 ? menuToggle : renameToggle).focus();
-  });
-  renameForm.append(renameInput, renameSave, renameCancel);
+  renameForm.append(renameInput);
+  titleLine.insertBefore(renameForm, connectionDot);
+  const saveRename = (focus = true) => {
+    const s = currentSnapshot;
+    if (!renaming) return;
+    if (s.canRename && renameInput.value.trim() !== nameOf(s.conversation)) {
+      // While the conversation loads or a message is sending, keep the field open so the typed name is not lost.
+      if (s.loading || s.sending) return;
+      void state.rename(renameInput.value.trim() || null);
+    }
+    closeRename(focus);
+  };
   renameForm.addEventListener('submit', event => {
     event.preventDefault();
-    if (currentSnapshot.canRename) {
-      void state.rename(renameInput.value || null);
-      renaming = false;
-      renameForm.hidden = true;
+    saveRename();
+  });
+  renameInput.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeRename();
     }
+  });
+  renameInput.addEventListener('blur', () => {
+    // Switching to another window also blurs the field; the field keeps its text and gets focus back on return.
+    if (renaming && document.hasFocus()) saveRename(false);
   });
   const notices = node('div', undefined, 'conversation-notices');
   const accessNotice = node('p', undefined, 'chat-notice conversation-single-warning'),
@@ -482,9 +513,9 @@ export function mountConversationPage({
   input.rows = 1;
   input.setAttribute('aria-label', t('chat.input'));
   updateInputPlaceholder();
-  const send = action('send', () => {}, 'send', 'wb-btn wb-btn-primary conversation-send');
+  const send = action('send', () => {}, 'arrow-up', 'wb-btn wb-btn-primary conversation-send');
   send.type = 'submit';
-  const hint = node('p', t('chat.page.sendHint'), 'conversation-compose-hint');
+  const hint = node('p', t('chat.page.sendHintShort'), 'conversation-compose-hint');
   const mobileRetryHint = node('p', undefined, 'conversation-mobile-retry-hint');
   mobileRetryHint.hidden = true;
   const attach = action('attach', () => fileInput.click(), 'paperclip', 'wb-icon-btn conversation-attach');
@@ -610,7 +641,7 @@ export function mountConversationPage({
       void requestSend();
     }
   });
-  detail.append(header, renameForm, notices, history, composer, configFooter);
+  detail.append(header, notices, history, composer, configFooter);
   page.append(sidebar, detail);
   const menuScrim = node('button', undefined, 'conversation-menu-scrim');
   menuScrim.type = 'button';
@@ -920,18 +951,18 @@ export function mountConversationPage({
     listToggle.setAttribute('aria-label', label(listEntry.key));
     listToggle.title = label(listEntry.key);
     listToggle.setAttribute('aria-expanded', String(!listCollapsed));
-  }
-  // Redrawn only when the avatar changes (another machine, a new picture), so a stream update does not reload it.
-  function renderAvatar() {
-    const next = agentAvatar();
-    if (headerAvatar.firstElementChild?.outerHTML !== next?.outerHTML) headerAvatar.replaceChildren(...(next ? [next] : []));
-    headerAvatar.hidden = !next;
+    listHide.title = label('chat.page.hideList');
+    listHide.hidden = header.hidden;
   }
   function toggleList() {
     listCollapsed = !listCollapsed;
     try { storage?.setItem(LIST_KEY, listCollapsed ? 'collapsed' : 'shown'); } catch {}
     // The conversation widens or narrows: keep the reading position, as for the side panel.
+    const from = document.activeElement;
     preserveAttachmentLayout(applyList);
+    // The pressed button disappears with the list (or with its return): keep focus on the one that took its place.
+    if (from === listHide && listCollapsed) listToggle.focus();
+    else if (from === listToggle && !listCollapsed && !listHide.hidden) listHide.focus();
   }
   function updateWorkingIndicator(s) {
     const rateWait = s.groupWait?.kind === 'rate_wait';
@@ -1013,12 +1044,14 @@ export function mountConversationPage({
     group.setAttribute('aria-expanded', 'true');
   }
   root.replaceChildren(page);
-  function updateInputPlaceholder(mode = currentSnapshot?.mode) {
-    const key = mode === 'single' && !isOriginConversation(currentSnapshot?.selectedId) ? 'chat.page.singlePlaceholder'
+  function placeholderKey(mode = currentSnapshot?.mode) {
+    return mode === 'single' && !isOriginConversation(currentSnapshot?.selectedId) ? 'chat.page.singlePlaceholder'
       : currentSnapshot?.annotations?.length ? 'chat.page.annotationPlaceholder'
       : currentSnapshot?.quote ? 'chat.page.replyPlaceholder'
       : view?.innerWidth <= 760 || touchFirst(view) || currentSnapshot?.retryRequired ? 'chat.page.mobilePlaceholder' : 'chat.page.placeholder';
-    input.placeholder = t(key);
+  }
+  function updateInputPlaceholder(mode = currentSnapshot?.mode) {
+    input.placeholder = t(placeholderKey(mode));
   }
   function fitInput() {
     if (!view || !input.isConnected || !input.getClientRects().length) {
@@ -1347,15 +1380,19 @@ export function mountConversationPage({
       day: 'numeric'
     }, instanceTimeZone) : null;
   }
+  /** AI replies carry the same Z mark as the top bar's logo; other senders keep their icon. */
+  function avatarMark(symbol) {
+    return symbol === 'brand' ? node('span', 'Z', 'conversation-avatar-brand') : icon(document, symbol);
+  }
   function messageAvatar(row, s) {
-    if (row.direction !== 'in') return 'bot';
+    if (row.direction !== 'in') return 'brand';
     return externalRow(row, s)
       ? Object.hasOwn(channelIcons, row.channel) ? channelIcons[row.channel] : 'msg'
       : 'monitor';
   }
   /** Folds a message's text inside its bubble with the shared fold, so the cut fades into the bubble's own fill. */
-  function foldText(part, side) {
-    const box = node('div', undefined, side ? 'conversation-side-fold' : 'conversation-message-fold');
+  function foldText(part) {
+    const box = node('div', undefined, 'conversation-message-fold');
     const inner = node('div', undefined, part.classList.contains('conversation-markdown') ? 'conversation-markdown' : undefined);
     inner.append(...part.childNodes);
     box.append(inner);
@@ -1382,7 +1419,7 @@ export function mountConversationPage({
     article.dataset.messageId = String(row.id);
     const avatar = node('span', undefined, 'conversation-avatar');
     const avatarSymbol = messageAvatar(row, s);
-    avatar.append(icon(document, avatarSymbol));
+    avatar.append(avatarMark(avatarSymbol));
     const body = node('div', undefined, 'conversation-message-body');
     const meta = node('div', undefined, 'conversation-message-meta'),
       author = node('span', messageAuthor(row, s), 'chat-message-author');
@@ -1443,19 +1480,20 @@ export function mountConversationPage({
       }
     });
     if (row.quote) content.prepend(quoteBlock(row.quote, s));
-    // A long message folds by kind: two lines beside the owner's exchange, twelve for the owner's messages and the AI's
-    // replies, except an AI reply still unread when the conversation was opened or that arrived while it was shown
-    // (Howard, Dashboard 2026-11-29 and 2026-12-02).
+    // A message longer than the fold height folds, except an AI reply still unread when the conversation was opened or
+    // that arrived while it was shown, and a side message of the owner's conversations, which shows whole once its run
+    // is opened (Howard, Dashboard 2026-11-29, 2026-12-02 and 2026-12-28).
     const side = sideRow(row, s);
     if (side) article.classList.add('conversation-side');
     const live = !side && row.direction === 'out' && liveFrom !== null && laterThan(row.id, liveFrom);
     const textPart = content.querySelector(':scope > .chat-message-text');
-    const fold = textPart && !live && !hasCard(row) ? foldText(textPart, side) : null;
+    const fold = textPart && !live && !hasCard(row) && !(side && s.tab === 'mine') ? foldText(textPart) : null;
     if (content.classList.contains('conversation-composed-content') || content.classList.contains('conversation-chart-content')) body.classList.add('conversation-message-body-wide');
     const status = node('span', undefined, 'chat-message-status conversation-message-status');
     status.setAttribute('role', 'status');
     const statusIcon = node('span', undefined, 'conversation-delivery-icon');
     const statusText = node('span');
+    const statusFull = node('span', undefined, 'wb-vh');
     const statusButton = node('button', undefined, 'wb-link-btn');
     statusButton.type = 'button';
     statusButton.dataset.action = 'refreshStatus';
@@ -1464,7 +1502,7 @@ export function mountConversationPage({
     statusButton.addEventListener('click', () => {
       if (!destroyed && !statusButton.disabled) void state.refreshStatus();
     });
-    status.append(statusIcon, statusText, statusButton);
+    status.append(statusIcon, statusText, statusFull, statusButton);
     body.append(meta, content);
     let rawSummary;
     if (typeof row.displayContent === 'string') {
@@ -1482,6 +1520,7 @@ export function mountConversationPage({
       status,
       statusIcon,
       statusText,
+      statusFull,
       statusButton,
       statusButtonLabel,
       author,
@@ -1809,7 +1848,7 @@ export function mountConversationPage({
     renderReadButton(record);
     const avatarSymbol = messageAvatar(row, s);
     if (record.avatarSymbol !== avatarSymbol) {
-      record.avatar.replaceChildren(icon(document, avatarSymbol));
+      record.avatar.replaceChildren(avatarMark(avatarSymbol));
       record.avatarSymbol = avatarSymbol;
     }
     const delivery = s.tab === 'mine' && !externalRow(row, s) && row.direction === 'in' ? messageState(row) : null;
@@ -1817,8 +1856,15 @@ export function mountConversationPage({
       ? s.groupHealth === 'recovering' ? 'chat.page.delivery.recovering' : 'chat.page.delivery.rateLimited'
       : 'chat.page.delivery.' + delivery) : '';
     text(record.author, messageAuthor(row, s));
+    // The owner's own messages: on desktop the bubble alone, with the time and delivery under it (no avatar or name).
+    record.node.classList.toggle('conversation-own', ownRow(row, s));
     if (record.rawSummary) text(record.rawSummary, t('chat.external.technicalDetails'));
-    text(record.statusText, status);
+    // Delivered shows one short word; the full wording stays in the tooltip and for screen readers.
+    const shortStatus = delivery === 'delivered' ? t('chat.page.delivery.deliveredShort') : status;
+    text(record.statusText, shortStatus);
+    record.statusText.setAttribute('aria-hidden', shortStatus === status ? 'false' : 'true');
+    text(record.statusFull, shortStatus === status ? '' : status);
+    record.status.title = shortStatus === status ? '' : status;
     record.status.hidden = !delivery;
     record.status.dataset.deliveryState = delivery || '';
     const statusSymbol = delivery === 'cancelled' ? 'x' : ['delivered', 'stored'].includes(delivery) ? 'check' : ['auth_rejected', 'suppressed', 'failed', 'pending_reconciliation'].includes(delivery) ? 'alert' : 'clock';
@@ -1978,7 +2024,9 @@ export function mountConversationPage({
     // Scheduled tasks count as internal (Howard, Dashboard 2026-11-30).
     const internal = members.filter(row => row.channel === 'internal' || scheduledTaskText(row) !== null).length;
     const count = { count: String(members.length) };
-    const what = t(internal === members.length ? 'chat.run.internal' : internal ? 'chat.run.mixed' : 'chat.run.otherChannels', count);
+    const what = members.length === 1
+      ? t(internal ? 'chat.run.internalOne' : 'chat.run.otherChannelOne')
+      : t(internal === members.length ? 'chat.run.internal' : internal ? 'chat.run.mixed' : 'chat.run.otherChannels', count);
     const sources = [];
     for (const row of members) {
       const info = row.internal ?? {};
@@ -2032,8 +2080,8 @@ export function mountConversationPage({
       }
     }
     const shown = s.messages.filter(row => !answersQuestion(row));
-    // Hosted conversations hold only side messages and are not grouped.
-    const runs = s.tab === 'mine' ? messageRuns(shown, row => sideRow(row, s) && !hasCard(row)) : [];
+    // In the owner's conversations even a single side message folds into a row of its own.
+    const runs = s.tab === 'mine' ? messageRuns(shown, row => sideRow(row, s) && !hasCard(row), 1) : [];
     const runOpen = new Map(), usedRuns = new Set();
     foldedInRun = new Map();
     for (const [index, row] of shown.entries()) {
@@ -2149,6 +2197,8 @@ export function mountConversationPage({
     if (!presentation || at < 0) {
       liveItem?.remove();
       liveItem = null;
+      // The work ended: the next run starts as one closed line.
+      if (!presentation) liveArea?.refold();
     } else {
       if (!liveArea) liveArea = createLiveArea({ document, t, locale: document.documentElement?.lang || undefined,
         onToggle: key => { void state.toggleSubtask(key); }, onDetails: groupSide ? () => {
@@ -2159,7 +2209,7 @@ export function mountConversationPage({
         liveItem = node('div', undefined, 'conversation-activity-message');
         const row = { direction: 'out' };
         const avatar = node('span', undefined, 'conversation-avatar');
-        avatar.append(icon(document, messageAvatar(row, s)));
+        avatar.append(avatarMark(messageAvatar(row, s)));
         const body = node('div', undefined, 'conversation-message-body');
         const meta = node('div', undefined, 'conversation-message-meta');
         meta.append(node('span', messageAuthor(row, s), 'chat-message-author'), node('time'));
@@ -2253,8 +2303,15 @@ export function mountConversationPage({
     text(composeNotice, composeMessages.join(' '));
     fitInput();
     // A quote alone is not a message: the text, an annotation or an attachment makes it sendable.
-    send.disabled = !s.canWrite || !!s.sending || s.retryRequired && !s.canRetry || tooLarge || dictation.state !== 'idle'
-      || !uploadTray.isSendable(s.pending || s.annotations.length ? outgoing : s.input);
+    const blocked = !s.canWrite || !!s.sending || s.retryRequired && !s.canRetry || tooLarge || dictation.state !== 'idle';
+    const sendable = uploadTray.isSendable(s.pending || s.annotations.length ? outgoing : s.input);
+    send.disabled = blocked || !sendable;
+    // Nothing typed yet keeps the primary look; any other reason shows the disabled fill.
+    if (!blocked && !sendable) {
+      send.dataset.waiting = 'empty';
+    } else {
+      delete send.dataset.waiting;
+    }
   }
   function redraw() {
     if (destroyed) {
@@ -2268,13 +2325,17 @@ export function mountConversationPage({
     for (const {
       button,
       title,
-      key
+      key,
+      shortKey,
+      tip
     } of actions) {
-      text(title, label(key));
+      text(title, label(shortKey ?? key));
       button.setAttribute('aria-label', label(key));
+      if (tip) button.title = label(key);
     }
+    text(listHeading, t('chat.title'));
     text(gapLabel, t('chat.page.historyGap'));
-    text(hint, t('chat.page.sendHint'));
+    text(hint, t('chat.page.sendHintShort'));
     text(externalTabLabel, t('chat.external'));
     text(menuDeliveryHint, t('chat.page.sendHint'));
     text(menuGroupSummary, t('chat.page.groupSummary'));
@@ -2336,8 +2397,7 @@ export function mountConversationPage({
       annotations.hide();
       locateNotice = null;
       maxSeenId = null;
-      renaming = false;
-      renameForm.hidden = true;
+      closeRename(false);
       renameInput.value = '';
       for (const record of messages.values()) record.resource?.destroy?.();
       messages.clear();
@@ -2348,6 +2408,8 @@ export function mountConversationPage({
       cards.clear();
       foldedInRun = new Map();
       liveFrom = null;
+      // Another conversation opens with its work as one closed line.
+      liveArea?.refold();
     }
     if (switched && s.selectedId) {
       mobileDetail(true);
@@ -2376,7 +2438,9 @@ export function mountConversationPage({
         button.type = 'button';
         button.dataset.conversationId = item.id;
         const symbol = node('span', undefined, 'conversation-list-icon');
-        symbol.append(icon(document, s.tab === 'mine' ? 'monitor' : channelIcon({
+        // Mine rows show a letter avatar (drawn below, it follows renames); External rows keep their channel's icon.
+        const lettered = s.tab === 'mine';
+        if (!lettered) symbol.append(icon(document, channelIcon({
           sessionGroup: item.sessionGroup ?? item.session_group,
           c4: {
             componentName: channelOf(item)
@@ -2384,7 +2448,8 @@ export function mountConversationPage({
         })));
         const pinBadge = node('span', undefined, 'conversation-pin-badge');
         pinBadge.setAttribute('role', 'img');
-        symbol.append(pinBadge);
+        pinBadge.append(icon(document, 'pin'));
+        const asleep = node('span', undefined, 'conversation-asleep');
         const body = node('span', undefined, 'conversation-list-body'),
           top = node('span', undefined, 'conversation-list-title');
         const name = node('strong'),
@@ -2396,7 +2461,7 @@ export function mountConversationPage({
         const unreadDot = node('span', undefined, 'conversation-unread-dot');
         unreadDot.setAttribute('aria-hidden', 'true');
         const presenceLabel = node('span', undefined, 'wb-vh');
-        top.append(name, channel, draft, time);
+        top.append(name, pinBadge, channel, asleep, draft, time);
         previewLine.append(preview, unreadDot);
         body.append(top, previewLine);
         button.append(symbol, body, presenceLabel);
@@ -2429,7 +2494,7 @@ export function mountConversationPage({
         swipe.attach(wrapper);
         row = {
           id: item.id, wrapper, remove, short, notice, pinBadge, unreadDot, menuToggle: rowToggle,
-          button, symbol, presenceLabel,
+          button, symbol, presenceLabel, lettered, asleep,
           name,
           channel,
           draft,
@@ -2480,7 +2545,19 @@ export function mountConversationPage({
       const groupState = item.draft || item.state === 'draft' ? null : presence.of(group);
       if (groupState) row.symbol.dataset.presence = groupState;
       else delete row.symbol.dataset.presence;
-      text(row.presenceLabel, groupState ? t('chat.page.presence.' + groupState) : '');
+      // An asleep group says so in a badge after the name; the other states are the dot on the avatar, read after the row.
+      row.asleep.hidden = groupState !== 'offline';
+      text(row.asleep, t('chat.page.presence.offline'));
+      text(row.presenceLabel, groupState && groupState !== 'offline' ? t('chat.page.presence.' + groupState) : '');
+      if (row.lettered) {
+        const letter = origin ? '' : (Array.from(nameOf(item).trim())[0] ?? '?').toUpperCase();
+        const tone = origin ? 'origin' : String(avatarTone(nameOf(item)));
+        if (row.symbol.dataset.tone !== tone || row.symbol.dataset.letter !== letter) {
+          row.symbol.dataset.tone = tone;
+          row.symbol.dataset.letter = letter;
+          row.symbol.replaceChildren(origin ? icon(document, 'origin') : letter);
+        }
+      }
       const preview = item.preview || t(item.draft ? 'chat.page.blankPreview' : 'chat.page.noMessages');
       let previewPrefix = '';
       if (item.preview && item.previewDirection === 'in') {
@@ -2548,13 +2625,11 @@ export function mountConversationPage({
     text(title, nameOf(current, s.tab === 'external'));
     updateWorkingIndicator(s);
     const channel = channelOf(current);
-    renderAvatar();
     text(subtitle, channelLabel(channel) + ' · ' + t(origin ? 'chat.page.originPinned' : s.tab === 'mine' ? 'chat.page.selfCreated' : 'chat.page.readOnly'));
     text(menuSource, subtitle.textContent);
     renameToggle.hidden = !s.canRename;
     menuRename.hidden = !s.canRename;
     menuRename.disabled = s.loading || s.sending;
-    renameSave.disabled = s.loading || s.sending;
     // In single, Origin's workbench row has no group key, so there is no group detail to open beside it.
     const sessionGroup = current?.sessionGroup ?? current?.session_group;
     group.hidden = !groupSide || !sessionGroup || isDraft(s) || origin && s.mode === 'single';
@@ -2585,11 +2660,7 @@ export function mountConversationPage({
     text(historyNotice, t(!s.selectedId ? 'chat.select' : s.loading ? 'chat.loading' : isDraft(s) ? 'chat.page.draftExplanation'
       : origin ? 'chat.page.originEmpty' : 'chat.page.noMessages'));
     const showComposer = !!s.selectedId && s.tab === 'mine' && (s.canWrite || s.mode === 'single');
-    if (!s.canRename) {
-      renameForm.remove();
-    } else if (renameForm.parentNode !== detail) {
-      detail.insertBefore(renameForm, notices);
-    }
+    if (!s.canRename) closeRename(false);
     if (!showComposer) {
       composer.remove();
     } else if (composer.parentNode !== detail) {
@@ -2645,7 +2716,9 @@ export function mountConversationPage({
     const limits = upload.config ? t('chat.upload.limits').replace('{size}', String(upload.config.maxUploadBytes / (1024 * 1024))).replace('{count}', String(upload.config.maxAttachments)) : '';
     attach.title = [t('chat.attach'), limits].filter(Boolean).join(' · ');
     const keys = s.retryRequired ? t('chat.page.retryHint') : touchFirst(view) ? '' : t('chat.page.keyHint');
-    text(hint, [keys, t('chat.upload.pasteDrop'), limits, t('chat.page.sendHint')].filter(Boolean).join(' · '));
+    text(hint, [keys, t('chat.upload.pasteDrop'), limits, t('chat.page.sendHintShort')].filter(Boolean).join(' · '));
+    // The composer shows no line under it: the keys, paste and limits stay for screen readers; a retry shows.
+    hint.classList.toggle('wb-vh', !s.retryRequired);
     mobileRetryHint.hidden = !s.retryRequired;
     text(mobileRetryHint, s.retryRequired ? t('chat.page.retryHint') : '');
     attach.hidden = !s.canWrite;
@@ -2744,8 +2817,6 @@ export function mountConversationPage({
       await selectFirstDesktop();
     },
     openGroup,
-    /** The viewed machine or its avatar picture changed. */
-    renderAvatar,
     /** A group or the instance changed state (stream `groups` / `instance`). */
     groupsChanged() { if (opened) presence.refresh(); },
     popstate() {
