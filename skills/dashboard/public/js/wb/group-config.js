@@ -304,7 +304,7 @@ function savedPair(value, runtime) {
 
 export function renderGroupConfig(root, controller, { document = root.ownerDocument, t = key => key, writable = true,
   defaultRuntime, rotationThreshold = null, onSave = controller.save, onCancel = () => {},
-  notFound = [], onRecheck = async () => {} } = {}) {
+  notFound = [], onRecheck = async () => {}, saveLabel = 'wb.config.save', pinModel = true } = {}) {
   const { state } = controller;
   state.draft ??= {};
   const engine = state.value?.runtime;
@@ -451,7 +451,10 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     const selected = modelId();
     const savedDisplayRuntime = savedRuntimeOverride ?? resolved;
     const runtimeChanged = target !== savedDisplayRuntime;
-    const mustPinModel = supportsModelOverride && (savedFollowGlobal || (runtimeChanged && !start?.model));
+    // A started group pins the shown model pair when it leaves the global defaults or switches to an engine without a
+    // saved pair. A new conversation (pinModel false) keeps an engine chosen alone, so its model and effort follow
+    // that engine's defaults.
+    const mustPinModel = pinModel && supportsModelOverride && (savedFollowGlobal || (runtimeChanged && !start?.model));
     let modelEdit = null;
     if (supportsModelOverride) {
       if (model.disabled) return [];
@@ -477,7 +480,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     // engine can be saved before updating that engine's model.
     return edits.length === 2 && target !== resolved ? edits.reverse() : edits;
   };
-  const save = element(document, 'button', t('wb.config.save'), 'wb-btn wb-btn-primary wb-btn-sm');
+  const save = element(document, 'button', t(saveLabel), 'wb-btn wb-btn-primary wb-btn-sm');
   save.type = 'button';
   const syncSave = () => {
     const edits = changes();
@@ -545,9 +548,11 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     const prefix = ['zylos', 'group', 'runtime', 'set', '--group'];
     const command = [...prefix, controller.key, '--runtime', runtime.value];
     const commandText = command.join(' ');
-    const message = t('wb.runtimeNotFound', { runtime: runtimeName(runtime.value), command: commandText });
+    // A new conversation has no group to name in the install command yet.
+    const message = controller.key == null ? t('chat.launch.runtimeNotFound', { runtime: runtimeName(runtime.value) })
+      : t('wb.runtimeNotFound', { runtime: runtimeName(runtime.value), command: commandText });
     const hint = element(document, 'span');
-    const start = message.indexOf(commandText);
+    const start = controller.key == null ? -1 : message.indexOf(commandText);
     if (start === -1) {
       hint.textContent = message;
     } else {
