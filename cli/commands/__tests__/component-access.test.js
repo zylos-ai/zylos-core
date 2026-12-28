@@ -90,9 +90,11 @@ for (const args of [
     assert.equal(result.status, 1);
     assert.deepEqual(fs.readFileSync(file), before);
     if (command === 'enable') {
-      assert.equal(JSON.parse(result.stdout).error, 'core_upgrade_in_progress');
+      const output = JSON.parse(result.stdout);
+      assert.equal(output.error, 'UPGRADE_IN_PROGRESS');
+      assert.equal(output.phase, 'install');
     } else {
-      assert.match(result.stderr, /Core upgrade is in progress/);
+      assert.match(result.stderr, /Core upgrade is installing/);
     }
     if (command === 'disable') assert.equal(fs.existsSync(pm2Log), false);
   });

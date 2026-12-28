@@ -1,3 +1,4 @@
+import { upgradeRestartState } from '../../../../../../test/helpers/upgrade-restart-state.js';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -305,12 +306,26 @@ for (const [label, code] of [
   });
 }
 
+async function admissionResponse(request) {
+  const { status, body } = await request();
+  return [status, body.error];
+}
+
+function expectedRestartAdmission(corrupt) {
+  return corrupt ? [503, {
+    code: 'UPGRADE_STATE_UNREADABLE', message: 'Cannot verify Core upgrade state. Retry when the state is readable.',
+  }] : [409, {
+    code: 'UPGRADE_IN_PROGRESS', message: 'Core is being upgraded.', phase: 'restart', waiting: 2,
+  }];
+}
+
 for (const [label, method, suffix, profile] of [
   ['save', 'PUT', '', enabled({ network: { allowDomains: ['example.com'] } })],
   ['unassign', 'PUT', '', defaultProfile('pages')],
   ['restart', 'POST', '/restart', undefined],
+  ['denial grant', 'POST', null, undefined],
 ]) {
-  test(`Core upgrades block Dashboard ${label} before side effects`, async t => {
+  test(`Core upgrade state blocks Dashboard ${label} before side effects`, async t => {
     const fixture = harness(t, { assigned: true, lifecycle: {
       withAdmission(name, operation) {
         return createCoreSandbox({
@@ -319,20 +334,28 @@ for (const [label, method, suffix, profile] of [
         }).withAdmission(name, operation);
       },
     } });
-    const { zylosDir, calls, serve, profileFile } = fixture;
+    const { zylosDir, calls, serve, profileFile, writeDenied } = fixture;
+    writeDenied([{ id: 'dom', source: 'component:pages', action: 'network.connect', target: 'api.example.com',
+      reasonCode: 'PERMISSION_DENIED', grantable: true }]);
     const marker = path.join(zylosDir, '.zylos', 'upgrade', 'active.json');
     fs.mkdirSync(path.dirname(marker));
     fs.writeFileSync(marker, '{}');
     const before = fs.readFileSync(profileFile('pages'));
-    const run = () => serve(request(method, '/api/sandbox/components/pages' + suffix, owner, profile));
-    const rejected = await run();
-    assert.equal(rejected.status, 409);
-    assert.equal(rejected.body.error.code, 'core_upgrade_in_progress');
+    const endpoint = suffix === null ? '/api/sandbox/denied/dom/grant' : '/api/sandbox/components/pages' + suffix;
+    const run = () => serve(request(method, endpoint, owner, profile));
+    assert.deepEqual(await admissionResponse(run), [409, {
+      code: 'UPGRADE_IN_PROGRESS', message: 'Core is being upgraded.', phase: 'install',
+    }]);
+    fs.unlinkSync(marker);
+    for (const corrupt of [false, true]) {
+      const clear = upgradeRestartState(zylosDir, { corrupt });
+      assert.deepEqual(await admissionResponse(run), expectedRestartAdmission(corrupt));
+      clear();
+    }
     assert.deepEqual(fs.readFileSync(profileFile('pages')), before);
     assert.deepEqual(calls.updates, []);
     assert.deepEqual(calls.restarts, []);
     assert.deepEqual(calls.reload, []);
-    fs.unlinkSync(marker);
     assert.equal((await run()).status, 200);
   });
 }
@@ -872,6 +895,27 @@ test('restart reports a switch that starts during service lookup as an admission
   assert.equal(calls.restarts.length, 0);
 });
 
+for (const corrupt of [false, true]) {
+  test(`restart rechecks ${corrupt ? 'unreadable' : 'pending'} upgrade state after service lookup`, async t => {
+    let checks = 0;
+    let clear;
+    const coreDirectory = () => new URL('../../../../../../cli/lib', import.meta.url).pathname;
+    const { serve, zylosDir, calls } = harness(t, { lifecycle: {
+      async withAdmission(name) {
+        if (++checks === 2) clear = upgradeRestartState(zylosDir, { corrupt });
+        return createCoreSandbox({ zylosDir, coreDirectory }).withAdmission(name);
+      },
+    } });
+    const restart = () => serve(request('POST', '/api/sandbox/components/pages/restart', owner));
+    assert.deepEqual(await admissionResponse(restart), expectedRestartAdmission(corrupt));
+    assert.equal(checks, 2);
+    assert.deepEqual(calls.restarts, []);
+    clear();
+    assert.equal((await restart()).status, 200);
+    assert.deepEqual(calls.restarts, ['zylos-pages']);
+  });
+}
+
 function switchHarness(t, lifecycle = {}) {
   const requested = [{ id: 'domain:api.example.com' }, { id: 'domain:*' }];
   const ids = requested.map(item => item.id);
@@ -998,18 +1042,31 @@ test('switch starts a worker and returns the public operation after it is claime
   assert.equal(sandboxed.body.operation.opId, acceptedOpId);
 });
 
-test('switch reports an active Core upgrade as a conflict without starting the worker', async t => {
+test('switch reports Core upgrade state without starting the worker', async t => {
+  let workers = 0;
   const { confirm, zylosDir } = switchHarness(t, {
-    launchSwitchWorker: () => assert.fail('Core upgrade should block the switch worker'),
+    launchSwitchWorker: (name, opId) => {
+      workers += 1;
+      operations.claim(zylosDir, name, opId);
+    },
   });
   const marker = path.join(zylosDir, '.zylos/upgrade/active.json');
   fs.mkdirSync(path.dirname(marker), { recursive: true });
   fs.writeFileSync(marker, '{}');
 
-  const response = await confirm();
-  assert.equal(response.status, 409);
-  assert.equal(response.body.error.code, 'core_upgrade_in_progress');
-  assert.equal(operations.readRecord(zylosDir, 'pages'), null);
+  assert.deepEqual(await admissionResponse(confirm), [409, {
+    code: 'UPGRADE_IN_PROGRESS', message: 'Core is being upgraded.', phase: 'install',
+  }]);
+  fs.unlinkSync(marker);
+  for (const corrupt of [false, true]) {
+    const clear = upgradeRestartState(zylosDir, { corrupt });
+    assert.deepEqual(await admissionResponse(confirm), expectedRestartAdmission(corrupt));
+    assert.equal(operations.readRecord(zylosDir, 'pages'), null);
+    assert.equal(workers, 0);
+    clear();
+  }
+  assert.equal((await confirm()).status, 202);
+  assert.equal(workers, 1);
 });
 
 test('switch expires an unclaimed operation when startup fails or times out', async t => {

@@ -1,3 +1,4 @@
+import { upgradeRestartState } from '../../../test/helpers/upgrade-restart-state.js';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
@@ -139,7 +140,27 @@ test('an active Core upgrade blocks a host request before worker launch', async 
     root,
     checkLock: () => ({ locked: false }),
     launch: () => assert.fail('Core upgrade should block the worker launch'),
-  }), { status: 409, code: 'core_upgrade_in_progress' });
+  }), { code: 'UPGRADE_IN_PROGRESS', phase: 'install' });
+});
+
+test('pending Core restarts prevent a Host worker from starting until cleared', async t => {
+  const { root, writeProfile } = await fixture(t);
+  await writeProfile({ autoUpgrade: true });
+  const clear = upgradeRestartState(root);
+  const child = new EventEmitter();
+  child.unref = () => {};
+  const launch = t.mock.fn(() => {
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  });
+  const request = () => requestHostUpgrade('example', {
+    root, checkLock: () => ({ locked: false }), launch,
+  });
+  await assert.rejects(request(), { code: 'UPGRADE_IN_PROGRESS', phase: 'restart', waiting: 2 });
+  assert.equal(launch.mock.callCount(), 0);
+  clear();
+  assert.equal((await request()).phase, 'preparing');
+  assert.equal(launch.mock.callCount(), 1);
 });
 
 test('a sandbox upgrade transaction blocks a host request before worker launch', async t => {

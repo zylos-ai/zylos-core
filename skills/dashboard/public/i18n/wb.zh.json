@@ -2015,6 +2015,6 @@
   "wb.cs.sbx.err.invalid_request": "操作没有成功，请刷新页面后重试。",
   "wb.cs.sbx.err.operation_in_progress": "这个组件正在转到沙箱，等它结束后再操作。",
   "wb.cs.sbx.err.UPGRADE_IN_PROGRESS": "这个组件正在升级，等升级结束后再操作。",
-  "wb.cs.sbx.err.core_upgrade_in_progress": "Zylos 正在升级，请稍后再试。",
+  "wb.cs.sbx.err.core_upgrading": "Zylos 正在升级，请稍后再试。",
   "wb.cs.sbx.err.switch_start_failed": "没能开始转到沙箱运行，组件仍在宿主机上。请稍后重试。"
 }

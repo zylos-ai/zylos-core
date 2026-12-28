@@ -2054,6 +2054,6 @@
   "wb.cs.sbx.err.invalid_request": "Something went wrong. Reload the page and try again.",
   "wb.cs.sbx.err.operation_in_progress": "This component is moving to the sandbox. Try again when it finishes.",
   "wb.cs.sbx.err.UPGRADE_IN_PROGRESS": "This component is being upgraded. Try again when the upgrade finishes.",
-  "wb.cs.sbx.err.core_upgrade_in_progress": "Zylos is upgrading. Try again shortly.",
+  "wb.cs.sbx.err.core_upgrading": "Zylos is upgrading. Try again shortly.",
   "wb.cs.sbx.err.switch_start_failed": "The move could not start. The component is still on the host. Try again shortly."
 }

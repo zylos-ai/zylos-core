@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { assertNoCoreUpgrade } from '../upgrade-admission.js';
+import { assertNoUpgrade } from '../upgrade-block.js';
 import { assertComponentAdmission, upgradeOwnerIsLive, upgradeTransactionPath, withComponentAdmission } from './admission.js';
 import { readComponentProfile, validateSandboxName } from './profile-storage.js';
 import { ensurePrivateDirectory, readBootId, readProcStat } from './run-record.js';
@@ -89,7 +89,7 @@ export function operationIsInProgress(operation) {
 
 export function begin(root, name, { kind, opId, initiator, phase, request }, check = () => {}) {
   return withComponentAdmission(root, name, () => {
-    assertNoCoreUpgrade(root);
+    assertNoUpgrade({ zylosDir: root });
     assertComponentAdmission(root, name);
     check();
     const now = new Date().toISOString();

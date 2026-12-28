@@ -1,3 +1,4 @@
+import { upgradeRestartState } from '../../../test/helpers/upgrade-restart-state.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -121,17 +122,35 @@ test('invalid input, missing registration, and active upgrades do not run hooks'
   const { root, data, run } = fixture(t);
   assert.equal(run('[]').status, 1);
   assert.equal(run('{}', 'missing').status, 1);
-  for (const [file, code] of [
-    ['sandbox/upgrades/example.json', 'UPGRADE_IN_PROGRESS'],
-    ['.zylos/upgrade/active.json', 'core_upgrade_in_progress'],
+  for (const [file, phase] of [
+    ['sandbox/upgrades/example.json', undefined],
+    ['.zylos/upgrade/active.json', 'install'],
   ]) {
     const marker = path.join(root, file);
     fs.mkdirSync(path.dirname(marker), { recursive: true, mode: 0o700 });
     fs.writeFileSync(marker, '{}', { mode: 0o600 });
     const result = run('{}');
     assert.equal(result.status, 1);
-    assert.equal(result.output.error, code);
+    assert.equal(result.output.error, 'UPGRADE_IN_PROGRESS');
+    assert.equal(result.output.phase, phase);
     fs.unlinkSync(marker);
   }
   assert.deepEqual(fs.readdirSync(data), []);
+});
+
+test('pending Core restarts block setup and report restart details in JSON', t => {
+  const { root, data, run } = fixture(t);
+  const clear = upgradeRestartState(root);
+  const setup = () => run('{"EXAMPLE_VALUE":"value"}');
+  const result = setup();
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.output, {
+    action: 'setup', component: 'example', success: false, error: 'UPGRADE_IN_PROGRESS',
+    message: 'Core upgrade is waiting for 2 session(s) to restart. Retry after it finishes.',
+    phase: 'restart', waiting: 2,
+  });
+  assert.deepEqual(fs.readdirSync(data), []);
+  clear();
+  assert.equal(setup().status, 0);
+  assert.deepEqual(fs.readdirSync(data).sort(), ['configure', 'post']);
 });

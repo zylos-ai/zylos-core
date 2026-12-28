@@ -4,6 +4,7 @@ import { executeSandboxSwitch, previewSandboxSwitch } from '../lib/sandbox/switc
 import { inferenceQuotaHint } from './component-access.js';
 import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded } from '../lib/sandbox/gateway-lifecycle.js';
 import { ZYLOS_DIR } from '../lib/config.js';
+import { upgradeErrorDetails } from '../lib/upgrade-block.js';
 import { approveSandboxUpgrade, reloadSandboxGateway, requestSandboxUpgrade, restartSandboxGateway, sandboxUpgradeStatus } from '../lib/sandbox/gateway-client.js';
 import { sandboxProxyWarning } from '../lib/sandbox/upstream-proxy.js';
 import { loadPolicy } from '../lib/sandbox/policy.js';
@@ -165,7 +166,7 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
   } catch (error) {
     if (action === 'enable' && error.code) {
       console.log(JSON.stringify({ action: 'sandbox_switch', component: name, error: error.code,
-        message: error.message, ...(error.rollback && { rollback: error.rollback }) }, null, 2));
+        message: error.message, ...upgradeErrorDetails(error), ...(error.rollback && { rollback: error.rollback }) }, null, 2));
     } else console.error(error.message);
     process.exitCode = 1;
   }

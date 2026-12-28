@@ -1,3 +1,4 @@
+import { upgradeRestartState } from '../../../test/helpers/upgrade-restart-state.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -463,25 +464,48 @@ test('the CLI reports a competing operation without replacing its record', async
   assert.deepEqual(readRecord(f.root, name), existing);
 });
 
-test('the CLI returns exit code 1 when a Core upgrade blocks a switch', async t => {
-  const f = fixture(t);
-  const marker = path.join(f.root, '.zylos/upgrade/active.json');
-  fs.mkdirSync(path.dirname(marker), { recursive: true });
-  fs.writeFileSync(marker, '{}');
-  const log = t.mock.method(console, 'log', () => {});
-  const previous = process.exitCode;
-  try {
-    await sandboxCommand(['enable', name, '--approve', f.preview().approvalDigest], {
+for (const phase of ['install', 'restart']) {
+  test(`the CLI reports the ${phase} phase when a Core upgrade blocks a switch`, async t => {
+    const f = fixture(t);
+    const marker = path.join(f.root, '.zylos/upgrade/active.json');
+    let clear;
+    if (phase === 'install') {
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      fs.writeFileSync(marker, '{}');
+    } else {
+      clear = upgradeRestartState(f.root);
+    }
+    const profile = defaultProfile(name);
+    profile.network.allowDomains.push('existing.example.com');
+    f.seed(profile);
+    const log = t.mock.method(console, 'log', () => {});
+    const previous = process.exitCode;
+    const enable = () => sandboxCommand(['enable', name, '--approve', f.preview().approvalDigest], {
       root: f.root, executeSwitch: (_root, _name, approval) => f.execute(approval),
     });
-    assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).error, 'core_upgrade_in_progress');
-    assert.equal(process.exitCode, 1);
-  } finally {
-    process.exitCode = previous;
-    log.mock.restore();
-  }
-  assert.equal(readRecord(f.root, name), null);
-});
+    try {
+      await enable();
+      assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[0]), {
+        action: 'sandbox_switch', component: name, error: 'UPGRADE_IN_PROGRESS',
+        message: phase === 'install' ? 'Core upgrade is installing. Retry after it finishes.'
+          : 'Core upgrade is waiting for 2 session(s) to restart. Retry after it finishes.',
+        phase, rollback: 'none', ...(phase === 'restart' && { waiting: 2 }),
+      });
+      assert.equal(process.exitCode, 1);
+      assert.equal(readRecord(f.root, name), null);
+      if (clear) {
+        clear();
+        process.exitCode = previous;
+        await enable();
+        assert.equal(readRecord(f.root, name)?.phase, 'switched', log.mock.calls.at(-1).arguments[0]);
+        assert.equal(process.exitCode, previous);
+      }
+    } finally {
+      process.exitCode = previous;
+      log.mock.restore();
+    }
+  });
+}
 
 test('an early worker rejection records its own failure and an expired worker does nothing', async t => {
   const f = fixture(t);

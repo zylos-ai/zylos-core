@@ -33,13 +33,14 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
         const result = await updateSandboxProfile(root, name, JSON.parse(profile));
         process.stdout.write(JSON.stringify(result));
       } catch (error) {
-        process.stdout.write(JSON.stringify({ error: { code: error.code, message: error.message } }));
+        const { code, message, phase, waiting } = error;
+        process.stdout.write(JSON.stringify({ error: { code, message, phase, waiting } }));
       }
     `, module('profile-control.js'), zylosDir, name, JSON.stringify(profile)],
     { timeout: 90000, maxBuffer: 256 * 1024, env: { ...process.env, ZYLOS_DIR: zylosDir } });
     const result = JSON.parse(String(stdout));
     if (typeof result.error === 'object' && result.error !== null) {
-      throw Object.assign(new Error(result.error.message), { code: result.error.code });
+      throw Object.assign(new Error(result.error.message), result.error);
     }
     return result;
   }
@@ -54,12 +55,12 @@ export function createCoreSandbox({ coreDirectory, zylosDir, execute }) {
   async function withAdmission(name, operation) {
     const file = module('admission.js');
     const { assertComponentAdmission, withComponentAdmission } = await import(pathToFileURL(file).href);
-    const { assertNoCoreUpgrade } = await import(pathToFileURL(path.join(coreDirectory(), 'upgrade-admission.js')).href);
-    assertNoCoreUpgrade(zylosDir);
+    const { assertNoUpgrade } = await import(pathToFileURL(path.join(coreDirectory(), 'upgrade-block.js')).href);
+    assertNoUpgrade({ zylosDir });
     assertComponentAdmission(zylosDir, name);
     if (!operation) return;
     return withComponentAdmission(zylosDir, name, () => {
-      assertNoCoreUpgrade(zylosDir);
+      assertNoUpgrade({ zylosDir });
       assertComponentAdmission(zylosDir, name);
       return operation();
     });
