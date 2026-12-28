@@ -1,6 +1,6 @@
 ---
 name: component-management
-description: Guidelines for managing zylos components via CLI and C4 channels. Use when installing, upgrading, or uninstalling components, or when user asks about available components.
+description: Guidelines for managing zylos components via CLI and C4 channels. Use when installing, upgrading, or uninstalling Zylos components, running an installed component's CLI or scripts, or answering questions about available components.
 ---
 
 # Component Management
