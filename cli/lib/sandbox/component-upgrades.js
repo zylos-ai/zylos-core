@@ -234,13 +234,14 @@ export function createComponentUpgrades(root, {
 
   function publicState(job) {
     const { name, opId, phase, failure, current, latest, binding, plan, expiresAt, caddy,
-      sessionShardsSync, hookApprovals, compatibilityFailure } = job;
+      sessionShardsSync, hookApprovals, compatibilityFailure, commandEntryError } = job;
     return {
       name, opId, phase, failure, current, latest, binding, expiresAt,
       ...compatibilityFailure,
       ...(failure === 'PROVIDER_HOST_REQUIRED' && { message: PROVIDER_HOST_MESSAGE }), ...(caddy && { caddy }),
       ...(sessionShardsSync && { sessionShardsSync }),
       ...(hookApprovals && { hookApprovals }),
+      ...(commandEntryError && { commandEntryError }),
       approval: plan?.reasons.length ? { reasons: plan.reasons, grants: plan.grants, items: plan.items,
         declined: job.declined,
         service: plan.serviceScript, preUpgrade: plan.preUpgrade, postUpgrade: plan.postUpgrade,
@@ -328,14 +329,16 @@ export function createComponentUpgrades(root, {
         version: job.latest, source: job.source, downloadResult: job.staged.downloadResult,
       });
       job.caddy = result?.caddy;
+      job.commandEntryError = result?.commandEntryError;
       if (result?.status === 'upgraded' || result?.status === 'restart_pending') {
         job.hookApprovals = renewComponentHookApprovals(root, job.name, approvalsBefore, { expectedSourceTreeSha256 });
         job.sessionShardsSync = await syncSessionShards(root, syncRuntimeHooks, { upgradedComponent: job.name });
       }
       finish(job, result?.status === 'restart_pending' ? 'restart_pending' : 'upgraded');
-      if (job.phase === 'upgraded' && job.automatic && notifySuccess) {
-        const { name, current, latest } = job;
-        Promise.resolve().then(() => notifySuccess({ name, current, latest }))
+      if (job.automatic && notifySuccess && (job.phase === 'upgraded' || job.commandEntryError)) {
+        const { name, current, latest, commandEntryError } = job;
+        Promise.resolve().then(() => notifySuccess({ name, current, latest,
+          ...(commandEntryError && { commandEntryError }) }))
           .catch(() => log('Upgrade success notification failed for ' + name));
       }
     } catch (error) {

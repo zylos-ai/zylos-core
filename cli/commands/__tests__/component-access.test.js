@@ -315,7 +315,7 @@ test('component upgrade retains saved grants', linux, t => {
 });
 
 for (const occupied of [false, true]) {
-  test(`switching to Host ${occupied ? 'preserves a conflicting command and rolls back' : 'restores its owned commands'}`, linux, async t => {
+  test(`switching to Host ${occupied ? 'preserves a conflicting command' : 'rebuilds its command entries'}`, linux, async t => {
     const { root, save, read, dir, skill } = fixture(t);
     const first = path.join(root, 'bin/first-command');
     const second = path.join(root, 'bin/second-command');
@@ -330,19 +330,13 @@ for (const occupied of [false, true]) {
       needed: async () => false, health: async () => ({ status: 503 }),
       reconcile: async () => {}, stopIfIdle: async () => {}, pm2: { readPm2List: () => [] },
     });
-    const registry = () => JSON.parse(fs.readFileSync(path.join(root, '.zylos/components.json')));
+    await disable();
+    assert.equal(read().enabled, false);
+    assert.match(fs.readFileSync(first, 'utf8'), /exec zylos component exec --declared example -- first-command/);
     if (occupied) {
-      await assert.rejects(disable(), { code: 'bin_conflict' });
-      assert.equal(read().enabled, true);
-      assert.equal(fs.lstatSync(first, { throwIfNoEntry: false }), undefined);
       assert.equal(fs.readFileSync(second, 'utf8'), 'another command');
-      assert.equal(registry().example.bin, undefined);
     } else {
-      await disable();
-      assert.equal(read().enabled, false);
-      assert.equal(fs.readlinkSync(first), target);
-      assert.equal(fs.readlinkSync(second), target);
-      assert.deepEqual(registry().example.bin, { 'first-command': first, 'second-command': second });
+      assert.match(fs.readFileSync(second, 'utf8'), /exec zylos component exec --declared example -- second-command/);
     }
   });
 }
@@ -421,4 +415,20 @@ test('sandbox upgrade-status keeps JSON output and includes quota hints only aft
   save({ dashboardApi: [{ action: 'infer.use', quota: expected.requested }] });
   assert.deepEqual(await run('upgraded'), { status: 200, phase: 'upgraded' });
   assert.equal(messages.mock.callCount(), 4);
+});
+
+test('sandbox upgrade-status reports command entry errors for an already committed upgrade', async t => {
+  const { root } = fixture(t);
+  const log = t.mock.method(console, 'log', () => {});
+  const previous = process.exitCode;
+  t.after(() => { process.exitCode = previous; });
+  const commandEntryError = {
+    code: 'BIN_ENTRY_UPDATE_FAILED', commands: ['demo-cli'],
+    message: 'Could not update demo-cli. Run zylos doctor. The next component operation will rebuild command entries.',
+  };
+  process.exitCode = 0;
+  const status = { status: 200, phase: 'upgraded', commandEntryError };
+  await sandboxCommand(['upgrade-status', 'example'], { root, readUpgradeStatus: async () => status });
+  assert.equal(process.exitCode, 1);
+  assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[0]), status);
 });

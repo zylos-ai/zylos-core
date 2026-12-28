@@ -155,3 +155,18 @@ test('session launch script passes parsed dotenv values to a real child', t => {
   assert.equal(result.tmuxTmpdir, socketDirectory);
   assert.equal(Object.hasOwn(result, 'tmux'), false);
 });
+
+for (const clean of [true, false]) {
+  test(`agent PATH starts with the configured ZYLOS_DIR bin in ${clean ? 'clean' : 'compat'} mode`, t => {
+    const home = fixture(t);
+    const root = path.join(home, 'custom root');
+    fs.mkdirSync(root);
+    if (!clean) fs.writeFileSync(path.join(root, '.env'), 'ZYLOS_CLEAN_ENV=false\n');
+    const bin = path.join(root, 'bin');
+    const env = launchEnvironment(root, { HOME: home, PATH: ['/usr/bin', bin, '/bin'].join(path.delimiter) });
+    const entries = env.PATH.split(path.delimiter);
+    assert.equal(entries[0], bin);
+    assert.equal(entries.filter(entry => entry === bin).length, 1);
+    assert.ok(entries.includes('/usr/bin'));
+  });
+}

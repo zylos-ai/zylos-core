@@ -1,3 +1,5 @@
+import { notifyOwner } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { migrateCommandEntries } from './bin-entries.js';
 import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { sandboxGatewayNeeded, sandboxGatewayHealth, stopSandboxGatewayIfIdle } from './sandbox/gateway-lifecycle.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
@@ -13,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execSync } from 'node:child_process';
-import { SKILLS_DIR, ZYLOS_DIR } from './config.js';
+import { readZylosConfigOrThrow, SKILLS_DIR, ZYLOS_DIR } from './config.js';
 import { downloadArchive, downloadBranch } from './download.js';
 import { generateManifest, saveMergeBaseline } from './manifest.js';
 import { fetchRawFile, fetchLatestTag, fetchExactTag, compareSemverDesc, sanitizeError } from './github.js';
@@ -1039,6 +1041,7 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
     return {...buildSelfUpgradeResult(ctx,failed,null,false),code:upgradeFailureCode(error),completion,...(ctx.isolationError ? {isolationError:ctx.isolationError} : {}),
       recovery_required:true,next:finalizationNext(ctx)};
   };
+  let commandMigrationWarning;
   try {
     await run(4,'session_threshold_defaults',()=> migrateModelThresholds({
       zylosDir:root,updateConfig:deps.updateConfig || updateZylosConfigLocked}));
@@ -1060,6 +1063,11 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
         (ctx.runtimeWarnings ||= []).push(`Could not back up the retired health-check skill: ${error.message}`);
       }
     });
+    try { migrateCommandEntries(root); }
+    catch (error) {
+      commandMigrationWarning = 'Core upgraded with component command migration errors. ' + error.message;
+      (ctx.runtimeWarnings ||= []).push(commandMigrationWarning);
+    }
     const inboxArchive=await run(5,'archive_legacy_inbox',()=>archiveLegacyInbox(root));
     const stateArchive=await run(5,'archive_legacy_state',()=>archiveLegacyState(root));
     const runtimeArchive=await run(5,'archive_retired_runtime_files',()=>archiveRetiredRuntimeFiles(root));
@@ -1199,6 +1207,14 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
     completion.sessionRestart=restart.ok ? (restart.data?.result || 'accepted') : 'manual_required';
     ctx.restart=restart;
   } catch(error) {ctx.restart={ok:false,error:{code:error.code || 'RESTART_UNAVAILABLE',message:error.message}};}
+  if (commandMigrationWarning) {
+    try {
+      const notify = deps.notifyCommandMigration || (message => notifyOwner(message, { readConfig: readZylosConfigOrThrow }));
+      await notify(commandMigrationWarning);
+    } catch (error) {
+      (ctx.runtimeWarnings ||= []).push('Could not send the component command migration notice. ' + error.message);
+    }
+  }
   return {...buildSelfUpgradeResult(ctx,null),completion,dashboard,sessionRestart:ctx.restart,
     modeStatus:ctx.modeStatus,publication:ctx.publication,preparationWarnings:ctx.preparationWarnings || [],next:dashboardNext(dashboard)};
 }

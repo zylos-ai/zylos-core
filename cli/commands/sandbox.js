@@ -162,7 +162,7 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
       result = await approveSandboxUpgrade(root, name, value, decline);
     } else throw new Error(usage);
     console.log(JSON.stringify(result, null, 2));
-    if (![200, 202, 'idle', 'switched', 'restart_pending'].includes(result.status ?? result.gateway?.status ?? 200)) process.exitCode = 1;
+    if (result.commandEntryError || ![200, 202, 'idle', 'switched', 'restart_pending'].includes(result.status ?? result.gateway?.status ?? 200)) process.exitCode = 1;
   } catch (error) {
     if (action === 'enable' && error.code) {
       console.log(JSON.stringify({ action: 'sandbox_switch', component: name, error: error.code,

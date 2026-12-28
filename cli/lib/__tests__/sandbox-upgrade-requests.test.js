@@ -125,16 +125,22 @@ test('the admin request forwards a boolean automatic option and enforces opt-in'
   await status('upgraded');
 });
 
-for (const [automatic, phase, expected] of [
+const fixtureCommandEntryError = {
+  code: 'BIN_ENTRY_UPDATE_FAILED', commands: ['demo-cli'],
+  message: 'Could not update demo-cli. Run zylos doctor. The next component operation will rebuild command entries.',
+};
+for (const [automatic, phase, expected, commandEntryError] of [
   [true, 'upgraded', 1],
   [false, 'upgraded', 0],
   [true, 'restart_pending', 0],
+  [true, 'upgraded', 1, fixtureCommandEntryError],
+  [true, 'restart_pending', 1, fixtureCommandEntryError],
 ]) {
-  test(`sandbox ${automatic ? 'automatic' : 'manual'} ${phase} queues ${expected} success notices`, async t => {
+  test(`sandbox ${automatic ? 'automatic' : 'manual'} ${phase} ${commandEntryError ? 'with' : 'without'} an entry error queues ${expected} success notices`, async t => {
     const notices = [];
     const logs = [];
     const { jobs, status } = fixture(t, {
-      commitResult: { status: phase },
+      commitResult: { status: phase, commandEntryError },
       notifySuccess(notice) {
         notices.push(notice);
         throw new Error('delivery failed');
@@ -144,7 +150,9 @@ for (const [automatic, phase, expected] of [
     jobs.request(name, { automatic });
     const completed = await status(phase);
     assert.equal(completed.failure, undefined);
-    assert.deepEqual(notices, expected ? [{ name, current: '1.0.0', latest: '1.0.1' }] : []);
+    assert.deepEqual(completed.commandEntryError, commandEntryError);
+    assert.deepEqual(notices, expected ? [{ name, current: '1.0.0', latest: '1.0.1',
+      ...(commandEntryError && { commandEntryError }) }] : []);
     assert.equal(logs.some(message => message.includes('success notification failed')), expected === 1);
   });
 }

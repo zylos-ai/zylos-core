@@ -663,10 +663,15 @@ test('previous-boot records are removed without consulting process IDs', async t
   assert.deepEqual(released, [f.record.id]);
 });
 
-test('service restart failure retains a receipt and recovery retries the committed version', async t => {
+test('committed upgrade reports entry write failure and restart recovery rebuilds entries', async t => {
   const f = fixture(t);
   const registry = path.join(f.root, '.zylos/components.json');
   const registration = { version: '1.0.0', enabled: true, repo: 'example/demo' };
+  const other = path.join(f.root, '.claude/skills/other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'SKILL.md'), '---\nname: other\n---\n');
+  fs.writeFileSync(path.join(f.live, 'SKILL.md'), '---\nname: demo\n---\n');
+  fs.writeFileSync(path.join(f.staged, 'SKILL.md'), '---\nbin: {demo-cli: version}\n---\n');
   fs.writeFileSync(registry, JSON.stringify({ demo: registration, other: { version: '9' } }));
   Object.assign(f.options, {
     version: '1.1.0',
@@ -681,19 +686,31 @@ test('service restart failure retains a receipt and recovery retries the committ
     assert.equal(fs.existsSync(f.marker), true);
   };
   f.deps.startService = async () => { throw new Error('PM2 unavailable'); };
-  assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, f.deps)).status, 'restart_pending');
+  const entry = path.join(f.root, 'bin/demo-cli');
+  const renameSync = fs.renameSync;
+  const rename = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === entry) throw Object.assign(new Error('entry write failed'), { code: 'ENOSPC' });
+    return renameSync(from, to);
+  });
+  const committed = await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+  rename.mock.restore();
+  assert.equal(committed.status, 'restart_pending');
+  assert.equal(committed.commandEntryError?.code, 'BIN_ENTRY_UPDATE_FAILED');
+  assert.deepEqual(committed.commandEntryError.commands, ['demo-cli']);
+  assert.equal(fs.existsSync(entry), false);
   assert.equal(fs.existsSync(f.marker), false);
   const receipt = path.join(path.dirname(f.marker), 'demo.restart');
   assert.equal(fs.existsSync(receipt), true);
   f.deps.startService = async () => { f.events.push('start'); };
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(fs.existsSync(receipt), false);
+  assert.match(fs.readFileSync(entry, 'utf8'), /--declared demo -- demo-cli/);
   assert.deepEqual(f.notices, []);
   assert.equal(f.events.at(-1), 'start');
   const installed = JSON.parse(fs.readFileSync(registry, 'utf8'));
   assert.deepEqual(installed, {
     demo: {
-      ...registration, version: '1.1.0',
+      ...registration, version: '1.1.0', commandBins: { 'demo-cli': 'version' },
       source: { type: 'github-release', repo: 'example/demo', ref: 'v1.1.0', refType: 'tag', commit: 'abc123' },
     },
     other: { version: '9' },
@@ -792,6 +809,9 @@ function switchWithHostCommands(t) {
   fs.mkdirSync(bin);
   const owned = path.join(bin, 'owned-command');
   const foreign = path.join(bin, 'foreign-command');
+  const declaration = '---\nbin:\n  owned-command: version\n---\n';
+  fs.writeFileSync(path.join(f.live, 'SKILL.md'), declaration);
+  fs.writeFileSync(path.join(f.staged, 'SKILL.md'), declaration);
   fs.symlinkSync(path.join(f.live, 'version'), owned);
   fs.symlinkSync(path.join(f.root, '.claude/skills/another/version'), foreign);
   const registry = path.join(f.root, '.zylos/components.json');
@@ -801,12 +821,12 @@ function switchWithHostCommands(t) {
   return { ...f, owned, foreign, registry, original };
 }
 
-test('switching to Sandbox removes owned Host links and clears bin registration', async t => {
+test('switching to Sandbox converts legacy owned links and preserves unrelated links', async t => {
   const f = switchWithHostCommands(t);
   await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
-  assert.equal(fs.lstatSync(f.owned, { throwIfNoEntry: false }), undefined);
+  assert.match(fs.readFileSync(f.owned, 'utf8'), /exec zylos component exec --declared demo -- owned-command/);
   assert.equal(fs.lstatSync(f.foreign).isSymbolicLink(), true);
-  assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), { demo: { version: '1.0.0' } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
 });
 
 test('Host-to-Sandbox switch and its rollback retain the environment captured before deleting Host', async t => {
@@ -878,19 +898,21 @@ if (args[0] === 'jlist') {
   }
 });
 
-test('a failure after removing Host links rolls the switch back', async t => {
+test('a failure during registry publication rolls the switch back and rebuilds the Host entry', async t => {
   const f = switchWithHostCommands(t);
   let injected = false;
   f.deps.admission = (_root, _name, operation) => {
+    const publishing = fs.existsSync(f.marker) && JSON.parse(fs.readFileSync(f.marker)).phase === 'publishing';
     const result = operation();
-    if (!injected && !fs.lstatSync(f.owned, { throwIfNoEntry: false })) {
+    if (!injected && publishing) {
       injected = true;
       throw new Error('publishing failed');
     }
     return result;
   };
   await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /publishing failed/);
-  assert.equal(fs.readFileSync(f.owned, 'utf8'), 'old');
+  assert.match(fs.readFileSync(f.owned, 'utf8'), /exec zylos component exec --declared demo -- owned-command/);
+  assert.equal(read(f.live, 'version'), 'old');
   assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
   assert.equal(fs.existsSync(f.marker), false);
 });
@@ -929,14 +951,15 @@ test('gateway recovery leaves a Host rollback pending when PM2 holds a sandbox r
   assert.equal(fs.readFileSync(f.receipt, 'utf8'), receipt);
 });
 
-test('interrupted publishing restores Host links and registration during recovery', async t => {
+test('interrupted publishing rebuilds Host entries and restores registration during recovery', async t => {
   const f = switchWithHostCommands(t);
   const baselineAdmission = f.deps.admission ?? ((_root, _name, operation) => operation());
   let interrupted;
   f.deps.admission = (root, name, operation) => baselineAdmission(root, name, () => {
     if (interrupted) throw new Error('coordinator interrupted');
+    const publishing = fs.existsSync(f.marker) && JSON.parse(fs.readFileSync(f.marker)).phase === 'publishing';
     const result = operation();
-    if (!fs.lstatSync(f.owned, { throwIfNoEntry: false })) {
+    if (publishing) {
       interrupted = JSON.parse(fs.readFileSync(f.marker));
       assert.equal(interrupted.phase, 'publishing');
       throw new Error('coordinator interrupted');
@@ -944,11 +967,12 @@ test('interrupted publishing restores Host links and registration during recover
     return result;
   });
   await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /recovery is pending/);
-  assert.equal(fs.lstatSync(f.owned, { throwIfNoEntry: false }), undefined);
-  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(f.registry)).demo, 'bin'), false);
+  assert.equal(fs.lstatSync(f.owned).isSymbolicLink(), true);
+  assert.equal(read(f.live, 'version'), 'new');
   f.deps.admission = baselineAdmission;
   await recoverComponentUpgrades(f.root, f.deps);
-  assert.equal(fs.readFileSync(f.owned, 'utf8'), 'old');
+  assert.match(fs.readFileSync(f.owned, 'utf8'), /exec zylos component exec --declared demo -- owned-command/);
+  assert.equal(read(f.live, 'version'), 'old');
   assert.equal(fs.lstatSync(f.foreign).isSymbolicLink(), true);
   assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
   assert.equal(fs.existsSync(f.marker), false);

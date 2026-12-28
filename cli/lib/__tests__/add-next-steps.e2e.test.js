@@ -30,14 +30,14 @@ function makeFixture(name, frontmatter) {
   return { root, zylosDir, target: `./${name}` };
 }
 
-function runAddJson({ root, zylosDir, target }) {
+function runAddJson({ root, zylosDir, target }, expectedStatus = 0) {
   const result = spawnSync(process.execPath, ['--import', new URL('./helpers/mock-sandbox-probe.js', import.meta.url).href, CLI, 'add', target, '--json'], {
     cwd: root,
     env: { ...process.env, ZYLOS_DIR: zylosDir },
     encoding: 'utf8',
     timeout: 30000,
   });
-  assert.equal(result.status, 0, `add failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.equal(result.status, expectedStatus, `add failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
   return JSON.parse(result.stdout);
 }
 
@@ -84,5 +84,28 @@ describe('zylos add next-steps', () => {
 
   it('hands off setup hooks after direct Host JSON install without required configuration', () => {
     checkSetupHandoff(false);
+  });
+});
+
+// Uses a temporary ZYLOS_DIR and starts no services. Add can write to
+// $HOME/.codex/config.toml while syncing runtime hooks. Run this file through
+// scripts/run-node-tests.js, which gives each test file its own HOME.
+// Covers the JSON and exit status when entry publication fails after commit.
+// Run for changes to add, registry publication or entry rebuilding. Skip otherwise.
+describe('zylos add command entry publication', () => {
+  it('exits nonzero and keeps the installation when command entries cannot be written', () => {
+    const fixture = makeFixture('entry-failure', 'bin: {fixture-cli: command.sh}\n');
+    fs.writeFileSync(path.join(fixture.root, fixture.target, 'command.sh'), '#!/bin/sh\nexit 0\n');
+    const bin = path.join(fixture.zylosDir, 'bin');
+    fs.writeFileSync(bin, 'user file');
+    const output = runAddJson(fixture, 1);
+    assert.equal(output.success, false);
+    assert.equal(output.code, 'BIN_ENTRY_UPDATE_FAILED');
+    assert.equal(output.componentCommitted, true);
+    assert.match(output.error, /fixture-cli.*zylos doctor.*next component operation/);
+    assert.equal(fs.readFileSync(bin, 'utf8'), 'user file');
+    const registry = JSON.parse(fs.readFileSync(path.join(fixture.zylosDir, '.zylos/components.json'), 'utf8'));
+    assert.deepEqual(registry['entry-failure'].commandBins, { 'fixture-cli': 'command.sh' });
+    assert.ok(fs.existsSync(path.join(output.skillDir, 'command.sh')));
   });
 });
