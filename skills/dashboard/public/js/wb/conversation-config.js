@@ -102,7 +102,7 @@ export function createConversationConfig({ document, t, request, identity, writa
     const defaultRuntime = instance?.default_runtime;
     const notFound = SUPPORTED_RUNTIMES.filter(id => runtimeNotFound({ instance }, id));
     renderGroupConfig(desired, config, {
-      document, t, writable: writable(), defaultRuntime, notFound, rotationThreshold: row.rotationThreshold,
+      document, t, writable: writable(), defaultRuntime, notFound, rotationThreshold: row.rotationThreshold, cancelFirst: true,
       async onRecheck() {
         const selected = opening;
         try {

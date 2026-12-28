@@ -2857,7 +2857,6 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-config-panel .wb-cfg-edit .wb-note { font-size:var(--fs-support); line-height:var(--lh-support); }
 .conversation-config-panel .wb-cfg-actions { justify-content:flex-end; gap:8px; margin-top:4px; }
 .conversation-config-panel .wb-cfg-actions>.wb-btn { height:36px; padding:0 16px; border-radius:var(--c-r); font-size:var(--fs-text); font-weight:var(--fw-control); }
-.conversation-config-panel .wb-cfg-actions>.wb-btn-primary { order:2; }
 .conversation-config-panel .wb-cfg-actions>.wb-btn:not(.wb-btn-primary) { border:0; background:transparent; box-shadow:var(--c-shadow-btn); }
 .conversation-config-panel .wb-cfg-actions>.wb-btn:not(.wb-btn-primary):hover:not(:disabled) { background:var(--c-fill); }
 @media (max-width:760px) {
