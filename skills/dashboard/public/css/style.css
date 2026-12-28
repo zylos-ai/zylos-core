@@ -8,27 +8,28 @@
 }
 
 :root {
-  /* Shared typography */
-  --fs-micro: 9px;
-  --fs-tiny: 10px;
-  --fs-badge: 10.5px;
-  --fs-caption: 11px;
-  --fs-small: 12px;
-  --fs-control: 12.5px;
-  --fs-body-sm: 13px;
-  --fs-body: 14px;
-  --fs-title-sm: 16px;
-  --fs-title-md: 18px;
-  --fs-title-lg: 20px;
-  --fs-input-mobile: 16px;
-  /* The visual standard's type scale (visual-design.md 1.3); migrated pages use only these. */
+  /* The visual standard's type scale (visual-design.md 1.3): 12, 14, 16, 24 and 40 px, plus 32 px for phone metrics.
+     Sizes are measured from the references: Intercom (body 14/20, meta 12) and the Beautiful UI chat (messages 14/22). */
   --fs-support: 12px; --lh-support: 16px;
   --fs-text: 14px; --lh-text: 20px;
-  --fs-reading: 15px; --lh-reading: 26px;
+  --fs-reading: 14px; --lh-reading: 22px;
   --fs-title: 16px; --lh-title: 24px;
   --fs-page: 24px; --lh-page: 32px;
   --fs-metric: 40px; --lh-metric: 44px;
   --fs-metric-phone: 32px; --lh-metric-phone: 36px;
+  /* Older names, each mapped onto the scale above so no page uses an off-scale size. */
+  --fs-micro: var(--fs-support);
+  --fs-tiny: var(--fs-support);
+  --fs-badge: var(--fs-support);
+  --fs-caption: var(--fs-support);
+  --fs-small: var(--fs-support);
+  --fs-control: var(--fs-text);
+  --fs-body-sm: var(--fs-text);
+  --fs-body: var(--fs-text);
+  --fs-title-sm: var(--fs-title);
+  --fs-title-md: var(--fs-title);
+  --fs-title-lg: var(--fs-page);
+  --fs-input-mobile: var(--fs-title);
   --c-input-fs: var(--fs-body);
 
   --fw-body: 400;

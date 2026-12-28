@@ -387,14 +387,25 @@ export function mountConversationPage({
     const current = currentSnapshot.conversation ?? currentSnapshot.items.find(item => item.id === currentSnapshot.selectedId);
     showGroupSide(current?.sessionGroup ?? current?.session_group, currentSnapshot.selectedId, { tab: 'timeline' });
   });
+  // Renaming edits the title in place: Enter or leaving the field saves, Esc cancels.
+  const closeRename = (focus = true) => {
+    if (!renaming) return;
+    renaming = false;
+    renameForm.hidden = true;
+    titleLine.classList.remove('is-renaming');
+    if (focus) (view?.innerWidth <= 760 ? menuToggle : renameToggle).focus();
+  };
   const toggleRename = () => {
-    renaming = !renaming;
-    renameForm.hidden = !renaming;
     if (renaming) {
-      renameInput.value = nameOf(currentSnapshot.conversation);
-      renameInput.focus();
-      renameInput.select();
+      closeRename();
+      return;
     }
+    renaming = true;
+    renameForm.hidden = false;
+    titleLine.classList.add('is-renaming');
+    renameInput.value = nameOf(currentSnapshot.conversation);
+    renameInput.focus();
+    renameInput.select();
   };
   const renameToggle = action('rename', toggleRename, 'edit', 'wb-icon-btn');
   const connectionDot = node('span', undefined, 'conversation-connection-dot');
@@ -425,24 +436,33 @@ export function mountConversationPage({
   header.append(listToggle, back, heading);
   const renameForm = node('form', undefined, 'conversation-rename');
   renameForm.hidden = true;
-  const renameInput = node('input', undefined, 'wb-input');
+  const renameInput = node('input', undefined, 'conversation-rename-input');
   renameInput.maxLength = 40;
+  renameInput.enterKeyHint = 'done';
   renameInput.setAttribute('aria-label', t('chat.name'));
-  const renameSave = action('rename', () => {});
-  renameSave.type = 'submit';
-  const renameCancel = action('chat.page.cancel', () => {
-    renaming = false;
-    renameForm.hidden = true;
-    (view?.innerWidth <= 760 ? menuToggle : renameToggle).focus();
-  });
-  renameForm.append(renameInput, renameSave, renameCancel);
+  renameForm.append(renameInput);
+  titleLine.insertBefore(renameForm, connectionDot);
+  const saveRename = () => {
+    const s = currentSnapshot;
+    if (!renaming) return;
+    if (s.canRename && !s.loading && !s.sending && renameInput.value.trim() !== nameOf(s.conversation)) {
+      void state.rename(renameInput.value.trim() || null);
+    }
+    closeRename();
+  };
   renameForm.addEventListener('submit', event => {
     event.preventDefault();
-    if (currentSnapshot.canRename) {
-      void state.rename(renameInput.value || null);
-      renaming = false;
-      renameForm.hidden = true;
+    saveRename();
+  });
+  renameInput.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeRename();
     }
+  });
+  renameInput.addEventListener('blur', () => {
+    if (renaming) saveRename();
   });
   const notices = node('div', undefined, 'conversation-notices');
   const accessNotice = node('p', undefined, 'chat-notice conversation-single-warning'),
@@ -617,7 +637,7 @@ export function mountConversationPage({
       void requestSend();
     }
   });
-  detail.append(header, renameForm, notices, history, composer, configFooter);
+  detail.append(header, notices, history, composer, configFooter);
   page.append(sidebar, detail);
   const menuScrim = node('button', undefined, 'conversation-menu-scrim');
   menuScrim.type = 'button';
@@ -2371,8 +2391,7 @@ export function mountConversationPage({
       annotations.hide();
       locateNotice = null;
       maxSeenId = null;
-      renaming = false;
-      renameForm.hidden = true;
+      closeRename(false);
       renameInput.value = '';
       for (const record of messages.values()) record.resource?.destroy?.();
       messages.clear();
@@ -2605,7 +2624,6 @@ export function mountConversationPage({
     renameToggle.hidden = !s.canRename;
     menuRename.hidden = !s.canRename;
     menuRename.disabled = s.loading || s.sending;
-    renameSave.disabled = s.loading || s.sending;
     // In single, Origin's workbench row has no group key, so there is no group detail to open beside it.
     const sessionGroup = current?.sessionGroup ?? current?.session_group;
     group.hidden = !groupSide || !sessionGroup || isDraft(s) || origin && s.mode === 'single';
@@ -2636,11 +2654,7 @@ export function mountConversationPage({
     text(historyNotice, t(!s.selectedId ? 'chat.select' : s.loading ? 'chat.loading' : isDraft(s) ? 'chat.page.draftExplanation'
       : origin ? 'chat.page.originEmpty' : 'chat.page.noMessages'));
     const showComposer = !!s.selectedId && s.tab === 'mine' && (s.canWrite || s.mode === 'single');
-    if (!s.canRename) {
-      renameForm.remove();
-    } else if (renameForm.parentNode !== detail) {
-      detail.insertBefore(renameForm, notices);
-    }
+    if (!s.canRename) closeRename(false);
     if (!showComposer) {
       composer.remove();
     } else if (composer.parentNode !== detail) {

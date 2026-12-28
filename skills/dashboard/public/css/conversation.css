@@ -298,17 +298,6 @@
 .conversation-back {
   display:none
 }
-.conversation-rename {
-  display:flex;
-  gap:6px;
-  padding:9px 16px;
-  border-bottom:1px solid var(--wb-line);
-  flex:none
-}
-.conversation-rename input {
-  min-width:0;
-  flex:1
-}
 .conversation-notices {
   flex:none
 }
@@ -868,9 +857,6 @@ main:has(#tab-chat:not([hidden]) .conversation-page) {
     width:40px;
     flex:none
   }
-  .conversation-page .conversation-rename button {
-    min-height:40px
-  }
 }
 
 .conversation-list-notice {
@@ -1373,7 +1359,7 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-page .chat-diagram-label { font-size: var(--fs-body-sm); line-height: var(--lh-label); font-weight: var(--fw-strong); }
 .conversation-page .chat-diagram-detail { color: var(--c-ink-2); font-size: var(--fs-small); line-height: var(--lh-caption); white-space: pre-wrap; }
 .conversation-page .chat-diagram-link { grid-column: 1; grid-row: var(--link-row); z-index: 1; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; min-width: 0; padding: 4px 8px; }
-.conversation-page .chat-diagram-line { flex: none; width: 18px; height: 22px; color: var(--c-ink-meta); font-size: var(--fs-title-lg); line-height: var(--lh-diagram); text-align: center; }
+.conversation-page .chat-diagram-line { flex: none; width: 18px; height: 22px; color: var(--c-ink-meta); font-size: var(--fs-title); line-height: var(--lh-diagram); text-align: center; }
 .conversation-page .chat-diagram-line::after { content: "\2193"; }
 .conversation-page .chat-diagram-link[data-arrow="both"] .chat-diagram-line::after { content: "\2195"; }
 .conversation-page .chat-diagram-link[data-arrow="none"] .chat-diagram-line::after { content: "\2502"; }
@@ -2236,9 +2222,6 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-running[data-state=idle] .wi-ind-chev { display:none; }
   .conversation-page .conversation-running .wi-ind-chev { margin-left:auto; }
   .conversation-page .conversation-running[data-state=busy] .wi-ind-chev { width:11px; height:11px; margin-left:0; }
-  .conversation-page .conversation-rename { gap:6px; padding:8px 8px 8px 12px; background:var(--bg-card); }
-  .conversation-page .conversation-rename input { height:var(--wb-control-touch); min-height:var(--wb-control-touch); font-size:var(--fs-input-mobile); }
-  .conversation-page .conversation-rename>.wb-btn { height:var(--wb-control-touch); min-height:var(--wb-control-touch); padding:0 10px; }
 
   .conversation-page .conversation-composer { gap:6px; padding:8px 8px calc(8px + env(safe-area-inset-bottom)); background:var(--nav-bg); }
   .conversation-page .conversation-compose-box { --conversation-control-height:44px; gap:6px; border:0; border-radius:0; padding:0; background:transparent; box-shadow:none; }
@@ -2342,8 +2325,6 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
 .conversation-tabs { height: var(--wb-h); }
 .conversation-tabs .wb-btn { height: 100%; min-height: 0; }
 .conversation-reload { width: var(--wb-h); height: var(--wb-h); }
-.conversation-rename { align-items: center; }
-.conversation-rename :is(input, button) { height: var(--wb-h); }
 @media (min-width: 761px) {
   .conversation-page .conversation-header { align-items: flex-start; }
   .conversation-page .conversation-search { height: var(--wb-control-regular); }
@@ -2814,3 +2795,83 @@ button.conversation-internal-peer:focus-visible { outline:2px solid var(--accent
   .conversation-page .conversation-activity-head::after { content: ""; position: absolute; inset: -8px 0; }
   .conversation-page .conversation-input, .conversation-page .conversation-input:focus { padding: 10px 4px; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 }
+
+/* Renaming edits the title in place: the field takes the title's place, size and weight. */
+.conversation-title-line.is-renaming>h2,
+.conversation-title-line.is-renaming>.wb-icon-btn { display:none; }
+.conversation-rename { display:flex; flex:1 1 auto; min-width:0; max-width:400px; margin:0; }
+.conversation-rename[hidden] { display:none; }
+.conversation-rename-input {
+  flex:1;
+  min-width:0;
+  height:32px;
+  margin:0 0 0 -7px;
+  padding:0 6px;
+  border:1px solid var(--c-line-input);
+  border-radius:6px;
+  background:var(--c-input-bg);
+  color:var(--text);
+  box-shadow:var(--c-shadow-xs);
+  font:inherit;
+  font-size:var(--fs-title-sm);
+  font-weight:var(--fw-strong);
+  outline:0;
+}
+/* The answer field's focus colours, with a 2 px halo so it clears the subtitle below the title. */
+.conversation-rename-input:focus { border-color:var(--accent); box-shadow:0 0 0 2px var(--c-accent-halo); }
+@media (max-width:760px) {
+  .conversation-page .conversation-rename { max-width:none; }
+  .conversation-page .conversation-rename-input { height:36px; font-size:var(--fs-input-mobile); }
+}
+
+/* AI configuration popover: one-line title, the follow switch as its own row, fields stacked at full width,
+   36 px controls with 8 px corners, and Cancel then Save at the bottom right. */
+.conversation-config-panel { width:min(380px, calc(100vw - 32px)); padding:20px; border-radius:12px; }
+.conversation-config-title { margin:0 0 16px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:var(--fs-title); line-height:var(--lh-title); font-weight:var(--fw-strong); }
+.conversation-config-panel .wb-cfg-edit { gap:16px; background:transparent; }
+.conversation-config-panel .wb-cfg-follow { padding-bottom:16px; border-bottom:1px solid var(--wb-line); font-size:var(--fs-text); line-height:var(--lh-text); font-weight:var(--fw-body); }
+.conversation-config-panel .wb-cfg-controls { --wb-h:36px; }
+.conversation-config-panel :is(.wb-cfg-engine, .wb-cfg-model) { display:grid; grid-template-columns:minmax(0, 1fr); gap:16px; }
+.conversation-config-panel .wb-cfg-field { gap:6px; }
+.conversation-config-panel .wb-cfg-label { font-size:var(--fs-support); line-height:var(--lh-support); font-weight:var(--fw-control); color:var(--text-dim); }
+.conversation-config-panel .wb-cfg-edit :is(input:not([type=checkbox]), select) { height:36px; padding:0 12px; border-radius:var(--c-r); font-size:var(--fs-text); box-shadow:var(--c-shadow-xs); }
+.conversation-config-panel .wb-cfg-edit .wb-select-wrap select { padding-right:32px; }
+.conversation-config-panel .wb-select-wrap>.wb-ico { right:12px; }
+.conversation-config-panel .wb-cfg-edit :is(input:not([type=checkbox]), select):focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--c-accent-halo); }
+/* While following the global default the fields show the inherited values, dimmed; they stay editable, and
+   changing one leaves the default. */
+.conversation-config-panel .wb-cfg-edit:has(.wb-cfg-follow .wb-switch:checked) .wb-cfg-field select:not(:focus) { color:var(--text-dim); }
+/* Dark pages and cards share one colour, so the popover sits one layer up, with a shadow, to stand off the thread. */
+:root[data-theme="dark"] .conversation-config-panel { background:var(--c-raised); border-color:color-mix(in srgb, var(--text) 16%, transparent); box-shadow:0 8px 24px rgb(0 0 0 / .45); }
+:root[data-theme="dark"] .conversation-config-panel .wb-cfg-actions>.wb-btn-primary:disabled { background:color-mix(in srgb, var(--text) 10%, transparent); }
+/* The panel takes focus only so keyboard focus starts inside it; it is a container, not a control, so no ring. */
+.conversation-config-panel:focus { outline:none; }
+.conversation-config-panel .wb-cfg-edit .wb-note { font-size:var(--fs-support); line-height:var(--lh-support); }
+.conversation-config-panel .wb-cfg-actions { justify-content:flex-end; gap:8px; margin-top:4px; }
+.conversation-config-panel .wb-cfg-actions>.wb-btn { height:36px; padding:0 16px; border-radius:var(--c-r); font-size:var(--fs-text); font-weight:var(--fw-control); }
+.conversation-config-panel .wb-cfg-actions>.wb-btn-primary { order:2; }
+.conversation-config-panel .wb-cfg-actions>.wb-btn:not(.wb-btn-primary) { border:0; background:transparent; box-shadow:var(--c-shadow-btn); }
+.conversation-config-panel .wb-cfg-actions>.wb-btn:not(.wb-btn-primary):hover:not(:disabled) { background:var(--c-fill); }
+@media (max-width:760px) {
+  .conversation-config-panel,.conversation-config-footer .conversation-config-panel { width:auto; padding:16px max(16px, env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); border-radius:16px 16px 0 0; }
+  .conversation-config-panel .wb-cfg-controls { --wb-h:44px; }
+  .conversation-config-panel .wb-cfg-edit :is(input:not([type=checkbox]), select) { height:44px; font-size:var(--fs-input-mobile); }
+  .conversation-config-panel .wb-cfg-actions>.wb-btn { flex:1; height:44px; justify-content:center; }
+}
+
+/* An external message's raw text: a quiet link without the native triangle; on pointer screens it shows only while
+   the message is under the pointer or focused, or once opened. */
+.conversation-internal-raw { margin-top:4px; font-size:var(--fs-support); line-height:var(--lh-support); }
+.conversation-internal-raw summary { width:fit-content; list-style:none; color:var(--text-muted); }
+.conversation-internal-raw summary::-webkit-details-marker { display:none; }
+.conversation-internal-raw summary:hover { color:var(--text-dim); text-decoration:underline; text-underline-offset:2px; }
+.conversation-internal-raw[open] summary { margin-bottom:4px; }
+.conversation-internal-raw pre { margin:0; padding:8px 12px; border-radius:var(--c-r); background:var(--fill); color:var(--text-dim); font-family:"JetBrains Mono", ui-monospace, monospace; }
+@media (hover:hover) {
+  .conversation-message:not(:hover, :focus-within) .conversation-internal-raw:not([open]) { opacity:0; }
+}
+
+/* A received row lays its meta out right to left, so the time comes last: the dot goes after the author instead. */
+.conversation-page .chat-in .conversation-message-meta:has(> time:not(:empty)) > .chat-message-author:not(:empty) { margin-left: 0; margin-right: -4px; }
+.conversation-page .chat-in .conversation-message-meta:has(> time:not(:empty)) > .chat-message-author:not(:empty)::before { content: none; }
+.conversation-page .chat-in .conversation-message-meta:has(> time:not(:empty)) > .chat-message-author:not(:empty)::after { content: "·"; margin-left: 4px; }

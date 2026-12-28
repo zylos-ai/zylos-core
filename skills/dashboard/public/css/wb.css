@@ -165,8 +165,8 @@
 /* Pseudo-element icons take their shape from wb-icons.css (same set and stroke as .wb-ico). */
 .wb-chev::after, .wb-inst-more::after { content: ""; width: 12px; height: 12px; background: currentColor; -webkit-mask: var(--wb-ico) center/contain no-repeat; mask: var(--wb-ico) center/contain no-repeat; }
 .wb-bot::before { content: ""; width: 13px; height: 13px; background: currentColor; -webkit-mask: var(--wb-ico) center/contain no-repeat; mask: var(--wb-ico) center/contain no-repeat; }
-.wb-input, .wb-cfg-edit :is(input, select) { height: 28px; min-width: 0; padding: 0 12px; border: 1px solid var(--c-line-input); border-radius: 999px; background: var(--c-input-bg); color: var(--text); font: inherit; font-size: var(--fs-control); }
-.wb-input:focus, .wb-cfg-edit :is(input, select):focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.wb-input, .wb-cfg-edit :is(input:not([type=checkbox]), select) { height: 28px; min-width: 0; padding: 0 12px; border: 1px solid var(--c-line-input); border-radius: 999px; background: var(--c-input-bg); color: var(--text); font: inherit; font-size: var(--fs-control); }
+.wb-input:focus, .wb-cfg-edit :is(input:not([type=checkbox]), select):focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 #settings-hot-ttl-source { white-space: pre-line; }
 #settings-engine-result, #settings-model-result { white-space: pre-line; overflow-wrap: anywhere; }
 #settings-hot-ttl-minutes:disabled { background: var(--wb-hover); color: var(--text-muted); -webkit-text-fill-color: var(--text-muted); border-style: dashed; cursor: not-allowed; opacity: 1; }
@@ -503,8 +503,8 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 .wb-cfg-line .wb-btn { margin-left: auto; }
 .wb-cfg-edit { display: grid; gap: 8px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--wb-line-strong); border-radius: var(--wb-r); background: var(--wb-panel); }
 .wb-cfg-label { color: var(--text-dim); font-size: var(--fs-body-sm); line-height: var(--lh-label); font-weight: var(--fw-control); }
-.wb-cfg-follow { display: inline-flex; align-items: center; gap: 6px; width: fit-content; color: var(--text); font-size: var(--fs-body-sm); line-height: var(--lh-label); font-weight: var(--fw-control); cursor: pointer; user-select: none; }
-.wb-cfg-follow input { width: 15px; height: 15px; margin: 0; padding: 0; border: 0; accent-color: var(--accent); cursor: pointer; }
+.wb-cfg-follow { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text); font-size: var(--fs-body-sm); line-height: var(--lh-label); font-weight: var(--fw-control); cursor: pointer; user-select: none; }
+.wb-cfg-follow .wb-switch:disabled { opacity: .5; cursor: not-allowed; }
 .wb-cfg-follow:has(input:disabled) { color: var(--text-muted); cursor: not-allowed; }
 .wb-cfg-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .wb-cfg-field { display: grid; gap: 4px; min-width: 0; }
@@ -512,7 +512,7 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 .wb-cfg-field .wb-select-wrap { width: 100%; }
 .wb-cfg-engine { display: grid; grid-template-columns: minmax(0, 1fr); }
 .wb-cfg-model { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-.wb-cfg-field :is(input, select):disabled { background: var(--wb-hover); color: var(--text-muted); cursor: not-allowed; }
+.wb-cfg-field :is(input:not([type=checkbox]), select):disabled { background: var(--wb-hover); color: var(--text-muted); cursor: not-allowed; }
 .wb-cfg-edit .wb-note { margin: 0; }
 .wb-note-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .wb-note-act[hidden] { display: none; }
@@ -820,7 +820,7 @@ main:has(> #tab-schedule.active) { padding: 0 0 var(--space-xl); }
 .wb-sched-name small, .wb-sched-rule small, .wb-sched-next small, .wb-sched-recent small { color: var(--text-muted); font-size: var(--fs-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The task's own description reads as body description (decision 17); the other cells keep the caption gray. */
 .wb-sched-name small { grid-column: 2; color: var(--c-ink-meta); }
-.wb-sched-name small.wb-mono { font-size: 10.5px; }
+.wb-sched-name small.wb-mono { font-size: var(--fs-support); }
 .wb-sched-rule small { font-size: var(--fs-caption); }
 .wb-sched-next { font-variant-numeric: tabular-nums; }
 .wb-sched-cells { display: flex; gap: 2px; }
