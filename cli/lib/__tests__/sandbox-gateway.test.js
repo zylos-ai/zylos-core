@@ -128,6 +128,7 @@ test('reload reads the PM2 list to tell an absent gateway from an unconfirmed on
     ['an empty list', '[]', 'GATEWAY_UNREACHABLE'],
     ['only unrelated processes', JSON.stringify([row('c4-dispatcher', 'online', 42)]), 'GATEWAY_UNREACHABLE'],
     ['a stopped gateway', JSON.stringify([row('sandbox-gateway', 'stopped')]), 'GATEWAY_UNREACHABLE'],
+    ['an errored gateway', JSON.stringify([row('sandbox-gateway', 'errored')]), 'GATEWAY_UNREACHABLE'],
     ['an online gateway', JSON.stringify([row('sandbox-gateway', 'online', 42)]), 'GATEWAY_RELOAD_TIMEOUT'],
     ['two gateway entries', JSON.stringify([row('sandbox-gateway', 'stopped'), row('sandbox-gateway', 'stopped')]), 'GATEWAY_RELOAD_TIMEOUT'],
     ['a daemon notice before an empty list', notice + '[]', 'GATEWAY_UNREACHABLE'],
