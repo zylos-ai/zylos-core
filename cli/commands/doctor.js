@@ -307,7 +307,11 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
 
 export function buildDiagnosticJson(diag, coreVersion) {
   const issues = (diag.commandEntryWarnings ?? []).map(label => ({
-    id: 'component_command_entry', label, hint: 'The next component operation will rebuild entries.',
+    id: 'component_command_entry',
+    label,
+    hint: label.startsWith('Unsupported component name ')
+      ? 'Reinstall the component under a supported lowercase name.'
+      : 'The next component operation will rebuild entries.',
   }));
   const modeStatus = diag.sessionModeStatus;
   if (modeStatus?.error && !modeStatus.skipped) {

@@ -87,9 +87,10 @@ describe('zylos add next-steps', () => {
   });
 });
 
-// Uses a temporary ZYLOS_DIR and inherits the caller's HOME. The fixture writes
-// no files under HOME outside that test root and starts no services. Covers the
-// JSON and exit status when registration commits and entry publication fails.
+// Uses a temporary ZYLOS_DIR and starts no services. Add can write to
+// $HOME/.codex/config.toml while syncing runtime hooks. Run this file through
+// scripts/run-node-tests.js, which gives each test file its own HOME.
+// Covers the JSON and exit status when entry publication fails after commit.
 // Run for changes to add, registry publication or entry rebuilding. Skip otherwise.
 describe('zylos add command entry publication', () => {
   it('exits nonzero and keeps the installation when command entries cannot be written', () => {

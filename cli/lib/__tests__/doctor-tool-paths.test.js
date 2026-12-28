@@ -61,10 +61,12 @@ test('Doctor JSON reports missing component command entries', t => {
     fs.mkdirSync(skill, { recursive: true });
     fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nbin: {example-cli: command}\n---\n');
     fs.writeFileSync(path.join(skill, 'command'), '');
-    fs.writeFileSync(path.join(root, '.zylos/components.json'), '{"example":{"commandBins":{"example-cli":"command"}}}');
+    fs.writeFileSync(path.join(root, '.zylos/components.json'), '{"example":{"commandBins":{"example-cli":"command"}},"MyTool":{}}');
   });
-  assert.deepEqual(issues.find(issue => issue.id === 'component_command_entry'), {
+  assert.deepEqual(issues.find(issue => issue.label === 'Missing component command entry: example-cli'), {
     id: 'component_command_entry', label: 'Missing component command entry: example-cli',
     hint: 'The next component operation will rebuild entries.',
   });
+  assert.equal(issues.find(issue => issue.label.startsWith('Unsupported component name "MyTool"'))?.hint,
+    'Reinstall the component under a supported lowercase name.');
 });
