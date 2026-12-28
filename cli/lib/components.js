@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { COMPONENTS_FILE } from './config.js';
-import { loadRegistry, loadLocalRegistry } from './registry.js';
+import { loadRegistry, loadRegistryWithStatus, loadLocalRegistry } from './registry.js';
 import { fetchLatestTag } from './github.js';
 import { fetchLatestGitTag, isGitSourceSpecifier, parseGitSource } from './git-source.js';
 import { UPSTREAM_PRIVATE_REPO_UNREACHABLE, UpstreamPrivateRepoError } from './github-http.js';
@@ -149,7 +149,7 @@ export async function resolveTarget(nameOrUrl, { branch = null, file = null } = 
   }
 
   // Look up in registry
-  const registry = await loadRegistry();
+  const { components: registry, remoteError } = await loadRegistryWithStatus();
   if (registry[target]) {
     return resolveGitHubTarget({
       name: target,
@@ -162,9 +162,11 @@ export async function resolveTarget(nameOrUrl, { branch = null, file = null } = 
     });
   }
 
-  // Unknown - treat as third party
+  // The short name was absent from the selected registry.
   return {
     name: target,
+    registryMiss: true,
+    registryError: remoteError,
     repo: null,
     version,
     fetchError: null,
