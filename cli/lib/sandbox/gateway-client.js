@@ -14,7 +14,10 @@ export async function gatewayExited({ runPm2 = exec } = {}) {
     // A cold PM2 daemon prints its startup notice before the list.
     const listStart = stdout.search(/(?:^|\n)\s*\[(?:\s*\{|\s*\])/);
     if (listStart < 0) return false;
-    const matches = JSON.parse(stdout.slice(listStart)).filter(row => row.name === service);
+    const list = JSON.parse(stdout.slice(listStart));
+    // A row without a process name could be the gateway, so the list proves nothing.
+    if (list.some(row => typeof row?.name !== 'string')) return false;
+    const matches = list.filter(row => row.name === service);
     // The idle gateway is deleted from PM2, so a missing entry means it is not running.
     if (matches.length === 0) return true;
     return matches.length === 1 && matches[0].pid === 0 && ['stopped', 'errored'].includes(matches[0].pm2_env?.status);

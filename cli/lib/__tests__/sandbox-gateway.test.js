@@ -136,6 +136,9 @@ test('reload reads the PM2 list to tell an absent gateway from an unconfirmed on
     ['a daemon notice before an online gateway', notice + JSON.stringify([row('sandbox-gateway', 'online', 42)]), 'GATEWAY_RELOAD_TIMEOUT'],
     ['only a daemon notice', notice, 'GATEWAY_RELOAD_TIMEOUT'],
     ['malformed JSON', '[{"name":', 'GATEWAY_RELOAD_TIMEOUT'],
+    ['an unnamed row', '[{}]', 'GATEWAY_RELOAD_TIMEOUT'],
+    ['an online row without a name', JSON.stringify([{ pid: 42, pm2_env: { status: 'online' } }]), 'GATEWAY_RELOAD_TIMEOUT'],
+    ['a null row after a named one', '[{"name":"c4-dispatcher"},null]', 'GATEWAY_RELOAD_TIMEOUT'],
     ['a failed PM2 command', new Error('pm2 failed'), 'GATEWAY_RELOAD_TIMEOUT'],
   ];
   for (const [label, output, reason] of cases) {
