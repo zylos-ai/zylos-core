@@ -160,9 +160,10 @@ When releasing a new version:
 1. **Update `package.json`** — bump `version` field to the new version number
 2. **Update `package-lock.json`** — run `npm install` to sync the lock file with the new version
 3. **Update `CHANGELOG.md`** — add a new section following [Keep a Changelog](https://keepachangelog.com/) format with Added/Fixed/Changed/Removed subsections as applicable
-4. **Commit and push** — include all three files in the PR
-5. **Merge PR first** — all changes must be merged to `main` before tagging
-6. **Tag and release** — after merge, create a git tag (`vX.Y.Z`) on `main` and a GitHub release with release notes summarizing the changelog
+4. **Sync the bundled registry** — replace the entire `components` map in the root `registry.json` with the entries whose `official` field is `true` in the latest [zylos-ai/zylos-registry `registry.json`](https://github.com/zylos-ai/zylos-registry/blob/main/registry.json) on `main`. Preserve each selected entry as-is. Record the source commit and which entries changed in the release PR.
+5. **Commit and push** — include the release files and any registry changes in the PR
+6. **Merge PR first** — all changes must be merged to `main` before tagging
+7. **Tag and release** — after merge, create a git tag (`vX.Y.Z`) on `main` and a GitHub release with release notes summarizing the changelog
 
 Version numbers follow [Semantic Versioning](https://semver.org/).
 

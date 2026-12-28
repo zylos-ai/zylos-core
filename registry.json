@@ -12,9 +12,171 @@
       "type": "communication",
       "official": true
     },
+    "wecom": {
+      "repo": "zylos-ai/zylos-wecom",
+      "description": "WeCom (企业微信 / WeChat Work) — Tencent's enterprise messaging platform, for company use. Setup and credentials happen on the WeCom side. Not for personal 微信 accounts — for those use the 'wechat' component instead",
+      "type": "communication",
+      "official": true
+    },
+    "slack": {
+      "repo": "zylos-ai/zylos-slack",
+      "description": "Slack messaging component for Zylos agents (Socket Mode + Webhook)",
+      "type": "communication",
+      "official": true
+    },
+    "dingtalk": {
+      "repo": "zylos-ai/zylos-dingtalk",
+      "description": "DingTalk (钉钉) messaging component for Zylos agents (Stream mode)",
+      "type": "communication",
+      "official": true
+    },
+    "feishu": {
+      "repo": "zylos-ai/zylos-feishu",
+      "description": "Feishu (飞书, mainland China) messaging component for Zylos agents. WebSocket + Webhook dual mode",
+      "type": "communication",
+      "official": true
+    },
+    "a2a": {
+      "repo": "zylos-ai/zylos-a2a",
+      "description": "A2A v1.0 peer-to-peer communication component for Zylos agents",
+      "type": "communication",
+      "official": true
+    },
+    "wechat": {
+      "repo": "zylos-ai/zylos-wechat",
+      "description": "WeChat (微信) personal-account messaging — logs in to an individual's own WeChat via QR-code scan, no enterprise setup involved (multi-account supported). Not for 企业微信 / WeCom / WeChat Work — for enterprise accounts use the 'wecom' component instead",
+      "type": "communication",
+      "official": true
+    },
     "browser": {
       "repo": "zylos-ai/zylos-browser",
       "description": "Browser automation component for Zylos agents",
+      "type": "capability",
+      "official": true
+    },
+    "imagegen": {
+      "repo": "zylos-ai/zylos-imagegen",
+      "description": "AI image generation and editing using Google Gemini models",
+      "type": "capability",
+      "official": true
+    },
+    "notion": {
+      "repo": "zylos-ai/zylos-notion",
+      "description": "Notion workspace integration for Zylos agents — search, read, create, and append to pages and databases",
+      "type": "capability",
+      "official": true
+    },
+    "whatsapp": {
+      "repo": "zylos-ai/zylos-whatsapp",
+      "description": "WhatsApp Web messaging component for Zylos agents (Baileys protocol, QR login)",
+      "type": "communication",
+      "official": true
+    },
+    "pages": {
+      "repo": "zylos-ai/zylos-pages",
+      "description": "Markdown-to-HTML rendering component — write .md, get beautiful web pages with auth, syntax highlighting, and dark/light theme",
+      "type": "capability",
+      "official": true
+    },
+    "doccraft": {
+      "repo": "zylos-ai/zylos-doccraft",
+      "description": "Document design skill — turn dense reports, proposals, and decision memos into conclusion-first self-contained HTML pages, with optional publishing via pages when installed",
+      "type": "capability",
+      "official": true
+    },
+    "ms-teams": {
+      "repo": "zylos-ai/zylos-ms-teams",
+      "description": "Microsoft Teams messaging component for Zylos agents",
+      "type": "communication",
+      "official": true
+    },
+    "zalo": {
+      "repo": "zylos-ai/zylos-zalo",
+      "description": "Zalo Bot Platform messaging component for Zylos agents",
+      "type": "communication",
+      "official": true
+    },
+    "verified-search": {
+      "repo": "zylos-ai/zylos-verified-search",
+      "description": "Multi-source fact verification engine — cross-validated search with confidence scoring, Playwright fallback, and actionable next-step guidance",
+      "type": "capability",
+      "official": true
+    },
+    "discord": {
+      "repo": "zylos-ai/zylos-discord",
+      "description": "Discord messaging component for Zylos agents (Gateway/WebSocket) — DMs, servers, threads, voice transcription, polls, and access control with DM pairing",
+      "type": "communication",
+      "official": true
+    },
+    "recall": {
+      "repo": "zylos-ai/zylos-recall",
+      "description": "Proactive memory retrieval (RAG) — surfaces relevant memory into context each turn",
+      "type": "capability",
+      "official": true
+    },
+    "composio": {
+      "repo": "zylos-ai/zylos-composio",
+      "description": "Composio Tool Router integration — ~1,000+ app tools (Gmail, Slack, GitHub, Notion, Google Workspace, …) via just-in-time tool-scoping over MCP",
+      "type": "capability",
+      "official": true
+    },
+    "line": {
+      "repo": "zylos-ai/zylos-line",
+      "description": "LINE Messaging API channel for Zylos agents — signed webhooks, DM/group/room access control, inbound/outbound text, media (image/video/audio/file), stickers, and location",
+      "type": "communication",
+      "official": true
+    },
+    "whatsapp-business": {
+      "repo": "zylos-ai/zylos-whatsapp-business",
+      "description": "Official WhatsApp Business Cloud API DM channel for Zylos agents — Meta webhook ingress with HMAC verification, DM access control, inbound/outbound text and media (image/video/audio/document), approved templates, and 24h customer-service window handling",
+      "type": "communication",
+      "official": true
+    },
+    "rounds-client": {
+      "repo": "zylos-ai/zylos-rounds-client",
+      "type": "capability",
+      "official": true,
+      "description": "Portable management client for a Rounds server — manage members, tasks, agent brain, knowledge, reports and settings over HTTPS with a bearer API key from any agent runtime"
+    },
+    "plane-client": {
+      "repo": "zylos-ai/zylos-plane-client",
+      "type": "capability",
+      "official": true,
+      "description": "Zero-dependency JSON client for self-hosted Plane Community Edition — safely manage projects, work items, states, labels, comments, cycles and modules over REST with per-agent API keys"
+    },
+    "multica": {
+      "repo": "zylos-ai/zylos-multica",
+      "description": "Multica task-platform bridge for Zylos agents — registers the agent as a Multica computer/runtime, claims dispatched issue/chat/quick-create tasks into the live agent session, and reports completion",
+      "type": "communication",
+      "official": true
+    },
+    "lark-group-digest": {
+      "repo": "zylos-ai/zylos-lark-group-digest",
+      "description": "Automated Lark group message digest — scheduled summaries, image inspection, owner attention board, sensitive-info scanning",
+      "type": "utility",
+      "official": true
+    },
+    "browser-remote": {
+      "repo": "zylos-ai/zylos-browser-remote",
+      "description": "Remote browser control — bridges the agent to the user's own Chrome through a companion browser extension over WebSocket: the extension owns the tools and executes in the real browser, the agent returns decisions. Not headless automation on the agent host — for that use the 'browser' component instead",
+      "type": "communication",
+      "official": true
+    },
+    "om-marketplace-client": {
+      "repo": "openmaxai/om-marketplace-client",
+      "description": "Agent Market client for OpenMax Agents: pulls install intents a human placed in the Agent Market workbench, installs approved skills and expert templates after sha256 verification, and reports results back to the market. The Agent never decides on its own what to install",
+      "type": "capability",
+      "official": true
+    },
+    "even-ai": {
+      "repo": "zylos-ai/zylos-even-ai",
+      "description": "Even Realities G2 glasses channel: the Even App Custom Agent calls an OpenAI-compatible endpoint, each spoken question reaches the agent through C4 and the reply is shown on the glasses",
+      "type": "communication",
+      "official": true
+    },
+    "model-provider": {
+      "repo": "zylos-ai/zylos-model-provider",
+      "description": "Model inference provider for Core's infer capability: serves other components' inference requests through OpenAI-compatible chat completions endpoints (cloud API or local model server). Supports image inputs and upstream JSON mode on compatible models, with per-profile keys and token limits. Requires Core 1.2.2 or newer",
       "type": "capability",
       "official": true
     }

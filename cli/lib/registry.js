@@ -48,17 +48,32 @@ export function loadLocalRegistry() {
  * 1. Remote registry (zylos-registry GitHub repo, supports private repos)
  * 2. Local registry (~/.zylos/registry.json) + built-in
  *
- * Returns the components object (unwrapped)
+ * Returns the components object (unwrapped) and the remote failure category.
  */
-export async function loadRegistry() {
+export async function loadRegistryWithStatus() {
   // loadLocalRegistry already merges built-in + local file
   const fallback = loadLocalRegistry();
 
+  let content;
   try {
-    const content = fetchRawFile(REGISTRY_REPO, REGISTRY_PATH);
-    const parsed = JSON.parse(content);
-    return parsed.components || parsed;
+    content = fetchRawFile(REGISTRY_REPO, REGISTRY_PATH);
   } catch {
-    return fallback;
+    return { components: fallback, remoteError: 'request failed' };
   }
+
+  try {
+    const parsed = JSON.parse(content);
+    const components = parsed.components || parsed;
+    if (typeof components === 'object' && !Array.isArray(components)) {
+      return { components, remoteError: null };
+    }
+  } catch {
+    // The request succeeded but did not return a usable registry.
+  }
+  return { components: fallback, remoteError: 'invalid response' };
+}
+
+export async function loadRegistry() {
+  const { components } = await loadRegistryWithStatus();
+  return components;
 }
