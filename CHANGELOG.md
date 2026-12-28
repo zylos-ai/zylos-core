@@ -11,9 +11,107 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard has a new look: the top bar, colours, buttons and switches change on every page, and the Overview and Conversations pages are redesigned. The Overview adds Groups, Cost today and System cards, today's hourly cost and a line showing when it last updated; run mode and account quota moved to the Host status panel. Other pages keep their layout and sizes for now.
 
+## [1.3.3] - 2026-12-28
+
+Patch release on top of 1.3.2. In multi-session mode, a new Dashboard
+conversation can choose its AI engine, model and effort before its first
+message. Host and sandbox components can open streaming speech-to-text
+WebSockets over `dashboard.sock`. Memory dreaming processes a large backlog in
+parts, stops retrying calls that hit a recognized context overflow, and picks
+up rule and identity review candidates from interrupted rounds. Core-launched
+Claude sessions no longer update Claude Code on their own, and a blocked
+sandbox component upgrade no longer alerts the owner on every retry. Dashboard
+line charts spread end labels that collide, and rows of metric tiles stay two
+per row in narrow messages. This release contains the 1.3.3-beta.1 changes and
+three further PRs.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Claude Code auto-updates (#2348, #2349).** Core-launched Claude sessions
+  now run with `DISABLE_AUTOUPDATER=1`, which overrides a value set in the
+  parent environment or an allowlisted `.env` entry. Running sessions pick it
+  up when they restart. Core requests a session restart after the upgrade; if
+  it reports that a manual restart is required, restart the session to pick up
+  the setting. Upgrade Claude Code explicitly, for example with the
+  `upgrade-claude` skill or `claude update`.
+- **Dream review material (#2350, #2364).** A round now saves its review
+  material at
+  `activity-monitor/memory-dreaming/reviews/<date>-<uuid>/rule-review.json`
+  instead of the daily record directory; the queued review and the alert for
+  a failed enqueue point there. Only rounds that run under 1.3.3 (or
+  1.3.3-beta.1) are recovered: rounds that ran under 1.3.2 are not.
+- **Launch configuration permissions (#2369).** Choosing the AI configuration
+  of a new conversation needs multi-session mode. An API key that sends
+  `launchConfig` needs `groups.settings` in addition to `conversations.send`.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- **AI configuration for a new conversation (#2368, #2369, #2372).** In
+  multi-session mode, a Dashboard draft shows the AI configuration button
+  beside Send. The chosen engine, model and effort are saved as the
+  conversation's overrides together with its first message, so its first run
+  already uses them. Choosing only an engine uses that engine's current
+  default model and effort. Nothing is saved until the first send; until then,
+  reloading or closing the draft forgets the choice. If the choice can no
+  longer be used when the message is sent, the message is not sent and the
+  text is kept. API callers pass `launchConfig` on a draft's first send; see
+  `skills/dashboard/docs/api.md`.
+
+### Changed
+
+- **Claude Code auto-updates (#2348, #2349).** Core-launched Claude sessions
+  run with `DISABLE_AUTOUPDATER=1`; see Upgrade notes.
+- **AI configuration summary (#2372).** The summary says whether a
+  conversation follows the global default or has an override.
+
 ### Fixed
 
-- Blocked sandbox component upgrades no longer send the owner the same alert on every retry.
+- **Blocked sandbox upgrade alerts (#2355, #2373).** While a sandbox component
+  upgrade's recovery is blocked, the gateway keeps retrying but alerts the
+  owner only on the first failure, when the error changes, and about once a
+  day while the same error persists. Restarting the gateway starts over. See
+  `skills/component-management/references/upgrade.md`.
+- **Unconfirmed first send in a draft (#2369).** When the result of a draft's
+  first send was unknown and the message turns out not to have been stored,
+  the draft now accepts a new send instead of staying pending.
+- **Streaming speech-to-text over component sockets (#2365, #2367).** Host and
+  sandbox components with `stt.use` can now open the streaming speech-to-text
+  WebSocket over `dashboard.sock`, authenticated by its stream ticket. A
+  sandboxed component needs `stt.use` granted in its sandbox profile. See
+  `skills/dashboard/docs/api.md`.
+- **Dreaming second stage on a large backlog (#2347, #2351).** The second stage
+  sends a large backlog in parts instead of one call, and splits a part that
+  hits a recognized context overflow (Claude Code and Codex); a single record
+  that still overflows is skipped with a warning. A call that still fails after
+  its retries stops the remaining parts and the weekly steps; parts committed
+  earlier keep their coverage. Each part repeats the memory indexes and rules,
+  so a split backlog uses more input tokens. See `docs/memory-dreaming.md`.
+- **No retries on a context overflow (#2361, #2362).** Extraction, the weekly
+  tidy review and page condensing no longer retry a call that failed with a
+  recognized context overflow (Claude Code and Codex). Other failures are
+  still retried.
+- **Pending review candidates (#2350, #2364).** A round saves its rule
+  candidates and the types that triggered identity review before it advances
+  coverage. The next round to reach the review step picks up pending
+  candidates from interrupted rounds, including same-day retries, and retries
+  a failed enqueue. An interrupted or uncertain enqueue can still submit the
+  same review twice.
+- **Dashboard line chart end labels (#2356, #2360).** End-of-line value
+  labels that would overlap are spread apart, with a thin leader in the
+  series colour to the line's end point.
+- **Metric tiles on narrow messages (#2353, #2354).** When the message content
+  container is 560 px wide or less, a columns row that holds only metric tiles
+  keeps two columns instead of stacking every tile. Other rows still collapse
+  to one column.
+
+### Documentation
+
+- `docs/memory-dreaming.md` lists which dreaming calls are retried, adds the
+  10-minute limit of the weekly global rules review, and says that review
+  makes at most one call per round (#2357, #2358).
 
 ## [1.3.3-beta.1] - 2026-12-27
 
