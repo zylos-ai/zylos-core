@@ -72,8 +72,7 @@ for (const invalidProfile of [false, true]) {
   });
 }
 
-test('uninstall closes the authorized public web listener', { timeout: 15000 }, async t => {
-  const { root, name, caddyfile, source, env, profileFile, profile } = sandboxCaddyFixture(t);
+function installPublicWebComponent({ root, name, caddyfile, source, profileFile, profile }) {
   const skillDir = path.join(root, '.claude/skills', name);
   fs.mkdirSync(path.dirname(skillDir), { recursive: true });
   fs.renameSync(source, skillDir);
@@ -83,6 +82,13 @@ test('uninstall closes the authorized public web listener', { timeout: 15000 }, 
   fs.writeFileSync(caddyfile, site(generateManualRouteSnippet(name, [
     { path: '/example/*', type: 'reverse_proxy', target: 'unix/' + listener },
   ])));
+  return listener;
+}
+
+test('uninstall closes the authorized public web listener', { timeout: 15000 }, async t => {
+  const fixture = sandboxCaddyFixture(t);
+  const { root, name, caddyfile, env, profileFile } = fixture;
+  const listener = installPublicWebComponent(fixture);
   const gateway = await startSandboxGateway({ root });
   try {
     assert.equal(fs.lstatSync(listener).isSocket(), true);
@@ -99,4 +105,30 @@ test('uninstall closes the authorized public web listener', { timeout: 15000 }, 
   } finally {
     await gateway.close();
   }
+});
+
+// The idle gateway is deleted from PM2 (the fixture's PM2 lists nothing) and its socket is absent.
+test('uninstall with an idle sandbox gateway records no web route reload failure', { timeout: 15000 }, async t => {
+  const fixture = sandboxCaddyFixture(t);
+  installPublicWebComponent(fixture);
+  const cli = new URL('../cli/zylos.js', import.meta.url);
+  const { stdout } = await promisify(execFile)(process.execPath, [cli.pathname, 'uninstall', fixture.name, '--yes', '--json'], {
+    env: fixture.env, encoding: 'utf8', timeout: 10000,
+  });
+  const output = JSON.parse(stdout);
+  assert.equal(output.success, true);
+  assert.deepEqual(output.steps.filter(step => /reload/i.test(step.action)), []);
+  assert.doesNotMatch(output.reply, /reload/i);
+  assert.deepEqual(JSON.parse(fs.readFileSync(fixture.profileFile, 'utf8')).publicWeb, defaultProfile(fixture.name).publicWeb);
+});
+
+test('uninstall with an idle sandbox gateway prints no web route reload warning', { timeout: 15000 }, async t => {
+  const fixture = sandboxCaddyFixture(t);
+  installPublicWebComponent(fixture);
+  const cli = new URL('../cli/zylos.js', import.meta.url);
+  const { stdout, stderr } = await promisify(execFile)(process.execPath, [cli.pathname, 'uninstall', fixture.name, '--yes'], {
+    env: fixture.env, encoding: 'utf8', timeout: 10000,
+  });
+  assert.match(stdout, /uninstalled/);
+  assert.doesNotMatch(stdout + stderr, /Could not reload sandbox web routes/);
 });
