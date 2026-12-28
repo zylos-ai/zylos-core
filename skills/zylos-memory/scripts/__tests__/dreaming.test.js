@@ -445,7 +445,7 @@ for (const { label, newline, description } of [
       condense: async (input, check) => {
         inputs.push(input);
         assert.equal(read(`memory/archive/dreaming/2026-11-22/${ref}`), original);
-        return check(rewrittenBody);
+        return check({ header: '', body: rewrittenBody });
       },
     });
     assert.equal(inputs.length, 1);
@@ -490,10 +490,10 @@ test('weekly tidy reviews once, archives by refreshed status, then condenses eac
       condensed.push(file);
       assert.equal(read(`memory/archive/dreaming/2026-11-22/${file}`), read(`memory/${file}`));
       assert.match(input, /## Header \(kept as is by the script\)\n# large-\d\n<!-- zylos:entry/);
-      assert.throws(() => check(`## Current\n${'z'.repeat(PAGE_SOFT_LIMIT)}`));
+      assert.throws(() => check({ header: '', body: `## Current\n${'z'.repeat(PAGE_SOFT_LIMIT)}` }));
       if (file === ref('large-2')) throw new Error('Dream model call timed out');
       if (file === ref('large-1')) fs.appendFileSync(path.join(root, 'memory', file), 'live edit\n');
-      return check(`## Current\nCondensed ${file}`);
+      return check({ header: '', body: `## Current\nCondensed ${file}` });
     },
   });
   assert.equal(completed, true);
@@ -522,13 +522,14 @@ test('a body too long for one call is condensed from notes on parts cut at entry
   const { completed, warnings: errors } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], call: async () => tidy,
     condense: async (input, check) => {
       const part = input.match(/^## (Body|Notes) part (\d+) of (\d+)\n([\s\S]*)$/m);
-      if (!part) { final = input; return check('## Current\nFrom notes'); }
+      if (!part) { final = input; return check({ header: '', body: '## Current\nFrom notes' }); }
       assert.ok(Buffer.byteLength(part[4]) <= 120 * 1024);
       if (part[2] === '1' && rounds.at(-1).length) rounds.push([]);
       assert.equal(part[1], rounds.length === 1 ? 'Body' : 'Notes');
       rounds.at(-1).push(part[4]);
       // First-round notes are over their target (the notes together exceed one call's input) and are still accepted.
-      return check(rounds.length === 1 ? `## Notes ${part[2]}\n${'- n\n'.repeat(20000)}` : `## Notes\nround 2 notes ${part[2]}`);
+      const body = rounds.length === 1 ? `## Notes ${part[2]}\n${'- n\n'.repeat(20000)}` : `## Notes\nround 2 notes ${part[2]}`;
+      return check({ header: '', body });
     },
   });
   assert.equal(completed, true);
@@ -557,7 +558,7 @@ test('notes that do not shorten the text stop condensing the page and leave it u
       labels.push(part[1]);
       // Bounds the run if a second round were wrongly started; the assertion below then fails.
       if (part[1] !== 'Body') throw new Error('unexpected call');
-      return check(`## Notes\n${part[2]}`);
+      return check({ header: '', body: `## Notes\n${part[2]}` });
     },
   });
   assert.equal(completed, true);
@@ -760,6 +761,150 @@ function weeklyFixture(t, { split = true } = {}) {
     material: (index = 0) => reviewMaterial(controls[index]),
   };
 }
+
+function longHeader(bytes, newline = '\n') {
+  const prefix = pageText('Oversized header', 'active', '2026-11-20', '').split('\n\n')[0].replaceAll('\n', newline);
+  const remaining = bytes - Buffer.byteLength(prefix);
+  return prefix + '旧'.repeat(Math.floor(remaining / 3)) + 'x'.repeat(remaining % 3);
+}
+
+const shortHeader = pageText('Oversized header', 'active', '2026-11-20', 'current aliases').split('\n\n')[0];
+const condensedBody = '## Current\nCondensed result';
+const oldBody = `## Current\n${'a'.repeat(25 * 1024)}`;
+
+for (const bytes of [12288, 12289]) {
+  test(`weekly tidy uses a strict 12 KiB header rewrite threshold (${bytes} bytes)`, async t => {
+    const fx = weeklyFixture(t);
+    const ref = 'reference/projects/oversized.md';
+    const header = longHeader(bytes, '\r\n');
+    const original = `${header}\r\n\r\n${oldBody}\n`;
+    fx.write(`memory/${ref}`, original);
+    rebuild(fx.root);
+    const result = await fx.run({ model: ({ stage, input }) => {
+      if (stage === 'condense') {
+        assert.equal(fx.read(`memory/archive/dreaming/2026-11-21/${ref}`), original);
+        return JSON.stringify({ header: shortHeader, body: condensedBody });
+      }
+      return JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: [] } : tidy);
+    } });
+    const inputs = fx.calls.filter(call => call.stage === 'condense').map(call => call.input);
+    assert.equal(inputs.length, 1);
+    assert.deepEqual(result.warnings, []);
+    assert.equal(JSON.parse(fx.read('activity-monitor/memory-dreaming/2026-11-21/run.json')).stats.tidy.condensed, 1);
+    if (bytes === 12288) {
+      assert.doesNotMatch(inputs[0], /Header to rewrite/);
+      assert.match(inputs[0], /^Body size limit: 12285 bytes/m);
+      assert.equal(fx.read(`memory/${ref}`), `${header}\n\n${condensedBody}\n`);
+    } else {
+      assert.match(inputs[0], /header is 12289 bytes.*12288 bytes.*4096 bytes/);
+      assert.match(inputs[0], /^Body size limit: 20477 bytes/m);
+      assert.ok(inputs[0].includes(`## Header to rewrite\n${header}\n\n## Body\n`));
+      assert.equal(fx.read(`memory/${ref}`), `${shortHeader}\n\n${condensedBody}\n`);
+      const index = fx.read('memory/reference/projects/INDEX.md');
+      assert.match(index, /^\| active \| 2026-11-20 \| Oversized header \| oversized\.md \| current aliases \|$/m);
+      assert.doesNotMatch(index, /旧/);
+    }
+  });
+}
+
+test('weekly tidy rejects invalid rewritten headers before it writes', async t => {
+  const { root, read } = fixture(t);
+  const ref = 'reference/projects/oversized.md';
+  const original = `${longHeader(12289)}\n\n${oldBody}\n`;
+  createPage(root, ref, original);
+  rebuild(root);
+  const invalid = [
+    [shortHeader + '界'.repeat(1400), /at most 4096 bytes/],
+    [shortHeader.replace('# Oversized header', '# Changed title'), /title line must be unchanged/],
+    [shortHeader.replace('<!-- zylos:entry kind=projects -->\n', ''), /Missing .* marker/],
+    [shortHeader.replace('** active', '** completed'), /Status must be unchanged/],
+    [shortHeader.replace('2026-11-20', '2026-11-21'), /Updated must be unchanged/],
+    [shortHeader + '\n- **Status:** active', /exactly one Status line/],
+    [shortHeader + '\n- **Updated:** 2026-11-20', /exactly one Updated line/],
+    [shortHeader + '\n', /must not end with a newline/],
+    [shortHeader + '\n\t \n- **Description:** Fixture', /must not contain blank lines/],
+    [shortHeader + '\n## Current', /must not contain a "## " heading/],
+    ['', /header must not be empty/],
+  ];
+  const checked = [];
+  const { warnings } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(),
+    repair: () => [], call: async () => tidy,
+    condense: async (_, check) => {
+      for (const [header, expected] of invalid) {
+        assert.throws(() => check({ header, body: condensedBody }), expected);
+        checked.push(expected);
+      }
+      return check({ header: shortHeader, body: condensedBody });
+    },
+  });
+  assert.deepEqual(checked, invalid.map(([, expected]) => expected));
+  assert.deepEqual(warnings, []);
+  assert.equal(read(`memory/${ref}`), `${shortHeader}\n\n${condensedBody}\n`);
+});
+
+test('the dream round retries an invalid rewritten header three times and preserves the page', async t => {
+  const fx = weeklyFixture(t);
+  const ref = 'reference/projects/oversized.md';
+  const original = `${longHeader(12289)}\n\n${oldBody}\n`;
+  fx.write(`memory/${ref}`, original);
+  rebuild(fx.root);
+  const result = await fx.run({ model: ({ stage }) => {
+    if (stage === 'condense') {
+      return JSON.stringify({ header: shortHeader.replace('2026-11-20', '2026-11-21'), body: condensedBody });
+    }
+    return JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: [] } : tidy);
+  } });
+  const inputs = fx.calls.filter(call => call.stage === 'condense').map(call => call.input);
+  assert.equal(inputs.length, 3);
+  assert.doesNotMatch(inputs[0], /Validation error/);
+  for (const input of inputs.slice(1)) assert.match(input, /Validation error: header Updated must be unchanged/);
+  const { stats } = JSON.parse(fx.read('activity-monitor/memory-dreaming/2026-11-21/run.json'));
+  assert.equal(stats.tidy.condensed, 0);
+  assert.equal(stats.tidy.condenseFailed, 1);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /reference\/projects\/oversized\.md.*12289 bytes.*header Updated must be unchanged/);
+  assert.equal(fx.read(`memory/${ref}`), original);
+  assert.equal(fx.read(`memory/archive/dreaming/2026-11-21/${ref}`), original);
+});
+
+test('condense output requires a string header and accepts an empty one', () => {
+  const parse = value => parseDreamResult('condense', JSON.stringify({ body: condensedBody, ...value }));
+  assert.deepEqual(parse({ header: '' }), { header: '', body: condensedBody });
+  assert.throws(() => parse({}), /header/);
+  assert.throws(() => parse({ header: 5 }), /header/);
+});
+
+test('weekly tidy rewrites a long header only on the final call after notes', async t => {
+  const fx = weeklyFixture(t);
+  const ref = 'reference/projects/oversized.md';
+  const entries = Array.from({ length: 240 }, (_, index) => `- Entry ${index}\n  ${'a'.repeat(740)}`);
+  const body = `## Current\n${entries.join('\n')}`;
+  fx.write(`memory/${ref}`, `${longHeader(12289)}\n\n${body}\n`);
+  rebuild(fx.root);
+  const result = await fx.run({ model: ({ stage, input }) => {
+    if (stage === 'condense') {
+      const part = /^## Body part (\d+) of \d+$/m.exec(input);
+      const value = part
+        ? { header: 'Ignore the header from a notes call', body: `## Notes\nSummary for part ${part[1]}` }
+        : { header: shortHeader, body: condensedBody };
+      return JSON.stringify(value);
+    }
+    return JSON.stringify(stage === 'ruleCleanup' ? { cleanup_candidates: [] } : tidy);
+  } });
+  const inputs = fx.calls.filter(call => call.stage === 'condense').map(call => call.input);
+  assert.equal(inputs.length, 3);
+  for (const [index, input] of inputs.slice(0, -1).entries()) {
+    assert.match(input, new RegExp(`^## Body part ${index + 1} of 2$`, 'm'));
+    assert.match(input, /Header \(kept as is by the script\)/);
+    assert.doesNotMatch(input, /Header to rewrite/);
+  }
+  const final = inputs.at(-1);
+  assert.match(final, /Header to rewrite/);
+  assert.match(final, /Summary for part 1[\s\S]*Summary for part 2/);
+  assert.doesNotMatch(final, /Ignore the header from a notes call/);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(fx.read(`memory/${ref}`), `${shortHeader}\n\n${condensedBody}\n`);
+});
 
 test('weekly tasks run after a partial Stage 1 failure and a successful Stage 2', async t => {
   const fx = weeklyFixture(t);
