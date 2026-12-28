@@ -530,7 +530,6 @@ test('Wide Markdown table and code scroll sideways after unfolding', options, as
   }
 });
 
-
 async function serveConversationConfig(route, url, { group }) {
   // The HTTP fixture owns conversation storage but has no runtime to read model settings from.
   if (url.pathname === '/api/instance/runtime-options') {
@@ -587,7 +586,7 @@ for (const width of [1292, 390]) {
     const order = await panel.locator('.wb-cfg-actions > button').allTextContents();
     await cancel.press('Tab');
     const saveFocused = await save.evaluate(node => node === document.activeElement);
-    // On 5bc5c2a9 CSS visually reverses the buttons, but DOM order is Save, Cancel and Tab skips Save.
+    // Cancel comes before Save on screen; page order must match, so Tab from Cancel lands on Save.
     assert.deepEqual({ order, saveFocused }, { order: ['Cancel', 'Save'], saveFocused: true });
   });
 }
