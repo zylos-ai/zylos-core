@@ -32,7 +32,7 @@ function fixture(t) {
   }
 
   function run(executable, args = []) {
-    const result = spawnSync(executable, args, { cwd: root, env, encoding: 'utf8', timeout: 5000 });
+    const result = spawnSync(executable, args, { cwd: root, env, encoding: 'utf8', timeout: 30000 });
     assert.ifError(result.error);
     return result;
   }

@@ -68,15 +68,11 @@ For sensitive values, remind user it will be stored securely.
 
 If the install result has `setupRequired: true`, collect the listed values for the setup command in Step 5. Use the standard input examples in Step 5 and keep sensitive values out of command arguments and logs.
 
-### Step 4: Set Up PATH for Bin Commands
+### Step 4: Run Component Commands
 
-If the JSON output includes `skill.bin` entries (component provides CLI commands), `~/zylos/bin` must be in PATH. Since each shell command runs in a separate process, **prefix all subsequent commands** that use component CLIs with the PATH export:
+Core adds its bin directory to PATH when starting an agent session. Use `zylos component exec <name> -- <command>` to select the component explicitly. When multiple components declare a command name, a direct invocation lists the providers and the command template for each.
 
-```bash
-export PATH="$HOME/zylos/bin:$PATH" && <command>
-```
-
-Multiple components may declare the same command name. The Host PATH link points to the last installed or upgraded declaration. Uninstall removes only the component's own links, and a switch back to Host preserves another component's link. If the link owner is removed, the name disappears from this PATH directory. Use `zylos component exec <name> -- <command>` to run the selected component's declared file.
+On older Core versions, add the bin directory to PATH if you need to invoke a Host CLI directly.
 
 ### Step 5: Complete Component Setup
 
@@ -126,7 +122,7 @@ Use the same preview, single approval card, and digest-based installation from S
 
 After the approved install succeeds, the JSON `skill` field tells you what to do:
 
-1. **Bin PATH**: If `skill.bin` exists, prefix all subsequent commands with `export PATH="$HOME/zylos/bin:$PATH" && `.
+1. **Component commands**: Use `zylos component exec <name> -- <command>` as described in [Step 4](#step-4-run-component-commands).
 2. **Config**: If `awaitingConfiguration` is true, collect the values listed in `skill.config.required`.
 3. **Setup**: If `setupRequired` is true, run the command from `next` once with `--json`. Use the [Step 5 examples](#step-5-complete-component-setup) for JSON on standard input or empty input from `/dev/null`. Report any failure from either hook. For staged installs where Core already ran setup, use the hook results included in `skill`.
 4. **Service**: follow [Step 6](#step-6-start-service-and-guide-user).

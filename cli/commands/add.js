@@ -847,6 +847,11 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   let entryError;
   try { rebuildCommandEntries(ZYLOS_DIR); }
   catch (cause) { entryError = cause; }
+  // Host hooks and services started by this install inherit the bin directory.
+  if (!staged && Object.keys(componentEntry.commandBins).length) {
+    const entries = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+    process.env.PATH = [BIN_DIR, ...entries.filter(entry => entry !== BIN_DIR)].join(path.delimiter);
+  }
 
   // Step 5: Apply Caddy routes (if declared)
   const httpRoutes = fm.http_routes || fm['http_routes'];

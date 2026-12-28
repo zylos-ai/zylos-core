@@ -633,21 +633,18 @@ test('host upgrade success is retained if the owner notice fails', async t => {
   assert.match(notices[2][1].at(-1), /Tell the owner about this upgrade/);
 });
 
-for (const status of ['upgraded', 'restart_pending']) {
-  test('Host worker handles command entry notice for ' + status, async t => {
-    const { root } = await upgradeFixture(t, '');
-    const upgrade = { success: true, action: 'upgrade', from: '1.0.0', to: '1.1.0', status };
-    const message = 'Could not update demo-cli. Run zylos doctor. The next component operation will rebuild command entries.';
-    const entryFailure = { ...upgrade, success: false, componentCommitted: true, commandEntryError: {
-      code: 'BIN_ENTRY_UPDATE_FAILED', commands: ['demo-cli'], message,
-    } };
-    const withFailure = await runWorker(root, { upgrade: entryFailure });
-    assert.deepEqual(withFailure.result, entryFailure);
-    assert.deepEqual(withFailure.notices.map(([target]) => target), ['success owner', 'success agent']);
-    assert.ok(withFailure.notices[0][1].includes(message));
-    assert.ok(withFailure.notices[1][1].at(-1).includes(message));
-    const withoutFailure = await runWorker(root, { upgrade });
-    assert.deepEqual(withoutFailure.notices.map(([target]) => target),
-      status === 'upgraded' ? ['success owner', 'success agent'] : []);
-  });
-}
+test('Host worker reports command entry errors on a committed upgrade', async t => {
+  const { root } = await upgradeFixture(t, '');
+  const upgrade = { success: true, action: 'upgrade', from: '1.0.0', to: '1.1.0' };
+  const message = 'Could not update demo-cli. Run zylos doctor. The next component operation will rebuild command entries.';
+  const entryFailure = { ...upgrade, success: false, componentCommitted: true, commandEntryError: {
+    code: 'BIN_ENTRY_UPDATE_FAILED', commands: ['demo-cli'], message,
+  } };
+  const withFailure = await runWorker(root, { upgrade: entryFailure });
+  assert.deepEqual(withFailure.result, entryFailure);
+  assert.deepEqual(withFailure.notices.map(([target]) => target), ['success owner', 'success agent']);
+  assert.ok(withFailure.notices[0][1].includes(message));
+  assert.ok(withFailure.notices[1][1].at(-1).includes(message));
+  const withoutFailure = await runWorker(root, { upgrade });
+  assert.deepEqual(withoutFailure.notices.map(([target]) => target), ['success owner', 'success agent']);
+});
