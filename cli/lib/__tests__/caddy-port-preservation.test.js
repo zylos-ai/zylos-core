@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   applyCaddyRoutes, generateManualRouteSnippet, inspectCaddyRouteMarkers,
-  removeCaddyRoutes,
+  removeCaddyRoutes, validateAndDeploy,
 } from '../caddy.js';
 import { generateManifest, saveMergeBaseline } from '../manifest.js';
 import { validateComponentProfile } from '../sandbox/profile.js';
@@ -17,6 +17,7 @@ const route = (path, port, extra = {}) => ({
 });
 const site = (...blocks) => `example.com {\n    respond /health 200\n${blocks.join('\n')}\n}\n`;
 const block = (name, routes) => generateManualRouteSnippet(name, routes);
+const routeLines = content => content.split('\n').filter(line => /^\s*(?:handle|redir|reverse_proxy)\s/.test(line)).join('\n');
 const parsed = (name, content) => inspectCaddyRouteMarkers(content, name).blocks;
 
 const webProfile = (name, routes) => ({
@@ -34,18 +35,24 @@ test('sandbox routes only publish authorized declarations to the gateway and pre
     readFileSync: () => legacy,
     validateAndDeploy: content => { deployed = content; return { success: true }; },
   };
-  assert.equal(applyCaddyRoutes('web', routes, { ...deps, profile: webProfile('web', []) }).action, 'removed');
-  assert.equal(parsed('web', deployed).length, 0);
+  assert.equal(applyCaddyRoutes('web', routes, { ...deps, profile: webProfile('web', []) }).action, 'updated');
+  assert.equal(parsed('web', deployed).length, 1);
+  assert.equal(routeLines(deployed), '');
   assert.equal(applyCaddyRoutes('web', routes, { ...deps, profile: webProfile('web', ['/web/allowed']) }).success, true);
   assert.match(deployed, /reverse_proxy "unix\/\/tmp\/test-zylos\/sandbox\/web\/web\.sock"/);
   assert.match(deployed, /header_up X-Zylos-Public-Route \/web\/allowed\n/);
   assert.match(deployed, /uri strip_prefix \/web\/allowed\n/);
   assert.match(deployed, /header_up X-Forwarded-Prefix \/web\/allowed\n/);
-  assert.doesNotMatch(deployed, /127\.0\.0\.1|\/web\/private/);
-  assert.equal(applyCaddyRoutes('web', [...routes, route('/web/allowed/assets/*', 3001)], {
+  assert.doesNotMatch(routeLines(deployed), /127\.0\.0\.1|\/web\/private/);
+  const mixedPorts = applyCaddyRoutes('web', [...routes, route('/web/allowed/assets/*', 3001)], {
     ...deps, profile: webProfile('web', ['/web/allowed']),
-  }).action, 'removed');
-  assert.equal(parsed('web', deployed).length, 0);
+  });
+  assert.equal(mixedPorts.action, 'updated');
+  const blocks = parsed('web', deployed);
+  assert.equal(blocks.length, 1);
+  assert.match(blocks[0].lines.join('\n'), /# zylos-host-ports .*"\/web\/allowed\/\*":3000/);
+  assert.equal(routeLines(blocks[0].lines.join('\n')), '');
+  assert.match(mixedPorts.notice, /Public web routes must use the same port\./);
 });
 
 test('authorization and Caddy both reject conflicting sandbox routes', t => {
@@ -196,4 +203,268 @@ test('a route generation error does not leave a running service stopped after up
   assert.equal(result.steps.find(s => s.name === 'start_service').status, 'done');
   assert.match(fs.readFileSync(log, 'utf8'), /stop zylos-example/);
   assert.match(fs.readFileSync(log, 'utf8'), /restart zylos-example/);
+});
+
+const fooRoute = '/foo/*';
+const fooManifest = [route(fooRoute, 8080)];
+const publicFoo = webProfile('foo', ['/foo']);
+const privateFoo = { ...defaultProfile('foo'), enabled: true };
+const legacyFoo = generateManualRouteSnippet('foo', [
+  { ...fooManifest[0], target: '"unix//tmp/legacy/sandbox/web/foo.sock"', publicGrant: '/foo' },
+], true);
+
+function caddyFixture(t, ...blocks) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-caddy-ports-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const caddyfile = path.join(root, 'http/Caddyfile');
+  fs.mkdirSync(path.dirname(caddyfile));
+  fs.writeFileSync(caddyfile, site(...blocks));
+  const read = () => fs.readFileSync(caddyfile, 'utf8');
+  const apply = (routes, profile, overrides) => applyCaddyRoutes('foo', routes, {
+    root, profile, isCaddyAvailable: () => true,
+    validateAndDeploy: (next, previous) => {
+      assert.equal(previous, read());
+      fs.writeFileSync(caddyfile, next);
+      return { success: true };
+    },
+    ...overrides,
+  });
+  return { root, caddyfile, read, apply };
+}
+
+function recordedPorts(content) {
+  const [component] = parsed('foo', content);
+  const comment = component?.lines.find(line => line.trimStart().startsWith('# zylos-host-ports '));
+  assert.ok(comment, 'expected a Host port record');
+  return JSON.parse(comment.trimStart().slice('# zylos-host-ports '.length));
+}
+
+function assertHostPort(content, pathname, port) {
+  const lines = routeLines(content).split('\n').map(line => line.trim());
+  const start = lines.indexOf(`handle ${pathname} {`);
+  assert.notEqual(start, -1, `missing handle for ${pathname}`);
+  assert.match(lines[start + 1], new RegExp(`^reverse_proxy 127\\.0\\.0\\.1:${port}(?: \\{)?$`));
+}
+
+test('restores a custom Host port after sandbox mode with public web', t => {
+  const { read, apply } = caddyFixture(t, block('foo', [route(fooRoute, 9090)]));
+  assert.equal(apply(fooManifest, publicFoo).success, true);
+  assert.match(routeLines(read()), /reverse_proxy "unix\/.*\/foo\.sock"/);
+  const result = apply(fooManifest);
+  assert.equal(result.success, true);
+  assertHostPort(read(), fooRoute, 9090);
+  assert.equal(result.portSource, 'caddy');
+  assert.equal(result.notice, undefined);
+  assert.doesNotMatch(read(), /# zylos-host-ports/);
+});
+
+test('restores a custom Host port with public web disabled in the sandbox', t => {
+  const { read, apply } = caddyFixture(t, block('foo', [route(fooRoute, 9090)]));
+  assert.equal(apply(fooManifest, privateFoo).success, true);
+  assert.equal(routeLines(read()), '');
+  assert.equal(apply(fooManifest).success, true);
+  assertHostPort(read(), fooRoute, 9090);
+});
+
+test('restores Host ports for both published and unpublished paths', t => {
+  const exposed = '/foo/public/*';
+  const privatePath = '/foo/private/*';
+  const manifest = [route(exposed, 8080), route(privatePath, 8081)];
+  const { read, apply } = caddyFixture(t, block('foo', [route(exposed, 9090), route(privatePath, 9091)]));
+  assert.equal(apply(manifest, webProfile('foo', ['/foo/public'])).success, true);
+  assert.match(routeLines(read()), /handle \/foo\/public\/\*/);
+  assert.doesNotMatch(routeLines(read()), /\/foo\/private/);
+  assert.equal(apply(manifest).success, true);
+  assertHostPort(read(), exposed, 9090);
+  assertHostPort(read(), privatePath, 9091);
+});
+
+test('keeps the Host port through sandbox route rewrites and public web toggles', t => {
+  const { read, apply } = caddyFixture(t, block('foo', [route(fooRoute, 9090)]));
+  const upgraded = [route(fooRoute, 8080, { strip_prefix: '/foo' })];
+  assert.equal(apply(fooManifest, publicFoo).success, true);
+  assert.equal(apply(upgraded, privateFoo).success, true);
+  assert.equal(routeLines(read()), '');
+  assert.equal(apply(upgraded, publicFoo).success, true);
+  assert.match(read(), /^\s*uri strip_prefix \/foo$/m);
+  assert.equal(apply(upgraded).success, true);
+  assertHostPort(read(), fooRoute, 9090);
+});
+
+test('keeps the original default Host port when the manifest default changes', t => {
+  const { read, apply } = caddyFixture(t, block('foo', fooManifest));
+  const upgraded = [route(fooRoute, 8081)];
+  assert.equal(apply(fooManifest, publicFoo).success, true);
+  assert.equal(apply(upgraded, publicFoo).success, true);
+  assert.equal(apply(upgraded).success, true);
+  assertHostPort(read(), fooRoute, 8080);
+});
+
+test('keeps a saved custom Host port when an intermediate default matches it', t => {
+  const { read, apply } = caddyFixture(t, block('foo', [route(fooRoute, 9090)]));
+  const upgraded = [route(fooRoute, 8081)];
+  assert.equal(apply(fooManifest, publicFoo).success, true);
+  assert.equal(apply([route(fooRoute, 9090)], publicFoo).success, true);
+  assert.equal(apply(upgraded, publicFoo).success, true);
+  assert.equal(apply(upgraded).success, true);
+  assertHostPort(read(), fooRoute, 9090);
+});
+
+test('warns only for the path with an unknown Host port', t => {
+  const unknown = '/foo/unknown/*';
+  const old = block('foo', [route(fooRoute, 9090), { ...route(unknown, 8080), target: 'backend' }]);
+  const { read, apply } = caddyFixture(t, old);
+  const manifest = [...fooManifest, route(unknown, 8080)];
+  assert.equal(apply(manifest, publicFoo).success, true);
+  const result = apply(manifest);
+  assert.equal(result.success, true);
+  assertHostPort(read(), fooRoute, 9090);
+  assertHostPort(read(), unknown, 8080);
+  assert.match(result.notice, /\/foo\/unknown\/\*/);
+  assert.doesNotMatch(result.notice, /\/foo\/\*/);
+  assert.equal(result.portSource, 'default');
+});
+
+test('records unknown Host ports when rewriting a legacy socket block', t => {
+  const { read, apply } = caddyFixture(t, legacyFoo);
+  assert.equal(apply(fooManifest, publicFoo).success, true);
+  assert.deepEqual(recordedPorts(read()), { [fooRoute]: null });
+  const result = apply(fooManifest);
+  assert.equal(result.success, true);
+  assertHostPort(read(), fooRoute, 8080);
+  assert.match(result.notice, /Could not determine the existing port.*\/foo\/\*/);
+});
+
+const hostFoo = block('foo', [route(fooRoute, 9090)]);
+const withRecord = (snippet, ...records) => snippet.replace(
+  '# BEGIN zylos-component:foo',
+  ['# BEGIN zylos-component:foo', ...records.map(record => `    # zylos-host-ports ${record}`)].join('\n'),
+);
+const savedFoo = withRecord(legacyFoo, '{"/foo/*":9090}');
+
+for (const [description, blocks, expected] of [
+  ['conflicting Host blocks', [hostFoo, block('foo', [route(fooRoute, 9091)]), savedFoo], null],
+  ['multiple upstreams in a manually edited Host block', [
+    withRecord(hostFoo.replace('127.0.0.1:9090', '127.0.0.1:9090 127.0.0.1:9091'), '{"/foo/*":9090}'),
+  ], null],
+  ['a Host block beside a legacy socket block', [hostFoo, legacyFoo], 9090],
+  ['malformed JSON', [withRecord(legacyFoo, '{')], null],
+  ['an out-of-range port', [withRecord(legacyFoo, '{"/foo/*":65536}')], null],
+  ['two record lines in one block', [withRecord(savedFoo, '{"/foo/*":9090}')], null],
+  ['conflicting records in two blocks', [savedFoo, withRecord(legacyFoo, '{"/foo/*":9091}')], null],
+]) {
+  test(`reconciles Host ports with ${description}`, t => {
+    const { read, apply } = caddyFixture(t, ...blocks);
+    const restore = () => {
+      const result = apply(fooManifest);
+      assert.equal(result.success, true);
+      assertHostPort(read(), fooRoute, expected ?? 8080);
+      if (expected === null) assert.match(result.notice, /Could not determine the existing port/);
+      else assert.doesNotMatch(result.notice ?? '', /Could not determine the existing port/);
+    };
+    // Exercise both consumers of the old block data.
+    restore();
+    const sandbox = caddyFixture(t, ...blocks);
+    assert.equal(sandbox.apply(fooManifest, publicFoo).success, true);
+    assert.deepEqual(recordedPorts(sandbox.read()), { [fooRoute]: expected });
+  });
+}
+
+test('includes the saved Host port in the manual sandbox snippet', t => {
+  const { read, apply } = caddyFixture(t, hostFoo);
+  const original = read();
+  const result = apply(fooManifest, publicFoo, { isCaddyAvailable: () => false });
+  assert.equal(result.action, 'manual_required');
+  assert.deepEqual(recordedPorts(result.manualConfig), { [fooRoute]: 9090 });
+  assert.equal(read(), original);
+  assert.equal(apply(fooManifest).success, true);
+  assertHostPort(read(), fooRoute, 9090);
+});
+
+test('keeps the Host port across failed Caddy validation and retry', t => {
+  const { caddyfile, read, apply } = caddyFixture(t, hostFoo);
+  const original = read();
+  const result = apply(fooManifest, privateFoo, {
+    validateAndDeploy: (next, previous) => validateAndDeploy(next, previous, {
+      caddyfile,
+      validate: () => { throw new Error('test validation failed'); },
+      reload: () => assert.fail('Caddy reloaded after validation failed'),
+    }),
+  });
+  assert.equal(result.success, false);
+  assert.match(result.error, /test validation failed/);
+  assert.equal(read(), original);
+  assert.equal(apply(fooManifest, privateFoo).success, true);
+  assert.equal(apply(fooManifest).success, true);
+  assertHostPort(read(), fooRoute, 9090);
+});
+
+test('preserves the saved ports when sandbox reconciliation is retried', t => {
+  const { read, apply } = caddyFixture(t, hostFoo);
+  assert.equal(apply(fooManifest, publicFoo).success, true);
+  const first = read();
+  assert.equal(apply(fooManifest, publicFoo).success, true);
+  assert.deepEqual(recordedPorts(read()), { [fooRoute]: 9090 });
+  assert.equal(read(), first);
+});
+
+test('reconcilePublicWebRoutes restores the custom Host port on disk', t => {
+  const { root, read } = caddyFixture(t, hostFoo);
+  const skill = path.join(root, '.claude/skills/foo');
+  const registry = path.join(root, '.zylos');
+  const profiles = path.join(root, 'sandbox/profiles/components');
+  const bin = path.join(root, 'bin');
+  for (const dir of [skill, registry, profiles, bin]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(registry, 'components.json'), JSON.stringify({ foo: {} }));
+  fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: foo\nhttp_routes:\n  - path: /foo/*\n    type: reverse_proxy\n    target: 127.0.0.1:8080\n---\n');
+  fs.writeFileSync(path.join(bin, 'caddy'), '#!/bin/sh\n[ "$1" = validate ]\n', { mode: 0o700 });
+  fs.writeFileSync(path.join(bin, 'pm2'), '#!/bin/sh\ncase "$1" in jlist) echo "[]" ;; reload) [ "$2" = caddy ] ;; *) exit 1 ;; esac\n', { mode: 0o700 });
+  fs.writeFileSync(path.join(registry, 'config.json'), JSON.stringify({ tool_path_pm2: path.join(bin, 'pm2') }));
+  const profile = path.join(profiles, 'foo.json');
+  const reconcile = new URL('../sandbox/profile-control.js', import.meta.url).href;
+  for (const next of [publicFoo, defaultProfile('foo')]) {
+    fs.writeFileSync(profile, JSON.stringify(next), { mode: 0o600 });
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { reconcilePublicWebRoutes } from ${JSON.stringify(reconcile)};
+      process.stdout.write(JSON.stringify(reconcilePublicWebRoutes(process.env.ZYLOS_DIR, 'foo')));
+    `], { env: { ...process.env, ZYLOS_DIR: root }, encoding: 'utf8', timeout: 10000 });
+    assert.equal(JSON.parse(output).success, true, output);
+    if (next.enabled) assert.match(routeLines(read()), /reverse_proxy "unix\/.*\/foo\.sock"/);
+  }
+  assertHostPort(read(), fooRoute, 9090);
+});
+
+test('direct sandbox install with no previous routes or public web leaves no block', t => {
+  const { read, apply } = caddyFixture(t);
+  const original = read();
+  assert.equal(apply(fooManifest, privateFoo).action, 'not_found');
+  assert.equal(read(), original);
+});
+
+test('uses the manifest default for paths added in the sandbox', t => {
+  const added = '/foo/added/*';
+  const { read, apply } = caddyFixture(t, hostFoo);
+  assert.equal(apply(fooManifest, publicFoo).success, true);
+  const next = [...fooManifest, route(added, 8081)];
+  assert.equal(apply(next, privateFoo).success, true);
+  assert.deepEqual(recordedPorts(read()), { [fooRoute]: 9090 });
+  const result = apply(next);
+  assert.equal(result.success, true);
+  assertHostPort(read(), fooRoute, 9090);
+  assertHostPort(read(), added, 8081);
+  assert.equal(result.notice, undefined);
+  assert.equal(result.portSource, 'caddy');
+});
+
+test('records unknown Host ports in a manual snippet when reading Caddyfile fails', t => {
+  const { read, apply } = caddyFixture(t, hostFoo);
+  const original = read();
+  const result = apply(fooManifest, publicFoo, {
+    isCaddyAvailable: () => false,
+    readFileSync: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); },
+  });
+  assert.equal(result.action, 'manual_required');
+  assert.deepEqual(recordedPorts(result.manualConfig), { [fooRoute]: null });
+  assert.match(result.notice, /Could not read Caddyfile/);
+  assert.equal(read(), original);
 });
