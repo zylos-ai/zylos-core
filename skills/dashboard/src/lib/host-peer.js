@@ -13,12 +13,12 @@ const runTool = async (file, args, timeout) => {
 };
 
 const macPeerScript = fileURLToPath(new URL('./macos-peer.pl', import.meta.url));
-async function readMacPeer(socket) {
+export async function readMacPeer(socket, script = macPeerScript) {
   const wasFlowing = socket.readableFlowing === true;
   let child;
   try {
-    child = spawn('/usr/bin/perl', [macPeerScript], {
-      env: {}, stdio: ['ignore', 'pipe', 'ignore', socket], timeout: 1500, killSignal: 'SIGKILL',
+    child = spawn('/usr/bin/perl', [script], {
+      env: { HOME: process.env.HOME }, stdio: ['ignore', 'pipe', 'ignore', socket], timeout: 1500, killSignal: 'SIGKILL',
     });
   } finally {
     // Node pauses a stream passed as stdio. The helper only queries fd 3.
@@ -140,6 +140,16 @@ function sameLaunch(a, b) {
     JSON.stringify(a.args) === JSON.stringify(b.args);
 }
 
+function macStartMatches(record, evidence) {
+  return Math.abs(evidence.start - record.uptime * 1000) <= 2_000_000;
+}
+
+function validMacEvidence(evidence) {
+  return evidence?.complete === 1 && Number.isSafeInteger(evidence.pid) && evidence.pid > 0 &&
+    Number.isSafeInteger(evidence.start) && evidence.start > 0 &&
+    [0, 1].includes(evidence.node) && [0, 1].includes(evidence.argvDebug);
+}
+
 export function createHostPeerCheck({ platform = process.platform, run = runTool, now = () => performance.now(),
   macPeer = readMacPeer } = {}) {
   const connections = new WeakMap();
@@ -150,7 +160,7 @@ export function createHostPeerCheck({ platform = process.platform, run = runTool
   // consume a component's refresh, so a prompt restart can succeed.
   async function refresh(name, pid) {
     const time = now();
-    if (!pending && time - (refreshed.get(name) ?? -Infinity) < 5000) return;
+    if (!pending && time - (refreshed.get(name) ?? -Infinity) < 5000) return false;
     const initial = processes === undefined;
     if (!pending) {
       pending = run('pm2', ['jlist'], 3000)
@@ -159,28 +169,31 @@ export function createHostPeerCheck({ platform = process.platform, run = runTool
         .then(value => { processes = value; pending = null; });
     }
     await pending;
-    if (platform === 'darwin' || !initial || processes?.get(name)?.pid !== pid) refreshed.set(name, time);
+    if (!initial || processes?.get(name)?.pid !== pid) refreshed.set(name, time);
+    return true;
   }
   async function checkMacPeer(socket, name, acceptedAt) {
     let peerPid = null;
     const result = reason => ({ peerMatches: !reason, peerPid, executable: null, reason });
     try {
-      // Finish PM2 I/O before taking kernel evidence. A concurrent refresh
-      // may replace the table during the probe, so recheck the snapshot below.
-      await refresh(name);
-      const record = processes?.get(name);
-      const evidence = await macPeer(socket);
-      if (evidence?.complete !== 1 || !Number.isSafeInteger(evidence.pid) || evidence.pid <= 0 ||
-          !Number.isSafeInteger(evidence.start) || evidence.start <= 0 ||
-          ![0, 1].includes(evidence.node) || ![0, 1].includes(evidence.argvDebug)) {
-        return result('macos_peer_unavailable');
-      }
+      let record = processes?.get(name);
+      let evidence = await macPeer(socket);
+      if (!validMacEvidence(evidence)) return result('macos_peer_unavailable');
       peerPid = evidence.pid;
+      if (!record || record.pid !== peerPid || !macStartMatches(record, evidence)) {
+        if (await refresh(name, peerPid)) {
+          // Only use evidence taken after the PM2 lookup finishes.
+          record = processes?.get(name);
+          evidence = await macPeer(socket);
+          if (!validMacEvidence(evidence)) return result('macos_peer_unavailable');
+          peerPid = evidence.pid;
+        }
+      }
       if (!processes) return result('pm2_unavailable');
       if (!record) return result('single_pm2_node_fork_required');
       if (record.pid !== peerPid) return result('peer_pid_mismatch');
       if (!evidence.node) return result('not_node');
-      if (Math.abs(evidence.start - record.uptime * 1000) > 2_000_000) return result(startMismatch);
+      if (!macStartMatches(record, evidence)) return result(startMismatch);
       if (!Number.isSafeInteger(acceptedAt) || evidence.start >= acceptedAt) return result('peer_changed');
       if (!record.args.includes(requiredFlag) || evidence.argvDebug ||
           hasDebugFlags([...record.args, record.nodeOptions, record.pm2NodeOptions])) return result(restart);

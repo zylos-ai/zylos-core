@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import { endianness, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createHostPeerCheck } from '../host-peer.js';
+import { createHostPeerCheck, readMacPeer } from '../host-peer.js';
 import { createHostComponentHandler, listenHostComponent, SANDBOX_ROUTES } from '../sandbox/internal-channel.js';
 
 const uptime = 1_790_000_000_000;
@@ -45,12 +47,33 @@ test('Darwin accepts a verified Node fork and uses fresh evidence on a cached PM
   const { state, verify } = fixture();
   assert.deepEqual(await verify(), { peerMatches: true, peerPid: pid, executable: null, reason: null });
   assert.equal((await verify()).peerMatches, true);
-  assert.equal(state.probes, 2);
+  assert.equal(state.probes, 3);
   assert.equal(state.lookups, 1);
   state.clock = 5000;
   assert.equal((await verify()).peerMatches, true);
-  assert.equal(state.lookups, 2);
+  assert.equal(state.lookups, 1);
 });
+
+for (const changed of ['pid', 'start']) {
+  test('Darwin refreshes after a restart that changes the ' + changed, async () => {
+    const { app, state, verify } = fixture();
+    assert.equal((await verify()).peerMatches, true);
+    state.clock = 1000;
+    if (changed === 'pid') app.pid = ++state.probe.pid;
+    app.pm2_env.pm_uptime += 3000;
+    state.probe.start += 3_000_000;
+    state.accepted += 3_000_000;
+    assert.equal((await verify()).peerMatches, true);
+    assert.equal(state.lookups, 2);
+    assert.equal(state.probes, 4);
+
+    state.clock = 2000;
+    state.probe.pid++;
+    assert.equal((await verify()).reason, 'peer_pid_mismatch');
+    assert.equal(state.lookups, 2);
+    assert.equal(state.probes, 5);
+  });
+}
 
 for (const [name, change, reason] of [
   ['unavailable helper', ({ state }) => { state.hold = () => { throw new Error('helper missing'); }; }, 'macos_peer_unavailable'],
@@ -102,7 +125,7 @@ for (const field of ['pid', 'pm_uptime', 'pm_exec_path', 'node_args', 'NODE_OPTI
     const old = verify();
     // Wait until the older request has taken its PM2 snapshot.
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(state.probes, 2);
+    assert.equal(state.probes, 3);
     const values = {
       pid: pid + 1, pm_uptime: uptime + 1, pm_exec_path: '/fixture/new.js', node_args: [flag, '--trace-warnings'],
       NODE_OPTIONS: '--inspect=0', PM2_NODE_OPTIONS: '--inspect=0',
@@ -110,7 +133,12 @@ for (const field of ['pid', 'pm_uptime', 'pm_exec_path', 'node_args', 'NODE_OPTI
     if (field === 'pid') app.pid = values[field];
     else app.pm2_env[field] = values[field];
     state.clock = 5000;
-    state.hold = undefined;
+    let first = true;
+    state.hold = () => {
+      if (!first) return state.probe;
+      first = false;
+      return { ...state.probe, pid: pid + 2 };
+    };
     const fresh = await verify();
     const reason = fresh.reason?.split(':')[0] ?? null;
     assert.equal(reason, field === 'pid' ? 'peer_pid_mismatch' : field.endsWith('OPTIONS') ? 'unsafe_node_flags' : null);
@@ -177,8 +205,8 @@ test('the infer socket route allows a verified peer and refuses a changed peer o
   assert.equal(sockets.length, 2);
   assert.equal(sockets[0], sockets[1]);
   assert.deepEqual(served, [route]);
-  assert.equal(state.probes, 2);
-  assert.equal(state.lookups, 1);
+  assert.equal(state.probes, 4);
+  assert.equal(state.lookups, 2);
 });
 
 const parser = fileURLToPath(new URL('../macos-peer.pl', import.meta.url));
@@ -246,3 +274,139 @@ test('the Perl probe refuses a changed PID or start time on its second read', ()
   `, [[42, 100], [43, 100], [42, 101]]);
   assert.deepEqual(results, [{ complete: 1, pid: 42, start: 100, node: 1, argvDebug: 0 }, null, null]);
 });
+
+const evidenceJson = JSON.stringify({ complete: 1, pid, start: started, node: 1, argvDebug: 0 });
+async function stubPerl(root, source, socketPath) {
+  const script = join(root, 'peer.pl');
+  await writeFile(script, String.raw`
+    use strict;
+    use warnings;
+    use Socket qw(unpack_sockaddr_un);
+    open(my $socket, '<&3') or exit 1;
+    my $address = getsockname($socket);
+    exit 1 unless defined($address) && unpack_sockaddr_un($address) eq q{${socketPath}};
+    ${source}
+  `);
+  return script;
+}
+
+test('infer receives the entire POST body when the client finishes writing after the Perl probe', { timeout: 8000 }, async t => {
+  const { state } = fixture();
+  const root = await mkdtemp(join(tmpdir(), 'mac-body-'));
+  const socketPath = join(root, 'sock', 'dashboard.sock');
+  let server;
+  let req;
+  t.after(async () => {
+    req?.destroy();
+    try {
+      if (server) await new Promise(resolve => server.close(resolve));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  const script = await stubPerl(root, 'print q|' + evidenceJson + '|;', socketPath);
+  let probes = 0;
+  let release;
+  const probed = new Promise(resolve => { release = resolve; });
+  const checkPeer = createHostPeerCheck({
+    platform: 'darwin',
+    run: async () => JSON.stringify(state.apps),
+    async macPeer(socket) {
+      const result = await readMacPeer(socket, script);
+      if (++probes === 2 || !result) release(result);
+      return result;
+    },
+  });
+  const grants = [{ action: 'infer.use' }];
+  let received;
+  const handler = createHostComponentHandler(Object.fromEntries(SANDBOX_ROUTES.map(({ handler }) => [handler, assert.fail])), {
+    root,
+    resolve: () => ({ name: 'demo', dashboardApi: grants, read: () => grants }),
+    admit: () => null,
+    checkPeer,
+    async main(request, res) {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      received = Buffer.concat(chunks).toString();
+      res.end('{}');
+    },
+  });
+  server = await listenHostComponent(root, handler, { platform: 'darwin' });
+  req = http.request({
+    socketPath, method: 'POST', path: '/api/capabilities/v1/infer',
+    headers: { 'x-zylos-component': 'demo', 'content-length': '13' },
+    timeout: 4000,
+  });
+  req.on('timeout', () => req.destroy(new Error('infer request timed out')));
+  const response = once(req, 'response');
+  // Observe errors while waiting for the probe to release the rest of the body.
+  void response.catch(() => {});
+  req.write('{"text":');
+  const first = await Promise.race([probed, response.then(() => null)]);
+  assert.deepEqual(first, JSON.parse(evidenceJson));
+  req.end('"ok"}');
+  const [res] = await response;
+  res.resume();
+  await once(res, 'end');
+  assert.equal(res.statusCode, 200);
+  assert.equal(received, '{"text":"ok"}');
+  assert.equal(probes, 2);
+});
+
+test('Perl gets fd 3 and keeps a paused socket paused', { timeout: 6000 }, async t => {
+  const socket = await pausedSocket(t);
+  const script = await stubPerl(socket.root, 'print q|' + evidenceJson + '|;', socket.path);
+  assert.equal(socket.peer.readableFlowing, false);
+  assert.deepEqual(await readMacPeer(socket.peer, script), JSON.parse(evidenceJson));
+  assert.equal(socket.peer.readableFlowing, false);
+});
+
+for (const [name, source] of [
+  ['oversized output', 'print q|' + evidenceJson + '|, " " x 257;'],
+  ['nonzero exit', 'print q|' + evidenceJson + '|; exit 1;'],
+  ['timeout', '$| = 1; print q|' + evidenceJson + '|; sleep 30;'],
+]) {
+  test('Perl ' + name + ' yields null and denies the peer', { timeout: 7000 }, async t => {
+    const socket = await pausedSocket(t);
+    const script = await stubPerl(socket.root, source, socket.path);
+    let evidence;
+    let lookups = 0;
+    const check = createHostPeerCheck({
+      platform: 'darwin',
+      async run() {
+        lookups++;
+        return '[]';
+      },
+      async macPeer(peer) {
+        evidence = await readMacPeer(peer, script);
+        return evidence;
+      },
+    });
+    assert.equal((await check(socket.peer, 'demo', accepted)).reason, 'macos_peer_unavailable');
+    assert.equal(evidence, null);
+    assert.equal(lookups, 0);
+  });
+}
+
+async function pausedSocket(t) {
+  const root = await mkdtemp(join(tmpdir(), 'mac-fd-'));
+  const path = join(root, 'test.sock');
+  const server = net.createServer();
+  let client, peer;
+  t.after(async () => {
+    client?.destroy();
+    peer?.destroy();
+    try {
+      if (server.listening) await new Promise(resolve => server.close(resolve));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  server.listen(path);
+  await once(server, 'listening');
+  const connected = once(server, 'connection');
+  client = net.connect(path);
+  [peer] = await connected;
+  peer.pause();
+  return { root, peer, path };
+}
