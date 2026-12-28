@@ -1,6 +1,6 @@
 // Boundary: real Chromium rendering the Dashboard's public/ files from the fixture server: measured control
-// geometry against visual-design.md section 8.2 (Overview, Conversations list, the shared controls on Usage and
-// Scheduled tasks) and the Overview live line on failed reads.
+// geometry against visual-design.md sections 5.4 and 8.2 (conversation layout and shared controls),
+// plus the Overview live line on failed reads.
 // Run when: the top bar, Overview, Conversations or shared control CSS change, or section 8.2 changes.
 // Skip when: nothing under skills/dashboard/public or section 8.2 changed.
 // Running it: the default Node runner collects this file, but every case is skipped unless ZYLOS_CHAT_INTEGRATION=1;
@@ -12,15 +12,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { groupId } from '../src/lib/chat/conversations.js';
+import { ORIGIN } from '../src/lib/chat/origin.js';
 import { openDashboardTab } from './helpers/browser-navigation.js';
 import { chatEnabled, createChatSandbox } from './helpers/chat-integration-harness.js';
 import { startPage } from './helpers/workbench-browser.js';
 
 const options = { skip: !chatEnabled(), timeout: 25_000 };
 
-async function openPage(t, width, failGroupRead = () => false) {
+async function openPage(t, width, { failGroupRead = () => false, seed, locale = 'en', theme = 'light' } = {}) {
   const sandbox = createChatSandbox(t);
-  const { base } = await startPage(sandbox);
+  const fixture = seed ? await startConversationFixture(t, sandbox) : await startPage(sandbox);
+  const { base, cookie } = fixture;
+  const data = seed ? await seed(fixture) : null;
   const { chromium } = await import(pathToFileURL(process.env.ZYLOS_CHAT_BROWSER_MODULE));
   const browser = await chromium.launch({
     executablePath: process.env.ZYLOS_CHAT_BROWSER_BIN,
@@ -31,13 +35,16 @@ async function openPage(t, width, failGroupRead = () => false) {
   const phone = width === 390;
   const page = await browser.newPage({
     viewport: { width, height: 844 }, locale: 'en-US', timezoneId: 'UTC', isMobile: phone, hasTouch: phone,
+    serviceWorkers: 'block',
+    extraHTTPHeaders: cookie ? { cookie: `__Secure-zylos_dashboard_session=${cookie}` } : undefined,
   });
   page.setDefaultTimeout(5_000);
-  await page.addInitScript(() => {
+  await page.addInitScript(({ locale, theme }) => {
     if (window !== window.top) return;
-    localStorage.setItem('zylos-dashboard-locale', 'en');
+    localStorage.setItem('zylos-dashboard-locale', locale);
+    localStorage.setItem('zylos-dashboard-theme', theme);
     localStorage.setItem('zylos-dashboard-detail-level', 'plain');
-  });
+  }, { locale, theme });
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== base) return route.abort();
@@ -46,8 +53,18 @@ async function openPage(t, width, failGroupRead = () => false) {
     }
     return route.continue();
   });
-  await page.goto(base + '/');
+  await page.goto(base + (seed ? '/chat' : '/'));
+  if (seed) return { page, data };
   return page;
+}
+
+async function startConversationFixture(t, sandbox) {
+  const { createChatApiFixture } = await import('./helpers/chat-integration-api.js');
+  const fixture = await createChatApiFixture(t, sandbox, {
+    attachmentService: false, instanceTz: async () => ({ tz: 'Asia/Singapore' }),
+  });
+  fixture.history.readSessionMode = fixture.readMode;
+  return fixture;
 }
 
 async function measure(page, selectors) {
@@ -178,7 +195,7 @@ for (const width of [1292, 390]) {
 }
 
 test('Overview announces Not updating on its first failed read', options, async t => {
-  const page = await openPage(t, 1292, params => !params.has('q'));
+  const page = await openPage(t, 1292, { failGroupRead: params => !params.has('q') });
   await page.locator('#wb-board').getByText('Unable to read data', { exact: true }).waitFor();
   const status = page.locator('#wb-instance [role="status"]');
   await status.waitFor();
@@ -186,7 +203,7 @@ test('Overview announces Not updating on its first failed read', options, async 
 });
 
 test('Overview stays Live when the group search alone fails', options, async t => {
-  const page = await openPage(t, 1292, params => params.has('q'));
+  const page = await openPage(t, 1292, { failGroupRead: params => params.has('q') });
   await page.locator('#wb-board .wb-row').first().waitFor();
   const status = page.locator('#wb-instance [role="status"]');
   await status.waitFor();
@@ -203,4 +220,302 @@ test('Overview stays Live when the group search alone fails', options, async t =
   }));
   assert.equal(state.searchFailed, true);
   assert.match(state.status, /^Live · updated \d{2}:\d{2}:\d{2}$/);
+});
+
+// The round 9 cases seed the isolated stores and use the actual conversation page and API.
+const lines = (prefix, count) => Array.from({ length: count }, (_, i) => prefix + ' ' + (i + 1)).join('\n');
+const messageSelector = id => `article[data-message-id="${id}"]`;
+const streamSelector = '.conversation-page .conversation-stream';
+
+async function seedThread(fixture, seedMessages) {
+  const { receipt } = await fixture.createConversation('Owner message');
+  const group = `${receipt.namespace}:${receipt.localId}`;
+  const owner = fixture.db.prepare('SELECT MAX(id) FROM conversations WHERE session_group=?').pluck().get(group);
+  assert.ok(owner, 'the first owner message reached the fixture store');
+  const messageIds = await seedMessages(receipt.localId, group);
+  fixture.db.prepare("UPDATE conversations SET status='delivered' WHERE direction='in'").run();
+  fixture.history.markRead(receipt.conversationId, Math.max(owner, ...Object.values(messageIds)));
+  return { thread: receipt.conversationId, owner, ...messageIds };
+}
+
+async function selectThread(page, id) {
+  await page.locator(`.conversation-list-item[data-conversation-id="${id}"]`).click();
+}
+
+for (const width of [1292, 390]) {
+  test('Read replies fold only above 24 rendered lines at ' + width + 'px', options, async t => {
+    const { page, data } = await openPage(t, width, {
+      seed: fixture => seedThread(fixture, localId => ({
+        fits: fixture.addOutbound(localId, lines('Reply A', 24)).id,
+        long: fixture.addOutbound(localId, lines('Reply B', 25)).id,
+      })),
+    });
+    await selectThread(page, data.thread);
+    const fits = page.locator(messageSelector(data.fits));
+    const long = page.locator(messageSelector(data.long));
+    await long.getByRole('button', { name: 'Show all', exact: true }).waitFor();
+    assert.equal(await fits.getByRole('button', { name: 'Show all', exact: true }).isVisible(), false);
+
+    for (const [article, count] of [[fits, 24], [long, 25]]) {
+      const metrics = await article.locator('.conversation-message-fold').evaluate(box => {
+        const body = box.firstElementChild.firstElementChild ?? box.firstElementChild;
+        return {
+          height: box.getBoundingClientRect().height,
+          fullHeight: body.getBoundingClientRect().height,
+          lineHeight: parseFloat(getComputedStyle(body).lineHeight),
+        };
+      });
+      assert.ok(Math.abs(metrics.fullHeight - count * metrics.lineHeight) <= 1, JSON.stringify(metrics));
+      assert.ok(Math.abs(metrics.height - 24 * metrics.lineHeight) <= 1, JSON.stringify(metrics));
+    }
+  });
+
+  test('In-place rename geometry at ' + width + 'px', options, async t => {
+    const { page, data } = await openPage(t, width, { seed: fixture => seedThread(fixture, () => ({})) });
+    await selectThread(page, data.thread);
+    const input = '.conversation-rename input';
+    const subtitle = '.conversation-header .conversation-subtitle';
+    if (width === 390) {
+      await page.locator('.conversation-menu-toggle').tap();
+      await page.locator('.conversation-menu-rename').tap();
+      const [frame] = await measure(page, [input]);
+      assert.equal(await page.locator(input).evaluate(element => !!element.closest('.conversation-title-line')),
+        true, 'the input takes the title’s place');
+      assert.equal(frame.height, 44);
+      // The phone header hides the subtitle, so its spacing is only measurable on desktop.
+      assert.equal(await page.locator(subtitle).isVisible(), false);
+    } else {
+      await page.locator('.conversation-title-line').getByRole('button', { name: 'Rename', exact: true }).click();
+      const [frame, below] = await measure(page, [input, subtitle]);
+      assert.equal(await page.locator(input).evaluate(element => !!element.closest('.conversation-title-line')),
+        true, 'the input takes the title’s place');
+      assert.equal(frame.height, 32);
+      const gap = below.y - (frame.y + frame.height);
+      assert.ok(gap >= 4, 'subtitle must start at least 4 px below the rename input, got ' + gap);
+    }
+  });
+}
+
+const longSource = 'WWWWWWWW Incident follow-up coordination';
+const relayTail = 'Relay end marker';
+
+async function seedInternalRun(fixture) {
+  const { receipt: peer } = await fixture.createConversation('Peer conversation');
+  const peerGroup = `${peer.namespace}:${peer.localId}`;
+  fixture.store.writeGroupDisplayName(peerGroup, longSource, 'human');
+  return seedThread(fixture, (localId, group) => {
+    const relay = (from, body) => fixture.c4.insertInternalMessage(from, group, body).inRow.id;
+    const single = relay(ORIGIN, 'Single relay body');
+    fixture.addOutbound(localId, 'Reply separating the two internal runs');
+    const first = relay(peerGroup, lines('Long relay', 74) + '\n' + relayTail);
+    const scheduled = fixture.c4.insertConversation('in', 'dashboard', localId,
+      '[Scheduled Task: daily-summary #1]\nScheduled relay body\n\n---- After completing this task, run: fixture-only',
+      { groupName: localId }).id;
+    const last = relay(ORIGIN, 'Final relay body');
+    return { single, first, scheduled, last };
+  });
+}
+
+async function inspectRun(page, firstId, count, phone) {
+  const run = page.locator(`.conversation-run[data-run-of="${firstId}"]`);
+  const button = run.getByRole('button');
+  assert.equal(await run.count(), 1, 'the internal messages have one summary');
+  assert.equal(await button.getAttribute('aria-expanded'), 'false');
+
+  // Measure the text and chevron separately: the source can be clipped, but must leave room for both.
+  await button.scrollIntoViewIfNeeded();
+  const summary = await button.evaluate(node => {
+    const title = node.querySelector('.conversation-run-title');
+    const detail = node.querySelector('.conversation-run-detail');
+    const chevron = node.querySelector(':scope > .wb-ico');
+    const words = title.parentElement.getBoundingClientRect();
+    const titleBox = title.getBoundingClientRect();
+    const detailBox = detail.getBoundingClientRect();
+    const iconBox = chevron.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    const x = (box.left + box.right) / 2;
+    return {
+      text: title.textContent,
+      background: getComputedStyle(node).backgroundColor,
+      fontSize: parseFloat(getComputedStyle(title).fontSize),
+      oneLine: titleBox.height === detailBox.height && detailBox.top === titleBox.top,
+      visibleHeight: box.height,
+      titleFits: titleBox.width > 0 && titleBox.right <= words.right + 0.5,
+      iconFits: iconBox.width > 0 && iconBox.left >= words.right && iconBox.right <= box.right + 0.5,
+      source: detail.textContent,
+      clipped: detail.scrollWidth > detail.clientWidth,
+      touchArea: box.height >= 44
+        || [box.top + box.height / 2 - 21.9, box.top + box.height / 2 + 21.9]
+          .every(y => node.contains(document.elementFromPoint(x, y))),
+    };
+  });
+  assert.equal(summary.text, count + (count === 1 ? ' internal message' : ' internal messages'));
+  assert.equal(summary.background, 'rgba(0, 0, 0, 0)');
+  assert.ok(summary.oneLine && summary.fontSize === 12 && summary.visibleHeight <= 24,
+    'the source and count share one small line');
+  assert.ok(summary.titleFits && summary.iconFits, JSON.stringify(summary));
+  if (phone) assert.equal(summary.touchArea, true, 'summary target is at least 44 px tall');
+  if (phone && count === 3) {
+    assert.ok(summary.source.includes(longSource));
+    assert.equal(summary.clipped, true, 'fixture source exercises ellipsis');
+  }
+  return button;
+}
+
+for (const [width, theme] of [[1292, 'light'], [390, 'dark']]) {
+  test('Internal runs open whole with ' + theme + ' bubbles at ' + width + 'px', options, async t => {
+    const { page, data } = await openPage(t, width, { seed: seedInternalRun, theme });
+    await selectThread(page, data.thread);
+    const phone = width === 390;
+    const single = page.locator(messageSelector(data.single));
+    const group = [data.first, data.scheduled, data.last].map(id => page.locator(messageSelector(id)));
+
+    await page.locator(messageSelector(data.last)).waitFor({ state: 'attached' });
+    const singleRun = await inspectRun(page, data.single, 1, phone);
+    assert.equal(await single.isVisible(), false);
+    await singleRun.click();
+    await single.getByText('Single relay body', { exact: true }).waitFor();
+    assert.equal(await singleRun.getAttribute('aria-expanded'), 'true');
+    assert.equal(await single.getByRole('button', { name: 'Show all', exact: true }).isVisible(), false);
+    assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
+
+    const [owner, internal] = await Promise.all([data.owner, data.single].map(id =>
+      page.locator(messageSelector(id)).locator('.chat-message-content').evaluate(bubble => {
+        const style = getComputedStyle(bubble);
+        const secondary = document.createElement('span');
+        secondary.style.backgroundColor = 'var(--bg-secondary)';
+        bubble.append(secondary);
+        const expectedBackground = getComputedStyle(secondary).backgroundColor;
+        secondary.remove();
+        return {
+          background: style.backgroundColor,
+          expectedBackground,
+          borders: ['Top', 'Right', 'Bottom', 'Left'].map(side => [
+            style['border' + side + 'Width'], style['border' + side + 'Style'],
+          ]),
+        };
+      })));
+    assert.notEqual(internal.background, owner.background);
+    assert.equal(internal.background, internal.expectedBackground, 'relay uses the neutral secondary fill');
+    assert.deepEqual(internal.borders, Array.from({ length: 4 }, () => ['1px', 'solid']));
+
+    const run = await inspectRun(page, data.first, 3, phone);
+    for (const article of group) assert.equal(await article.isVisible(), false);
+    await run.click();
+    assert.equal(await run.getAttribute('aria-expanded'), 'true');
+    for (const [index, article] of group.entries()) {
+      const expected = [lines('Long relay', 74) + '\n' + relayTail, 'Scheduled relay body', 'Final relay body'][index];
+      const body = article.locator('.conversation-internal-content .wb-fold > div');
+      await body.waitFor();
+      assert.equal(await body.innerText(), expected);
+      assert.equal(await article.getByRole('button', { name: 'Show all', exact: true }).isVisible(), false);
+      const label = article.locator('.conversation-internal-route');
+      await label.waitFor();
+      assert.match(await label.innerText(), [ /From.*Incident/s, /Scheduled task/, /From.*Origin/s ][index]);
+    }
+    const reach = await group[0].locator('.conversation-internal-content .wb-fold > div').evaluate((body, tail) => {
+      const stream = body.closest('.conversation-stream');
+      // Scroll the actual stream to the last text line and check that the fold does not clip it.
+      const text = body.firstChild;
+      const range = document.createRange();
+      range.setStart(text, text.length - tail.length);
+      range.setEnd(text, text.length);
+      const viewport = stream.getBoundingClientRect();
+      stream.scrollTop += range.getBoundingClientRect().bottom - viewport.bottom + 16;
+      const end = range.getBoundingClientRect();
+      return { end: end.bottom, start: end.top, top: viewport.top, bottom: viewport.bottom,
+        bodyFits: body.getBoundingClientRect().bottom <= body.parentElement.getBoundingClientRect().bottom + 1 };
+    }, relayTail);
+    assert.ok(reach.bodyFits && reach.start >= reach.top && reach.end <= reach.bottom, JSON.stringify(reach));
+
+    if (phone) {
+      const overflow = await page.locator(streamSelector).evaluate(stream => ({
+        page: document.documentElement.scrollWidth - innerWidth,
+        stream: stream.scrollWidth - stream.clientWidth,
+        labelsFit: [...stream.querySelectorAll('.conversation-internal-route')].every(label => {
+          const box = label.getBoundingClientRect();
+          const bounds = stream.getBoundingClientRect();
+          return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right;
+        }),
+      }));
+      assert.ok(overflow.page <= 1 && overflow.stream <= 1 && overflow.labelsFit, JSON.stringify(overflow));
+    }
+  });
+}
+
+test('External long messages and internal forwards offer Show all above the following content', options, async t => {
+  const { page, data } = await openPage(t, 390, {
+    locale: 'zh',
+    seed(fixture) {
+      const endpoint = '88099999';
+      const plain = fixture.c4.insertConversation('in', 'telegram', endpoint,
+        '[TG DM] Fixture sender said: ' + lines('External', 32), { groupName: endpoint });
+      const group = plain.session_group;
+      const entry = fixture.c4.insertInternalMessage(ORIGIN, group, lines('Forward', 32)).inRow;
+      fixture.db.prepare("UPDATE conversations SET status='delivered' WHERE direction='in'").run();
+      const thread = groupId(group);
+      return { thread, plain: plain.id, relay: entry.id };
+    },
+  });
+  await page.locator('.conversation-tabs [data-action="external"]').click();
+  await selectThread(page, data.thread);
+  for (const id of [data.plain, data.relay]) {
+    const message = page.locator(messageSelector(id));
+    const expand = message.getByRole('button', { name: '展开全文', exact: true });
+    await expand.scrollIntoViewIfNeeded();
+    assert.equal(await expand.getAttribute('aria-expanded'), 'false');
+    const geometry = await expand.evaluate(button => {
+      const article = button.closest('article');
+      const stream = article.closest('.conversation-stream');
+      const box = button.getBoundingClientRect();
+      const following = [...article.querySelectorAll('details:not([hidden]), .conversation-message-meta')]
+        .map(element => element.getBoundingClientRect()).filter(rect => rect.top >= box.top && rect.height);
+      const next = article.nextElementSibling?.getBoundingClientRect();
+      if (next?.height) following.push(next);
+      const fold = button.previousElementSibling;
+      return { bottom: box.bottom, nextTop: Math.min(...following.map(rect => rect.top)),
+        tailGap: stream.getBoundingClientRect().bottom - box.bottom,
+        foldedHeight: fold.getBoundingClientRect().height,
+        lineHeight: parseFloat(getComputedStyle(fold).lineHeight) };
+    });
+    assert.ok(Math.abs(geometry.foldedHeight - 24 * geometry.lineHeight) <= 1, JSON.stringify(geometry));
+    assert.ok(geometry.bottom <= geometry.nextTop + 0.5 && geometry.tailGap >= 0, JSON.stringify(geometry));
+  }
+  await page.locator(streamSelector).evaluate(stream => { stream.scrollTop = stream.scrollHeight; });
+  const [toggle, stream, nav] = await measure(page, [messageSelector(data.relay) + ' .wb-fold-toggle', streamSelector, '#wb-mobile-nav']);
+  assert.ok(toggle.y + toggle.height < Math.min(stream.y + stream.height, nav.y),
+    'the last expand button clears the bottom navigation');
+});
+
+test('Wide Markdown table and code scroll sideways after unfolding', options, async t => {
+  const cells = Array.from({ length: 12 }, (_, i) => 'Review column ' + (i + 1));
+  const wide = [lines('Paragraph line', 30), '', '| ' + cells.join(' | ') + ' |',
+    '| ' + cells.map(() => '---').join(' | ') + ' |', '| ' + cells.join(' | ') + ' |',
+    '', '```text', 'const wide = ' + 'value '.repeat(120), '```'].join('\n');
+  const { page, data } = await openPage(t, 390, {
+    seed: fixture => seedThread(fixture, localId => ({ reply: fixture.addOutbound(localId, wide).id })),
+  });
+  await selectThread(page, data.thread);
+  const article = page.locator(messageSelector(data.reply));
+  const fold = article.locator('.conversation-message-fold');
+  const expand = article.getByRole('button', { name: 'Show all', exact: true });
+  await expand.waitFor();
+  const clipped = await fold.evaluate(box => box.getBoundingClientRect().bottom
+    <= box.querySelector('table').getBoundingClientRect().top);
+  assert.equal(clipped, true, 'the table starts below the fold');
+  await expand.click();
+  await article.getByRole('button', { name: 'Collapse', exact: true }).waitFor();
+  for (const selector of ['.conversation-table-scroll', 'pre']) {
+    const metrics = await article.locator(selector).evaluate(element => {
+      element.scrollLeft = element.scrollWidth;
+      return {
+        range: element.scrollWidth - element.clientWidth,
+        position: element.scrollLeft,
+        fits: element.getBoundingClientRect().right <= element.closest('.conversation-stream').getBoundingClientRect().right,
+        overflow: getComputedStyle(element).overflowX,
+      };
+    });
+    assert.match(metrics.overflow, /^(auto|scroll)$/);
+    assert.ok(metrics.fits && metrics.range > 0 && Math.abs(metrics.position - metrics.range) <= 1, JSON.stringify(metrics));
+  }
 });
