@@ -365,16 +365,19 @@ test('public web selection uses manifest defaults when Caddyfile cannot supply p
 });
 
 test('failed Caddy deployment leaves the Host port available for the service restart', t => {
-  const { root, read, apply } = caddyFixture(t, block('foo', [route(ingressA, 9090)]));
+  const { root, caddyfile, read, apply } = caddyFixture(t, block('foo', [route(ingressA, 9090)]));
   const original = read();
   const select = () => resolvePublicWebSelection(root, 'foo', ingressRoutes, ingressProfile);
   assert.equal(select().port, 9090);
-  const error = 'Caddy validation failed; Caddyfile unchanged.';
   const result = apply(ingressRoutes, ingressProfile, {
-    validateAndDeploy: () => ({ success: false, error }),
+    validateAndDeploy: (next, previous) => validateAndDeploy(next, previous, {
+      caddyfile,
+      validate: () => { throw new Error('test validation failed'); },
+      reload: () => assert.fail('Caddy reloaded after validation failed'),
+    }),
   });
-  assert.equal(result.error, error);
   assert.equal(result.success, false);
+  assert.match(result.error, /test validation failed/);
   assert.equal(read(), original);
   assert.equal(select().port, 9090);
 });
