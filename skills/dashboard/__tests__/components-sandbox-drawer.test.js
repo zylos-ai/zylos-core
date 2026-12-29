@@ -811,7 +811,9 @@ test('a refused switch shows its reason in both locales and keeps the dialog ope
     [400, 'unknown_item'], [409, 'operation_in_progress'], [409, 'UPGRADE_IN_PROGRESS'], [409, 'UPGRADE_IN_PROGRESS', { phase: 'install' }, 'wb.cs.sbx.err.core_upgrading'],
     [409, 'UPGRADE_IN_PROGRESS', { phase: 'restart', waiting: 2 }, 'wb.cs.sbx.err.core_upgrading'],
     [503, 'UPGRADE_STATE_UNREADABLE', {}, 'result.upgrade_state_unreadable'],
-    [502, 'switch_start_failed']];
+    [502, 'switch_start_failed'],
+    // An unexpected server error arrives as the generic 500 body; its English message must not reach the dialog.
+    [500, 'internal_error', { message: 'Request failed' }]];
   for (const lang of ['en', 'zh']) {
     // Real messages: an error code is shown by its own text only when the page has a translation for it.
     const messages = Object.assign(
@@ -830,6 +832,7 @@ test('a refused switch shows its reason in both locales and keeps the dialog ope
       dialog.ok.dispatch('click');
       await tick();
       assert.equal(dialog.result.textContent, messages[key], `${lang} ${key}`);
+      assert.notEqual(dialog.result.textContent, body.error?.message, `${lang} ${key} shows its own text, not the server message`);
       assert.equal(dialog.closed, false);
       assert.equal(dialog.ok.disabled, false);
       assert.ok(buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']));
