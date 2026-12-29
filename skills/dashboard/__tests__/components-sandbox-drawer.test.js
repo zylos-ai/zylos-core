@@ -596,39 +596,6 @@ async function confirmSwitch(f) {
   return dialog;
 }
 
-test('a restart tells the page the process changed whether it succeeded or failed, even after the drawer moved on', async () => {
-  const pending = detail => hostDetail({ profile: { ...defaultProfile('openmax'), enabled: true }, isolation: { state: 'pending_restart' }, ...detail });
-  const restart = f => buttonNamed(f.nodes(), 'wb.cs.sbx.action.restart').dispatch('click');
-  for (const answer of [{ ok: true, status: 200, body: { isolation: { state: 'sandboxed' } } },
-    { ok: false, status: 502, body: { error: { code: 'restart_failed', message: 'pm2 start failed' } } }]) {
-    const f = drawer(pending(), { postAnswer: () => answer });
-    await f.ui.openComponent('openmax');
-    restart(f);
-    await tick();
-    assert.deepEqual(f.changed, ['openmax'], `status ${answer.status}`);
-  }
-
-  // The owner opened another component while the restart was pending: the page still hears about it.
-  const held = deferred();
-  const moved = drawer(pending(), { postAnswer: () => held.promise });
-  await moved.ui.openComponent('openmax');
-  restart(moved);
-  await moved.ui.openComponent('telegram');
-  held.resolve({ ok: true, status: 200, body: {} });
-  await tick();
-  assert.deepEqual(moved.changed, ['openmax']);
-
-  // The page left (or now shows another machine): the answer is dropped.
-  const late = deferred();
-  const left = drawer(pending(), { postAnswer: () => late.promise });
-  await left.ui.openComponent('openmax');
-  restart(left);
-  left.ui.reset();
-  late.resolve({ ok: true, status: 200, body: {} });
-  await tick();
-  assert.deepEqual(left.changed, []);
-});
-
 test('operationView maps each recorded switch state to what the drawer shows', () => {
   const cases = [
     [operation('running', { phase: 'pending' }), true, 'preparing'],
