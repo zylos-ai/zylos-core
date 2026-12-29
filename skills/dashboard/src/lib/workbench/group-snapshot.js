@@ -378,8 +378,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       listKnown, baselineRuntime,
       instance: { runtimeHealth: status?.runtimeHealth ?? null, supervisorPaused: status?.supervisorPaused ?? null, accounts: accountsCache.accounts,
         pool, services, system, sessionModeStatus, autoRestarts: { count: restarts } },
-      // The credential rows stay internal: the public overrides keep their engine and model shape.
-      overrides: ov.ok ? { baseline: ov.data.baseline, runtime: ov.data.runtime, model: ov.data.model } : null, sources };
+      overrides: ov.ok ? ov.data : null, sources };
     // Projection evidence is shared with the object APIs, but is not an extra
     // public copy of the event catalog or slot owners.
     // Exact names establish membership even when single-mode lists show only Origin.

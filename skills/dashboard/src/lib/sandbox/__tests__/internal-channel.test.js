@@ -525,15 +525,16 @@ test('sandboxGroupView removes every credential path from a copy and keeps every
     id: 'telegram:own', displayName: 'Own', runtime: 'claude',
     config: { runtime: { ok: true }, credential: { configured: B }, credentialError: { code: 'CREDENTIAL_ERROR' } },
     launchConfig: { runtime: 'claude', credential: B }, target: { runtime: 'claude', credential: B },
-    live: { runId: 'run-1', credential: B }, desired: { mode: 'inherit', credential: B, credentialName: B },
-    wait: { kind: 'starting', credential: B }, flags: { queued: { count: 1 }, blocked: { reason: 'auth_failed', credential: B } },
+    live: { runId: 'run-1', credential: B }, desired: { mode: 'inherit', credential: B, credentialName: B, credentialSource: 'group' },
+    wait: { kind: 'auth_wait', credential: B, credentialName: B },
+    flags: { queued: { count: 1 }, blocked: { reason: 'auth_failed', credential: B, credentialName: B } },
   };
   const before = structuredClone(row);
   const view = sandboxGroupView(row);
   assert.deepEqual(view, {
     id: 'telegram:own', displayName: 'Own', runtime: 'claude', config: { runtime: { ok: true } },
     launchConfig: { runtime: 'claude' }, target: { runtime: 'claude' }, live: { runId: 'run-1' }, desired: { mode: 'inherit' },
-    wait: { kind: 'starting' }, flags: { queued: { count: 1 }, blocked: { reason: 'auth_failed' } },
+    wait: { kind: 'auth_wait' }, flags: { queued: { count: 1 }, blocked: { reason: 'auth_failed' } },
   });
   assert.deepEqual(row, before);
   // Missing or null parents, list items and non-objects pass through.
