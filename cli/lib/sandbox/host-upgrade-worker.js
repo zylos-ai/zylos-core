@@ -79,8 +79,12 @@ export async function runHostUpgradeWorker(component, {
   if (result.success || result.componentCommitted) {
     if (result.commandEntryError || result.to) {
       try {
-        await notifySuccess({ name: component, current: result.from ?? current, latest: result.to ?? result.latest,
-          ...(result.commandEntryError && { commandEntryError: result.commandEntryError }) });
+        const hook = result.steps?.find(step => step.name === 'post_upgrade_hook' && step.status === 'warning');
+        await notifySuccess({
+          name: component, current: result.from ?? current, latest: result.to ?? result.latest,
+          ...(result.commandEntryError && { commandEntryError: result.commandEntryError }),
+          ...(hook && { postUpgradeHook: { ran: hook.ran, hookPath: hook.hookPath, error: hook.error } }),
+        });
       } catch {
         logNoticeFailure('Host upgrade success notification failed');
       }

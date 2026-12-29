@@ -119,7 +119,7 @@ The CLI executes the post-upgrade hook (if declared) and restarts the service (i
 
 Check the step results in the JSON output:
 
-1. **Post-upgrade hook**: read the `post_upgrade_hook` step in the `steps` array. If it reports failure, investigate — the upgrade itself succeeded but the hook's config migration may need manual attention.
+1. **Post-upgrade hook**: read the `post_upgrade_hook` step in the `steps` array. A `warning` means the hook did not complete successfully. Read `error` for the reason. With `ran: false`, first check the hook declaration in SKILL.md. With `ran: true`, Core attempted to start the hook, including cases where the process could not start. The warning lets the remaining steps run. Check the overall result and the later steps before reporting that the new version is installed. Tell the owner about the warning and check the component configuration against the hook. A migration may need to be applied manually. Older versions reported these problems as `skipped`, which now means no hook was declared.
 2. **Service restart**: read the `start_service` step. If it failed, the upgrade failed and the CLI attempted rollback, so do not restart the service by hand yet; read `rollback.steps` first. If every rollback step succeeded, the previous version was restored and its service restart succeeded. Verify service health. If only `restart_service` failed, the previous version is restored, but the restart or the `pm2 save` after it failed: check `pm2 list`; if the service is online, run `pm2 save` and verify health; otherwise restore the service using the previous version's service definition, then verify its health and save the PM2 process list. If any other rollback step failed, the previous files or data may not be restored (when the stop could not be confirmed, the CLI ran neither the hook nor the file restore), and the CLI's `keep_service_stopped` attempt may itself have failed: check `pm2 list`, stop the service if it is running, follow the manual recovery above and fix the data, and only then start it.
 3. Compare old and new SKILL.md config — if new required config items were added, collect them interactively.
 4. **If `mergeConflicts` exists**: Review each conflict file. Read the backup (local version) and installed (new version), then re-apply local changes using Edit tool.
@@ -323,7 +323,7 @@ User: `upgrade telegram confirm`
    `zylos upgrade telegram --yes --skip-eval --json --approve <approvalDigest>`
    with all `--decline` values from the latest preview. For an upgrade with no
    permission choices, run `zylos upgrade telegram --yes --skip-eval --json`.
-2. Verify the `post_upgrade_hook` step result — investigate on failure
+2. Check the `post_upgrade_hook` step. A `warning` lets the upgrade continue. Check the overall result, tell the owner about the warning, and investigate the hook and component configuration.
 3. Verify the `start_service` step result — manually restart on failure
 4. **If `mergeConflicts` in result**: Review and re-merge backed-up local changes
 5. Reply with version change, merge summary, and any action results
@@ -334,7 +334,7 @@ If the upgrade failed, report the error and rollback status from JSON.
 
 After upgrade succeeds, verify CLI-executed steps from the JSON result:
 
-1. **Post-upgrade hook**: check the `post_upgrade_hook` step result — investigate on failure.
+1. **Post-upgrade hook**: check the `post_upgrade_hook` step. A `warning` lets the upgrade continue. Confirm the overall result, tell the owner about the warning, and investigate the hook and component configuration.
 2. **Service**: check the `start_service` step result — manually restart on failure.
 3. **Config**: If new config items added, inform user.
 4. **Conflicts**: If `mergeConflicts` exists, review and re-merge.
