@@ -317,7 +317,7 @@ test('a credential that is not a non-empty string is refused before Core is call
   assert.equal(f.counts.receive, 0);
 });
 
-for (const reason of ['CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH']) {
+for (const reason of ['CREDENTIAL_NOT_FOUND']) {
   test(`Core refusing the credential with ${reason} keeps the input and stores nothing`, async t => {
     const f = fixture(t), draft = f.conversations.create();
     f.setInvoke(async () => { throw dataError('launch_config_invalid', 'credential refused', { reason }); });

@@ -52,8 +52,11 @@ export const CREDENTIAL_START_ERRORS = Object.freeze({
 // pass as they are, which keeps the status a start without a credential gets.
 const START_REJECTIONS = new Set(['SESSION_GROUP_INVALID', 'INVALID_ARGS', 'RUNTIME_UNSUPPORTED', 'MODEL_PAIR_REQUIRED',
   'MODEL_CONFIG_INVALID', 'CONFIG_UNREADABLE', 'start_config_conflict', 'not_multi', 'transition_open', 'fence_conflict',
-  'DB_BUSY', 'DB_WRITE_FAILED', 'identity_unavailable', 'capacity_unavailable', 'CREDENTIAL_NOT_FOUND',
+  'DB_BUSY', 'DB_WRITE_FAILED', 'identity_unavailable', 'capacity_unavailable', 'requests_unreadable', 'CREDENTIAL_NOT_FOUND',
   'CREDENTIAL_RUNTIME_MISMATCH']);
+// The codes the supervisor's entry answers with before it takes a request (supervisor-admission.js): they also pass as
+// they are.
+const ENTRY_CODES = new Set(['entry_not_open', 'invalid_request']);
 const START_RESULTS = new Set(['accepted', 'already_running', 'no_capacity', 'rejected']);
 const SUBMISSIONS = new Set(['rejected', 'not_submitted', 'unknown']);
 
@@ -70,9 +73,10 @@ export function projectCredentialStart(result) {
   if (result?.ok === true && result.submission === 'accepted') return { ok: true, submission: 'accepted', requestId, ...outcome };
   const raw = result?.error;
   const reason = result?.submission === 'rejected' && START_REJECTIONS.has(result.reason) ? result.reason : null;
-  const code = typeof raw === 'string' ? raw : raw?.code ?? reason;
-  const known = typeof code === 'string' && (Object.hasOwn(CREDENTIAL_START_ERRORS, code) || START_REJECTIONS.has(code))
-    ? code : 'GROUP_START_FAILED';
+  const entry = result?.submission === 'rejected' && ENTRY_CODES.has(result.code) ? result.code : null;
+  const code = typeof raw === 'string' ? raw : raw?.code ?? reason ?? entry;
+  const known = typeof code === 'string' && (Object.hasOwn(CREDENTIAL_START_ERRORS, code) || START_REJECTIONS.has(code) ||
+    ENTRY_CODES.has(code)) ? code : 'GROUP_START_FAILED';
   const error = { code: known, message: CREDENTIAL_START_ERRORS[known] ?? 'Core refused the start' };
   if (raw && typeof raw === 'object') {
     // `persisted` is a flag or the configuration keys already saved; `waiting` a flag or the sessions an upgrade waits for.

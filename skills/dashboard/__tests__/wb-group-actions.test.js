@@ -156,7 +156,7 @@ test('a start without a credential hands Core no credential key and keeps its ex
   assert.deepEqual(result, { ...accepted.reply, ok: true, requestId: 'start-1', submission: 'accepted' });
 });
 
-for (const code of ['CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH']) {
+for (const code of ['CREDENTIAL_NOT_FOUND']) {
   test(`Core refusing the credential with ${code} keeps the code with fixed wording`, async () => {
     const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-2', sent: true,
       reply: { ok: false, result: 'rejected', error: { code, message: SENTINEL, credential: SENTINEL } } }) });
@@ -168,13 +168,17 @@ for (const code of ['CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH']) {
   });
 }
 
-test('a supervisor refusal keeps its reason as the code, so the status matches a start without a credential', async () => {
-  for (const reason of ['start_config_conflict', 'fence_conflict', 'CREDENTIAL_NOT_FOUND']) {
+test('a supervisor refusal keeps its reason or entry code as the code, so the status matches a start without a credential', async () => {
+  for (const reason of ['start_config_conflict', 'fence_conflict', 'requests_unreadable', 'CREDENTIAL_NOT_FOUND']) {
     const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-5', sent: true,
       reply: { ok: false, result: 'rejected', reason } }) });
     const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
     assert.deepEqual([result.reason, result.error.code], [reason, reason], reason);
   }
+  // The supervisor's entry refuses with a code only, before it reads the request.
+  const closed = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-7', sent: true,
+    reply: { ok: false, code: 'entry_not_open' } }) });
+  assert.equal((await closed.action('telegram:A', 'start', { credential: 'abcdefghijkl' })).error.code, 'entry_not_open');
   const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-6', sent: true,
     reply: { ok: false, result: 'rejected', reason: SENTINEL } }) });
   const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });

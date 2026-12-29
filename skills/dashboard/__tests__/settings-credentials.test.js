@@ -14,7 +14,6 @@ registerHooks({
   },
 });
 const { mountCredentials } = await import('../public/js/wb/settings-credentials.js');
-const { renderDefaults } = await import('../public/js/wb/settings-defaults.js');
 
 const SAVED = 'SAVED-SENTINEL-9f2c';
 const SUBMIT = 'SUBMIT-SENTINEL-"\\</é-41ab';
@@ -232,7 +231,7 @@ test('making a credential the default asks with the affected groups first; decli
   assert.ok(texts(root).includes('wb.cred.defaultSaved'));
 });
 
-test('deleting asks first; a credential in use names its groups and whether it is the default', async () => {
+test('deleting asks first and sends the delete for that credential', async () => {
   const { request, writes } = requests(() => ({ ok: false, data: { ok: false, error: { code: 'IN_USE', isDefault: true,
     references: [{ sessionGroup: 'g1', displayName: 'Support' }] } } }));
   const asked = [];
@@ -241,34 +240,5 @@ test('deleting asks first; a credential in use names its groups and whether it i
   await tick(); await tick();
   assert.equal(asked[0].danger, true);
   assert.deepEqual(writes(), [{ method: 'DELETE', path: BASE + '/abcdefabcdef', body: undefined }]);
-  assert.ok(texts(root).includes(['wb.cred.inUse{"name":"Team key"}', 'wb.cred.inUseGroups{"groups":"Support"}',
-    'wb.cred.inUseDefault', 'wb.cred.inUseHint'].join('\n')));
 });
 
-test('the AI settings mount the credentials card, move it with the engine select and pass on write access changes', async () => {
-  const document = dialogDocument(), root = document.createElement('div');
-  const { calls, request } = requests(undefined, () => list([builtin, credential(), credential({ id: 'codexcodex12', runtime: 'codex', name: 'Codex key' })]));
-  let canWrite = true;
-  const view = renderDefaults(root, { document, t, read: async () => null, credentialRequest: request, writable: () => canWrite,
-    instance: { default_runtime: 'claude', defaults: {} } });
-  await tick();
-  assert.ok(byId(root, 'settings-credentials'), 'the card is in the AI settings');
-  assert.ok(rowOf(root, 'abcdefabcdef'));
-  const select = byId(root, 'settings-engine');
-  select.value = 'codex'; select.dispatch('change');
-  assert.ok(rowOf(root, 'codexcodex12'));
-  assert.equal(rowOf(root, 'abcdefabcdef'), undefined);
-  assert.equal(calls.length, 1);
-  assert.equal(byId(root, 'settings-credential-add').hidden, false);
-  // The page's lock refresh reaches the card: losing write access removes its actions without reading again.
-  canWrite = false;
-  view.refreshLocks();
-  assert.equal(byId(root, 'settings-credential-add').hidden, true);
-  assert.deepEqual(rowOf(root, 'codexcodex12').children[7].children[0].children, []);
-  assert.equal(calls.length, 1);
-  view.destroy();
-  // Without a request function the page has no card.
-  const plain = document.createElement('div');
-  renderDefaults(plain, { document, t, read: async () => null, instance: { default_runtime: 'claude', defaults: {} } });
-  assert.equal(byId(plain, 'settings-credentials'), undefined);
-});

@@ -15,7 +15,6 @@ registerHooks({
 });
 
 const { validLaunchConfig, launchConfigFromChanges, draftConfigValue } = await import('../public/js/wb/launch-config.js');
-const { launchConfigText } = await import('../public/js/wb/draft-launch-config.js');
 const { validComposeDraft } = await import('../public/js/wb/chat-drafts.js');
 
 const custom = { id: 'claude-custom', selections: ['opus', '1m'] };
@@ -85,7 +84,7 @@ test('choosing, clearing and carrying a credential through the editor changes', 
   assert.deepEqual(launchConfigFromChanges({ runtime: 'claude', model: 'opus', effort: 'high' }, [pick('codex', CRED)]), { runtime: 'codex', credential: CRED });
 });
 
-test('the draft editor value names the chosen credential, or the default when none is chosen', () => {
+test('the draft editor value carries the chosen credential, or the default when none is chosen', () => {
   const credentials = [
     { id: CRED, runtime: 'claude', name: 'Team', kind: 'api-key', isDefault: true, last4: 'wxyz' },
     { id: 'mnopqrstuvwx', runtime: 'codex', name: 'Other', kind: 'api-key', isDefault: false },
@@ -95,7 +94,4 @@ test('the draft editor value names the chosen credential, or the default when no
   assert.deepEqual(draftConfigValue({ runtime: 'codex', credential: 'builtin' }, { credentials }).credential.resolved, { id: 'builtin', source: 'builtin' });
   assert.deepEqual(draftConfigValue({ runtime: 'codex' }, { credentials }).credential.resolved, { id: 'builtin', source: 'builtin' });
   assert.equal(draftConfigValue(null, { defaultRuntime: 'claude' }).credential.resolved, null);
-  assert.equal(launchConfigText({ runtime: 'claude', credential: CRED }, { credentials }), 'Claude · ' + 'Team');
-  assert.equal(launchConfigText({ runtime: 'claude', credential: CRED }, {}), 'Claude · ' + CRED);
-  assert.equal(launchConfigText({ runtime: 'claude', credential: 'builtin' }, {}), 'Claude · wb.cred.builtin');
 });

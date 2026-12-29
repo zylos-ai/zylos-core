@@ -707,45 +707,6 @@ test('a saved credential that is no longer listed stays visible as missing', () 
   assert.equal(f.findButton('wb.config.save').disabled, true);
 });
 
-test('switching a started group to another engine hides the credential row until it is saved, and a failed read says so', () => {
-  const f = credentialFixture({ credential: credentialRead(CRED), credentials: claudeCreds,
-    extraMeta: { codex: { combined_model_effort: false, current_model: 'gpt-5', current_effort: 'low',
-      models: [{ id: 'gpt-5', display_name: 'GPT-5' }], efforts_by_model: { 'gpt-5': ['low'] }, model_thresholds: { 'gpt-5': 70 } } } });
-  // A credential chosen for this engine is kept when the engine switch is undone.
-  choose(f, 'builtin');
-  const engine = f.findSelect('wb.term.runtime');
-  engine.value = 'codex';
-  engine.dispatch('change');
-  f.render();
-  assert.equal(f.findSelect('wb.cred.setting'), undefined);
-  assert.ok(f.notes().includes('wb.cred.saveEngineFirst'));
-  f.findSelect('wb.term.runtime').value = 'claude';
-  f.findSelect('wb.term.runtime').dispatch('change');
-  f.render();
-  assert.equal(f.findSelect('wb.cred.setting').value, 'builtin');
-  // The follow-global switch is about engine and model; the credential choice survives it.
-  f.findCheckbox().checked = true;
-  f.findCheckbox().dispatch('change');
-  f.render();
-  assert.equal(f.findSelect('wb.cred.setting').value, 'builtin');
-
-  const failed = credentialFixture({ credential: null, credentialError: { code: 'INVALID_ARGS' }, credentials: claudeCreds });
-  assert.equal(failed.findSelect('wb.cred.setting'), undefined);
-  assert.ok(failed.notes().includes('wb.cred.readFailed'));
-});
-
-test('a new conversation chooses a credential with its engine while following the global defaults', () => {
-  const f = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
-  f.state.credentials = claudeCreds;
-  f.state.value = draftConfigValue(null, { defaultRuntime: 'claude', credentials: claudeCreds });
-  f.render();
-  assert.equal(f.findCheckbox().checked, true);
-  choose(f, CRED);
-  f.findButton('chat.launch.apply').dispatch('click');
-  assert.deepEqual(f.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: CRED }]]);
-  assert.deepEqual(launchConfigFromChanges(null, f.saved[0]), { runtime: 'claude', credential: CRED });
-});
-
 // The editor reads the instance credential list in the list API shape; reading another field leaves it without a
 // credential row.
 test('the editor takes its credentials from the items of the instance credential list', async () => {

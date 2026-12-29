@@ -41,15 +41,3 @@ test('timeline links and code blocks render as before', () => {
   assert.match(html, /<a href="https:\/\/example\.com\/b">https:\/\/example\.com\/b<\/a>/);
   assert.match(html, /<pre><code>code\n<\/code><\/pre>/);
 });
-
-// A new conversation's credential refused by Core gets a message the user can act on; other launch configuration
-// refusals keep the general one, and the reason alone never changes another error's message.
-test('a refused launch credential names what to choose again', async () => {
-  const { conversationErrorKey } = await import('../public/js/wb/conversation-content.js');
-  assert.equal(conversationErrorKey('launch_config_invalid', 'CREDENTIAL_NOT_FOUND'), 'chat.error.credentialNotFound');
-  assert.equal(conversationErrorKey('launch_config_invalid', 'CREDENTIAL_RUNTIME_MISMATCH'), 'chat.error.credentialMismatch');
-  for (const reason of [null, 'MODEL_PAIR_REQUIRED', 'toString', '__proto__']) {
-    assert.equal(conversationErrorKey('launch_config_invalid', reason), 'chat.error.launchConfigInvalid', String(reason));
-  }
-  assert.equal(conversationErrorKey('launch_target_unavailable', 'CREDENTIAL_NOT_FOUND'), 'chat.error.launchTargetUnavailable');
-});

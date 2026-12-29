@@ -22,11 +22,11 @@ export function addressText(baseHost) {
 }
 
 /** A credential's state as shown in its row; a rate limit names the time it ends when that is known. */
-export function healthText(health, t = key => key, locale) {
+export function healthText(health, t = key => key) {
   const state = ['ok', 'rate_limited', 'auth_failed'].includes(health?.state) ? health.state : 'unknown';
   const until = typeof health?.until === 'string' ? Date.parse(health.until) : NaN;
   if (state === 'rate_limited' && Number.isFinite(until)) {
-    const time = formatZoned(until, locale, { hour: '2-digit', minute: '2-digit' });
+    const time = formatZoned(until, undefined, { hour: '2-digit', minute: '2-digit' });
     if (time) return t('wb.cred.health.rate_limitedUntil', { time });
   }
   return t('wb.cred.health.' + state);
@@ -58,7 +58,7 @@ export function restartText(restart, t = key => key) {
  *   changes from this page.
  */
 export function mountCredentials(root, { document = root.ownerDocument, t = key => key, request, confirm = async () => false,
-  writable = () => true, runtime, locale } = {}) {
+  writable = () => true, runtime } = {}) {
   let view = runtime, data, loading = null, busy = false, destroyed = false, notice = null, dialog = null, shownWritable;
   let stale = false;
   const card = settingsCard(document, { icon: 'key', id: 'settings-credentials' });
@@ -151,7 +151,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     const kind = element(document, 'td', builtin ? '' : kindText(item.kind));
     const address = element(document, 'td', addressText(item.baseHost), 'wb-addr');
     const key = element(document, 'td', typeof item.last4 === 'string' ? '••••' + item.last4 : '');
-    const state = element(document, 'td', healthText(item.health, t, locale));
+    const state = element(document, 'td', healthText(item.health, t));
     // Quota arrives with its own change; until then it is unknown.
     const quota = element(document, 'td', '—');
     const count = item.users?.count;

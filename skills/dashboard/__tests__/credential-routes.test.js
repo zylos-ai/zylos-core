@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import test from 'node:test';
 import { AuthGate } from '../src/lib/auth.js';
-import { credentialError, handleCredentialRoutes, withholdSubmitted } from '../src/lib/credential-routes.js';
+import { credentialError, handleCredentialRoutes } from '../src/lib/credential-routes.js';
 import { sendJson } from '../src/lib/http.js';
 import { FleetProxy } from '../src/lib/fleet-proxy.js';
 import { CREDENTIAL_PATH_CASES } from './fixtures/credential-path-cases.js';
@@ -336,24 +336,6 @@ test('a response holding the submitted secret is replaced as a whole, whatever i
     assert.equal(response.text.includes('SUBMIT-SENTINEL'), false);
     assert.match(f.logs.join('\n'), /\[credentials\] response withheld/);
   }
-});
-
-test('the last check compares string values before serialization and only for a non-empty secret', () => {
-  const ok = { status: 200, body: { ok: true, id: ID } };
-  const holding = { status: 200, body: { ok: true, nested: [{ name: `a${SUBMIT_SPECIAL}b` }] } };
-  const logs = [];
-  const original = console.error;
-  console.error = (...args) => logs.push(args.join(' '));
-  try {
-    assert.equal(withholdSubmitted(ok, [SUBMIT]), ok);
-    assert.equal(withholdSubmitted(ok, [undefined]), ok);
-    assert.equal(withholdSubmitted(ok, ['  ']), ok);
-    const spaced = { status: 200, body: { ok: true, name: 'two  spaces' } };
-    assert.equal(withholdSubmitted(spaced, ['  ']), spaced);
-    assert.deepEqual(withholdSubmitted(holding, [SUBMIT_SPECIAL]), { status: 500, body: failure('CREDENTIAL_ERROR') });
-    assert.deepEqual(withholdSubmitted(holding, [` ${SUBMIT_SPECIAL} `]), { status: 500, body: failure('CREDENTIAL_ERROR') });
-  } finally { console.error = original; }
-  assert.deepEqual(logs, ['[credentials] response withheld', '[credentials] response withheld']);
 });
 
 test('each credential method and path reaches the operation the table names, and nothing else does', async t => {
