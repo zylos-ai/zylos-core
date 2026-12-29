@@ -520,20 +520,20 @@ test('the saved runtime is observed again and the restart deadline starts before
   assert.deepEqual(requests, [{ sessionGroup: 'origin', runId: 'new-observation', deadlineAt: 78750 }]);
 });
 
-test('wait observation failures are reported per run after the runtime is saved', async () => {
+test('an observation failure during the CLI wait is reported on that run and keeps the runtime saved', async () => {
   let now = 1000;
-  const errors = [Object.assign(new Error('identity unavailable'), { code: 'READ_FAILED' })];
+  const error = Object.assign(new Error('identity unavailable'), { code: 'READ_FAILED' });
   const f = fixture({
     observe: (_, __, { afterSave }) => ({
-      groups: afterSave ? errors.map((error, index) => ({
-        sessionGroup: 'chat:' + index, runId: 'run-' + index, liveRuntime: 'claude', status: 'starting', inherits: true,
-      })) : [], groupsComplete: true, observationErrors: [],
+      groups: afterSave ? [{
+        sessionGroup: 'chat:0', runId: 'run-0', liveRuntime: 'claude', status: 'starting', inherits: true,
+      }] : [], groupsComplete: true, observationErrors: [],
     }),
     restartOptions: {
       now: () => now,
       pause: ms => { now += ms; },
       window: () => 25000,
-      identity: sessionGroup => { throw errors[Number(sessionGroup.split(':')[1])]; },
+      identity: () => { throw error; },
     },
     restart: () => assert.fail('an observation failure must not submit a restart'),
   });

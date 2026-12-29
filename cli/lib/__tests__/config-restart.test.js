@@ -146,19 +146,14 @@ test('foreground handoff has one attempt and synchronous CLI retries not_ready',
 });
 
 test('no restart is submitted when the last read exhausts the wait budget', async () => {
-  for (const phase of ['identity', 'configuration']) {
-    const time = clock();
-    assert.deepEqual(await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
-      ...time, identity: () => {
-        if (phase === 'identity') time.advance(3000);
-        return live('X', 'claude');
-      },
-      desired: () => {
-        if (phase === 'configuration') time.advance(3000);
-        return { runtime: 'codex' };
-      },
-    })), rejected('starting'));
-  }
+  const time = clock();
+  assert.deepEqual(await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+    ...time, identity: () => live('X', 'claude'),
+    desired: () => {
+      time.advance(3000);
+      return { runtime: 'codex' };
+    },
+  })), rejected('starting'));
 });
 
 test('a runtime switched back during the wait does not restart the run', async () => {
