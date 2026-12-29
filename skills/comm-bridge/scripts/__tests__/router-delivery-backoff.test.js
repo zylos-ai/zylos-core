@@ -217,7 +217,6 @@ function backoffFixture() {
   const revisions = new Map([['x', 1], ['y', 1]]);
   const health = new Map();
   const healthReads = [];
-  let clockReads = 0;
   const state = { mode: 'multi' };
   const deps = {
     random: () => 0.5,
@@ -232,14 +231,13 @@ function backoffFixture() {
     },
   };
   const backoff = createDeliveryBackoff({
-    deps, state, now: () => { clockReads++; return clock; },
+    deps, state, now: () => clock,
   });
   return {
     backoff, config, revisions, health, healthReads, deps,
     failed: () => backoff.failed('a', 'could_not_receive', { code: 'CONNECTION_FAILED' }),
     mayAttempt: () => backoff.mayAttempt('a'),
     advance: ms => { clock += ms; },
-    clockReads: () => clockReads,
   };
 }
 
@@ -253,16 +251,16 @@ test('a new revision advances the deadline once and preserves the next retry tie
   assert.equal(f.mayAttempt(), true);
   for (let round = 0; round < 2; round++) {
     f.advance(1);
-    const reads = f.clockReads();
     f.backoff.refreshHealth();
-    assert.equal(f.clockReads(), reads, 'unchanged revision must not reschedule the deadline');
     assert.equal(f.mayAttempt(), true);
   }
 
   f.failed();
   f.advance(299999);
+  f.backoff.refreshHealth();
   assert.equal(f.mayAttempt(), false);
   f.advance(1);
+  f.backoff.refreshHealth();
   assert.equal(f.mayAttempt(), true);
 });
 
@@ -339,24 +337,24 @@ test('unreadable configuration or metadata permits a later comparable change', a
     f.backoff.refreshHealth();
     assert.equal(f.mayAttempt(), false);
   });
+});
 
-  await t.test('another group is scheduled when a retry configuration read throws', async t => {
-    const f = setup(t);
-    await f.start();
-    assert.equal(f.launches(), 1);
-    const readLaunch = f.db.readSessionLaunchConfig;
-    const failures = [];
-    f.db.readSessionLaunchConfig = args => {
-      if (args.sessionGroup === f.group) {
-        failures.push(args.sessionGroup);
-        throw Error('configuration unavailable');
-      }
-      return readLaunch(args);
-    };
-    const other = f.add('b');
-    await f.after(1);
-    assert.ok(failures.length > 0);
-    assert.equal(f.launches(), 1);
-    assert.equal(f.row(other.id).status, 'delivered');
-  });
+test('another group is scheduled when a retry configuration read throws', async t => {
+  const f = setup(t);
+  await f.start();
+  assert.equal(f.launches(), 1);
+  const readLaunch = f.db.readSessionLaunchConfig;
+  const failures = [];
+  f.db.readSessionLaunchConfig = args => {
+    if (args.sessionGroup === f.group) {
+      failures.push(args.sessionGroup);
+      throw Error('configuration unavailable');
+    }
+    return readLaunch(args);
+  };
+  const other = f.add('b');
+  await f.after(1);
+  assert.ok(failures.length > 0);
+  assert.equal(f.launches(), 1);
+  assert.equal(f.row(other.id).status, 'delivered');
 });

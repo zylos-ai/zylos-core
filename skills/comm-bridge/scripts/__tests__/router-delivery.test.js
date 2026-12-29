@@ -359,7 +359,7 @@ test('the delivery lane keeps backing off when the running credential differs fr
   f.deps.deliverConversation = async (message, live) => {
     runningCredentials.push(live.launchConfig.credential);
     assert.equal(f.db.requeueConversation(message.id), true);
-    return { retryBeforePaste: { runtime: live.runtime, credential: live.launchConfig.credential, code: 'CONNECTION_FAILED' } };
+    return { retryBeforePaste: { code: 'CONNECTION_FAILED' } };
   };
   await f.create().initialize();
   await f.rounds(3);
