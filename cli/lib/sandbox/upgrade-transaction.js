@@ -113,21 +113,28 @@ const pm2 = (root, args, env = process.env) => exec(toolPath('pm2'), args, {
   timeout: 30_000, env: { ...env, ZYLOS_DIR: root }, maxBuffer: 2 * 1024 * 1024,
 });
 
+export function componentServiceMode(root, name, row) {
+  const env = row.pm2_env;
+  const args = Array.isArray(env?.args) ? env.args : [];
+  const runnerIndex = args[0] === '--disable-sigusr1' ? 1 : 0;
+  const script = args[runnerIndex];
+  const usesRunner = typeof script === 'string' && script.endsWith('/cli/lib/sandbox/runner.js');
+  if (maintenance.sandboxRunnerComponent(args, root) === name) return 'sandbox';
+  const directory = path.join(root, '.claude/skills', name);
+  const executable = env?.pm_exec_path;
+  if (!usesRunner && (env?.ZYLOS_COMPONENT === name ||
+    (typeof executable === 'string' && path.isAbsolute(executable) && path.resolve(executable).startsWith(directory + path.sep)))) {
+    return 'host';
+  }
+}
+
 export async function findService(root, service, name, runPm2 = (root, ...args) => pm2(root, args), { host = false, sandbox = !host } = {}) {
   const { stdout } = await runPm2(root, 'jlist');
   const matches = JSON.parse(stdout).filter(row => row.name === service);
   if (!matches.length) return;
   const [match] = matches;
-  const args = Array.isArray(match.pm2_env?.args) ? match.pm2_env.args : [];
-  const runnerIndex = args[0] === '--disable-sigusr1' ? 1 : 0;
-  const script = args[runnerIndex];
-  const usesRunner = typeof script === 'string' && script.endsWith('/cli/lib/sandbox/runner.js');
-  const isSandbox = maintenance.sandboxRunnerComponent(args, root) === name;
-  const directory = path.join(root, '.claude/skills', name);
-  const executable = match.pm2_env?.pm_exec_path;
-  const isHost = !usesRunner && (match.pm2_env?.ZYLOS_COMPONENT === name ||
-    (typeof executable === 'string' && path.isAbsolute(executable) && path.resolve(executable).startsWith(directory + path.sep)));
-  if (matches.length !== 1 || !(sandbox && isSandbox || host && isHost)) {
+  const mode = componentServiceMode(root, name, match);
+  if (matches.length !== 1 || !(sandbox && mode === 'sandbox' || host && mode === 'host')) {
     throw new Error('PM2 service name belongs to another process: ' + service);
   }
   return match;
