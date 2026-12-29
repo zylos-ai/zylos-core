@@ -526,7 +526,7 @@ test('weekly tidy archives old decision pages marked archived', async t => {
   add('in-force', 'active', '2026-10-13');
   rebuild(root);
   const stats = { merged: 0, archived: 0, condensed: 0, condenseFailed: 0 };
-  const errors = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], stats,
+  const { completed, warnings: errors } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], stats,
     call: async () => {
       const file = path.join(root, 'memory', ref('replaced'));
       fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('** active', '** archived'));
@@ -534,6 +534,7 @@ test('weekly tidy archives old decision pages marked archived', async t => {
         status_changes: [{ page: ref('replaced'), from: 'active', to: 'archived', why: 'Replaced' }] }));
     },
   });
+  assert.equal(completed, true);
   assert.deepEqual(errors, []);
   assert.equal(stats.archived, 2);
   const files = index => [...read(index).matchAll(/\| ([a-z-]+\.md) \|/g)].map(match => match[1]);
