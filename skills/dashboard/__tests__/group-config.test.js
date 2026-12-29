@@ -788,3 +788,19 @@ test('a new conversation that goes back to the global defaults drops its credent
   assert.equal(f.saved.length, 1);
   assert.equal(launchConfigFromChanges(current, f.saved[0]), null);
 });
+
+// The launch configuration that carries a credential names the engine, so the editor must not keep showing "follow the
+// global defaults" for what it sends.
+test('a new conversation that chooses a credential while following the global defaults leaves them for that engine', () => {
+  const f = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
+  f.state.credentials = claudeCreds;
+  f.state.value = draftConfigValue(null, { defaultRuntime: 'claude', credentials: claudeCreds });
+  f.render();
+  assert.equal(f.findCheckbox().checked, true);
+  choose(f, CRED);
+  assert.equal(f.findCheckbox().checked, false);
+  assert.equal(f.findSelect('wb.cred.setting').value, CRED);
+  f.findButton('chat.launch.apply').dispatch('click');
+  assert.equal(f.saved.length, 1);
+  assert.deepEqual(launchConfigFromChanges(null, f.saved[0]), { runtime: 'claude', credential: CRED });
+});

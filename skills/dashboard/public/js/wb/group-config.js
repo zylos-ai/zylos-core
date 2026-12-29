@@ -527,6 +527,14 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const credential = select(credentialLabel, credentialChoices, credentialValue);
   credential.disabled = locked;
   credential.addEventListener('change', () => {
+    // A new conversation's credential travels in its launch configuration, which names the engine: choosing one leaves
+    // the global defaults as choosing the engine alone does, and the model and effort keep following that engine.
+    if (draftEditor && followGlobal && credential.value) {
+      controller.closeCustom();
+      state.draft = { followGlobal: false, runtime: target, credentialRuntime: target, credential: credential.value };
+      controller.redraw();
+      return;
+    }
     Object.assign(state.draft, { credentialRuntime: target, credential: credential.value });
     syncSave();
   });
