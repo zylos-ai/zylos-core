@@ -29,7 +29,9 @@ import { pathToFileURL } from 'node:url';
 import { observeCoreTarget } from './c4-runtime-observer.js';
 import { assertTestDatabasePath } from './c4-database-path.js';
 const coreConfig = await loadCoreConfig();
-const credentialStore = await import(pathToFileURL(path.join(path.dirname(resolveCoreConfigModule()), 'credentials', 'store.js')).href);
+const credentialModuleDir = path.join(path.dirname(resolveCoreConfigModule()), 'credentials');
+const credentialStore = await import(pathToFileURL(path.join(credentialModuleDir, 'store.js')).href);
+const { assertCredentialNotOverridden } = await import(pathToFileURL(path.join(credentialModuleDir, 'override.js')).href);
 let modelValidation;
 let modelValidationPromise;
 let modelValidationError;
@@ -64,9 +66,7 @@ const store = createStore(getDb, {
     if (id === 'builtin') return;
     const adapter = modelValidation?.runtimes.get(runtime)?.credentials;
     const credential = credentialStore.loadCredential(runtime, id, { adapter });
-    if (adapter.overrideWarnings(credential).length) {
-      throw Object.assign(new Error('Runtime settings override the selected credential'), { code: 'CREDENTIAL_OVERRIDDEN' });
-    }
+    assertCredentialNotOverridden(adapter, credential);
   },
   validateModel: (runtime, pair, { currentModel }) => {
     if (!modelValidation) {

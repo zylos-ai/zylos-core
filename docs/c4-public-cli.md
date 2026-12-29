@@ -272,8 +272,14 @@ Replace a key or token with `zylos credential add <runtime> --replace <id>`
 and provide the new value on stdin. Replacement uses the saved address.
 If a change requires session restarts, repeat it with `--yes` to confirm.
 Use `zylos credential remove <runtime> <id>` after removing all references to it.
-If a session failed to restart after a default change, it may still use the
-previous credential. Restart it successfully before you remove that credential.
+Removal also fails if a running or starting session uses the credential. The
+error lists the affected session groups. Sessions whose launch records are
+unreadable are skipped.
+
+If engine settings override a credential, adding it, replacing it, setting it
+as the default, or selecting it for a session group fails. Remove the settings
+named in the error first. For Claude, these are entries in the `env` block of
+`~/.claude/settings.json`.
 
 To change an address, add a credential with the new address, switch any group
 overrides and the default to it, then remove the old credential. The

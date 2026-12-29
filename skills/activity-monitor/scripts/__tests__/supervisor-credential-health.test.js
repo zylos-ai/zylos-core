@@ -152,7 +152,7 @@ for (const phase of ['same run', 'new credential', 'old credential on a differen
     if (phase === 'new credential') assert.equal(old.read(f.group).pending_notice.status, 'pending');
     else assert.equal(old.read(f.group).last_notice_outcome.status, same ? 'sent' : 'stale');
     assert.equal(dependencies.listHealthTargets().some(target => target.credential === a), true);
-    assert.equal((await removeCredential({ runtime: 'codex', id: a }, { root: f.root, database: () => f.db })).ok, true);
+    assert.equal((await removeCredential({ runtime: 'codex', id: a }, { root: f.root, database: () => f.db, observe: () => ({ groups: [], groupsComplete: true }) })).ok, true);
     assert.equal(dependencies.listHealthTargets().some(target => target.credential === a), false);
     assert.equal(fs.existsSync(old.file), false);
   });

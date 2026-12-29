@@ -28,7 +28,7 @@ test('replacement timestamps the credential after verification with the saved ad
   let verified;
   const result = await replaceCredential({ id, runtime, secret: 'new fixture material' }, {
     root, now: () => clock, observe: async () => ({ groups: [], groupsComplete: true }),
-    runtimeFor: async () => ({ credentials: { async verify(credential) {
+    runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], async verify(credential) {
       verified = { baseUrl: credential.baseUrl, secret: credential.secret };
       clock = verifiedAt;
       return { ok: true };
@@ -106,7 +106,7 @@ for (const fault of ['verification denied', 'second rename failed', 'backup clea
     });
     const result = await replaceCredential({ runtime: f.runtime, id: f.id, secret: fresh }, {
       root: f.root, observe: f.observe, log: record => logs.push(record),
-      runtimeFor: async () => ({ credentials: { verify: async () =>
+      runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], verify: async () =>
         fault === 'verification denied' ? { ok: false, reason: 'unauthorized' } : { ok: true } } }),
     });
     t.mock.restoreAll();
@@ -156,7 +156,7 @@ test('replacement confirms and restarts only the run using the selected credenti
     readIdentity: sessionGroup => ({ launchConfig: {
       runtime: f.runtime, mode: 'default', credential: sessionGroup === selected.sessionGroup ? f.id : 'fixture00002',
     } }),
-    runtimeFor: async () => ({ credentials: { verify: async () => ({ ok: true }) } }),
+    runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], verify: async () => ({ ok: true }) } }),
     restart: target => { restarts.push(target); return { status: 'accepted' }; },
   };
 
@@ -185,7 +185,7 @@ test('replacement holds the credential lock through verification and commit', as
   let acquiredDuringVerification;
   const result = await replaceCredential({ runtime: f.runtime, id: f.id, secret: 'new fixture value' }, {
     root: f.root, observe: f.observe,
-    runtimeFor: async () => ({ credentials: { verify: async () => {
+    runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], verify: async () => {
       let acquired = false;
       competingWrite = withCredentialLock(f.root, () => {
         acquired = true;
@@ -214,6 +214,128 @@ test('loading a credential rejects material saved for a different engine', async
     assert.equal(JSON.stringify(error).includes(f.old), false);
     return true;
   });
+});
+
+test('removal protects live credential users alongside saved references', async t => {
+  const f = credentialFixture(t);
+  const live = {
+    'chat:z': { runtime: f.runtime, ready: true, launchConfig: { credential: f.id } },
+    'chat:a': { runtime: f.runtime, ready: false, launchConfig: { credential: f.id } },
+    'chat:other': { runtime: 'claude', ready: true, launchConfig: { credential: f.id } },
+    'chat:unknown': { runtime: f.runtime, ready: false },
+  };
+  const deps = {
+    ...f,
+    readIdentity: group => live[group],
+    async observe(_baseline, _mode, { identity }) {
+      const groups = await Promise.all(Object.keys(live).map(async sessionGroup => {
+        const state = await identity(sessionGroup);
+        return { sessionGroup, status: state.ready ? 'restart_needed' : 'starting', liveRuntime: state.runtime };
+      }));
+      return { groups, groupsComplete: true };
+    },
+  };
+  const remove = () => removeCredential({ runtime: f.runtime, id: f.id }, deps);
+  const check = async references => {
+    const result = await remove();
+    assert.equal(result.error?.code, 'IN_USE');
+    assert.deepEqual(result.error.references, references);
+    assert.equal(result.error.isDefault, false);
+    assert.equal(fs.readFileSync(path.join(f.dir, 'secret'), 'utf8'), f.old);
+  };
+  await check(['chat:a', 'chat:z']);
+  f.db.prepare('INSERT INTO group_credential_overrides VALUES (?,?,?), (?,?,?)')
+    .run('chat:z', f.runtime, f.id, 'chat:saved', f.runtime, f.id);
+  await check(['chat:a', 'chat:saved', 'chat:z']);
+  fs.writeFileSync(path.join(f.dir, 'meta.json'), '{broken');
+  await check(['chat:a', 'chat:other', 'chat:saved', 'chat:z']);
+  f.db.exec('DELETE FROM group_credential_overrides');
+  delete live['chat:a'];
+  delete live['chat:z'];
+  delete live['chat:other'];
+  assert.deepEqual(await remove(), { ok: true, data: {} });
+  assert.equal(fs.existsSync(f.dir), false);
+});
+
+function claudeSettingsFixture(t) {
+  const directory = path.join(process.env.HOME, '.claude');
+  const file = path.join(directory, 'settings.json');
+  fs.mkdirSync(directory, { recursive: true });
+  const settingsKey = 'fixture settings key';
+  const write = () => fs.writeFileSync(file, JSON.stringify({ env: { ANTHROPIC_API_KEY: settingsKey } }));
+  const clear = () => fs.rmSync(file, { force: true });
+  t.after(clear);
+  return { file, settingsKey, write, clear };
+}
+
+test('settings overrides reject credential selection before persistence', async t => {
+  const f = credentialFixture(t, 'claude');
+  const settings = claudeSettingsFixture(t);
+  const observe = t.mock.fn(async () => ({ groups: [], groupsComplete: true }));
+  const restart = t.mock.fn();
+  const select = id => setDefaultCredential({ runtime: f.runtime, id }, { ...f, observe, restart });
+  const check = result => {
+    assert.equal(result.error?.code, 'CREDENTIAL_OVERRIDDEN');
+    assert.ok(result.error.message.includes(settings.file));
+    assert.ok(result.error.message.includes('ANTHROPIC_API_KEY'));
+    assert.equal(result.error.message.includes(settings.settingsKey), false);
+    assert.equal(result.error.message.includes(f.old), false);
+    assert.equal(fs.readFileSync(f.config, 'utf8'), '{}\n');
+    assert.equal(restart.mock.callCount(), 0);
+  };
+  settings.write();
+  const rejected = await select(f.id);
+  check(rejected);
+  assert.equal(observe.mock.callCount(), 0);
+
+  const c4 = await import('../../../skills/comm-bridge/scripts/c4-db.js');
+  t.after(() => c4.close());
+  const c4Dir = credentialDirectory(process.env.ZYLOS_DIR, f.id);
+  fs.mkdirSync(c4Dir, { recursive: true });
+  t.after(() => fs.rmSync(c4Dir, { recursive: true, force: true }));
+  fs.copyFileSync(path.join(f.dir, 'meta.json'), path.join(c4Dir, 'meta.json'));
+  fs.copyFileSync(path.join(f.dir, 'secret'), path.join(c4Dir, 'secret'));
+  await c4.loadModelValidation();
+  assert.throws(() => c4.setSessionCredentialConfig({ sessionGroup: 'origin', runtime: f.runtime, credential: f.id }),
+    { code: 'CREDENTIAL_OVERRIDDEN', message: rejected.error.message });
+
+  settings.clear();
+  observe.mock.mockImplementation(async () => {
+    settings.write();
+    return { groups: [], groupsComplete: true };
+  });
+  check(await select(f.id));
+  assert.equal(observe.mock.callCount(), 1);
+
+  fs.writeFileSync(f.config, JSON.stringify({ default_credentials: { claude: f.id } }));
+  assert.equal((await select('builtin')).ok, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.config, 'utf8')).default_credentials, {});
+});
+
+test('settings overrides prevent adding or replacing credential material before verification', async t => {
+  const f = credentialFixture(t, 'claude');
+  const settings = claudeSettingsFixture(t);
+  settings.write();
+  const { credentials } = await getRuntime(f.runtime);
+  const verify = t.mock.fn(async () => ({ ok: true }));
+  const runtimeFor = async () => ({ credentials: { ...credentials, verify } });
+  const snapshot = () => fs.readdirSync(f.dir).sort().map(name => [name, fs.readFileSync(path.join(f.dir, name), 'utf8')]);
+  const old = snapshot();
+  const dirs = () => fs.readdirSync(path.dirname(f.dir), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name);
+  const input = { runtime: f.runtime, kind: 'api-key', name: 'New fixture', secret: 'new fixture key' };
+  for (const operation of [
+    () => addCredential(input, { ...f, runtimeFor }),
+    () => replaceCredential({ runtime: f.runtime, id: f.id, secret: input.secret }, { ...f, runtimeFor }),
+  ]) {
+    const result = await operation();
+    assert.equal(result.error?.code, 'CREDENTIAL_OVERRIDDEN');
+    assert.ok(result.error.message.includes(settings.file));
+    assert.equal(result.error.message.includes(input.secret), false);
+    assert.equal(result.error.message.includes(settings.settingsKey), false);
+    assert.equal(verify.mock.callCount(), 0);
+    assert.deepEqual(dirs(), [f.id]);
+    assert.deepEqual(snapshot(), old);
+  }
 });
 
 test('changing a default confirms and restarts only the group that inherits it', async t => {
@@ -275,7 +397,7 @@ test('verification errors and listing expose only safe credential fields', async
     [() => { throw Object.assign(new Error('fixture'), { code: 'sk_live_fake456' }); }, 'verify_error'],
   ]) {
     const result = await replaceCredential({ runtime: f.runtime, id: f.id, secret }, {
-      ...f, runtimeFor: async () => ({ credentials: { verify } }), log: () => assert.fail('unexpected log'),
+      ...f, runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], verify } }), log: () => assert.fail('unexpected log'),
     });
     assert.equal(result.error.code, 'CREDENTIAL_VERIFY_FAILED');
     assert.equal(result.error.reason, reason);
