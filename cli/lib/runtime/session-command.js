@@ -6,10 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { parse as parseDotenv } from 'dotenv';
+import { createRequire } from 'node:module';
 import { buildCleanEnv, buildCompatEnv, loadRuntimeEnvManifest } from './tmux-env.js';
 import { adapterError } from './tmux-protocol.js';
 export { adapterError } from './tmux-protocol.js';
+const require = createRequire(import.meta.url);
 export const shellQuote = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 export function runtimeExecutable(runtime, env = process.env) {
   const name = env[`${runtime.toUpperCase()}_BIN`] || runtime;
@@ -63,7 +64,9 @@ export function effectiveLaunchConfig(runtime, config, help, catalog) {
 export function readLaunchDotenv(root) {
   let dotenvVars = {};
   try {
-    dotenvVars = parseDotenv(fs.readFileSync(path.join(root, '.env'), 'utf8'));
+    const contents = fs.readFileSync(path.join(root, '.env'), 'utf8');
+    // Core upgrade preflight imports this graph before target dependencies are installed.
+    dotenvVars = require('dotenv').parse(contents);
   } catch (e) { if (e.code !== 'ENOENT') throw e; }
   return dotenvVars;
 }
