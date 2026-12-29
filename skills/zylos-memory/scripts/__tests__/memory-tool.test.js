@@ -32,6 +32,14 @@ test('the dream editor can write shared memory but cannot write retired state or
   }
 });
 
+test('the dream editor rejects new pages with legacy names', async () => {
+  const { dir, editor } = await fixture();
+  for (const file of ['reference/decisions/item-1.2.md', 'reference/decisions/archive/item-1.2.md']) {
+    assert.equal((await editor(create(file))).code, 'PATH_NOT_ALLOWED');
+    assert.equal(fs.existsSync(path.join(dir, 'memory', file)), false);
+  }
+});
+
 test('edit requests cannot supply authorization fields', async () => {
   const f = await fixture();
   const schema = EDIT_MEMORY_TOOL.inputSchema;

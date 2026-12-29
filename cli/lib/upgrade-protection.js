@@ -58,9 +58,12 @@ export function deployUpgradeBootstrap(root, {transactionDir} = {}) {
   }
   return path.join(dest, 'bootstrap.cjs');
 }
-function declared(dir) {
+export function declared(dir, { allowMissing = false } = {}) {
   const root = path.join(dir, 'skills');
-  if (!fs.existsSync(root)) throw Error('package core declaration missing');
+  if (!fs.existsSync(root)) {
+    if (allowMissing) return [];
+    throw Error('package core declaration missing');
+  }
   return fs.readdirSync(root, {
     withFileTypes: true
   }).filter(e => e.isDirectory()).map(e => e.name);
