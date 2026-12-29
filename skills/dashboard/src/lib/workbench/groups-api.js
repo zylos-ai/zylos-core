@@ -6,7 +6,7 @@ import { validNamespace } from '../../../../comm-bridge/scripts/c4-session-group
 import { Sanitizer } from '../sanitizer.js';
 import { localizedGroupPreview, redactQuerySecrets } from './group-merge.js';
 import { STALE_STATUS_DISPLAY_MS } from './group-state.js';
-import { credentialHealthOf } from './session-credential.js';
+import { sessionHealthReading } from './session-credential.js';
 
 const STATES = ['working', 'idle', 'starting', 'stopping', 'unknown'];
 const FLAGS = ['queued', 'blocked', 'waitingSlot', 'startFailed', 'unreadable', 'noResponse'];
@@ -70,8 +70,7 @@ export function projectGroup(row, snapshot) {
   if (row.queue?.known === false) errors.push(row.queue.reason ?? 'queue_summary_failed');
   const runtime = row.presence === 'starting' ? null : row.target?.runtime ?? row.live?.runtime ?? null;
   // The same health target as the waiting reason: the credential this session runs, starts or would start with.
-  const target = snapshot.groupEvidence?.healthTargets?.get(row.sessionGroup);
-  const health = credentialHealthOf(target, snapshot.groupEvidence?.credentialHealth);
+  const { target, record: health } = sessionHealthReading(row, snapshot);
   if (kind === 'working' || flags.queued) {
     if (['auth_failed', 'rate_limited', 'recovering'].includes(health?.health)) flags.blocked = {
       reason: health.health === 'auth_failed' ? 'auth_failed' : 'rate_limited', runtime: target.runtime,

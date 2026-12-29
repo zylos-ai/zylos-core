@@ -1220,7 +1220,7 @@ export function createConversationState({
     })();
   }
   /**
-   * The header's reading of the group (whether its session runs, why it waits, its runtime's health and whether it
+   * The header's reading of the group (whether its session runs, why it waits, its own credential's health and whether it
    * works), from the group list or from an activity read, which carries the same snapshot's reading for this group.
    * An older reading than the one shown is ignored; an untrusted one (null) clears it.
    */

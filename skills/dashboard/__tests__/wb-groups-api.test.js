@@ -536,7 +536,7 @@ test('group detail projects default model state into the header and configuratio
   });
 });
 
-// Integration: per-session engine credentials through the real snapshot into the waiting reason, the list flags and
+// Per-session engine credentials through the real snapshot into the waiting reason, the list flags and
 // the pending restart. Run for credential health or expected-credential changes. Injected Core reads, private
 // runner root; no DB, processes or sockets.
 test('each session waits on its own credential and pending restarts compare the expected credential', async t => {

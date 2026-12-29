@@ -77,9 +77,15 @@ export function credentialHealthOf(target, credentialHealth) {
   return credentialHealth?.[healthKey(target)];
 }
 
-export function sessionHealth(row, snapshot) {
+/** A session's health target and its record: the one reading behind its waiting flag, its `health` and the activity header. */
+export function sessionHealthReading(row, snapshot) {
   const evidence = snapshot.groupEvidence;
-  return credentialHealthOf(evidence?.healthTargets?.get(row.sessionGroup), evidence?.credentialHealth)?.health ?? null;
+  const target = evidence?.healthTargets?.get(row.sessionGroup);
+  return { target, record: credentialHealthOf(target, evidence?.credentialHealth) };
+}
+
+export function sessionHealth(row, snapshot) {
+  return sessionHealthReading(row, snapshot).record?.health ?? null;
 }
 
 /** A record from Core's health reader in the shape the status view gives each engine. */

@@ -271,8 +271,8 @@ function nowCard(document, row, data, { level, t, snapshot, onRaw, showLastRecei
     title.append(glyph, element(document, 'span', kind === 'offline' ? t('wb.detail.standby') : t('wb.state.' + kind)));
     if (row.duration != null && !['offline', 'unknown'].includes(kind)) title.append(element(document, 'span', shortDuration(row.duration), 'wb-dur'));
   }
-  // With no wait to explain it, an idle or offline session still shows a credential that would stop its next message.
-  const health = !row.wait && Object.hasOwn(HEALTH_LABELS, row.health) ? row.health : null;
+  // Unless a credential wait already says so, the session shows a credential that would stop its next message.
+  const health = !['auth_wait', 'rate_wait'].includes(row.wait?.kind) && Object.hasOwn(HEALTH_LABELS, row.health) ? row.health : null;
   if (health) {
     card.append(element(document, 'p', t('wb.detail.credentialHealth', { state: t(HEALTH_LABELS[health]) }), 'wb-now-sub'));
     if (!['wb-now-work', 'wb-now-err', 'wb-now-unk'].some(name => card.classList.contains(name))) card.classList.add('wb-now-wait');
