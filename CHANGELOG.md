@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Component sandbox extra mounts can no longer include `~/zylos/.env`, runtime engine login directories, or a directory that contains one of them. After upgrading, components with such a mount fail to start and notify the owner. Remove the mount in Dashboard sandbox settings, save, and restart the component. If a component previously had such a mount, rotate the affected credentials.
+
 ### Fixed
 
 - Host component upgrades now report a post-upgrade hook that failed or could not start: the upgrade still completes without rolling back, the step is reported as a warning, and automatic upgrades tell the owner and the agent instead of reporting a plain success. Manual upgrades show the same warning in their output and reply.

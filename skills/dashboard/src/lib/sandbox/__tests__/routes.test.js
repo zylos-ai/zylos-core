@@ -1,11 +1,14 @@
 import { upgradeRestartState } from '../../../../../../test/helpers/upgrade-restart-state.js';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { AuthGate } from '../../auth.js';
 import { API_KEY_PERMISSIONS } from '../../../../public/js/wb/api-key-permissions.js';
 import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
@@ -528,30 +531,67 @@ test('Core profile validation can reject the write', async t => {
   assert.equal(fs.existsSync(refused.profileFile('pages')), false);
 });
 
-test('the owner can remove a rejected mount from a stored profile and save', async t => {
-  const { serve, zylosDir, profileFile, readSaved } = harness(t, {
+test('the owner can remove a credential mount from a stored profile and save', async t => {
+  const { serve, zylosDir, profileFile, readSaved, seed, calls } = harness(t, {
     coreValidate: (profile, name, root) => validateComponentProfile(profile, { name, root }),
   });
   const route = '/api/sandbox/components/pages';
   const profile = enabled();
   const blocked = path.join(zylosDir, '.env');
-  profile.mount.extraReadWrite = [blocked];
+  profile.mount.extraReadOnly = [blocked];
+  seed(profile);
+  const before = fs.readFileSync(profileFile('pages'), 'utf8');
   const refused = await serve(request('PUT', route, owner, profile));
   assert.equal(refused.status, 400);
   assert.equal(refused.body.error.reason, 'INVALID_SANDBOX_PROFILE');
   assert.ok(refused.body.error.message.includes(blocked));
-  assert.match(refused.body.error.message, /reserved for read-only access/);
-  assert.equal(fs.existsSync(profileFile('pages')), false);
+  assert.match(refused.body.error.message, /credentials/);
+  assert.equal(fs.readFileSync(profileFile('pages'), 'utf8'), before);
 
-  fs.mkdirSync(path.dirname(profileFile('pages')), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(profileFile('pages'), JSON.stringify(profile), { mode: 0o600 });
   const opened = await serve(request('GET', route, owner));
   assert.equal(opened.status, 200);
   assert.deepEqual(opened.body.profile, profile);
-  opened.body.profile.mount.extraReadWrite = [];
+  opened.body.profile.mount.extraReadOnly = [];
   const saved = await serve(request('PUT', route, owner, opened.body.profile));
   assert.equal(saved.status, 200);
-  assert.deepEqual(readSaved('pages').mount.extraReadWrite, []);
+  assert.deepEqual(readSaved('pages').mount.extraReadOnly, []);
+  assert.deepEqual(calls.restarts, []);
+  assert.equal((await serve(request('POST', route + '/restart', owner))).status, 200);
+  assert.deepEqual(calls.restarts, ['zylos-pages']);
+});
+
+test('Dashboard refuses a newly added runtime credential mount', async t => {
+  const { serve, seed, readSaved } = harness(t, {
+    coreValidate: (profile, name, root) => validateComponentProfile(profile, { name, root }),
+  });
+  const profile = enabled();
+  seed(profile);
+  profile.mount.extraReadOnly = [path.join(os.homedir(), '.claude')];
+  const refused = await serve(request('PUT', '/api/sandbox/components/pages', owner, profile));
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.reason, 'INVALID_SANDBOX_PROFILE');
+  assert.match(refused.body.error.message, /credentials/);
+  assert.deepEqual(readSaved('pages').mount.extraReadOnly, []);
+});
+
+test('the Core save subprocess rejects credential mounts and returns JSON', async t => {
+  const { zylosDir, profileFile, seed } = harness(t);
+  const profile = defaultProfile('pages');
+  seed(profile);
+  const before = fs.readFileSync(profileFile('pages'), 'utf8');
+  profile.mount.extraReadOnly = [path.join(zylosDir, '.env')];
+  const execute = promisify(execFile);
+  const core = createCoreSandbox({
+    zylosDir,
+    coreDirectory: () => fileURLToPath(new URL('../../../../../../cli/lib/', import.meta.url)),
+    execute: (file, args, options) => execute(file, args, {
+      ...options,
+      env: { ...options.env, PATH: '/usr/bin:/bin' },
+    }),
+  });
+  await assert.rejects(core.updateSandboxProfile('pages', profile),
+    { code: 'INVALID_SANDBOX_PROFILE', message: /credentials/ });
+  assert.equal(fs.readFileSync(profileFile('pages'), 'utf8'), before);
 });
 
 test('a failed reload answers 503 GATEWAY_RELOAD_FAILED with the exact reason, and the profile stays written', async t => {

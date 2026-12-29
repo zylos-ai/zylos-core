@@ -1,3 +1,4 @@
+import { protectedPaths } from './protected-paths.js';
 import { parse as parseToml } from 'smol-toml';
 import { InitEndpointConfigurationError, savedInitBaseUrl } from '../shared/init-base-url.js';
 import { writeEnvFile } from '../../env.js';
@@ -402,6 +403,7 @@ export const auth = Object.freeze({
   initPersist,
   remedy: 'replace credentials or log in again with zylos auth codex',
   credentialFiles,
+  protectedPaths,
   credentialKinds: Object.freeze({ apiKey: 'sk-proj-xxx' }),
   saveCredential,
   saveBaseUrl,
