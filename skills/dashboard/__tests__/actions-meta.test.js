@@ -289,7 +289,7 @@ test('default model reports upgrade conflict after saving when any restart is re
       assert.equal(name, 'config-restart.js');
       return {
         observeRuntimeGroups: () => observed,
-        restartObservedGroups: ({ groups }) => {
+        restartAfterConfigSave: ({ groups }) => {
           assert.match(fs.readFileSync(path.join(zylosDir, '.codex/config.toml'), 'utf8'), /gpt-6\.1-sol/);
           groups[0].restart = { status: 'accepted' };
           groups[1].restart = { status: 'not_restarted', reason: 'restart_all_pending' };

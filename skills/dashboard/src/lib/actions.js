@@ -1,5 +1,5 @@
 import { NOTICE_LANGUAGES, resolveNoticeLanguage } from '../../../comm-bridge/scripts/notice-language.js';
-import { handleCoreAction } from './core-actions.js';
+import { handleCoreAction, waitForDashboardRestarts } from './core-actions.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -88,7 +88,7 @@ export async function handleAction(action, body, config, { timezone, guard = ass
       case 'restart-session':
       case 'switch-mode':
       case 'switch-runtime':
-      case 'upgrade-cc': result = await handleCoreAction(action, body, { ...config, zylosDir }); break;
+      case 'upgrade-cc': result = await handleCoreAction(action, body, { ...config, zylosDir }, { log: message => log(reqId, message) }); break;
       case 'switch-model': result = await switchModel(reqId, body, config, zylosDir, { guard, loadCore }); break;
       case 'switch-effort': result = await switchEffort(reqId, body, config, zylosDir, guard); break;
       case 'set-threshold': result = await setThreshold(reqId, body, config, zylosDir); break;
@@ -174,13 +174,12 @@ async function switchModel(reqId, body, config, zylosDir, { guard, loadCore }) {
     return alreadySet();
   }
 
-  let observed, readSessionMode, mode, restartObservedGroups;
+  let observed, readSessionMode, mode, observeRuntimeGroups, restartAfterConfigSave;
   if (body.runtime !== undefined) {
     ({ readSessionMode } = await loadCore('config.js'));
     mode = readSessionMode().mode;
     if (mode === 'single' || mode === 'multi') {
-      let observeRuntimeGroups;
-      ({ observeRuntimeGroups, restartObservedGroups } = await loadCore('config-restart.js'));
+      ({ observeRuntimeGroups, restartAfterConfigSave } = await loadCore('config-restart.js'));
       observed = await observeRuntimeGroups(runtime, mode, { modelRuntime: runtime });
       if (body.confirmed !== true && (!observed.groupsComplete || observed.groups.some(group => ['restart_needed', 'unknown'].includes(group.status)))) {
         return { ok: false, status: 409, error: { code: 'CONFIRMATION_REQUIRED',
@@ -199,9 +198,12 @@ async function switchModel(reqId, body, config, zylosDir, { guard, loadCore }) {
   }
   log(reqId, `write ${file}: ${key} "${previous ?? '(unset)'}" → "${model}"`);
   if (observed) {
+    const observedAt = Date.now();
+    observed = await observeRuntimeGroups(runtime, mode, { modelRuntime: runtime, afterSave: true });
     let modeChanged = true;
     try { modeChanged = readSessionMode().mode !== mode; } catch { /* The save succeeded; the run cannot be safely targeted. */ }
-    await restartObservedGroups(observed, { modeChanged });
+    await restartAfterConfigSave(observed, mode, { observedAt, modeChanged, noWait: true, modelRuntime: runtime });
+    waitForDashboardRestarts(observed, mode, message => log(reqId, message), { modelRuntime: runtime, loadCore });
     if (restartRejectedByUpgrade(observed)) {
       return { ok: false, error: { code: 'UPGRADE_IN_PROGRESS', message: SAVED_DURING_UPGRADE, persisted: [key] }, data: observed };
     }

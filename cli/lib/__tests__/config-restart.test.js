@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  configRestartMessage, observeRuntimeGroups, requestConfigRestart,
+  restartAfterConfigSave, waitForConfigRestart,
+} from '../config-restart.js';
+
+const sessionGroup = 'chat:fixture';
+const live = (runId = 'X', runtime = 'codex', ready = true) =>
+  ({ present: true, ready, runId, runtime, launchConfig: { mode: 'default' } });
+const waiting = (reason, deadlineAt = 3000) =>
+  ({ sessionGroup, restart: { runId: 'X', reason, deadlineAt } });
+const accepted = { status: 'accepted' };
+const rejected = reason => ({ status: 'not_restarted', reason });
+
+function clock() {
+  let time = 0;
+  return { now: () => time, pause: ms => { time += ms; }, advance: ms => { time += ms; } };
+}
+
+function dependencies(overrides = {}) {
+  return {
+    ...clock(), mode: () => ({ mode: 'multi' }), runs: () => [],
+    desired: () => ({ runtime: 'codex' }), overrides: () => [],
+    restart: () => assert.fail('unexpected supervisor request'), ...overrides,
+  };
+}
+
+test('1: runtime and model changes submit the run that becomes ready', async () => {
+  for (const modelRuntime of [undefined, 'codex']) {
+    const runtime = modelRuntime ?? 'claude';
+    let reads = 0;
+    const observed = await observeRuntimeGroups('codex', 'multi', {
+      afterSave: true, modelRuntime, runs: () => [], overrides: () => [],
+      list: () => [{ sessionGroup }],
+      identity: group => group === sessionGroup ? live('X', runtime, false) : { present: false },
+    });
+    const group = observed.groups.find(group => group.sessionGroup === sessionGroup);
+    assert.equal(group.runId, 'X');
+    assert.equal(group.status, 'starting');
+    const deps = dependencies({
+      identity: () => live('X', runtime, ++reads === 2),
+      restart: request => {
+        assert.equal(reads, 2);
+        assert.deepEqual(request, { sessionGroup, runId: 'X', deadlineAt: 45027 });
+        return accepted;
+      },
+    });
+    await restartAfterConfigSave(observed, 'multi', { ...deps, observedAt: 0, window: () => 27, modelRuntime });
+    assert.deepEqual(group.restart, accepted);
+  }
+});
+
+test('2: disappearance and replacement are resolved against the current run', async () => {
+  assert.deepEqual(await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+    identity: () => ({ present: false }),
+  })), { status: 'not_running', reason: 'run_ended' });
+
+  for (const runtime of ['codex', 'claude']) {
+    const events = [];
+    const time = clock();
+    const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+      ...time, modelRuntime: 'codex',
+      identity: () => time.now() === 0 ? live('X', 'codex', false) : live('Y', runtime),
+      restart: request => { events.push(request); return accepted; },
+    }));
+    assert.deepEqual(result, runtime === 'codex' ? { status: 'effective' } : accepted);
+    assert.deepEqual(events, runtime === 'codex' ? [] : [{ sessionGroup, runId: 'Y', deadlineAt: 3000 }]);
+  }
+});
+
+test('2: conflicts reread identity before every retry and retain the final group-level reason', async () => {
+  for (const reason of ['manual_restart_pending', 'fence_conflict', 'transition_open']) {
+    const events = [];
+    const time = clock();
+    const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+      ...time, identity: () => { events.push(['read', time.now()]); return live('X', 'claude'); },
+      restart: () => { events.push(['submit', time.now()]); return rejected(reason); },
+    }));
+    const times = reason === 'transition_open' ? [0] : [0, 1000, 2000];
+    assert.deepEqual(events, times.flatMap(at => [['read', at], ['submit', at]]));
+    assert.deepEqual(result, rejected(reason));
+    assert.match(configRestartMessage(result), new RegExp(reason));
+    assert.match(configRestartMessage(result), /Configuration saved/);
+    if (reason !== 'transition_open') assert.match(configRestartMessage(result), /operation is occupying the session/);
+  }
+});
+
+test('3: the launch budget starts at observation and uses the largest window for an unknown runtime', async () => {
+  const group = { sessionGroup, status: 'starting', runId: 'X', liveRuntime: 'unknown' };
+  const observed = { groups: [group] };
+  const windows = { claude: 28750, codex: 31750, agy: 57000 };
+  const time = clock();
+  time.advance(9000);
+  await restartAfterConfigSave(observed, 'multi', {
+    ...dependencies(), ...time, observedAt: 1000, window: runtime => windows[runtime], noWait: true,
+  });
+  assert.equal(group.restart.deadlineAt, 103000);
+  const result = await waitForConfigRestart(group, 'multi', dependencies({
+    ...time, identity: () => live('X', 'codex', false),
+  }));
+  assert.equal(time.now(), 103000);
+  assert.deepEqual(result, rejected('starting'));
+  assert.match(configRestartMessage(result), /Still starting at the deadline/);
+});
+
+test('4 and 10: foreground handoff has one attempt and synchronous CLI retries not_ready', async () => {
+  for (const reason of ['starting', 'not_ready', 'manual_restart_pending', 'fence_conflict', 'stale_target']) {
+    let submissions = 0;
+    const group = { sessionGroup, status: reason === 'starting' ? 'starting' : 'restart_needed',
+      runId: 'X', liveRuntime: 'claude' };
+    const result = { groups: [group] };
+    await restartAfterConfigSave(result, 'multi', {
+      ...dependencies(), observedAt: 2, noWait: true, window: () => 25,
+      identity: () => assert.fail('foreground must not poll'),
+      restart: () => { submissions++; return rejected(reason); },
+    });
+    assert.equal(submissions, Number(reason !== 'starting'));
+    assert.equal(result.waiting, 1);
+    assert.deepEqual(group.restart, { status: 'waiting', runId: 'X', runtime: 'claude', reason, deadlineAt: 45027 });
+    if (reason === 'stale_target') {
+      const events = [];
+      let reads = 0;
+      const terminal = await waitForConfigRestart(group, 'multi', dependencies({
+        identity: () => { events.push('read'); return live(++reads === 1 ? 'X' : 'Y', 'claude'); },
+        restart: request => { events.push(request.runId); return accepted; },
+      }));
+      assert.deepEqual(events, ['read', 'read', 'Y']);
+      assert.deepEqual(terminal, accepted);
+    }
+  }
+
+  const time = clock();
+  const events = [];
+  const group = { sessionGroup, status: 'restart_needed', runId: 'X', liveRuntime: 'claude' };
+  await restartAfterConfigSave({ groups: [group] }, 'multi', {
+    ...dependencies(), ...time, observedAt: -42600, window: () => 0,
+    identity: () => live('X', 'claude'),
+    restart: () => { events.push(time.now()); return rejected('not_ready'); },
+  });
+  assert.deepEqual(events.slice(0, 2), [0, 0]);
+  assert.deepEqual(events.slice(2), [1000, 2000]);
+  assert.equal(time.now(), 2400);
+  assert.deepEqual(group.restart, rejected('not_ready'));
+});
+
+test('5: submission gets the smaller deadline and the last read can exhaust it', async () => {
+  const bound = Date.now() + 200;
+  await requestConfigRestart({ sessionGroup, runId: 'X', deadlineAt: bound }, (request, options) => {
+    assert.equal(request.expectedRunId, 'X');
+    assert.equal(options.deadlineAt, bound);
+    return { kind: 'accepted', reply: { result: 'accepted' } };
+  });
+
+  for (const phase of ['identity', 'configuration']) {
+    const time = clock();
+    assert.deepEqual(await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+      ...time, identity: () => {
+        if (phase === 'identity') time.advance(3000);
+        return live('X', 'claude');
+      },
+      desired: () => {
+        if (phase === 'configuration') time.advance(3000);
+        return { runtime: 'codex' };
+      },
+    })), rejected('starting'));
+  }
+});
+
+test('6 and 7: the new runtime can match while a default model save still needs a restart', async () => {
+  for (const change of ['runtime switched back', 'default model switched back', 'model save with effort only']) {
+    let reads = 0;
+    const modelRuntime = change === 'runtime switched back' ? undefined : 'codex';
+    const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+      modelRuntime, identity: () => live('X', 'codex', ++reads === 2),
+      restart: () => modelRuntime ? accepted : assert.fail('runtime already matches'),
+    }));
+    assert.deepEqual(result, modelRuntime ? accepted : { status: 'effective' });
+  }
+});
+
+test('8: independent waits hand the losing request to the replacement without restarting it', async () => {
+  for (const conflict of ['manual_restart_pending', 'fence_conflict']) {
+    let run = 'X';
+    const submissions = [];
+    for (const modelRuntime of [undefined, 'claude']) {
+      const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+        modelRuntime, identity: () => live(run, run === 'X' ? 'claude' : 'codex'),
+        restart: request => {
+          submissions.push(request.runId);
+          if (submissions.length === 1) return accepted;
+          run = 'Y';
+          return rejected(conflict);
+        },
+      }));
+      assert.deepEqual(result, modelRuntime ? { status: 'effective' } : accepted);
+    }
+    assert.deepEqual(submissions, ['X', 'X']);
+  }
+});
+
+test('9: post-save observation includes filtered launch records before tmux exists', async () => {
+  const runs = () => [
+    ['origin', 'claude', 'default'], ['chat:runtime-pin', 'claude', 'default'],
+    ['chat:model-pin', 'claude', 'default'], ['chat:inherited', 'claude', 'default'],
+    ['chat:other-runtime', 'codex', 'default'], ['chat:explicit-launch', 'claude', 'override'],
+  ].map(([sessionGroup, runtime, mode]) => ({ sessionGroup, runtime, mode, runId: sessionGroup, phase: 'launching' }));
+  for (const sessionMode of ['single', 'multi']) {
+    for (const modelRuntime of [undefined, 'claude']) {
+      const observed = await observeRuntimeGroups('codex', sessionMode, {
+        afterSave: true, modelRuntime, runs, list: () => [],
+        identity: () => ({ present: false }),
+        overrides: groups => groups.filter(group => group === (modelRuntime ? 'chat:model-pin' : 'chat:runtime-pin'))
+          .map(sessionGroup => ({ sessionGroup })),
+      });
+      assert.deepEqual(observed.groups.filter(row => row.status === 'starting').map(row => row.runId), sessionMode === 'single'
+        ? ['origin']
+        : modelRuntime ? ['chat:inherited', 'chat:runtime-pin', 'origin']
+          : ['chat:explicit-launch', 'chat:inherited', 'chat:model-pin', 'origin']);
+    }
+  }
+});

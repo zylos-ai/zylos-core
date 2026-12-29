@@ -54,7 +54,7 @@ function fixture({ target = 'codex', findExecutable, checkAuth, ...overrides } =
 test('runtime prechecks are ordered and stop before persistence', async () => {
   const success = fixture();
   assert.equal((await success.run()).data.result, 'saved');
-  assert.deepEqual(success.calls, ['adapter', 'read', 'exists', 'hooks', 'auth', 'observe', 'write']);
+  assert.deepEqual(success.calls, ['adapter', 'read', 'exists', 'hooks', 'auth', 'observe', 'write', 'observe']);
   for (const [override, code, expected] of [
     [{ findExecutable: () => null, prepareCli: () => { assert.fail('always-installed runtime must not run the installer'); } }, 'RUNTIME_NOT_INSTALLED', ['adapter', 'read']],
     [{ read: () => ({ state: 'error' }) }, 'CONFIG_UNREADABLE', ['adapter']],
@@ -242,7 +242,8 @@ for (const target of ['claude', 'codex', 'agy']) {
 test('default switch submits confirmed runs after saving and reports each refusal independently', async () => {
   const requests = [];
   const f = fixture({
-    observe: async (baseline, mode) => observeRuntimeGroups(baseline, mode, {
+    observe: async (baseline, mode, options) => observeRuntimeGroups(baseline, mode, {
+      ...options, runs: () => [],
       list: () => ['chat:a', 'chat:b', 'chat:explicit', 'chat:starting'].map(sessionGroup => ({ sessionGroup })),
       overrides: () => [{ sessionGroup: 'chat:explicit' }],
       identity: sessionGroup => sessionGroup === 'origin' ? { present: false }
@@ -258,11 +259,14 @@ test('default switch submits confirmed runs after saving and reports each refusa
   assert.equal(unconfirmed.error.code, 'CONFIRMATION_REQUIRED');
   assert.deepEqual(unconfirmed.error.groups, ['chat:a', 'chat:b']);
   assert.equal(f.calls.includes('write'), false);
-  const result = await f.run(['--yes']);
+  const result = await f.run(['--yes', '--no-wait']);
   assert.equal(result.data.result, 'saved');
-  assert.deepEqual(requests, [{ sessionGroup: 'chat:a', runId: 'run-chat:a' }, { sessionGroup: 'chat:b', runId: 'run-chat:b' }]);
+  assert.equal(result.data.waiting, 2);
+  assert.deepEqual(requests.map(({ sessionGroup, runId }) => ({ sessionGroup, runId })), [
+    { sessionGroup: 'chat:a', runId: 'run-chat:a' }, { sessionGroup: 'chat:b', runId: 'run-chat:b' },
+  ]);
   assert.deepEqual(result.data.groups.map(row => [row.sessionGroup, row.restart?.reason ?? row.restart?.status ?? row.status]), [
-    ['chat:a', 'fence_conflict'], ['chat:b', 'accepted'], ['chat:explicit', 'override_kept'], ['chat:starting', 'not_ready'], ['origin', 'not_running'],
+    ['chat:a', 'fence_conflict'], ['chat:b', 'accepted'], ['chat:explicit', 'override_kept'], ['chat:starting', 'starting'], ['origin', 'not_running'],
   ]);
 });
 

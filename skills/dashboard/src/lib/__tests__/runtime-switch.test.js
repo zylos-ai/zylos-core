@@ -18,7 +18,7 @@ test('the switch subprocess reserves installation time only for a missing on-dem
     runtimeFor: () => ({ identity: { findExecutable: () => executable } }),
     run(file, args, { timeout }) {
       assert.equal(file, 'zylos');
-      assert.deepEqual(args, ['runtime', runtime, '--json', '--yes']);
+      assert.deepEqual(args, ['runtime', runtime, '--json', '--no-wait', '--yes']);
       deadlines.push(timeout);
       started();
       if (executable) return response;
