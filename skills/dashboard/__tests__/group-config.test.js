@@ -746,6 +746,18 @@ test('a new conversation chooses a credential with its engine while following th
   assert.deepEqual(launchConfigFromChanges(null, f.saved[0]), { runtime: 'claude', credential: CRED });
 });
 
+// The editor reads the instance credential list in the list API shape; reading another field leaves it without a
+// credential row.
+test('the editor takes its credentials from the items of the instance credential list', async () => {
+  const request = async path => {
+    assert.equal(path, '/api/instance/credentials');
+    return { items: claudeCreds, nextCursor: null, engines: {} };
+  };
+  const controller = createGroupConfig({ key: 'dashboard:test', request });
+  assert.deepEqual(await controller.loadCredentials(), claudeCreds);
+  assert.deepEqual(controller.state.credentials, claudeCreds);
+});
+
 // Core writes one setting at a time and a write that changes what a running group runs restarts it, so an engine or
 // model change and a credential change for the running engine are saved one at a time.
 const shown = (f, text) => allNodes(f.root).some(n => n.tagName === 'P' && !n.hidden && n.textContent === text);
