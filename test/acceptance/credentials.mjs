@@ -282,6 +282,7 @@ async function a3(f, servers) {
 }
 
 async function a4(f, servers) {
+  fs.mkdirSync(path.join(f.root, '.claude/skills/dashboard'), { recursive: true });
   const { receive } = await import('../../skills/comm-bridge/scripts/c4-receive.js');
   const { submitGroupStart } = await import('../../cli/lib/group-start.js');
   const { SupervisorAdmission } = await import('../../skills/activity-monitor/scripts/supervisor-admission.js');
@@ -341,6 +342,8 @@ async function a5(f, servers, evidence) {
   const { loadCredential } = await import('../../cli/lib/credentials/store.js');
   const { credentials } = await import('../../cli/lib/runtime/codex/credentials.js');
   const { prepare, buildArgs } = await import('../../cli/lib/runtime/codex/launch.js');
+  const { codexHooksPath, extractTrustSnapshot, readHooksState, writeCodexConfig } =
+    await import('../../cli/lib/runtime/codex/hooks.js');
   const { runtimeExecutable, launchEnvironment } = await import('../../cli/lib/runtime/session-command.js');
   const [server1, server2] = servers;
   const shared = path.join(f.home, '.codex');
@@ -349,13 +352,14 @@ async function a5(f, servers, evidence) {
   fs.writeFileSync(sharedConfig, [
     'openai_base_url = ' + JSON.stringify(server1.address + '/v1'),
     'model = "gpt-5.4"',
-    '[profiles.server1]',
-    'model_provider = "decoy"',
     '[model_providers.decoy]',
     'name = "Decoy"',
     'base_url = ' + JSON.stringify(server1.address + '/v1'),
     'wire_api = "responses"',
     'requires_openai_auth = true',
+    // The app-server otherwise syncs the curated plugin marketplace on startup.
+    '[features]',
+    'plugins = false',
     '[analytics]',
     'enabled = false',
     '',
@@ -393,8 +397,14 @@ async function a5(f, servers, evidence) {
     return { skip: 'Codex CLI missing from Runner PATH; both add probes passed' };
   }
 
+  // Match init's project config, shared project trust and hook installation.
+  assert.equal(writeCodexConfig(f.root, { bypassPermissions: false }), true);
   const loaded = loadCredential('codex', saved.data.id, { root: f.root, adapter: credentials });
   const link = path.join(loaded.dir, 'config.toml');
+  // Codex 0.180 uses a separate user profile file relative to CODEX_HOME.
+  const profileFile = path.join(shared, 'server1.config.toml');
+  fs.writeFileSync(profileFile, 'model_provider = "decoy"\n');
+  fs.symlinkSync(profileFile, path.join(loaded.dir, path.basename(profileFile)));
   const originalConfig = fs.readFileSync(sharedConfig, 'utf8');
   const proxy = { HTTP_PROXY: server1.address, HTTPS_PROXY: server1.address, ALL_PROXY: server1.address,
     NO_PROXY: '127.0.0.1,localhost' };
@@ -403,11 +413,19 @@ async function a5(f, servers, evidence) {
   const env = { ...process.env, ...proxy };
   const adapter = { credentials };
   const sessionEnv = launchEnvironment(f.root, env, { credential: loaded, adapter });
-  await prepare({ root: f.root, env, credential: loaded, runtimeExecutable: () => executable });
+  assert.deepEqual(readHooksState(sharedConfig), {});
+  try {
+    await prepare({ root: f.root, env, credential: loaded, runtimeExecutable: () => executable });
+  } finally {
+    evidence.sharedHookState = readHooksState(sharedConfig);
+  }
+  assert.ok(Object.keys(extractTrustSnapshot(evidence.sharedHookState, codexHooksPath(f.root))).length > 0,
+    'app-server did not persist project hook trust in the shared config');
   assert.ok(fs.lstatSync(link).isSymbolicLink());
   assert.equal(fs.realpathSync(link), sharedConfig);
   assert.notEqual(fs.readFileSync(sharedConfig, 'utf8'), originalConfig);
   evidence.sharedConfigUpdated = true;
+  assertTraffic(server1, null, 0);
 
   const args = buildArgs({ runtime: 'codex', mode: 'default' }, { credential: loaded, bypassPermissions: false });
   args.pop(); // exec supplies a short acceptance prompt in place of the interactive kick prompt.
