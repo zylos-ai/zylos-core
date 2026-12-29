@@ -190,7 +190,11 @@ function reconcile(root, { write = false, registry = readCommandRegistry(root), 
           }
           throw error;
         } finally {
-          fs.rmSync(temporary, { force: true });
+          try {
+            fs.unlinkSync(temporary);
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
         }
       }
     } catch (error) {
