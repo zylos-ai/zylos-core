@@ -16,7 +16,7 @@ const runtime = 'fixture-runtime';
 // Read-only integration on a private C4 database under the runner's temporary root; no tmux, PM2, network or child
 // process. Run when the snapshot's Core reads, Core's read-only store or the group/queue/override queries change;
 // skip for presentation-only edits. Each fixture removes only its own root.
-function fixture(t, { runtimeOverrides = 0, models = [] } = {}) {
+function fixture(t, { runtimeOverrides = 0, models = [], credentials = [] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'core-reads-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, 'comm-bridge'));
@@ -26,12 +26,14 @@ function fixture(t, { runtimeOverrides = 0, models = [] } = {}) {
   const head = db.prepare('INSERT INTO group_heads VALUES(?,?)');
   const override = db.prepare('INSERT INTO group_runtime_overrides(session_group,runtime) VALUES(?,?)');
   const model = db.prepare('INSERT INTO group_model_overrides(session_group,runtime,model,effort) VALUES(?,?,?,?)');
+  const credential = db.prepare('INSERT INTO group_credential_overrides(session_group,runtime,credential_id) VALUES(?,?,?)');
   db.transaction(() => {
     for (const [group, status] of [['telegram:a', 'pending'], ['telegram:b', 'running'], ['origin', 'delivered']]) {
       head.run(group, message.run(`[Bot] hello ${group}`, status, group).lastInsertRowid);
     }
     for (let i = 0; i < runtimeOverrides; i++) override.run(`telegram:o${String(i).padStart(3, '0')}`, runtime);
     for (const group of models) model.run(group, runtime, 'fixture-model', 'high');
+    for (const group of credentials) credential.run(group, runtime, 'aaaaaaaaaaaa');
   })();
   const store = createStore(db);
   const expected = { groups: store.queries.listGroups(), queues: store.listGroupQueues(),
@@ -54,12 +56,18 @@ test('snapshot Core reads return Core\'s own results in process without changing
 test('override reads cover every runtime override page and every requested group batch', async t => {
   // Two catalog pages, and more keys than one group batch holds: listed keys first, then catalog groups, then Origin.
   const listed = Array.from({ length: 500 }, (_, i) => `telegram:k${String(i).padStart(3, '0')}`);
-  const f = fixture(t, { runtimeOverrides: 150, models: ['telegram:k000', 'telegram:o149', 'origin'] });
+  const f = fixture(t, { runtimeOverrides: 150, models: ['telegram:k000', 'telegram:o149', 'origin'],
+    credentials: ['telegram:k000', 'telegram:o149'] });
   const result = await createCoreReads({ zylosDir: f.root, loadCoreModule }).readOverrides([...listed, null, 'origin']);
   assert.equal(result.ok, true);
   assert.equal(result.data.runtime.length, 150);
   assert.equal(result.data.runtime.at(-1).sessionGroup, 'telegram:o149');
   assert.deepEqual(result.data.model.map(row => row.sessionGroup), ['telegram:k000', 'origin', 'telegram:o149']);
+  // Credential rows from every batch, and the default credentials, reach the snapshot.
+  assert.deepEqual(result.data.credential.map(row => [row.sessionGroup, row.credentialId]),
+    [['telegram:k000', 'aaaaaaaaaaaa'], ['telegram:o149', 'aaaaaaaaaaaa']]);
+  assert.equal(typeof result.data.defaultCredentials, 'object');
+  assert.notEqual(result.data.defaultCredentials, null);
   assert.equal(typeof result.data.baseline.runtime, 'string');
 });
 
