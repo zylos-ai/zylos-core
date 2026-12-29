@@ -4,14 +4,32 @@ import path from 'node:path';
 import test, { mock } from 'node:test';
 import { buildKickPrompt } from '../kick-prompt.js';
 import * as runtimes from '../index.js';
+import * as commands from '../session-command.js';
+import * as tmux from '../tmux-connection.js';
+import { credentialDirectory } from '../../credentials/store.js';
 
 import { effectiveLaunchConfig, launchEnvironment } from '../session-command.js';
 
 const { getRuntime } = runtimes;
 const probes = [];
+let launchScript;
+mock.module('../session-command.js', { namedExports: {
+  ...commands,
+  writeSessionLaunchScript(options) {
+    launchScript = options;
+    return { file: '/unused', cleanup() {} };
+  },
+} });
+mock.module('../tmux-connection.js', { namedExports: {
+  ...tmux,
+  runTmuxCommand: async () => { throw new Error('isolated tmux boundary'); },
+} });
 mock.module('../index.js', { namedExports: {
   ...runtimes,
-  getRuntime: async () => ({ credentials: {}, launch: { prepare: () => probes.push('prepare') } }),
+  getRuntime: async id => {
+    const adapter = await getRuntime(id);
+    return { ...adapter, launch: { ...adapter.launch, prepare: () => probes.push('prepare') } };
+  },
 } });
 const { launchSession, LAUNCH_TIMEOUT_MS } = await import('../launch-flow.js');
 
@@ -34,6 +52,39 @@ test('missing credential stops launch before runtime prepare or tmux access', as
   });
   assert.deepEqual(probes, []);
   assert.equal(fs.existsSync(path.join(root, '.agents')), false);
+});
+
+test('Codex launch binds the selected credential home and provider to the session command', async t => {
+  const root = fixture(t);
+  const id = 'fixture00001';
+  const dir = credentialDirectory(root, id);
+  const baseUrl = 'https://selected.invalid/v1';
+  const env = { HOME: root, PATH: '/bin', CODEX_HOME: path.join(root, 'inherited'), OPENAI_API_KEY: 'old fixture key' };
+  const { credentials } = await getRuntime('codex');
+  fs.mkdirSync(dir, { recursive: true });
+  credentials.store(dir, { secret: 'selected fixture key' }, { env });
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
+    v: 1, id, runtime: 'codex', kind: 'api-key', rev: '1111111111111111', baseUrl,
+  }));
+
+  await assert.rejects(launchSession({
+    runtime: 'codex', sessionGroup: 'origin', runId: 'fixture', sessionMode: 'multi',
+    launchConfig: { runtime: 'codex', mode: 'default', credential: id },
+  }, {
+    root, env, runtimeExecutable: () => '/unused/codex', runtimeHelp: async () => '',
+    dependencies: {
+      openTmuxConnection: async () => ({ close() {} }),
+      observeSessionTarget: async () => ({ present: false }),
+    },
+  }), { code: 'LAUNCH_FAILED', message: 'isolated tmux boundary' });
+
+  assert.equal(launchScript.env.CODEX_HOME, dir);
+  assert.equal(Object.hasOwn(launchScript.env, 'OPENAI_API_KEY'), false);
+  for (const override of ['model_provider="zcred"', 'model_providers.zcred.base_url="https://selected.invalid/v1"']) {
+    const index = launchScript.args.indexOf(override);
+    assert.ok(index > 0, 'missing Codex override: ' + override);
+    assert.equal(launchScript.args[index - 1], '-c');
+  }
 });
 
 test('builtin launch retains the recorded default snapshots and argv', async t => {

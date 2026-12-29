@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fixture as databaseFixture } from '../../../skills/comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
+import { getRuntime } from '../runtime/index.js';
 import { createStore } from '../../../skills/comm-bridge/scripts/c4-v2-store.js';
 import { credentialCommand } from '../../commands/credential.js';
 import { addCredential, listCredentials, removeCredential, replaceCredential, setDefaultCredential } from '../credentials/api.js';
@@ -135,6 +136,78 @@ test('a backup is recovered only after the credential lock is available', async 
   });
   assert.equal(loadCredential(f.runtime, f.id, { root: f.root, adapter }).secret, f.old);
   assert.equal(fs.existsSync(f.dir + '.bak'), false);
+});
+
+test('replacement confirms and restarts only the run using the selected credential', async t => {
+  const f = credentialFixture(t);
+  const selected = { sessionGroup: 'test:selected', runId: 'selected-run' };
+  const other = { sessionGroup: 'test:other', runId: 'other-run' };
+  const restarts = [];
+  const input = { runtime: f.runtime, id: f.id, secret: 'new fixture value' };
+  const deps = {
+    root: f.root,
+    async observe(_baseline, _mode, { identity }) {
+      const groups = await Promise.all([selected, other].map(async target => {
+        await identity(target.sessionGroup);
+        return { ...target, status: 'restart_needed', liveRuntime: f.runtime };
+      }));
+      return { groups, groupsComplete: true };
+    },
+    readIdentity: sessionGroup => ({ launchConfig: {
+      runtime: f.runtime, mode: 'default', credential: sessionGroup === selected.sessionGroup ? f.id : 'fixture00002',
+    } }),
+    runtimeFor: async () => ({ credentials: { verify: async () => ({ ok: true }) } }),
+    restart: target => { restarts.push(target); return { status: 'accepted' }; },
+  };
+
+  const preview = await replaceCredential(input, deps);
+  assert.equal(preview.error?.code, 'CONFIRMATION_REQUIRED');
+  assert.deepEqual(preview.error.affected, [selected]);
+  assert.deepEqual(preview.error.groups, [
+    { sessionGroup: selected.sessionGroup, status: 'restart_needed' },
+    { sessionGroup: other.sessionGroup, status: 'effective' },
+  ]);
+  assert.equal(restarts.length, 0);
+  assert.equal(readCredentialMeta(f.root, f.id).rev, f.meta.rev);
+  assert.equal((await replaceCredential({ ...input, confirmed: true }, deps)).ok, true);
+  assert.deepEqual(restarts, [selected]);
+});
+
+test('replacement holds the credential lock through verification and commit', async t => {
+  const f = credentialFixture(t);
+  let competingWrite;
+  let acquiredDuringVerification;
+  const result = await replaceCredential({ runtime: f.runtime, id: f.id, secret: 'new fixture value' }, {
+    root: f.root, observe: f.observe,
+    runtimeFor: async () => ({ credentials: { verify: async () => {
+      let acquired = false;
+      competingWrite = withCredentialLock(f.root, () => {
+        acquired = true;
+        return readCredentialMeta(f.root, f.id).rev;
+      });
+      // An uncontended operation enters its callback synchronously. The
+      // contended path yields while the replacement still owns the lock.
+      acquiredDuringVerification = acquired;
+      return { ok: true };
+    } } }),
+  });
+  assert.ok(competingWrite, 'verification did not attempt a competing write');
+  const acquiredRevision = await competingWrite;
+  assert.equal(result.ok, true);
+  assert.equal(acquiredDuringVerification, false);
+  assert.notEqual(acquiredRevision, f.meta.rev);
+  assert.equal(acquiredRevision, readCredentialMeta(f.root, f.id).rev);
+});
+
+test('loading a credential rejects material saved for a different engine', async t => {
+  const f = credentialFixture(t, 'codex');
+  const { credentials: adapter } = await getRuntime('claude');
+  assert.throws(() => loadCredential('claude', f.id, { root: f.root, adapter }), error => {
+    assert.equal(error.code, 'CREDENTIAL_UNAVAILABLE');
+    assert.equal(Object.hasOwn(error, 'secret'), false);
+    assert.equal(JSON.stringify(error).includes(f.old), false);
+    return true;
+  });
 });
 
 test('changing a default confirms and restarts only the group that inherits it', async t => {
