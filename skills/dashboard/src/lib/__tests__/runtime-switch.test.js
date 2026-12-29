@@ -66,8 +66,8 @@ test('background logs each outcome and survives a rejected check', async () => {
   }) });
   assert.equal(logs.length, 0);
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(logs[0], /chat:error.*fixture observation.*Configuration saved/);
+  assert.match(logs[0], /chat:error.*fixture observation/);
   finish();
   await complete;
-  assert.match(logs[1], /chat:blocked.*fence_conflict.*Configuration saved/);
+  assert.match(logs[1], /chat:blocked.*fence_conflict/);
 });

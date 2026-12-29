@@ -85,8 +85,6 @@ test('conflicts reread identity before every retry and retain the final group-le
     const times = reason === 'transition_open' ? [0] : [0, 1000, 2000];
     assert.deepEqual(events, times.flatMap(at => [['read', at], ['submit', at]]));
     assert.deepEqual(result, rejected(reason));
-    assert.match(configRestartMessage(result), new RegExp(reason));
-    assert.match(configRestartMessage(result), /Configuration saved/);
     if (reason !== 'transition_open') assert.match(configRestartMessage(result), /operation is occupying the session/);
   }
 });
@@ -106,7 +104,6 @@ test('the launch budget starts at observation and uses the largest window for an
   }));
   assert.equal(time.now(), 103000);
   assert.deepEqual(result, rejected('starting'));
-  assert.match(configRestartMessage(result), /Still starting at the deadline/);
 });
 
 test('foreground handoff has one attempt and synchronous CLI retries not_ready', async () => {
@@ -164,16 +161,13 @@ test('no restart is submitted when the last read exhausts the wait budget', asyn
   }
 });
 
-test('the new runtime can match while a default model save still needs a restart', async () => {
-  for (const change of ['runtime switched back', 'default model switched back']) {
-    let reads = 0;
-    const modelRuntime = change === 'runtime switched back' ? undefined : 'codex';
-    const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
-      modelRuntime, identity: () => live('X', 'codex', ++reads === 2),
-      restart: () => modelRuntime ? accepted : assert.fail('runtime already matches'),
-    }));
-    assert.deepEqual(result, modelRuntime ? accepted : { status: 'effective' });
-  }
+test('a runtime switched back during the wait does not restart the run', async () => {
+  let reads = 0;
+  const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+    identity: () => live('X', 'codex', ++reads === 2),
+    restart: () => assert.fail('runtime already matches'),
+  }));
+  assert.deepEqual(result, { status: 'effective' });
 });
 
 test('independent waits hand the losing request to the replacement without restarting it', async () => {

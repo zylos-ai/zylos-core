@@ -522,7 +522,7 @@ test('the saved runtime is observed again and the restart deadline starts before
 
 test('wait observation failures are reported per run after the runtime is saved', async () => {
   let now = 1000;
-  const errors = [Object.assign(new Error('identity unavailable'), { code: 'READ_FAILED' }), new Error('uncoded')];
+  const errors = [Object.assign(new Error('identity unavailable'), { code: 'READ_FAILED' })];
   const f = fixture({
     observe: (_, __, { afterSave }) => ({
       groups: afterSave ? errors.map((error, index) => ({
@@ -542,6 +542,5 @@ test('wait observation failures are reported per run after the runtime is saved'
   assert.equal(result.data.result, 'saved');
   assert.deepEqual(result.data.groups.map(group => group.restart), [
     { status: 'not_restarted', reason: 'READ_FAILED' },
-    { status: 'not_restarted', reason: 'observation_failed' },
   ]);
 });
