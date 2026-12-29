@@ -43,8 +43,8 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 
 | Permission | Routes |
 |---|---|
-| `instance.read` | `GET /api/instance`, `/api/instance/resources`, `/api/instance/runtime-options`, `/api/instance/core-update`, `/api/instance/avatar`; `GET /api/stream` without `chat`; the signed-in details of `GET /api/health`; `GET /api/settings/timezone`, `/api/settings/pricing`, `/api/settings/chat` |
-| `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `POST /api/instance/actions/recheck-runtime-cli`, `POST /api/instance/actions/check-runtime-auth` |
+| `instance.read` | `GET /api/instance`, `/api/instance/resources`, `/api/instance/runtime-options`, `/api/instance/core-update`, `/api/instance/avatar`, `/api/instance/credentials`; `GET /api/stream` without `chat`; the signed-in details of `GET /api/health`; `GET /api/settings/timezone`, `/api/settings/pricing`, `/api/settings/chat` |
+| `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `POST /api/instance/actions/recheck-runtime-cli`, `POST /api/instance/actions/check-runtime-auth`; `POST /api/instance/credentials`, `PUT /api/instance/credentials/default`, `PUT` and `DELETE /api/instance/credentials/:id`; every method under `/api/instance/credential-logins` (reserved for subscription sign-in; a read key is refused there even for `GET`) |
 | `instance.ops` | `POST /api/instance/actions/switch-mode`, `switch-runtime`, `upgrade-runtime`; `POST /api/settings/timezone/actions/restart-services` |
 | `groups.counts` | `GET /api/groups/counts`, `GET /api/stream` without `chat` |
 | `groups.read` | Includes `groups.counts` for keys. Also covers `GET /api/groups`, `/api/groups/activity`, `/api/groups/:id`, `/api/groups/:id/runs`, `events`, `messages`, `backlog`, `usage`, `/api/groups/:id/restarts/:requestId` |
@@ -86,7 +86,7 @@ The same ISO projection applies to HTTP and SSE. Server serialization and browse
 
 | Family | ISO fields (nullable when the source is unknown) |
 |---|---|
-| Instance / health | `startedAt`, resource `sampledAt`, account `recordedAt` and reset time, runtime-health `cooldownUntil`/`updatedAt`, transition creation/update, blocked `since`, diagnostic `ts`, source-health `updated_at` |
+| Instance / health | `startedAt`, resource `sampledAt`, account `recordedAt` and reset time, runtime-health `cooldownUntil`/`updatedAt`, credential `health.until`, transition creation/update, blocked `since`, diagnostic `ts`, source-health `updated_at` |
 | Groups / activity | `readAt`, `lastActivityAt`, state `since`/`sampledAt`, lifecycle `createdAt`, fences, working/main/subagent times, pending queue `oldestAt`, wait `since`/`lastAt`/`cooldownUntil`, preview `timestamp`, name update, run start/end, event/message timestamps (including event `metadata.pasted_at`), heatmap `start` and inbound times |
 | Schedules | `readAt`, task `nextRunAt`/`lastRunAt`/`updatedAt`, execution `executedAt`/`completedAt`, preview `iso` and next-run arrays, returned CLI task time columns |
 | Chat / terminal | Conversation creation/update, list `stamp`, message and quote timestamps, activity `now`/`from`/step/subtask/awaiting times, upload/lease `expiresAt`, transcript-session start/update and entry `ts` |
@@ -405,6 +405,47 @@ Runs the runtime adapter's sign-in probe for the requested engine without storin
 
 Example body: `{"runtime":"codex"}`.
 
+### Engine credentials
+
+An engine credential is a key or token an engine can run on instead of its own login (`builtin`, the login `zylos auth` manages). Core stores them; these routes list and change them. No route returns a stored key or token, its address in full, or the engine's own error text: a credential is shown by its `baseHost` (`scheme://host[:port]`) and `last4` only, every error is one of the codes below with fixed wording, and a response that would still contain the key submitted with the request is replaced by `CREDENTIAL_ERROR`. Request bodies are JSON up to 16 KiB; unknown fields are refused with `INVALID_ARGUMENT`. Writes through the Fleet proxy need an administrator, as other allowed writes do.
+
+Errors use the common envelope with these codes: 400 `INVALID_ARGUMENT`, `INVALID_JSON`; 413 `PAYLOAD_TOO_LARGE`; 404 `CREDENTIAL_NOT_FOUND`; 409 `CREDENTIAL_NAME_TAKEN` (another credential of the engine has the name), `CREDENTIAL_RUNTIME_MISMATCH`, `CONFIRMATION_REQUIRED`, `IN_USE`, `GROUP_STARTING`; 422 `CREDENTIAL_VERIFY_FAILED` (the engine rejected the key; nothing was saved); 503 `CREDENTIAL_VERIFY_UNCERTAIN` (it could not be checked; nothing was saved); 500 `CREDENTIAL_ERROR` for anything else. An unknown method on a credential path returns 404 `not_found`. A verification error may add `error.baseHost`.
+
+A change that restarts running session groups (replacing a key in use, changing the default) first returns 409 `CONFIRMATION_REQUIRED` with `error.affected:[{sessionGroup,runId,displayName}]` and changes nothing; send the same request again with `confirmed:true` to apply it. A successful change of that kind returns `restart:{accepted,notRestarted,unknown}`, three lists of the same group objects. As with other writes, a submitted restart is not proof that the session restarted.
+
+#### GET /api/instance/credentials
+
+**Access:** Read, or a custom key with `instance.read`. Returns `{ok:true,engines,credentials}`:
+
+- `engines` maps each supported engine to `{kinds:[{kind,baseUrl,input}]}`: the credential types it accepts. `kind` is `api-key`, `setup-token`, `auth-token` or `login`; `baseUrl` is `none`, `optional` or `required` (whether the type takes an address); `input` is `secret` (typed in) or `login` (signed in through the browser).
+- `credentials` lists every engine's credentials, each engine's `builtin` included: `{id,runtime,name,kind,baseHost,last4,builtin,isDefault,health,quota,users}`. `id` is `builtin` or 12 lowercase letters and digits; `name` is at most 64 characters; `baseHost` and `last4` are null when there is none (a key shorter than 20 characters has no `last4`). `health` is `{state,until}` with `state` `ok`, `rate_limited`, `auth_failed` or `unknown`, and `until` the ISO time a rate limit ends, or null. `quota` is null. `users` is `{count}`, the number of session groups using it, or null when unknown. A field Dashboard cannot validate is null.
+
+Example: `GET /api/instance/credentials`.
+
+#### POST /api/instance/credentials
+
+**Access:** Admin, or a custom key with `instance.settings`. Body `{runtime,name,kind,secret,baseUrl?}`: an engine, a non-empty name, a `secret`-input kind of that engine, the key or token, and an address when the kind takes one. Core checks the key with the engine before saving. Returns `{ok:true,id}`.
+
+Example body: `{"runtime":"claude","name":"Team key","kind":"api-key","secret":"<key>"}`.
+
+#### PUT /api/instance/credentials/:id
+
+**Access:** as adding. Replaces the key or token of a stored credential; its name, type and address stay, and a different address needs a new credential. Body `{secret,confirmed?}`; any other field, `baseUrl` included, or a missing or blank `secret` returns `INVALID_ARGUMENT`. Returns `{ok:true,id,restart}` after the confirmation step above.
+
+Example body: `{"secret":"<new key>","confirmed":true}`.
+
+#### PUT /api/instance/credentials/default
+
+**Access:** as adding. Body `{runtime,id,confirmed?}`: the engine and the credential its session groups use when they name none (`builtin` allowed). Only groups that follow the default restart; a group that names its own credential is not affected. Returns `{ok:true,restart}` after the confirmation step above.
+
+Example body: `{"runtime":"claude","id":"builtin"}`.
+
+#### DELETE /api/instance/credentials/:id
+
+**Access:** as adding. Deletes a stored credential. A credential a session group names, or that is an engine's default, returns 409 `IN_USE` with `error.references:[{sessionGroup,displayName}]` and `error.isDefault:boolean|null`. Returns `{ok:true}`.
+
+Example: `DELETE /api/instance/credentials/a1b2c3d4e5f6`.
+
 ## Session Groups
 
 ### List Row Fields
@@ -517,6 +558,8 @@ For a running Claude group with a usable observation, `rotationWarning` is `{thr
 
 When requested, `raw:string|null` contains sanitized first-message content and `config:object|null` contains Core runtime/model read envelopes. An optional read failure returns its field as null and `rawError` or `configError` as `{code:string,message:string}`; it does not fail the whole detail request. Unrequested extras and their error fields are omitted. The address remains stable across lifecycle changes.
 
+`config.credential` is `{configured,resolved,running,options}|null` for the group's effective engine: `configured` is the credential the group names, or null when it follows the engine's default (`builtin` is a choice of its own, distinct from following the default); `resolved` is `{id,source}` with `source` `group`, `default` or `builtin`, the credential its next start uses, or null when that is unknown (for example the named credential was deleted); `running` is the credential id of the current run, null when no run is active, or `"unknown"`; `options` lists that engine's credentials as `{id,name,kind}`. When it cannot be read, `config.credential` is null and `config.credentialError` is `{code,message}` with one of the session-config credential codes below.
+
 `config.modelOverrides` is a read-only `Array<{runtime:string,model:string,effort:string}>|null` from the same group snapshot. It contains only the requested group's saved model and effort pairs, including pairs for runtimes other than the selected one. A runtime missing from a successful array follows the instance default. An empty array means no pairs are saved, and `null` means the snapshot could not read the overrides. For example, the field may be `[{"runtime":"codex","model":"gpt-5","effort":"high"}]` when the selected runtime is Claude.
 
 Custom overrides include `custom:{id:string,label:string,selections:string[],labels:(string|null)[]}` in the desired pair and the corresponding `config.modelOverrides` entry. The arrays use the runtime editor's role order. A null label indicates a role using its default. A successful configuration write returns the same description in `data.desired.custom`. Group detail includes the full `customModel` description for the selected custom configuration. The `modelObserved` boolean indicates whether the running model came from a native observation.
@@ -600,6 +643,7 @@ Example: `GET /api/groups/origin/backlog`.
 - `{kind:"model",runtime:"claude"|"codex"|"agy",model:string,effort:string}` sets a complete pair. When the group has no runtime override yet (following global default), this write atomically pins the group's runtime override to `runtime` in the same transaction. For Antigravity, use `effort:"not_applicable"` only for a catalog model that has no independent effort.
 - `{kind:"model",runtime:"claude"|"codex"|"agy",reset:true}` restores the runtime's default model/effort.
 
+- `{kind:"credential",runtime:"claude"|"codex"|"agy",credentialId:string|null}` sets the credential the group uses on that engine, or with `null` returns it to following the engine's default. Success returns `data:{sessionGroup,desired:{credential},restart?}`. Its errors carry only `CONFIRMATION_REQUIRED`, `CREDENTIAL_NOT_FOUND`, `CREDENTIAL_RUNTIME_MISMATCH`, `INVALID_ARGUMENT`, `INVALID_ARGS`, `SESSION_GROUP_INVALID`, `UPGRADE_IN_PROGRESS`, `CONFIG_UNREADABLE`, `RESULT_UNKNOWN` or `CREDENTIAL_ERROR`, with fixed wording.
 - A runtime with a custom session editor accepts `model:{id:string,selections:string[]}` with the editor's `effort` value. Send one exact variant ID per role in the order returned by `session_model.roles`. An empty string uses that role's runtime default. Core checks current account availability before saving the pair.
 
 For example, send `{"kind":"model","runtime":"agy","model":{"id":"orchestrator-custom","selections":["gemini-4-carbon-medium",""]},"effort":"not_applicable"}` to set the Planner and leave the Executor on its default.
@@ -708,11 +752,11 @@ Example: `POST /api/groups/telegram%3Aexample/actions/restart` with `{"runId":"o
 
 **Access:** Admin or an API key with `groups.control` in the Authorization header. Multi mode is required.
 
-Pass an encoded session group ID and an optional JSON object `{runtime?:string,model?:string,effort?:string,evictExempt?:boolean}`. The ID must belong to an installed channel. Origin is excluded. The group can start before its first message. Model and effort must be supplied together and pass validation for the selected runtime. Omit the runtime to use the group's effective runtime. Omit all configuration fields to use the existing launch configuration.
+Pass an encoded session group ID and an optional JSON object `{runtime?:string,model?:string,effort?:string,credential?:string,evictExempt?:boolean}`. The ID must belong to an installed channel. Origin is excluded. The group can start before its first message. Model and effort must be supplied together and pass validation for the selected runtime. Omit the runtime to use the group's effective runtime. `credential` is a credential id (or `builtin`) of the started engine, saved for the group with the other supplied fields. Omit all configuration fields to use the existing launch configuration.
 
 On HTTP 200, `submission` is `accepted` and `result` is `accepted`, `already_running` or `no_capacity`. The supervisor commits supplied overrides together with the start request before returning `accepted`. The response does not wait for readiness. `evictExempt: true` applies a capacity-eviction exemption when the Router acquires the slot, or directly to the current run. The exemption ends when the slot is removed. `already_running` includes `runId` and reports whether the exemption was applied when requested. Each submitted request includes `requestId`.
 
-Validation can return 400 `SESSION_GROUP_INVALID`, `INVALID_ARGUMENT`, `RUNTIME_UNSUPPORTED`, `MODEL_PAIR_REQUIRED` or `MODEL_CONFIG_INVALID`. A conflicting running or queued start returns 409 `start_config_conflict`. Single mode returns 409 `not_multi`. Admission also uses the common group action errors for fences, transitions and supervisor availability. An uncertain submission includes `submission:"unknown"`.
+Validation can return 400 `SESSION_GROUP_INVALID`, `INVALID_ARGUMENT`, `RUNTIME_UNSUPPORTED`, `MODEL_PAIR_REQUIRED` or `MODEL_CONFIG_INVALID`. A request that names a credential returns only `{ok,submission,requestId}` on success, and on failure `{ok:false,submission,unknown,requestId,error}` whose `error.code` is `CREDENTIAL_NOT_FOUND`, `CREDENTIAL_RUNTIME_MISMATCH`, `START_ADMISSION_CLOSED`, `INSTANCE_ROOT_MISMATCH`, `INVALID_ARGS`, `CONFIG_UNREADABLE`, `IDENTITY_UNAVAILABLE`, `RESULT_UNKNOWN` or `GROUP_START_FAILED`, with fixed wording and optional `persisted`, `phase` and `waiting`. A conflicting running or queued start returns 409 `start_config_conflict`. Single mode returns 409 `not_multi`. Admission also uses the common group action errors for fences, transitions and supervisor availability. An uncertain submission includes `submission:"unknown"`.
 
 Example request to `POST /api/groups/dashboard%3Aad70f0ad-7ff4-4171-b4cb-b5b4bddf9e2d/actions/start` with body `{"runtime":"codex"}`.
 
@@ -1247,7 +1291,12 @@ A first send in a draft (`d:<localId>`) can include
 `"launchConfig":{"runtime":"codex","model":"<model-id>","effort":"<effort-id>"}`.
 An adapter that supports custom session models also accepts its model object.
 Model and effort must be provided together. Selecting only a runtime uses that
-runtime's current model and effort. This requires multi-session mode and both
+runtime's current model and effort. Either form may add `credential`, a
+credential id (or `builtin`) of that runtime, for example
+`"launchConfig":{"runtime":"codex","credential":"a1b2c3d4e5f6"}`; Core checks
+it when it prepares the session, and a credential that no longer exists or
+belongs to another runtime fails the send with `CREDENTIAL_NOT_FOUND` or
+`CREDENTIAL_RUNTIME_MISMATCH` as its reason, keeping the input. This requires multi-session mode and both
 `conversations.send` and `groups.settings`. The message and overrides are
 committed together. The receipt includes the normalized `launchConfig` when
 supplied, and the draft detail's `conversation.pendingLaunchConfig` shows the

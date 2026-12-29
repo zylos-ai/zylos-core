@@ -2,6 +2,7 @@ import { CREDENTIAL_ROUTES, normalizePath } from '../../public/js/wb/dashboard-r
 import { hasPermission, scopeRefusal } from './api-key-scope.js';
 import { isSameOriginRequest } from './request-origin.js';
 import { readJsonBody, sendJson } from './http.js';
+import { isoTimestamp } from '../../public/js/wb/wire-time.js';
 
 /*
  * Engine credential routes. Nothing a caller submits as a secret, and nothing the credential module says in free text,
@@ -59,10 +60,13 @@ export function projectEngines(engines, runtimes) {
     .map(runtime => [runtime, { kinds: projectKinds(engines[runtime]?.kinds) }]));
 }
 
+// The health store keeps its cooldown in epoch seconds; on the wire it is an ISO time like every public timestamp.
+const HEALTH_UNTIL_UNIT = 's';
+
 function projectHealth(health) {
   if (!health || typeof health !== 'object') return null;
-  return { state: HEALTH_STATES.has(health.state) ? health.state : 'unknown',
-    until: Number.isFinite(health.until) ? health.until : null };
+  const until = typeof health.until === 'number' || typeof health.until === 'string' ? isoTimestamp(health.until, HEALTH_UNTIL_UNIT) : null;
+  return { state: HEALTH_STATES.has(health.state) ? health.state : 'unknown', until };
 }
 
 /** One list entry, from the public metadata the module names; an entry of an unsupported engine is dropped. */

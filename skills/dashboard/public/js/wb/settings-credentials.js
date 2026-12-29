@@ -21,8 +21,9 @@ export function addressText(baseHost) {
 /** A credential's state as shown in its row; a rate limit names the time it ends when that is known. */
 export function healthText(health, t = key => key, locale) {
   const state = ['ok', 'rate_limited', 'auth_failed'].includes(health?.state) ? health.state : 'unknown';
-  if (state === 'rate_limited' && Number.isFinite(health.until)) {
-    const time = formatZoned(health.until, locale, { hour: '2-digit', minute: '2-digit' });
+  const until = typeof health?.until === 'string' ? Date.parse(health.until) : NaN;
+  if (state === 'rate_limited' && Number.isFinite(until)) {
+    const time = formatZoned(until, locale, { hour: '2-digit', minute: '2-digit' });
     if (time) return t('wb.cred.health.rate_limitedUntil', { time });
   }
   return t('wb.cred.health.' + state);

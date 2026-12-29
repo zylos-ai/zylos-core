@@ -20,12 +20,14 @@ const SAVED = 'SAVED-SENTINEL-9f2c';
 const SUBMIT = 'SUBMIT-SENTINEL-"\\</é-41ab';
 const BASE = '/api/instance/credentials';
 
-// The fixture document plus what the dialog needs: a body to open in, document key listeners and selects whose value
-// follows their options.
+// The fixture document plus what the dialog needs: a body to open in, document key listeners, inputs that start empty
+// and selects whose value follows their options.
 function dialogDocument() {
   const document = createDocument(), make = document.createElement;
   document.createElement = tag => {
     const node = make(tag);
+    // A browser input starts with an empty value.
+    if (tag === 'input') node.value = '';
     if (tag === 'select') {
       let index = -1;
       Object.defineProperties(node, {
@@ -103,7 +105,7 @@ function watchStorage() {
 
 test('the card lists only the chosen engine’s credentials, with the columns the list answers', async () => {
   const { calls, request } = requests(undefined, () => list([builtin, credential({
-    health: { state: 'rate_limited', until: Date.UTC(2026, 0, 1, 8, 30) } }), credential({ id: 'codexcodex12', runtime: 'codex', name: 'Codex key' })]));
+    health: { state: 'rate_limited', until: '2026-01-01T08:30:00.000Z' } }), credential({ id: 'codexcodex12', runtime: 'codex', name: 'Codex key' })]));
   const { root } = await mount({ request });
   assert.deepEqual(calls.map(call => [call.method, call.path]), [['GET', BASE]]);
   assert.equal(rowOf(root, 'codexcodex12'), undefined, 'another engine’s credential is not listed');
@@ -133,6 +135,7 @@ test('helpers: unknown codes, states and restart lists read as the fixed wording
   assert.equal(healthText({ state: 'weird' }), 'wb.cred.health.unknown');
   assert.equal(healthText(null), 'wb.cred.health.unknown');
   assert.equal(healthText({ state: 'rate_limited', until: null }), 'wb.cred.health.rate_limited');
+  assert.equal(healthText({ state: 'rate_limited', until: 'not a time' }), 'wb.cred.health.rate_limited');
   assert.deepEqual(restartText({ accepted: [{ sessionGroup: 'a', displayName: 'Alpha' }], notRestarted: [],
     unknown: [{ sessionGroup: 'b', displayName: null }] }, t), ['wb.cred.result.accepted{"groups":"Alpha"}', 'wb.cred.result.unknown{"groups":"b"}']);
 });
