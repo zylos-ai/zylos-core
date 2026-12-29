@@ -34,7 +34,11 @@ export function ensureCredentialLinks(dir, env = process.env) {
           fs.readlinkSync(link);
           fs.renameSync(replacement, link);
         } finally {
-          fs.rmSync(replacement, { force: true });
+          try {
+            fs.unlinkSync(replacement);
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
         }
       }
     }
