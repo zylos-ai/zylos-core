@@ -97,6 +97,7 @@
   "wb.wait.starting": "Starting a session. It will continue automatically.",
   "wb.wait.fenced": "Delivery paused until the current operation finishes. No action needed.",
   "wb.wait.start_failed": "Session start failed. Check technical details for the reason.",
+  "wb.wait.start_failed_credential": "Session start failed: the selected engine credential is unavailable. Check this engine’s credentials under Settings → AI settings; a subscription login may need to sign in again.",
   "wb.wait.unknown": "Waiting; the recovery condition is unknown. Check technical details.",
   "wb.lastSuccess": "Last success {seconds}s ago",
   "wb.extraUnknown": " · {count} more groups have unknown status",

@@ -103,7 +103,10 @@ export function waitText(wait, level = 'plain', t, now = Date.now()) {
   if (level === 'technical') return [reason, wait.reasonCode ?? wait.reason, until].filter(Boolean).join(' · ');
   if (t) {
     const key = ['rate_wait', 'auth_wait', 'queued', 'starting', 'fenced', 'start_failed'].includes(reason) ? reason : 'unknown';
-    const label = 'wb.wait.' + key + (key === 'rate_wait' && !until ? '_unknown' : '');
+    // A start refused because the engine credential could not be used points to that credential; the technical
+    // view above still shows the code itself. The code covers several causes, so the text names none of them.
+    const credential = key === 'start_failed' && wait.reasonCode === 'CREDENTIAL_UNAVAILABLE';
+    const label = 'wb.wait.' + key + (key === 'rate_wait' && !until ? '_unknown' : '') + (credential ? '_credential' : '');
     const values = { time: until, count: wait.pendingCount ?? '—' };
     return key === 'rate_wait' ? countLabel(t, label, values.count, values) : t(label, values);
   }
