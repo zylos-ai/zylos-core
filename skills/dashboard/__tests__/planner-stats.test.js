@@ -54,7 +54,7 @@ for (const shrinking of [false, true]) {
     assert.equal(result.error, undefined);
     assert.equal(result.changed, true);
     assert.deepEqual(result.analyzed.filter(row => row.changed).map(({ table, steps }) => ({ table, steps })), [{ table: 'target', steps: 2 }]);
-    assert.deepEqual(sql.filter(statement => !statement.includes('idx_api_keys_active_name')).sort(),
+    assert.deepEqual(sql.filter(statement => statement !== 'ANALYZE "main"."api_keys"').sort(),
       ['ANALYZE "main"."target_a"', 'ANALYZE "main"."target_b"']);
     assert.deepEqual(stats(db, 'target').map(row => row.stat), Array(2).fill(shrinking ? '1 1' : '2001 1'));
     assert.deepEqual(stats(db, 'control'), before);
@@ -86,7 +86,7 @@ test('stable statistics on the real schema leave both read connections alone', a
     const result = await refresh.mock.calls[round].result;
     assert.equal(result.error, undefined);
     assert.equal(result.changed, false);
-    assert.deepEqual(sql.splice(0), ['ANALYZE "main"."idx_api_keys_active_name"']);
+    assert.deepEqual(sql.splice(0), ['ANALYZE "main"."api_keys"']);
     assert.equal(readers.recycle.mock.callCount(), 0);
     assert.equal(output.mock.calls.filter(({ arguments: [line] }) => line.startsWith('[db.stats]')).length, 0);
   }
@@ -108,27 +108,33 @@ test('a new index triggers analysis with no row count change', async t => {
   assert.equal(sql.some(statement => /target/.test(statement)), false);
 });
 
-test('WITHOUT ROWID and indexless tables are analyzed once per refresh', async t => {
+test('special tables are analyzed in one step per refresh', async t => {
   const { store, db } = fixture(t);
   db.exec(`
     CREATE TABLE "hourly""stats" (hour INTEGER, kind TEXT, n INTEGER, PRIMARY KEY (hour, kind)) WITHOUT ROWID;
     CREATE INDEX hourly_kind ON "hourly""stats"(kind);
     CREATE TABLE plain (n INTEGER);
+    CREATE TABLE filtered (n INTEGER);
+    CREATE INDEX filtered_positive ON filtered(n) WHERE n > 0;
     INSERT INTO "hourly""stats" VALUES (0, 'tool', 1);
     INSERT INTO plain VALUES (0);
     ANALYZE;
+    INSERT INTO filtered VALUES (1), (0);
     WITH RECURSIVE rows(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM rows WHERE n < 2000)
     INSERT INTO "hourly""stats" SELECT n, 'tool', 1 FROM rows;
     INSERT INTO plain SELECT hour FROM "hourly""stats" WHERE hour > 0;
   `);
   const sql = recordAnalyze(t, db);
+  assert.equal(stats(db, 'filtered').some(row => row.idx === null), false);
   const expected = ['ANALYZE "main"."hourly""stats"', 'ANALYZE "main"."plain"'];
   for (const shrinking of [false, true]) {
     if (shrinking) db.exec('DELETE FROM "hourly""stats" WHERE hour > 0; DELETE FROM plain WHERE n > 0;');
     const result = await store.refreshPlannerStats();
     assert.equal(result.error, undefined);
-    assert.deepEqual(sql.splice(0).filter(statement => !statement.includes('idx_api_keys_active_name')).sort(), expected);
+    assert.deepEqual(sql.splice(0).filter(statement => statement !== 'ANALYZE "main"."api_keys"').sort(),
+      shrinking ? expected : ['ANALYZE "main"."filtered"', ...expected]);
     assert.deepEqual(stats(db, 'hourly"stats').map(row => row.idx), ['hourly"stats', 'hourly_kind']);
+    assert.deepEqual(stats(db, 'filtered').find(row => row.idx === null), { idx: null, stat: '2' });
     assert.deepEqual(stats(db, 'plain'), [{ idx: null, stat: shrinking ? '1' : '2001' }]);
   }
 });
@@ -169,6 +175,37 @@ for (const interruption of ['abort', 'error']) {
     assert.deepEqual(stats(db, 'target').map(row => row.stat), ['2001 1', '2001 1']);
   });
 }
+
+test('a resumed refresh compares with the stats before the first index changed', async t => {
+  const { store, db } = fixture(t);
+  db.exec(twoIndexes + `
+    INSERT INTO api_keys(name, key_hash) VALUES ('fixture', 'fixture');
+    ANALYZE;
+    CREATE INDEX target_new ON target(a, b);
+  `);
+  const before = stats(db, 'target');
+  assert.equal(before.length, 2);
+  const sql = recordAnalyze(t, db);
+  const controller = new AbortController();
+  setImmediate(() => controller.abort());
+
+  const partial = await store.refreshPlannerStats({ signal: controller.signal });
+  assert.equal(partial.error, undefined);
+  assert.equal(partial.changed, false);
+  assert.equal(partial.pending, 2);
+  assert.deepEqual(sql.splice(0), ['ANALYZE "main"."target_new"']);
+  const afterNewIndex = stats(db, 'target');
+  assert.deepEqual(afterNewIndex, [...before, { idx: 'target_new', stat: '1 1 1' }]);
+  assert.deepEqual(db.pragma('main.optimize(0x10003)'), []);
+
+  const resumed = await store.refreshPlannerStats();
+  assert.equal(resumed.error, undefined);
+  assert.equal(resumed.pending, 0);
+  assert.deepEqual(sql.sort(), ['ANALYZE "main"."target_a"', 'ANALYZE "main"."target_b"']);
+  assert.deepEqual(stats(db, 'target'), afterNewIndex);
+  assert.equal(resumed.changed, true);
+  assert.equal(resumed.analyzed[0].changed, true);
+});
 
 test('a refreshed writer chooses the new index and a prewarmed reader needs a new connection', async t => {
   const { store, db, file } = fixture(t);

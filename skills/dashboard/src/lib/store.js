@@ -782,7 +782,7 @@ export class Store {
       JOIN pragma_table_list AS tables ON tables.schema = 'main' AND tables.name = schema.name
       WHERE schema.type = 'table' AND schema.name = ?
     `);
-    const indexList = this.db.prepare("SELECT name FROM pragma_index_list(?, 'main')");
+    const indexList = this.db.prepare("SELECT name, partial FROM pragma_index_list(?, 'main')");
     const steps = [];
     for (const { optimize } of this.db.pragma('main.optimize(0x10003)')) {
       const identifier = /^ANALYZE "main"\."((?:[^"]|"")*)"$/.exec(optimize)?.[1];
@@ -793,7 +793,7 @@ export class Store {
         continue;
       }
       const indexes = info.wr ? [] : indexList.all(table);
-      if (indexes.length === 0) steps.push({ table, target: table });
+      if (indexes.every(index => index.partial === 1)) steps.push({ table, target: table });
       else for (const { name } of indexes) steps.push({ table, target: name });
     }
     return steps;
