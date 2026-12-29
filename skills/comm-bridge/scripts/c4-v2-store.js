@@ -175,7 +175,7 @@ export function createStore(database, dependencies = {}) {
     }
     if (group !== requestedGroup) throw unavailable('target_mismatch');
     for (const table of ['group_heads', 'conversations', 'run_endings', 'slot_occupancy',
-      'group_runtime_overrides', 'group_model_overrides']) {
+      'group_runtime_overrides', 'group_model_overrides', 'group_credential_overrides']) {
       if (get(c, `SELECT 1 FROM ${table} WHERE session_group=? LIMIT 1`, group)) {
         throw unavailable('GROUP_ALREADY_EXISTS');
       }
