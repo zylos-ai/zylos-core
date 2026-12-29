@@ -142,6 +142,9 @@ export function deletionFunctions({ read, write, snapshot, get, all, run, second
         if (fence.operation_id !== operationId) throw dataError('DELETION_OWNERSHIP_MISMATCH', 'Another deletion owns this group');
         return decode(owned(c, sessionGroup, fence.operation_id).row);
       }
+      if (get(c, "SELECT 1 FROM slot_occupancy WHERE session_group=? AND state='running' AND phase='launching'", sessionGroup)) {
+        throw dataError('SESSION_STARTING', 'The session is starting. Retry once it is ready.');
+      }
       if (before) throw dataError('DELETION_OWNERSHIP_MISMATCH', 'Deletion audit exists without its fence');
       const n = amounts(preview), started = seconds();
       run(c, "INSERT INTO group_deletion_audit(operation_id,session_group,actor,run_id,target_key,cutoff_id,started_at,status,preview_messages,preview_attachments,preview_files) VALUES(?,?,?,?,?,?,?,'started',?,?,?)", operationId, sessionGroup, actor, runId, targetKey, cutoffId, started, n.messages, n.attachments, n.files);

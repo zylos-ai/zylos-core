@@ -474,8 +474,14 @@ const sandboxRoutes = createSandboxRoutes({ auth, zylosDir: config.zylosDir, pro
   controlTarget: async (...args) => (await loadCoreModule('sandbox/c4-group-scope.js')).resolveControlTarget(...args),
   hostGrants: async name => (await hostComponents.resolve(name))?.dashboardApi ?? null,
   loadCore: async () => loadCoreModule('skill.js'),
+  previewSwitch: async (name, declines) => (await loadCoreModule('sandbox/switch-to-sandbox.js'))
+    .previewSandboxSwitch(config.zylosDir, name, { declines, probeSupport: false, bindSource: declines !== undefined }),
+  componentOperations: () => loadCoreModule('sandbox/component-operation.js'),
+  launchSwitchWorker: async (name, opId, signal) => (await loadCoreModule('sandbox/component-operation-launcher.js'))
+    .launchComponentOperationWorker(config.zylosDir, name, opId, signal),
   validateCoreProfile: sandboxCore.validateCoreProfile, probe: sandboxCore.probe, withAdmission: sandboxCore.withAdmission,
   reconcilePublicRoutes: sandboxCore.reconcilePublicRoutes, proxyWarning: sandboxCore.proxyWarning,
+  updateSandboxProfile: sandboxCore.updateSandboxProfile,
   gateway: createGatewayClient({ socketPath: sandboxPaths(config.zylosDir).adminSocket,
     processStatus: sandboxPm2.gatewayStatus, restartProcess: sandboxPm2.restartGateway,
     log: message => console.error(message) }),

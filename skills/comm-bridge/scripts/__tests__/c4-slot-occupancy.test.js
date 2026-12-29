@@ -16,7 +16,7 @@ import { migrateToV2 } from '../c4-migrations-v2.js';
 
 const start = 1800000000;
 const take = (store, group = 'test:a', runId = 'first', k = 2) => store.takeSlot(group, { runId, k });
-const rows = db => db.prepare('SELECT * FROM slot_occupancy ORDER BY session_group').all();
+const rows = db => db.prepare('SELECT session_group,run_id,state,held_until,created_at,evict_exempt,ttl_exempt FROM slot_occupancy ORDER BY session_group').all();
 
 test('whole restart preserves either resident mark after the held slot expires', t => {
   let now = start * 1000;
@@ -137,7 +137,7 @@ test('migration adds empty occupancy with exact constraints and preserves histor
   const db = new Database(':memory:'); t.after(() => db.close()); seedV1(db, { extensions: true });
   const before = oldRows(db); migrateExisting(db, historicalOwner);
   assert.equal(db.pragma('user_version', { simple: true }), 2); assert.deepEqual(oldRows(db), before);
-  assert.equal(rows(db).length, 0);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM slot_occupancy').get().count, 0);
   const insert = db.prepare('INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at) VALUES(?,?,?,?,?)');
   for (const values of [['origin','r','running',null,1], ['*','r','running',null,1], ['','r','running',null,1], ['a','','running',null,1], ['a','r','unknown',null,1], ['a','r','running',2,1], ['a','r','held',null,1]]) assert.throws(() => insert.run(...values), { code: 'SQLITE_CONSTRAINT_CHECK' });
 });
@@ -327,9 +327,10 @@ test('migration from version 8 adds non-exempt idle-TTL columns and keeps occupa
   }
   db.exec(`INSERT INTO run_endings(session_group,run_id,reason,ended_at,continuation_pending,evict_exempt) VALUES('test:a','request','start',1,1,1);
     INSERT INTO slot_occupancy(session_group,run_id,state,held_until,created_at,evict_exempt) VALUES('test:b','run','running',NULL,2,1)`);
-  const endings = db.prepare('SELECT * FROM run_endings').all(), slots = rows(db);
+  const endings = db.prepare('SELECT * FROM run_endings').all();
+  const slots = db.prepare('SELECT * FROM slot_occupancy').all();
   migrateExisting(db, owner);
-  assert.equal(db.pragma('user_version', { simple: true }), 9);
+  assert.equal(db.pragma('user_version', { simple: true }), owner.SUPPORTED_SCHEMA_VERSION);
   assert.deepEqual(db.prepare('SELECT * FROM run_endings').all(), endings.map(row => ({ ...row, ttl_exempt: 0 })));
   assert.deepEqual(rows(db), slots.map(row => ({ ...row, ttl_exempt: 0 })));
   for (const table of ['run_endings', 'slot_occupancy']) {

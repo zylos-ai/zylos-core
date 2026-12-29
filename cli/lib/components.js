@@ -3,6 +3,7 @@
  */
 
 import fs from 'node:fs';
+import { updateConfigWithLock } from './config-lock.js';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { COMPONENTS_FILE } from './config.js';
@@ -54,10 +55,10 @@ export function recordedSource(source, acquired = {}) {
 }
 
 /**
- * Save installed components to components.json
+ * Apply a registration change without overwriting concurrent changes to other components.
  */
-export function saveComponents(components) {
-  fs.writeFileSync(COMPONENTS_FILE, JSON.stringify(components, null, 2));
+export function updateComponentRegistry(update, configFile = COMPONENTS_FILE) {
+  return updateConfigWithLock({ configFile, lockFile: configFile + '.lock', update });
 }
 
 export function formatComponentSourceError(message, code) {

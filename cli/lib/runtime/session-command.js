@@ -86,6 +86,9 @@ export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, 
     }
   }
   for (const key of ['ZYLOS_RUN_ID','ZYLOS_SESSION_GROUP','ZYLOS_MODEL_CONFIG','CLAUDECODE','CLAUDE_CODE_ENTRYPOINT']) delete env[key];
+  const binDir = path.resolve(root, 'bin');
+  const pathEntries = env.PATH?.split(path.delimiter) ?? [];
+  env.PATH = [binDir, ...pathEntries.filter(entry => entry !== binDir)].join(path.delimiter);
   env.ZYLOS_DIR = root;
   return env;
 }

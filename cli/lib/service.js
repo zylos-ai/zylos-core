@@ -5,7 +5,10 @@ import { shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 
 import { ZYLOS_DIR } from './config.js';
 import { componentSandboxSelected } from './sandbox/component-command.js';
-import { componentEcosystemServices, createPm2Helpers, getCoreEcosystemPath, hostComponentPm2Environment } from './pm2.js';
+import {
+  componentEcosystemServices, createPm2Helpers, getCoreEcosystemPath, hostComponentPm2Environment,
+  serviceEnvironmentSnapshot, serviceStartEnvironment,
+} from './pm2.js';
 import { savePm2ProcessList } from './pm2-save.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,7 +32,7 @@ export function registerService({ name, entry, skillDir, type, declaredServiceNa
 
   const exec = deps.execSync ?? execSync;
   const exists = deps.existsSync ?? fs.existsSync;
-  const { deletePm2Process, restartFromEcosystem } = createPm2Helpers({ exec, exists });
+  const { deletePm2Process, readPm2List, restartFromEcosystem } = createPm2Helpers({ exec, exists });
   const sandboxed = componentSandboxSelected(ZYLOS_DIR, name);
   const serviceName = sandboxed && declaredServiceName ? declaredServiceName : `zylos-${name}`;
   const scriptPath = path.resolve(skillDir, entry);
@@ -47,9 +50,13 @@ export function registerService({ name, entry, skillDir, type, declaredServiceNa
     // The Core ecosystem gives host component apps their ZYLOS_COMPONENT identity.
     const coreApps = componentEcosystemServices(coreEcosystem, name);
     if (coreApps.length > 0) {
-      restartFromEcosystem(coreApps, { ecosystemPath: coreEcosystem, replace: true, save: true });
+      restartFromEcosystem(coreApps, { ecosystemPath: coreEcosystem, replace: true, save: true, host: true });
       return { success: true };
     }
+    const snapshot = serviceEnvironmentSnapshot(readPm2List(), serviceName);
+    const env = serviceStartEnvironment(snapshot, {
+      fallback: hostComponentPm2Environment(name), overrides: { ZYLOS_COMPONENT: name }, host: true,
+    });
     deletePm2Process(serviceName);
 
     // Start service — prefer ecosystem.config.cjs if available
@@ -58,13 +65,13 @@ export function registerService({ name, entry, skillDir, type, declaredServiceNa
       exec(`${shellTool('pm2')} start "${ecosystemPath}"`, {
         stdio: 'pipe',
         timeout: 30000,
-        env: hostComponentPm2Environment(name),
+        env,
       });
     } else {
       exec(`${shellTool('pm2')} start "${scriptPath}" --name "${serviceName}"`, {
         stdio: 'pipe',
         timeout: 30000,
-        env: hostComponentPm2Environment(name),
+        env,
       });
     }
 

@@ -1,3 +1,4 @@
+import { upgradeRestartState } from '../../../../../../test/helpers/upgrade-restart-state.js';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -9,9 +10,13 @@ import { AuthGate } from '../../auth.js';
 import { API_KEY_PERMISSIONS } from '../../../../public/js/wb/api-key-permissions.js';
 import { defaultProfile } from '../../../../public/js/wb/sandbox-profile.js';
 import { createSandboxRoutes, sandboxRouteAccess } from '../routes.js';
+import { createCoreSandbox } from '../core-bridge.js';
 import { createGatewayClient } from '../gateway.js';
 import { launchHash, sandboxPaths } from '../files.js';
+import { assertComponentAdmission, withComponentAdmission } from '../../../../../../cli/lib/sandbox/admission.js';
+import * as operations from '../../../../../../cli/lib/sandbox/component-operation.js';
 import { validateComponentProfile } from '../../../../../../cli/lib/sandbox/profile.js';
+import { previewSandboxSwitch } from '../../../../../../cli/lib/sandbox/switch-to-sandbox.js';
 
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 const COOKIE = 'c'.repeat(64);
@@ -22,6 +27,7 @@ const owner = { cookie: `__Secure-zylos_dashboard_session=${COOKIE}`, 'sec-fetch
 const ROUTES = [
   ['GET', '/api/sandbox/support'], ['GET', '/api/sandbox/components'], ['GET', '/api/sandbox/components/pages'],
   ['PUT', '/api/sandbox/components/pages'], ['POST', '/api/sandbox/components/pages/restart'],
+  ['POST', '/api/sandbox/components/pages/switch'],
   ['POST', '/api/sandbox/reload'], ['POST', '/api/sandbox/gateway/restart'], ['GET', '/api/sandbox/denied'],
   ['POST', '/api/sandbox/denied/d1/grant'],
   ['GET', '/api/sandbox/network-errors'],
@@ -43,7 +49,7 @@ function response() {
  * real one with its socket request and PM2 status replaced; Core's validator, the probe and PM2 restarts are stubs.
  */
 function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { ok: true } }, pm2Status = async () => 'online',
-  coreValidate = () => {}, lifecycle = {}, gatewayHealthy = true, events = [], skill = { lifecycle: { service: { name: 'zylos-pages' } } } } = {}) {
+  coreValidate = () => {}, lifecycle = {}, gatewayHealthy = true, events = [], assigned = false, skill = { lifecycle: { service: { name: 'zylos-pages' } } } } = {}) {
   const zylosDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-routes-'));
   t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(zylosDir, '.zylos'));
@@ -63,7 +69,7 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
   });
   t.after(() => clearInterval(gate._cleanupTimer));
 
-  const calls = { reload: [], restarts: [], gatewayRestarts: 0, probes: 0, validated: 0 };
+  const calls = { reload: [], restarts: [], updates: [], gatewayRestarts: 0, probes: 0, validated: 0 };
   const gateway = createGatewayClient({
     socketPath: sandboxPaths(zylosDir).adminSocket,
     request: async (socketPath, { path: route, body }) => {
@@ -81,25 +87,38 @@ function harness(t, { gatewayAnswer = { kind: 'response', status: 200, body: { o
     validateCoreProfile: async (profile, name) => { calls.validated += 1; coreValidate(profile, name, zylosDir); },
     probe: async () => { calls.probes += 1; return { ok: true, executable: '/usr/bin/bwrap' }; },
     restartService: async name => { calls.restarts.push(name); events.push('restart'); },
+    previewSwitch: async () => null,
     gatewayNeeded: async () => true,
     ensureGateway: async () => {},
     stopGatewayIfIdle: async () => {},
+    async updateSandboxProfile(name, profile) {
+      calls.updates.push(name);
+      seed(profile);
+      return { status: 200, ok: true, profile };
+    },
     ...lifecycle,
     liveRun: () => false,
   });
-  const serve = async req => {
-    const res = response(), url = new URL(req.url, 'http://dash.test');
+  const serve = async (req, res = response()) => {
+    const url = new URL(req.url, 'http://dash.test');
     if (!(await gate.handle(req, res, url))) assert.equal(await handler(req, res, url), true, req.url);
     return res;
   };
   const profileFile = name => path.join(zylosDir, 'sandbox', 'profiles', 'components', `${name}.json`);
+  const seed = (profile = enabled()) => {
+    const file = profileFile(profile.name);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify(profile), { mode: 0o600 });
+  };
+  if (assigned) seed();
   const readSaved = name => JSON.parse(fs.readFileSync(profileFile(name), 'utf8'));
   const writeDenied = entries => {
     fs.mkdirSync(path.join(zylosDir, 'sandbox'), { recursive: true });
     fs.writeFileSync(path.join(zylosDir, 'sandbox', 'denied.json'), JSON.stringify({ schemaVersion: 1, entries }));
   };
-  const work = () => calls.reload.length + calls.restarts.length + calls.gatewayRestarts + calls.probes + calls.validated;
-  return { serve, calls, zylosDir, profileFile, readSaved, writeDenied, work };
+  const work = () => calls.reload.length + calls.restarts.length + calls.updates.length +
+    calls.gatewayRestarts + calls.probes + calls.validated;
+  return { serve, calls, zylosDir, profileFile, readSaved, writeDenied, work, seed };
 }
 
 const enabled = (changes = {}) => ({ ...defaultProfile('pages'), enabled: true, ...changes });
@@ -195,7 +214,7 @@ test('network errors return an empty collection for missing, unreadable or malfo
 
 test('an enabled save or grant starts the idle gateway before applying the profile', async t => {
   const events = [];
-  const { serve, readSaved, writeDenied } = harness(t, { gatewayHealthy: false, events, lifecycle: {
+  const { serve, readSaved, writeDenied } = harness(t, { assigned: true, gatewayHealthy: false, events, lifecycle: {
     gatewayNeeded: async () => false,
     ensureGateway: async () => { assert.equal(readSaved('pages').enabled, true); events.push('ensure'); },
   } });
@@ -222,6 +241,125 @@ test('a disabled save can skip the idle gateway and a later restart tolerates re
   assert.deepEqual(events, ['restart', 'stop']);
 });
 
+test('unassignment finishes after a disconnect and a queued restart waits for it', { timeout: 3000 }, async t => {
+  const events = [];
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const { serve, seed, readSaved, calls } = harness(t, { assigned: true, events, lifecycle: {
+    async updateSandboxProfile(name, profile) {
+      assert.equal(name, 'pages');
+      assert.equal(profile.enabled, false);
+      seed(profile);
+      started.resolve();
+      await finish.promise;
+      events.push('core restart complete');
+      return { status: 200, ok: true, profile };
+    },
+    async profileSaved(name) { events.push('saved ' + name); },
+  } });
+  const res = response();
+  const pathname = '/api/sandbox/components/pages';
+  const saving = serve(request('PUT', pathname, owner), res);
+  try {
+    await started.promise;
+    res.destroyed = true;
+    res.end = () => {};
+    const restarting = serve(request('POST', pathname + '/restart', owner));
+    const during = await serve(request('GET', pathname, owner));
+    assert.equal(during.body.profile.enabled, false);
+    assert.deepEqual(events, []);
+    finish.resolve();
+    await saving;
+    assert.equal((await restarting).status, 200);
+    assert.equal(readSaved('pages').enabled, false);
+    assert.deepEqual(events, ['core restart complete', 'saved pages', 'restart']);
+    assert.deepEqual(calls.reload, []);
+  } finally {
+    finish.resolve();
+  }
+});
+
+for (const [label, code] of [
+  ['a component upgrade', 'UPGRADE_IN_PROGRESS'],
+  ['a conflicting Host command', 'bin_conflict'],
+]) {
+  test(`unassignment reports ${label} as an HTTP conflict`, async t => {
+    const { serve, zylosDir, readSaved } = harness(t, {
+      assigned: true,
+      lifecycle: {
+        updateSandboxProfile(name, profile) {
+          const core = createCoreSandbox({
+            zylosDir,
+            coreDirectory: () => path.join(zylosDir, 'core'),
+            execute: async () => ({ stdout: JSON.stringify({
+              error: { code, message: 'Core rejected the profile' },
+            }) }),
+          });
+          return core.updateSandboxProfile(name, profile);
+        },
+      },
+    });
+    const res = await serve(request('PUT', '/api/sandbox/components/pages', owner));
+    assert.equal(res.status, 409);
+    assert.equal(res.body.error.code, code);
+    assert.equal(readSaved('pages').enabled, true);
+  });
+}
+
+async function admissionResponse(request) {
+  const { status, body } = await request();
+  return [status, body.error];
+}
+
+function expectedRestartAdmission(corrupt) {
+  return corrupt ? [503, {
+    code: 'UPGRADE_STATE_UNREADABLE', message: 'Cannot verify Core upgrade state. Retry when the state is readable.',
+  }] : [409, {
+    code: 'UPGRADE_IN_PROGRESS', message: 'Core is being upgraded.', phase: 'restart', waiting: 2,
+  }];
+}
+
+for (const [label, method, suffix, profile] of [
+  ['save', 'PUT', '', enabled({ network: { allowDomains: ['example.com'] } })],
+  ['unassign', 'PUT', '', defaultProfile('pages')],
+  ['restart', 'POST', '/restart', undefined],
+  ['denial grant', 'POST', null, undefined],
+]) {
+  test(`Core upgrade state blocks Dashboard ${label} before side effects`, async t => {
+    const fixture = harness(t, { assigned: true, lifecycle: {
+      withAdmission(name, operation) {
+        return createCoreSandbox({
+          zylosDir: fixture.zylosDir,
+          coreDirectory: () => new URL('../../../../../../cli/lib', import.meta.url).pathname,
+        }).withAdmission(name, operation);
+      },
+    } });
+    const { zylosDir, calls, serve, profileFile, writeDenied } = fixture;
+    writeDenied([{ id: 'dom', source: 'component:pages', action: 'network.connect', target: 'api.example.com',
+      reasonCode: 'PERMISSION_DENIED', grantable: true }]);
+    const marker = path.join(zylosDir, '.zylos', 'upgrade', 'active.json');
+    fs.mkdirSync(path.dirname(marker));
+    fs.writeFileSync(marker, '{}');
+    const before = fs.readFileSync(profileFile('pages'));
+    const endpoint = suffix === null ? '/api/sandbox/denied/dom/grant' : '/api/sandbox/components/pages' + suffix;
+    const run = () => serve(request(method, endpoint, owner, profile));
+    assert.deepEqual(await admissionResponse(run), [409, {
+      code: 'UPGRADE_IN_PROGRESS', message: 'Core is being upgraded.', phase: 'install',
+    }]);
+    fs.unlinkSync(marker);
+    for (const corrupt of [false, true]) {
+      const clear = upgradeRestartState(zylosDir, { corrupt });
+      assert.deepEqual(await admissionResponse(run), expectedRestartAdmission(corrupt));
+      clear();
+    }
+    assert.deepEqual(fs.readFileSync(profileFile('pages')), before);
+    assert.deepEqual(calls.updates, []);
+    assert.deepEqual(calls.restarts, []);
+    assert.deepEqual(calls.reload, []);
+    assert.equal((await run()).status, 200);
+  });
+}
+
 test('explicit reload starts a required gateway and skips an absent idle gateway', async t => {
   const events = [];
   let needed = false;
@@ -240,7 +378,7 @@ test('explicit reload starts a required gateway and skips an absent idle gateway
 });
 
 test('the owner password session reaches every sandbox route', async t => {
-  const { serve, writeDenied } = harness(t);
+  const { serve, writeDenied } = harness(t, { assigned: true });
   writeDenied([{ id: 'd1', source: 'component:pages', action: 'network.connect', target: 'api.example.com',
     reasonCode: 'DOMAIN_NOT_ALLOWED', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 }]);
   assert.equal((await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()))).status, 200);
@@ -251,14 +389,14 @@ test('the owner password session reaches every sandbox route', async t => {
 });
 
 test('an admin API key reaches every sandbox route, writes included, without any browser Origin', async t => {
-  const { serve, writeDenied, readSaved, calls } = harness(t);
+  const { serve, writeDenied, readSaved, calls } = harness(t, { assigned: true });
   writeDenied([{ id: 'd1', source: 'component:pages', action: 'network.connect', target: 'api.example.com',
     reasonCode: 'DOMAIN_NOT_ALLOWED', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 }]);
   const saved = await serve(request('PUT', '/api/sandbox/components/pages', bearer('admin'), enabled()));
   assert.equal(saved.status, 200);
   assert.equal(readSaved('pages').enabled, true);
   for (const [method, pathname] of ROUTES) {
-    const res = await serve(request(method, pathname, bearer('admin')));
+    const res = await serve(request(method, pathname, bearer('admin'), method === 'PUT' ? enabled() : undefined));
     assert.ok(![401, 403].includes(res.status), `${method} ${pathname} answered ${res.status}`);
   }
   assert.deepEqual(readSaved('pages').network.allowDomains, ['api.example.com']);
@@ -298,7 +436,7 @@ test('the route check itself, apart from the API key gate: cookie or admin only,
 });
 
 test('no session is 401, and owner password-session writes must come from this Dashboard\'s own page', async t => {
-  const { serve, work } = harness(t);
+  const { serve, work } = harness(t, { assigned: true });
   assert.equal((await serve(request('GET', '/api/sandbox/support', {}))).status, 401);
   const session = { cookie: owner.cookie };
   for (const [method, pathname] of ROUTES.filter(([method]) => method !== 'GET')) {
@@ -316,26 +454,27 @@ test('no session is 401, and owner password-session writes must come from this D
 });
 
 test('a valid profile is written and reloaded for its component', async t => {
-  const { serve, calls, readSaved } = harness(t);
-  const res = await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  const { serve, calls, readSaved } = harness(t, { assigned: true });
+  const changed = enabled({ mount: { ...enabled().mount, persistentHome: true } });
+  const res = await serve(request('PUT', '/api/sandbox/components/pages', owner, changed));
   assert.equal(res.status, 200);
   assert.equal(res.body.ok, true);
   assert.equal(res.body.effect, 'restart_required');
-  assert.deepEqual(res.body.changes.boundary, ['enabled']);
+  assert.deepEqual(res.body.changes.boundary, ['mount']);
   assert.equal(res.body.isolation.state, 'pending_restart');
-  assert.deepEqual(readSaved('pages'), enabled());
+  assert.deepEqual(readSaved('pages'), changed);
   assert.deepEqual(calls.reload, [{ source: 'component:pages' }]);
   assert.equal(calls.validated, 1);
 
   const channelOnly = await serve(request('PUT', '/api/sandbox/components/pages', owner,
-    enabled({ network: { allowDomains: ['api.example.com'] } })));
+    { ...changed, network: { allowDomains: ['api.example.com'] } }));
   assert.equal(channelOnly.body.effect, 'immediate');
   assert.deepEqual(channelOnly.body.changes, { channel: ['network'], boundary: [] });
 });
 
 test('public web profile saves validate the route and align Caddy after gateway reload', async t => {
   const events = [];
-  const { serve, readSaved } = harness(t, {
+  const { serve, readSaved } = harness(t, { assigned: true,
     events,
     coreValidate: (profile, name, root) => validateComponentProfile(profile, { root, name, checkPublicWeb: true }),
     lifecycle: {
@@ -427,7 +566,7 @@ test('a failed reload answers 503 GATEWAY_RELOAD_FAILED with the exact reason, a
     ['connection broke mid-request', { gatewayAnswer: { kind: 'broken', code: 'ECONNRESET' } }, 'GATEWAY_RELOAD_TIMEOUT'],
   ];
   for (const [label, options, reason] of cases) {
-    const { serve, readSaved } = harness(t, options);
+    const { serve, readSaved } = harness(t, { ...options, assigned: true });
     const res = await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
     assert.equal(res.status, 503, label);
     assert.equal(res.body.error.code, 'GATEWAY_RELOAD_FAILED', label);
@@ -463,7 +602,7 @@ test('denied entries are listed exactly as the gateway wrote them', async t => {
 });
 
 test('a fixed-boundary refusal cannot be granted and leaves the profile alone', async t => {
-  const { serve, calls, readSaved, writeDenied } = harness(t);
+  const { serve, calls, readSaved, writeDenied } = harness(t, { assigned: true });
   await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
   calls.reload.length = 0;
   writeDenied([{ id: 'fixed', source: 'component:pages', action: 'dashboard.api', target: 'POST /api/keys', reasonCode: 'API_NOT_ALLOWED', grantable: false, firstSeen: 'a', lastSeen: 'b', count: 3 }]);
@@ -475,7 +614,7 @@ test('a fixed-boundary refusal cannot be granted and leaves the profile alone', 
 });
 
 test('a grantable domain refusal is written into the profile and reloaded', async t => {
-  const { serve, calls, readSaved, writeDenied } = harness(t);
+  const { serve, calls, readSaved, writeDenied } = harness(t, { assigned: true });
   await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
   calls.reload.length = 0;
   writeDenied([{ id: 'dom', source: 'component:pages', action: 'network.connect', target: 'api.example.com', reasonCode: 'PERMISSION_DENIED', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 2 }]);
@@ -487,7 +626,7 @@ test('a grantable domain refusal is written into the profile and reloaded', asyn
 });
 
 test('RPC grants update only the matching field and automatic upgrades require acknowledgement', async t => {
-  const { serve, calls, readSaved, writeDenied } = harness(t);
+  const { serve, calls, readSaved, writeDenied } = harness(t, { assigned: true });
   const initial = enabled({ control: { allowActions: [], hostedTargets: ['mapped:room'] } });
   await serve(request('PUT', '/api/sandbox/components/pages', owner, initial));
   calls.reload.length = 0;
@@ -530,7 +669,7 @@ test('RPC grants update only the matching field and automatic upgrades require a
 test('a hosted notice grant records only the exact source and refuses a stale hosting relationship', async t => {
   let host = 'origin';
   const target = 'mapped:room';
-  const { serve, calls, readSaved, writeDenied } = harness(t, { lifecycle: {
+  const { serve, calls, readSaved, writeDenied } = harness(t, { assigned: true, lifecycle: {
     controlTarget: async (name, group) => name === 'pages' && group === target && host
       ? { hostedSource: group, sessionGroup: host } : null,
   } });
@@ -559,7 +698,7 @@ test('a hosted notice grant records only the exact source and refuses a stale ho
 });
 
 test('a refused Dashboard API read is granted through the grant route table, scoped to the own channel', async t => {
-  const { serve, calls, readSaved, writeDenied } = harness(t);
+  const { serve, calls, readSaved, writeDenied } = harness(t, { assigned: true });
   const before = enabled();
   before.dashboardApi.push({ action: 'schedules.read', scope: { channel: '*' } });
   assert.equal((await serve(request('PUT', '/api/sandbox/components/pages', owner, before))).status, 200);
@@ -580,7 +719,7 @@ test('a refused Dashboard API read is granted through the grant route table, sco
 });
 
 test('grants that do not map to a profile rule, or name another component, are refused', async t => {
-  const { serve, writeDenied, readSaved } = harness(t);
+  const { serve, writeDenied, readSaved } = harness(t, { assigned: true });
   await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
   writeDenied([
     { id: 'tier3', source: 'component:pages', action: 'dashboard.api', target: 'GET /api/keys', reasonCode: 'X', grantable: true, firstSeen: 'a', lastSeen: 'b', count: 1 },
@@ -603,7 +742,7 @@ test('grants that do not map to a profile rule, or name another component, are r
 });
 
 test('detail shows the saved profile, the SKILL.md request preview and the run state', async t => {
-  const { serve, zylosDir } = harness(t, { skill: { lifecycle: { service: { name: 'zylos-pages' } },
+  const { serve, zylosDir, seed } = harness(t, { skill: { lifecycle: { service: { name: 'zylos-pages' } },
     sandbox: { env: ['PAGES_TOKEN'], domains: ['API.example.com', '*'], public_web: { routes: ['/', '/hooks'] },
       dashboard_api: [{ action: 'instance.read' }, { action: 'groups.read', scope: 'own_channel' }, { action: 'keys.write' }] } } });
   const before = await serve(request('GET', '/api/sandbox/components/pages', owner));
@@ -621,7 +760,7 @@ test('detail shows the saved profile, the SKILL.md request preview and the run s
   fs.writeFileSync(path.join(zylosDir, 'sandbox', 'run', 'r1.json'), JSON.stringify({ id: 'r1', kind: 'component',
     target: 'component:pages', state: 'failed', startedAt: '2026-12-08T01:00:00Z', lastError: 'bwrap: setting up uid map: Permission denied',
     profileHash: launchHash(enabled()) }));
-  await serve(request('PUT', '/api/sandbox/components/pages', owner, enabled()));
+  seed();
   const after = await serve(request('GET', '/api/sandbox/components/pages', owner));
   assert.equal(after.body.isolation.state, 'blocked');
   assert.match(after.body.isolation.lastError, /uid map/);
@@ -660,12 +799,17 @@ test('a host component reports the grants it holds without its profile, and savi
   assert.deepEqual(put.body.hostDefaults, [{ action: 'groups.counts' }, { action: 'usage.read' }]);
   assert.deepEqual(saved, ['pages']);
 
+  fixture.seed({ ...own, enabled: true });
   const assigned = await serve(request('PUT', '/api/sandbox/components/pages', owner, { ...own, enabled: true }));
   assert.equal(assigned.body.hostDefaults, null);
   assert.equal(await detail(), null);
   assert.deepEqual(saved, ['pages', 'pages']);
 
-  await serve(request('PUT', '/api/sandbox/components/pages', owner, own));
+  const unassigned = await serve(request('PUT', '/api/sandbox/components/pages', owner, own));
+  assert.equal(unassigned.status, 200);
+  assert.deepEqual(fixture.calls.updates, ['pages']);
+  assert.equal(fixture.readSaved('pages').enabled, false);
+  assert.deepEqual(saved, ['pages', 'pages', 'pages']);
   failing = true;
   assert.equal(await detail(), null);
 });
@@ -689,6 +833,277 @@ test('gateway restart waits for the admin socket health check', async t => {
   assert.equal(calls.gatewayRestarts, 1);
 });
 
+test('Host profiles cannot be enabled by saving them', async t => {
+  const { serve, seed, profileFile, calls } = harness(t);
+  const endpoint = '/api/sandbox/components/pages';
+  const refuse = async () => {
+    const response = await serve(request('PUT', endpoint, owner, enabled()));
+    assert.equal(response.status, 409);
+    assert.equal(response.body.error.code, 'sandbox_switch_required');
+  };
+  await refuse();
+  assert.equal(fs.existsSync(profileFile('pages')), false);
+  seed(defaultProfile('pages'));
+  const before = fs.readFileSync(profileFile('pages'), 'utf8');
+  await refuse();
+  assert.equal(fs.readFileSync(profileFile('pages'), 'utf8'), before);
+  assert.equal(calls.reload.length, 0);
+});
+
+test('saving and restarting a component with an active switch return the admission conflict', async t => {
+  let restartChecks = 0;
+  const endpoint = '/api/sandbox/components/pages';
+  const { serve, seed, profileFile, zylosDir, calls } = harness(t, { lifecycle: {
+    async withAdmission(name, operation) {
+      if (!operation) restartChecks += 1;
+      return withComponentAdmission(zylosDir, name, () => {
+        assertComponentAdmission(zylosDir, name);
+        return operation?.();
+      });
+    },
+  } });
+  seed(defaultProfile('pages'));
+  const before = fs.readFileSync(profileFile('pages'), 'utf8');
+  operations.begin(zylosDir, 'pages', { kind: 'switch', opId: 'switch-active', phase: 'preparing',
+    initiator: 'cli', request: { approval: 'approved-digest', decline: [] } });
+  for (const [method, target] of [['PUT', endpoint], ['POST', endpoint + '/restart']]) {
+    const conflict = await serve(request(method, target, owner));
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.error.code, 'operation_in_progress');
+  }
+  assert.equal(restartChecks, 1);
+  assert.equal(calls.restarts.length, 0);
+  assert.equal(calls.reload.length, 0);
+  assert.equal(fs.readFileSync(profileFile('pages'), 'utf8'), before);
+});
+
+test('restart reports a switch that starts during service lookup as an admission conflict', async t => {
+  let checks = 0;
+  const { serve, zylosDir, calls } = harness(t, { lifecycle: {
+    async withAdmission(name) {
+      checks += 1;
+      if (checks === 2) {
+        operations.begin(zylosDir, name, { kind: 'switch', opId: 'switch-active', phase: 'preparing',
+          initiator: 'cli', request: { approval: 'approved-digest', decline: [] } });
+      }
+      assertComponentAdmission(zylosDir, name);
+    },
+  } });
+  const restart = await serve(request('POST', '/api/sandbox/components/pages/restart', owner));
+  assert.equal(restart.status, 409);
+  assert.equal(restart.body.error.code, 'operation_in_progress');
+  assert.equal(calls.restarts.length, 0);
+});
+
+for (const corrupt of [false, true]) {
+  test(`restart rechecks ${corrupt ? 'unreadable' : 'pending'} upgrade state after service lookup`, async t => {
+    let checks = 0;
+    let clear;
+    const coreDirectory = () => new URL('../../../../../../cli/lib', import.meta.url).pathname;
+    const { serve, zylosDir, calls } = harness(t, { lifecycle: {
+      async withAdmission(name) {
+        if (++checks === 2) clear = upgradeRestartState(zylosDir, { corrupt });
+        return createCoreSandbox({ zylosDir, coreDirectory }).withAdmission(name);
+      },
+    } });
+    const restart = () => serve(request('POST', '/api/sandbox/components/pages/restart', owner));
+    assert.deepEqual(await admissionResponse(restart), expectedRestartAdmission(corrupt));
+    assert.equal(checks, 2);
+    assert.deepEqual(calls.restarts, []);
+    clear();
+    assert.equal((await restart()).status, 200);
+    assert.deepEqual(calls.restarts, ['zylos-pages']);
+  });
+}
+
+function switchHarness(t, lifecycle = {}) {
+  const requested = [{ id: 'domain:api.example.com' }, { id: 'domain:*' }];
+  const ids = requested.map(item => item.id);
+  const endpoint = '/api/sandbox/components/pages';
+  const { serve, seed, calls, zylosDir } = harness(t, { lifecycle: {
+    previewSwitch: async (name, declines = []) => {
+      if (name === 'telegram') return { eligible: false, reason: 'HOST_SERVICES_MISMATCH', items: [] };
+      if (declines.some(id => !ids.includes(id))) {
+        throw Object.assign(new Error('Unknown decline'), { code: 'invalid_decline' });
+      }
+      return { eligible: true, reason: null, items: requested, approvalDigest: 'approved-digest' };
+    },
+    componentOperations: async () => operations,
+    ...lifecycle,
+  } });
+  const confirm = (input = { items: ids }, base = endpoint) => serve(request('POST', base + '/switch', owner, input));
+  return { confirm, detail: () => serve(request('GET', endpoint, owner)), seed, calls, ids, zylosDir };
+}
+
+test('switch validates the complete permission set before reserving an operation', async t => {
+  const { confirm, detail, seed, calls, ids } = switchHarness(t, {
+    componentOperations: async () => ({ read: () => null, begin: () => assert.fail('Unexpected begin') }),
+  });
+  assert.equal((await detail()).body.switch.items.length, 2);
+  assert.equal(calls.probes, 0);
+  for (const invalid of [{}, { items: 'wrong' }, { items: ids, digest: 'wrong' }]) {
+    assert.equal((await confirm(invalid)).status, 400);
+  }
+  const unknown = await confirm({ items: ids, decline: ['domain:unknown.example.com'] });
+  assert.equal(unknown.body.error.code, 'unknown_item');
+  const changed = await confirm({ items: ids.slice(1) });
+  assert.equal(changed.status, 409);
+  assert.equal(changed.body.error.code, 'switch_items_changed');
+  const ineligible = await confirm({ items: [] }, '/api/sandbox/components/telegram');
+  assert.equal(ineligible.status, 409);
+  assert.equal(ineligible.body.error.code, 'switch_not_eligible');
+  assert.equal(ineligible.body.error.reason, 'HOST_SERVICES_MISMATCH');
+  seed();
+  assert.equal((await confirm()).body.error.code, 'already_sandboxed');
+});
+
+test('Dashboard refuses switching a Host provider before reserving an operation', async t => {
+  const { serve, zylosDir, profileFile } = harness(t, { lifecycle: {
+    previewSwitch: (name, declines) => previewSandboxSwitch(zylosDir, name, { declines, probeSupport: false, bindSource: false }),
+    componentOperations: async () => assert.fail('Ineligible switch reserved an operation'),
+  } });
+  const directory = path.join(zylosDir, '.claude/skills/pages');
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'SKILL.md'), [
+    '---', 'name: pages', 'provides:', '  protocol: 1', '  target: 127.0.0.1:4600', '  capabilities: [stt]',
+    'lifecycle:', '  service:', '    entry: main.js', 'sandbox:', '---', '',
+  ].join('\n'));
+  const result = await serve(request('POST', '/api/sandbox/components/pages/switch', owner, { items: [] }));
+  assert.equal(result.status, 409);
+  assert.equal(result.body.error.code, 'switch_not_eligible');
+  assert.equal(result.body.error.reason, 'PROVIDER_HOST_REQUIRED');
+  assert.equal(fs.existsSync(profileFile('pages')), false);
+});
+
+test('switch detail includes an upstream proxy warning only for eligible Host components when available', async t => {
+  let warning = 'Check the upstream proxy configuration';
+  let checks = 0;
+  const logs = [];
+  const { serve, seed } = harness(t, { lifecycle: {
+    previewSwitch: async name => ({ eligible: name === 'pages', reason: name === 'pages' ? null : 'HOST_SERVICES_MISMATCH', items: [] }),
+    proxyWarning: async () => {
+      checks += 1;
+      if (warning instanceof Error) throw warning;
+      return warning;
+    },
+    log: message => logs.push(message),
+  } });
+  const detail = name => serve(request('GET', '/api/sandbox/components/' + name, owner));
+  assert.equal((await detail('pages')).body.switch.proxyWarning, warning);
+  assert.equal(Object.hasOwn((await detail('telegram')).body.switch, 'proxyWarning'), false);
+  assert.equal(checks, 1);
+  warning = null;
+  assert.equal(Object.hasOwn((await detail('pages')).body.switch, 'proxyWarning'), false);
+  warning = new Error('Proxy check failed');
+  const failedCheck = await detail('pages');
+  assert.equal(failedCheck.status, 200);
+  assert.equal(Object.hasOwn(failedCheck.body.switch, 'proxyWarning'), false);
+  assert.deepEqual(logs, ['[sandbox] could not check upstream proxy settings']);
+  seed();
+  assert.equal((await detail('pages')).body.switch, null);
+  assert.equal(checks, 3);
+});
+
+test('switch starts a worker and returns the public operation after it is claimed', async t => {
+  let input, root;
+  const { confirm, detail, ids, seed, calls } = switchHarness(t, {
+    componentOperations: async () => ({
+      ...operations,
+      begin(dir, name, request) {
+        root = dir;
+        input = request;
+        return operations.begin(dir, name, request);
+      },
+    }),
+    launchSwitchWorker: async (name, opId) => { operations.claim(root, name, opId); },
+  });
+  assert.equal((await detail()).body.operation, null);
+  const accepted = await confirm({ items: [...ids].reverse(), decline: ['domain:*'] });
+  assert.equal(accepted.status, 202);
+  assert.equal(accepted.body.ok, true);
+  const acceptedOpId = input.opId;
+  assert.equal(input.kind, 'switch');
+  assert.equal(input.initiator, 'dashboard');
+  assert.equal(input.phase, 'pending');
+  assert.deepEqual(input.request, { approval: 'approved-digest', decline: ['domain:*'] });
+  assert.equal(accepted.body.operation.opId, acceptedOpId);
+  assert.equal(accepted.body.operation.phase, 'preparing');
+  assert.equal(Object.hasOwn(accepted.body.operation, 'request'), false);
+  assert.equal((await detail()).body.operation.opId, acceptedOpId);
+  const acceptedRecord = operations.readRecord(root, 'pages');
+  const conflict = await confirm();
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.error.code, 'operation_in_progress');
+  assert.deepEqual(operations.readRecord(root, 'pages'), acceptedRecord);
+  assert.equal(calls.reload.length, 0);
+  seed();
+  const sandboxed = await detail();
+  assert.equal(sandboxed.body.switch, null);
+  assert.equal(sandboxed.body.operation.opId, acceptedOpId);
+});
+
+test('switch reports Core upgrade state without starting the worker', async t => {
+  let workers = 0;
+  const { confirm, zylosDir } = switchHarness(t, {
+    launchSwitchWorker: (name, opId) => {
+      workers += 1;
+      operations.claim(zylosDir, name, opId);
+    },
+  });
+  const marker = path.join(zylosDir, '.zylos/upgrade/active.json');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, '{}');
+
+  assert.deepEqual(await admissionResponse(confirm), [409, {
+    code: 'UPGRADE_IN_PROGRESS', message: 'Core is being upgraded.', phase: 'install',
+  }]);
+  fs.unlinkSync(marker);
+  for (const corrupt of [false, true]) {
+    const clear = upgradeRestartState(zylosDir, { corrupt });
+    assert.deepEqual(await admissionResponse(confirm), expectedRestartAdmission(corrupt));
+    assert.equal(operations.readRecord(zylosDir, 'pages'), null);
+    assert.equal(workers, 0);
+    clear();
+  }
+  assert.equal((await confirm()).status, 202);
+  assert.equal(workers, 1);
+});
+
+test('switch expires an unclaimed operation when startup fails or times out', async t => {
+  for (const shouldThrow of [true, false]) {
+    const { confirm, detail } = switchHarness(t, {
+      switchClaimTimeoutMs: 15,
+      launchSwitchWorker: async () => {
+        if (shouldThrow) throw new Error('Launch failed');
+      },
+    });
+    const failed = await confirm();
+    assert.equal(failed.status, 502);
+    assert.equal(failed.body.error.code, 'switch_start_failed');
+    assert.equal((await detail()).body.operation.failure, 'SWITCH_START_FAILED');
+  }
+});
+
+test('switch accepts a claim even if the launcher subsequently reports an error', async t => {
+  let root;
+  const { confirm } = switchHarness(t, {
+    componentOperations: async () => ({
+      ...operations,
+      begin(dir, name, input) {
+        root = dir;
+        return operations.begin(dir, name, input);
+      },
+    }),
+    launchSwitchWorker: async (name, opId) => {
+      operations.claim(root, name, opId);
+      throw new Error('Launcher failed after starting the worker');
+    },
+  });
+  const result = await confirm();
+  assert.equal(result.status, 202);
+  assert.equal(result.body.operation.phase, 'preparing');
+});
+
 test('component detail separates requested inference quota and round-trips owner approval', async t => {
   const quota = { rpm: 60, concurrency: 2 };
   const { serve } = harness(t, {
@@ -702,7 +1117,7 @@ test('component detail separates requested inference quota and round-trips owner
   assert.deepEqual(initial.body.inferQuota, { effective: { rpm: 30, concurrency: 2 }, source: 'default', requested: quota });
   assert.deepEqual(initial.body.preview.requested.dashboardApi, [{ action: 'infer.use' }]);
   const dashboardApi = [{ action: 'infer.use', quota }];
-  const saved = await serve(request('PUT', route, owner, enabled({ dashboardApi })));
+  const saved = await serve(request('PUT', route, owner, { ...defaultProfile('pages'), dashboardApi }));
   assert.equal(saved.status, 200);
   const approved = await detail();
   assert.deepEqual(approved.body.profile.dashboardApi, dashboardApi);

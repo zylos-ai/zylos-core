@@ -113,6 +113,12 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     let message;
     if (event.event === 'repeated_unexpected_run_end') {
       message = messageForStatus({context:'repeated_failure',noticeCode:'ended_unexpectedly',group:event.sessionGroup ?? event.session_group,count:event.count},statusNotices);
+    } else if (event.event === 'launch_reservation_expired') {
+      const group = event.session_group;
+      message = renderProgramNotice({
+        zh: `会话组 ${group} 的启动记录已满 10 分钟，仍没有 tmux 会话，记录已清除。下一条消息会重新启动会话。`,
+        en: `Session group ${group}: ${event.message}`,
+      }, { legacy: ['en'] });
     } else if (event.event === 'runtime_backlog') {
       message = messageForStatus({
         context: 'repeated_failure',

@@ -1,3 +1,5 @@
+import { notifyOwner } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { migrateCommandEntries } from './bin-entries.js';
 import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { sandboxGatewayNeeded, sandboxGatewayHealth, stopSandboxGatewayIfIdle } from './sandbox/gateway-lifecycle.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
@@ -13,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execSync } from 'node:child_process';
-import { SKILLS_DIR, ZYLOS_DIR } from './config.js';
+import { readZylosConfigOrThrow, SKILLS_DIR, ZYLOS_DIR } from './config.js';
 import { downloadArchive, downloadBranch } from './download.js';
 import { generateManifest, saveMergeBaseline } from './manifest.js';
 import { fetchRawFile, fetchLatestTag, fetchExactTag, compareSemverDesc, sanitizeError } from './github.js';
@@ -21,7 +23,7 @@ import { copyTree } from './fs-utils.js';
 import { smartSync, formatMergeResult } from './smart-merge.js';
 import { parseSemver, compareSemver } from './semver.js';
 import { getAllowedTmpRoots } from './upgrade.js';
-import { getCoreEcosystemPath, createPm2Helpers, deletePm2Process, filteredComponentServices } from './pm2.js';
+import { getCoreEcosystemPath, createPm2Helpers, deletePm2Process, ecosystemServiceGroups } from './pm2.js';
 import { collectPm2Snapshot } from './pm2-snapshot.js';
 import { ensurePm2LogRotate, describeLogRotateDefaults, logRotateFailureWarning } from './pm2-logrotate.js';
 import { assertDashboardUninstalled as assertIndependentDashboardUninstalled, probeCoreDbVersions, inspectCoreManagesDashboardDb } from './core-db-backup.js';
@@ -41,26 +43,17 @@ import { prepareUpgradeRuntime, prepareUpgradeRuntimeClis } from './upgrade-runt
 import { upgradeFailureCode } from './upgrade-admission.js';
 import { finalizeWebConsoleRemoval, webConsoleRemovalNotice } from './web-console-finalize.js';
 import { installationModes } from './installation-modes.js';
+import { getCurrentVersion } from './core-version.js';
+
+export { getCurrentVersion } from './core-version.js';
 
 const REPO = 'zylos-ai/zylos-core';
 const SANDBOX_GATEWAY = 'sandbox-gateway';
+const { waitForSandboxGateway } = maintenance;
 
 // ---------------------------------------------------------------------------
 // Version helpers
 // ---------------------------------------------------------------------------
-
-/**
- * Get current installed zylos-core version from package.json.
- */
-export function getCurrentVersion() {
-  const pkgPath = path.join(import.meta.dirname, '..', '..', 'package.json');
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    return { success: true, version: pkg.version };
-  } catch (err) {
-    return { success: false, error: `Cannot read package.json: ${err.message}` };
-  }
-}
 
 /** Local explicit-target guard; safe to call before recovery or remote access. */
 export function checkCoreTargetVersion(version) {
@@ -639,16 +632,16 @@ export async function step11_startCoreServices(ctx, deps = {}) {
 
   const started = [];
   const failed = [];
-  const needsGateway = await sandboxGatewayNeeded(zylosDir);
   const namesToStart = ctx.servicesWereRunning.filter(name => name !== SANDBOX_GATEWAY);
-  ctx.gatewayNeeded = needsGateway;
   ctx.serviceNamesToVerify = namesToStart.slice();
-  let ecosystemNames, filteredNames, externalNames = new Set();
+  let ecosystemNames, componentNames, externalNames = new Set();
+  let hasSandbox, needsGateway;
   try {
     // Forward startup has already admitted/published its configuration above.
     // Preserve its routing and concise loading errors independently of recovery.
-    ecosystemNames = new Set(fsApi.existsSync(ecosystemPath) ? maintenance.ecosystemServiceNames(ecosystemPath) : []);
-    filteredNames = new Set(filteredComponentServices(ecosystemPath));
+    const groups = ecosystemServiceGroups(ecosystemPath, zylosDir);
+    ecosystemNames = groups.names;
+    componentNames = groups.components;
     const saved = ctx.journal?.originalServices;
     const selected = ctx.serviceNamesToVerify.map(name => {
       if (!saved || ecosystemNames.has(name)) return {name};
@@ -657,6 +650,10 @@ export async function step11_startCoreServices(ctx, deps = {}) {
       return records[0];
     });
     const outside = selected.filter(service => !ecosystemNames.has(service.name));
+    hasSandbox = namesToStart.some(name => groups.sandbox.has(name)) ||
+      outside.some(service => service.sandboxComponent);
+    needsGateway = hasSandbox || await sandboxGatewayNeeded(zylosDir);
+    ctx.gatewayNeeded = needsGateway;
     if (outside.length) {
       if (!saved) throw Error('original PM2 service record missing or changed: ' + outside[0].name);
       maintenance.validateSavedServices(ctx.journal, outside);
@@ -665,7 +662,7 @@ export async function step11_startCoreServices(ctx, deps = {}) {
     // newly generated members still need their new env/args/script applied.
     if (ctx.journal?.initialIdentity?.ecosystemHash != null) {
       const requirements = maintenance.serviceRequirements({...ctx.journal, originalServices:selected}, {
-        ecosystemPath, allowUpdatedEcosystem:true,
+        ecosystemPath, ecosystemNames, allowUpdatedEcosystem:true,
       });
       externalNames = new Set(requirements.external.map(service => service.name));
     }
@@ -689,7 +686,7 @@ export async function step11_startCoreServices(ctx, deps = {}) {
         ecosystemPath,
         stdio: 'pipe',
         fallbackToPlainRestartOnError: false,
-        ...(filteredNames.has(name) ? { replace: true } : {}),
+        ...(componentNames.has(name) ? { replace: true } : {}),
       });
       started.push(name);
     } catch {
@@ -697,7 +694,7 @@ export async function step11_startCoreServices(ctx, deps = {}) {
         if (!externalNames.has(name)) failed.push(name);
         continue;
       }
-      if (filteredNames.has(name)) {
+      if (componentNames.has(name)) {
         failed.push(name);
         continue;
       }
@@ -707,6 +704,14 @@ export async function step11_startCoreServices(ctx, deps = {}) {
         if(processes.some(item=>item.name===name && item.pm2_env?.status==='online')) started.push(name);
         else failed.push(name);
       } catch { failed.push(name); }
+    }
+    if (name === SANDBOX_GATEWAY && hasSandbox) {
+      try {
+        if (failed.includes(name)) throw Error('Failed to restart: ' + name);
+        await waitForSandboxGateway(zylosDir, deps.gatewayHealth ?? sandboxGatewayHealth, deps.gatewayWait);
+      } catch (error) {
+        return {step:11,name:'start_core_services',status:'failed',error:error.message,duration:Date.now()-startTime};
+      }
     }
   }
 
@@ -859,14 +864,17 @@ export function restartErroredServices(ctx, deps = {}) {
   // Only Core ecosystem members are restarted; other errored services belong
   // to components and keep their state. Without a readable ecosystem the
   // Core members are unknown, so every candidate is reported instead.
-  let core;
-  try { core = new Set(fs.existsSync(ecosystemPath) ? maintenance.ecosystemServiceNames(ecosystemPath) : []); }
+  let groups;
+  try { groups = ecosystemServiceGroups(ecosystemPath, zylosDir); }
   catch { return finish(pending.map(warning), [], pending); }
   const skipped = [];
   for (const name of pending) {
-    if (!core.has(name)) continue;
+    if (!groups.names.has(name)) continue;
     try {
-      restartFn(name, {ecosystemPath, stdio:'pipe', fallbackToPlainRestartOnError:false});
+      restartFn(name, {
+        ecosystemPath, stdio:'pipe', fallbackToPlainRestartOnError:false,
+        ...(groups.sandbox.has(name) ? { replace: true } : {}),
+      });
       started.push(name);
     } catch { warnings.push(warning(name)); skipped.push(name); }
   }
@@ -1033,6 +1041,7 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
     return {...buildSelfUpgradeResult(ctx,failed,null,false),code:upgradeFailureCode(error),completion,...(ctx.isolationError ? {isolationError:ctx.isolationError} : {}),
       recovery_required:true,next:finalizationNext(ctx)};
   };
+  let commandMigrationWarning;
   try {
     await run(4,'session_threshold_defaults',()=> migrateModelThresholds({
       zylosDir:root,updateConfig:deps.updateConfig || updateZylosConfigLocked}));
@@ -1054,6 +1063,11 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
         (ctx.runtimeWarnings ||= []).push(`Could not back up the retired health-check skill: ${error.message}`);
       }
     });
+    try { migrateCommandEntries(root); }
+    catch (error) {
+      commandMigrationWarning = 'Core upgraded with component command migration errors. ' + error.message;
+      (ctx.runtimeWarnings ||= []).push(commandMigrationWarning);
+    }
     const inboxArchive=await run(5,'archive_legacy_inbox',()=>archiveLegacyInbox(root));
     const stateArchive=await run(5,'archive_legacy_state',()=>archiveLegacyState(root));
     const runtimeArchive=await run(5,'archive_retired_runtime_files',()=>archiveRetiredRuntimeFiles(root));
@@ -1193,6 +1207,14 @@ export async function completeUpgradeFinalization(ctx, deps = {}) {
     completion.sessionRestart=restart.ok ? (restart.data?.result || 'accepted') : 'manual_required';
     ctx.restart=restart;
   } catch(error) {ctx.restart={ok:false,error:{code:error.code || 'RESTART_UNAVAILABLE',message:error.message}};}
+  if (commandMigrationWarning) {
+    try {
+      const notify = deps.notifyCommandMigration || (message => notifyOwner(message, { readConfig: readZylosConfigOrThrow }));
+      await notify(commandMigrationWarning);
+    } catch (error) {
+      (ctx.runtimeWarnings ||= []).push('Could not send the component command migration notice. ' + error.message);
+    }
+  }
   return {...buildSelfUpgradeResult(ctx,null),completion,dashboard,sessionRestart:ctx.restart,
     modeStatus:ctx.modeStatus,publication:ctx.publication,preparationWarnings:ctx.preparationWarnings || [],next:dashboardNext(dashboard)};
 }

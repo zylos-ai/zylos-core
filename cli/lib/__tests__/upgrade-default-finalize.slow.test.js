@@ -1,4 +1,4 @@
-// covers: cli/lib/self-upgrade.js cli/lib/upgrade-entry.js cli/lib/upgrade-protection.js cli/lib/core-db-backup.js cli/lib/upgrade-runtime-preparation.js cli/lib/upgrade-post-cutoff.js cli/lib/upgrade-cutoff.js cli/lib/upgrade-resume.js skills/comm-bridge/scripts/sqlite-schema.js skills/comm-bridge/scripts/c4-schema.js skills/scheduler/scripts/schema.js cli/lib/upgrade-maintenance.cjs cli/lib/core-db-backup-worker.js cli/lib/__tests__/fixtures/legacy-web-console-schema.js cli/lib/__tests__/helpers/legacy-web-console.js skills/comm-bridge/scripts/__tests__/fixtures/migration-history/
+// covers: cli/lib/self-upgrade.js cli/lib/upgrade-entry.js cli/lib/upgrade-protection.js cli/lib/core-db-backup.js cli/lib/upgrade-runtime-preparation.js cli/lib/upgrade-post-cutoff.js cli/lib/upgrade-cutoff.js cli/lib/upgrade-resume.js skills/comm-bridge/scripts/sqlite-schema.js skills/comm-bridge/scripts/c4-schema.js skills/scheduler/scripts/schema.js cli/lib/upgrade-maintenance.cjs cli/lib/pm2.js cli/lib/core-db-backup-worker.js cli/lib/__tests__/fixtures/legacy-web-console-schema.js cli/lib/__tests__/helpers/legacy-web-console.js skills/comm-bridge/scripts/__tests__/fixtures/migration-history/
 import { selectPm2Fixture } from './helpers/pm2-path.js';
 import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import test from 'node:test';
@@ -7,13 +7,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { runSelfUpgradeFinalize, resumeUpgradeFinalization } from '../self-upgrade.js';
+import { runSelfUpgradeFinalize, resumeUpgradeFinalization, step11_startCoreServices } from '../self-upgrade.js';
 import { LEGACY_CORE_DATABASES, createCoreDbSnapshot, prepareRecoveryDependencies, runCoreDbWorker } from '../core-db-backup.js';
 import { installUpgradeTarget } from '../upgrade-entry.js';
 import { prepareProtectedInstall } from '../upgrade-protection.js';
 import { prepareUpgradeRuntime } from '../upgrade-runtime-preparation.js';
-import { preparePostCutoff } from '../upgrade-post-cutoff.js';
+import { loadPostUpgradeSync, preparePostCutoff } from '../upgrade-post-cutoff.js';
+import { classifyCutoff, commitCutoff } from '../upgrade-cutoff.js';
 import { canonicalAssemblerEntry } from '../sync-runtime-hooks.js';
 import { loadInstructionCatalog } from '../instruction-migration.js';
 import { resumeFinalize } from '../upgrade-resume.js';
@@ -348,6 +350,186 @@ process.exit(91);
 `, { mode: 0o700 });
   f.write('pm2/ecosystem.config.cjs', `module.exports={apps:[{name:'c4-dispatcher'},{name:'scheduler'},{name:'zylos-dashboard'}]};\n`);
   return () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+}
+
+for (const mode of ['forward', 'resume', 'rollback', 'gateway-timeout']) {
+  test(`downloaded entry journals and stops a sandbox service before ${mode}`, { skip: process.platform !== 'linux' }, async t => {
+    const f = fixture(t, { protectedUpgrade: false });
+    const stage = path.join(f.home, 'staged');
+    fs.mkdirSync(stage);
+    const copy = name => fs.cpSync(path.join(packageRoot, name), path.join(stage, name), {
+      recursive: true,
+      filter: file => !file.split(path.sep).some(part => ['__tests__', 'node_modules'].includes(part)),
+    });
+    copy('package.json');
+    copy('cli');
+    copy('skills');
+    const { runUpgradeEntry } = await import(pathToFileURL(path.join(stage, 'cli/lib/upgrade-entry.js')));
+    const { prepareProtectedInstall: prepareStaged } = await import(pathToFileURL(path.join(stage, 'cli/lib/upgrade-protection.js')));
+    const gateway = 'sandbox-gateway';
+    const service = 'zylos-sample';
+    const ecosystem = path.join(f.root, 'pm2/ecosystem.config.cjs');
+    const runnerArgs = name => ['--disable-sigusr1', path.join(packageRoot, 'cli/lib/sandbox/runner.js'),
+      JSON.stringify({ root: f.root, name, command: '/zylos/runtime/bin/node',
+        args: ['--disable-sigusr1', '/zylos/component/service.js'] })];
+    f.write('pm2/ecosystem.config.cjs', `module.exports={apps:${JSON.stringify([
+      { name: gateway, script: path.join(packageRoot, 'cli/lib/sandbox/gateway-service.js') },
+      { name: service, script: process.execPath, interpreter: 'none', args: runnerArgs('sample') },
+    ])}};\n`);
+    const state = path.join(f.home, 'pm2-state.json');
+    const calls = () => fs.readFileSync(f.pm2Calls, 'utf8').trim().split('\n').map(JSON.parse);
+    fs.writeFileSync(state, JSON.stringify([
+      { name: gateway, pid: 40, pm2_env: { status: 'online', pm_exec_path: path.join(packageRoot, 'cli/lib/sandbox/gateway-service.js') } },
+      { name: service, pid: 42, pm2_env: { status: 'online', pm_exec_path: process.execPath, exec_interpreter: 'none',
+        args: runnerArgs('sample') } },
+      { name: 'zylos-stopped', pid: 0, pm2_env: { status: 'stopped', pm_exec_path: process.execPath, exec_interpreter: 'none',
+        args: runnerArgs('stopped') } },
+    ]));
+    fs.writeFileSync(path.join(f.home, 'bin/pm2'), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(f.pm2Calls)}, JSON.stringify(args) + '\\n');
+const file = ${JSON.stringify(state)};
+let rows = JSON.parse(fs.readFileSync(file));
+const save = () => fs.writeFileSync(file, JSON.stringify(rows));
+switch (args[0]) {
+  case 'jlist': console.log(JSON.stringify(rows)); break;
+  case 'stop': {
+    const row = rows.find(item => item.name === args[1]);
+    row.pid = 0;
+    row.pm2_env.status = 'stopped';
+    save();
+    break;
+  }
+  case 'delete': rows = rows.filter(item => item.name !== args[1]); save(); break;
+  case 'start':
+  case 'startOrRestart': {
+    const app = require(args[1]).apps.find(item => item.name === args[3]);
+    if (!app) process.exit(91);
+    rows = rows.filter(item => item.name !== app.name);
+    rows.push({ name:app.name, pid:43, pm2_env:{status:'online', pm_exec_path:app.script,
+      exec_interpreter:app.interpreter, args:app.args} });
+    save();
+    break;
+  }
+  case 'save': break;
+  default: process.exit(91);
+}
+`, { mode: 0o700 });
+    const socket = path.join(f.root, 'sandbox/admin.sock');
+    fs.mkdirSync(path.dirname(socket), { recursive: true });
+    const healthCalls = path.join(f.home, 'health-calls');
+    const healthServer = spawn(process.execPath, ['-e', `
+      const fs = require('node:fs');
+      const http = require('node:http');
+      let seen = 0;
+      http.createServer((req, res) => {
+        if (req.url !== '/admin/health') return res.writeHead(404).end();
+        if (!JSON.parse(fs.readFileSync(${JSON.stringify(state)})).some(row =>
+          row.name === ${JSON.stringify(gateway)} && row.pid === 43)) return res.writeHead(503).end('{"ok":false}');
+        const ok = ++seen > 1 && ${mode !== 'gateway-timeout'};
+        fs.appendFileSync(${JSON.stringify(healthCalls)}, String(ok) + '\\n');
+        res.writeHead(ok ? 200 : 503).end(JSON.stringify({ok}));
+      }).listen(process.argv[1], () => process.stdout.write('listening'));
+    `, socket], { stdio: ['ignore', 'pipe', 'inherit'] });
+    t.after(() => {
+      if (healthServer.exitCode !== null) return;
+      return new Promise(resolve => { healthServer.once('exit', resolve); healthServer.kill(); });
+    });
+    await new Promise((resolve, reject) => {
+      healthServer.stdout.once('data', resolve);
+      healthServer.once('error', reject);
+      healthServer.once('exit', code => reject(Error('Health fixture exited ' + code)));
+    });
+
+    let context;
+    const forward = mode === 'forward' || mode === 'resume';
+    const startServices = ctx => step11_startCoreServices({ ...ctx, packageRoot: stage }, {
+      zylosDir: f.root, ecosystemPath: ecosystem,
+    });
+    const result = await runUpgradeEntry({
+      schemaVersion: 1, fromVersion: '1.3.0', installedRoot: packageRoot, tempDir: stage, zylosDir: f.root,
+    }, {
+      // Native snapshot, PM2 stop, journal and compensation use their normal
+      // paths. Package install and unrelated schema discovery are fixture seams.
+      inspect: () => ({ zylosDir: f.root, skillsDir: path.join(f.root, '.claude/skills'), tempDir: stage,
+        coreDir: packageRoot, from: '1.3.0', to: '1.3.0', firstTakeover: true,
+        dashboardOwnerManaged: false, databaseMode: 'unchanged', snapshotFormatVersion: 3, steps: [] }),
+      resolveNpm: () => '/fixture/npm-cli.js',
+      validateNpmPrefix: () => {},
+      savePackage: () => {},
+      prepare: ctx => {
+        context = ctx;
+        const options = forward ? {} : { snapshot() { throw Error('fixture pre-install failure'); } };
+        return prepareStaged(ctx, options);
+      },
+      install(ctx) {
+        assert.equal(forward, true);
+        if (mode === 'resume') ctx.maintenance.update(ctx.transactionDir, ctx.journal, {
+          phase: 'installing', installationIntent: true,
+        });
+      },
+      finalize: async ctx => {
+        if (mode === 'resume') {
+          const postCutoff = preparePostCutoff({
+            sync: await loadPostUpgradeSync(), zylosDir: f.root, transactionDir: ctx.transactionDir,
+            homeDir: f.home, runtime: 'claude', replacements: [],
+          });
+          commitCutoff(ctx, { postCutoff }, { maintenance: ctx.maintenance });
+          return { success: false, error: 'fixture interruption after cutoff' };
+        }
+        const step = await startServices(ctx);
+        return { success: step.status === 'done', error: step.error };
+      },
+    });
+    assert.deepEqual(context.journal.originalServices.map(row => [row.name, row.sandboxComponent]), [[service, 'sample']]);
+    if (mode === 'resume') {
+      assert.equal(result.recovery_required, true, JSON.stringify(result));
+      const interrupted = context.maintenance.transaction(f.root, context.transactionDir);
+      assert.equal(interrupted.phase, 'recovery_required');
+      assert.equal(interrupted.resumePhase, 'compensation_closed');
+      assert.equal(classifyCutoff(interrupted), 'closed');
+      // Simulate a wrapper brought online between the failed finalizer and
+      // explicit recovery. Forward resume must quiesce it again.
+      const rows = JSON.parse(fs.readFileSync(state));
+      const row = rows.find(item => item.name === service);
+      row.pid = 45;
+      row.pm2_env.status = 'online';
+      fs.writeFileSync(state, JSON.stringify(rows));
+      const priorStops = calls().filter(args => args[0] === 'stop').length;
+      const fixed = await resumeFinalize(f.root, {}, {
+        maintenance: context.maintenance,
+        finalize: async ctx => {
+          const step = await startServices({
+            ...ctx, servicesWereRunning: ctx.journal.originalServices.map(item => item.name),
+          });
+          return { success: step.status === 'done', error: step.error };
+        },
+      });
+      assert.equal(fixed.ok, true, JSON.stringify(fixed));
+      assert.deepEqual(calls().filter(args => args[0] === 'stop').slice(priorStops), [['stop', service]]);
+    }
+    const pm2 = calls().filter(args => args[0] !== 'jlist' && args[0] !== 'save');
+    assert.deepEqual(pm2[0], ['stop', service]);
+    assert.equal(pm2.some(args => args.includes('zylos-stopped')), false);
+    const restartIndex = pm2.findIndex(args => args[3] === gateway);
+    assert.ok(restartIndex > 0);
+    assert.deepEqual(pm2[restartIndex].slice(1, 4), [ecosystem, '--only', gateway]);
+    assert.ok(fs.readFileSync(healthCalls, 'utf8').startsWith('false\n'));
+    if (forward) {
+      if (mode === 'forward') assert.equal(result.success, true, JSON.stringify(result));
+      assert.deepEqual(pm2.slice(restartIndex + 1).map(args => [args[0], args[0] === 'delete' ? args[1] : args[3]]),
+        [['delete', service], ['start', service]]);
+    } else if (mode === 'rollback') {
+      assert.equal(result.recovery_required, false, JSON.stringify(result));
+      assert.equal(pm2[1][0], 'startOrRestart');
+      assert.deepEqual(pm2[2].slice(0, 4), ['startOrRestart', ecosystem, '--only', service]);
+    } else {
+      assert.equal(result.recovery_required, true, JSON.stringify(result));
+      assert.match(result.rollback.error, /Sandbox gateway did not become ready/);
+      assert.equal(pm2.slice(2).some(args => args[3] === service), false);
+    }
+  });
 }
 
 // A service that refused the older database exits and PM2 marks it errored.

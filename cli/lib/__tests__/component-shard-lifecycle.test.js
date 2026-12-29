@@ -25,7 +25,8 @@ mock.module('node:child_process', {
       }
       throw new Error('Unexpected fixture subprocess: ' + command);
     },
-    spawnSync(file, args) {
+    spawnSync(file, args, options) {
+      if (path.basename(file) === 'flock') return childProcess.spawnSync(file, args, options);
       assert.equal(file, process.execPath);
       assert.equal(path.basename(args[0]), 'upgrade.mjs');
       calls.push('upgrade.mjs');
@@ -34,6 +35,13 @@ mock.module('node:child_process', {
   },
 });
 
+const probe = new URL('../sandbox/probe.js', import.meta.url).href;
+mock.module(probe, { namedExports: {
+  ...await import(probe),
+  probeSandboxSupport: () => ({ ok: false, code: 'BWRAP_NOT_FOUND' }),
+} });
+
+const { componentShareDirectory } = await import('../sandbox/share.js');
 const { addComponent } = await import('../../commands/add.js');
 const { upgradeComponent, uninstallComponent } = await import('../../commands/component.js');
 const { desiredClaudeHooks, syncHooks } = await import('../runtime/claude/hooks.js');
@@ -47,19 +55,21 @@ const installed = path.join(root, '.claude', 'skills', name);
 const componentsFile = path.join(root, '.zylos', 'components.json');
 const names = ['market-template-1', 'market-template-2', 'market-template-3', 'market-template-4'];
 
-function source(version, { shardNames = [], packageJson = false } = {}) {
+function source(version, { shardNames = [], packageJson = false, component = name, bins = {} } = {}) {
   const directory = fs.mkdtempSync(path.join(process.env.TMPDIR, 'source-'));
   const shards = shardNames.map((name, index) => ({ name, order: 60 + index, entry: 'context.mjs' }));
   const lines = [
-    '---', 'name: ' + name, 'version: ' + version, 'description: Shard fixture',
+    '---', 'name: ' + component, 'version: ' + version, 'description: Shard fixture',
     'lifecycle:', '  hooks:', '    post-install: install.mjs', '    post-upgrade: upgrade.mjs',
     '    pre-uninstall: uninstall.mjs',
+    ...(Object.keys(bins).length ? ['bin: ' + JSON.stringify(bins)] : []),
     ...(shards.length ? ['c4:', '  session_start_shards: ' + JSON.stringify(shards)] : []),
     '---', '',
   ];
   fs.writeFileSync(path.join(directory, 'SKILL.md'), lines.join('\n'));
   for (const file of ['context.mjs', 'install.mjs', 'upgrade.mjs', 'uninstall.mjs']) fs.writeFileSync(path.join(directory, file), '');
-  if (packageJson) fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name, version }));
+  for (const file of new Set(Object.values(bins))) fs.writeFileSync(path.join(directory, file), '#!/usr/bin/env node\n');
+  if (packageJson) fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ name: component, version }));
   return directory;
 }
 
@@ -120,7 +130,7 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   assert.equal(declarations().length, 4);
   await assertEmits();
 
-  const nextSource = source('2.0.0', { shardNames: names });
+  const nextSource = source('2.0.0', { shardNames: names, bins: { 'retained-command': 'current.mjs' } });
   await upgradeComponent([nextSource, '--json', '--yes', '--skip-eval'], undefined, { syncRuntimeHooks });
   const upgraded = JSON.parse(log.mock.calls.at(-1).arguments[0]);
   assert.equal(upgraded.success, true, upgraded.message);
@@ -137,6 +147,8 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   const legacyFile = path.join(legacyDirectory, restoredShard + '.json');
   const legacyContents = JSON.stringify({ name: restoredShard, order: 60, emitter: 'skills/' + name + '/context.mjs' });
   fs.writeFileSync(legacyFile, legacyContents);
+  const entry = path.join(root, 'bin/retained-command');
+  fs.unlinkSync(entry);
   const brokenSource = source('3.0.0', { packageJson: true });
   const previousExitCode = process.exitCode;
   try {
@@ -149,6 +161,7 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   const broken = JSON.parse(log.mock.calls.at(-1).arguments[0]);
   assert.equal(broken.success, false);
   assert.equal(broken.rollback?.performed, true);
+  assert.match(fs.readFileSync(entry, 'utf8'), /--declared shard-fixture -- retained-command/);
   assert.equal(broken.sessionShardsSync.success, true);
   assert.match(fs.readFileSync(path.join(installed, 'SKILL.md'), 'utf8'), /version: 2\.0\.0/);
   assert.ok(fs.existsSync(legacyFile), 'rollback must preserve the legacy declaration for ' + restoredShard);
@@ -159,7 +172,10 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   approveComponentHook(root, declaration, describeComponentHook(declaration).digest, 'all');
   const approvalsDir = path.join(root, 'sandbox', 'hook-approvals');
   assert.equal(fs.readdirSync(approvalsDir).length, 1);
-  await uninstallComponent([name, '--json', '--yes'], { syncRuntimeHooks });
+  const sharedFile = path.join(componentShareDirectory(root, name), 'retain.txt');
+  fs.writeFileSync(sharedFile, 'keep');
+  await uninstallComponent([name, '--json', '--yes', '--purge'], { syncRuntimeHooks });
+  assert.equal(fs.readFileSync(sharedFile, 'utf8'), 'keep');
   const removed = JSON.parse(log.mock.calls.at(-1).arguments[0]);
   assert.equal(removed.success, true);
   assert.equal(removed.sessionShardsSync.success, true);
@@ -176,4 +192,97 @@ test('add, plain upgrade, rollback and remove sync the installed shard chain aft
   assert.equal(installedFromJson.sessionShardsSync.success, true);
   assert.equal(syncCount, 5);
   assertCommands(names);
+});
+
+test('Host CLI upgrade removes the generated entry for a command dropped by the new version', async t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const component = 'bin-upgrade-fixture';
+  const options = { syncRuntimeHooks: () => ({}) };
+  const oldSource = source('1.0.0', { component, bins: { 'old-command': 'old.mjs' } });
+  await addComponent([oldSource, '--yes'], undefined, options);
+  const entry = path.join(root, 'bin', 'old-command');
+  const target = path.join(root, '.claude', 'skills', component, 'old.mjs');
+  assert.equal(fs.lstatSync(entry).isFile(), true);
+  assert.ok(fs.statSync(target).isFile());
+
+  const newSource = source('2.0.0', { component });
+  await upgradeComponent([newSource, '--json', '--yes', '--skip-eval'], undefined, options);
+  const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(result.success, true, result.message);
+  assert.equal(JSON.parse(fs.readFileSync(componentsFile))[component].version, '2.0.0');
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.lstatSync(entry, { throwIfNoEntry: false }), undefined);
+});
+
+test('Host CLI uninstall removes dropped commands and keeps the remaining shared provider', async t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const component = 'bin-uninstall-fixture';
+  const owner = 'bin-shared-owner';
+  const options = { syncRuntimeHooks: () => ({}) };
+  const sharedBins = { 'shared-command': 'shared.mjs', 'dangling-command': 'dangling.mjs' };
+  const first = source('1.0.0', { component, bins: { ...sharedBins, 'own-command': 'own.mjs' } });
+  const second = source('1.0.0', { component: owner, bins: sharedBins });
+  await addComponent([first, '--yes'], undefined, options);
+  await addComponent([second, '--yes'], undefined, options);
+
+  const ownEntry = path.join(root, 'bin', 'own-command');
+  const sharedEntry = path.join(root, 'bin', 'shared-command');
+  const danglingEntry = path.join(root, 'bin', 'dangling-command');
+  const ownerDir = path.join(root, '.claude', 'skills', owner);
+  const danglingTarget = path.join(ownerDir, 'dangling.mjs');
+  assert.equal(fs.lstatSync(ownEntry).isFile(), true);
+  const sharedBefore = fs.readFileSync(sharedEntry, 'utf8');
+  assert.ok(sharedBefore.includes(component) && sharedBefore.includes(owner));
+  assert.equal(fs.lstatSync(danglingEntry).isFile(), true);
+  fs.unlinkSync(danglingTarget);
+
+  await uninstallComponent([component, '--json', '--yes', '--purge'], options);
+  const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(result.success, true, result.message);
+  const registered = JSON.parse(fs.readFileSync(componentsFile));
+  assert.equal(registered[component], undefined);
+  assert.deepEqual(registered[owner].commandBins, sharedBins);
+  assert.equal(fs.lstatSync(ownEntry, { throwIfNoEntry: false }), undefined);
+  const sharedAfter = fs.readFileSync(sharedEntry, 'utf8');
+  assert.ok(sharedAfter.includes(owner));
+  assert.ok(!sharedAfter.includes(component));
+  assert.equal(fs.lstatSync(danglingEntry, { throwIfNoEntry: false }), undefined);
+});
+
+test('Host upgrade and uninstall report entry write failures after committing registration', async t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const component = 'entry-write-fixture';
+  const other = 'entry-write-other';
+  const options = { syncRuntimeHooks: () => ({}) };
+  await addComponent([source('1.0.0', { component }), '--yes'], undefined, options);
+  await addComponent([source('1.0.0', { component: other, bins: { 'remaining-command': 'other.mjs' } }), '--yes'], undefined, options);
+  const previousExitCode = process.exitCode;
+  t.after(() => { process.exitCode = previousExitCode; });
+  const next = source('2.0.0', { component, bins: { 'new-command': 'new.mjs' } });
+  const bin = path.join(root, 'bin');
+  fs.unlinkSync(path.join(bin, 'remaining-command'));
+  const renameSync = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (path.dirname(to) === bin) throw Object.assign(new Error('entry write failed'), { code: 'ENOSPC' });
+    return renameSync(from, to);
+  });
+  for (const [action, invoke] of [
+    ['upgrade', () => upgradeComponent([next, '--json', '--yes', '--skip-eval'], undefined, options)],
+    ['uninstall', () => uninstallComponent([component, '--json', '--yes'], options)],
+  ]) {
+    process.exitCode = 0;
+    await invoke();
+    const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+    assert.equal(process.exitCode, 1);
+    assert.equal(result.success, false);
+    assert.equal(result.componentCommitted, true);
+    assert.equal(result.code, 'BIN_ENTRY_UPDATE_FAILED');
+    assert.match(result.error, /remaining-command/);
+    if (action === 'uninstall') {
+      assert.match(result.reply, /uninstalled with command entry errors.*zylos doctor/);
+    }
+    const registration = JSON.parse(fs.readFileSync(componentsFile, 'utf8'));
+    assert.equal(registration[component]?.version, action === 'upgrade' ? '2.0.0' : undefined);
+    assert.equal(registration[other].version, '1.0.0');
+  }
 });

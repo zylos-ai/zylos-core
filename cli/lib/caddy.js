@@ -69,18 +69,23 @@ export function generateRouteBlocks(httpRoutes, publicWeb) {
   return lines.join('\n');
 }
 
+const hostPortsComment = '# zylos-host-ports';
+
 /**
  * Generate a copyable Caddy snippet for manual component route setup.
  * The snippet is intended to be pasted inside an existing Caddy site block.
  *
  * @param {string} componentName
  * @param {Array} httpRoutes - Array of { path, type, target, strip_prefix? }
+ * @param {boolean} [publicWeb] - Include the public web grant header on sandbox routes.
+ * @param {Object<string, number|null>} [hostPorts] - Host ports by route path, with null for unknown ports. An empty record is valid.
  * @returns {string} Caddy configuration snippet with zylos markers
  */
-export function generateManualRouteSnippet(componentName, httpRoutes, publicWeb) {
+export function generateManualRouteSnippet(componentName, httpRoutes, publicWeb, hostPorts) {
   return [
     `    # BEGIN zylos-component:${componentName}`,
-    generateRouteBlocks(httpRoutes, publicWeb),
+    ...(hostPorts ? [`    ${hostPortsComment} ${JSON.stringify(hostPorts)}`] : []),
+    ...(httpRoutes.length || !hostPorts ? [generateRouteBlocks(httpRoutes, publicWeb)] : []),
     `    # END zylos-component:${componentName}`,
   ].join('\n');
 }
@@ -179,7 +184,7 @@ export function publicWebSocket(root = ZYLOS_DIR, name) {
   return path.join(root, 'sandbox/web', name + '.sock');
 }
 
-export function selectPublicWebRoutes(name, httpRoutes, profile, caddyfile = '') {
+export function selectPublicWebRoutes(name, httpRoutes, profile, caddyfile = '', hostPorts = {}) {
   const routes = [];
   const notices = [];
   const ports = new Set();
@@ -199,12 +204,13 @@ export function selectPublicWebRoutes(name, httpRoutes, profile, caddyfile = '')
       notices.push(`Public web route ${route.path} has an invalid strip prefix.`);
       continue;
     }
-    const port = parseTargetPort(route.target);
-    if (!port) {
+    const defaultPort = parseTargetPort(route.target);
+    if (!defaultPort) {
       notices.push(`Public web route ${route.path} needs a valid port.`);
       continue;
     }
-    ports.add(port);
+    const hostPort = hostPorts[route.path];
+    ports.add(Number.isInteger(hostPort) ? hostPort : defaultPort);
     routes.push({ ...route, publicGrant: grant });
   }
   if (ports.size > 1) {
@@ -214,12 +220,34 @@ export function selectPublicWebRoutes(name, httpRoutes, profile, caddyfile = '')
   return { routes, notices, port: [...ports][0] };
 }
 
+function readHostPortRecord(lines) {
+  const comments = lines.map(line => line.trim())
+    .filter(line => line === hostPortsComment || line.startsWith(hostPortsComment + ' ') || line.startsWith(hostPortsComment + '\t'));
+  if (comments.length === 0) return undefined;
+  if (comments.length !== 1) return null;
+  try {
+    const record = JSON.parse(comments[0].slice(hostPortsComment.length));
+    if (record && typeof record === 'object' && !Array.isArray(record)
+      && Object.values(record).every(port => port === null || (Number.isInteger(port) && port >= 1 && port <= 65535))) {
+      return record;
+    }
+  } catch {
+    // Invalid records cannot provide a port or establish that a path is new.
+  }
+  return null;
+}
+
 /** Read only the handle/reverse_proxy structure within this component's blocks. */
 function readBlockPorts(blocks) {
   const paths = new Map();
   const reasons = new Map();
   let malformed = false;
+  const records = [];
+  let hasSocket = false;
+  const legacySocketPaths = new Set();
   for (const block of blocks) {
+    const record = readHostPortRecord(block.lines);
+    if (record !== undefined) records.push(record);
     const seenInBlock = new Set();
     let current = null;
     let depth = 0;
@@ -237,7 +265,14 @@ function readBlockPorts(blocks) {
       if (proxy) current.targets.push(proxy[1]);
       depth += (text.match(/\{/g) || []).length - (text.match(/\}/g) || []).length;
       if (depth === 0) {
-        const port = current.targets.length === 1 ? parseTargetPort(current.targets[0]) : null;
+        const [target] = current.targets;
+        if (current.targets.length === 1 && /^"?unix\//.test(target)) {
+          hasSocket = true;
+          if (record === undefined) legacySocketPaths.add(current.path);
+          current = null;
+          continue;
+        }
+        const port = current.targets.length === 1 ? parseTargetPort(target) : null;
         const previous = paths.get(current.path);
         if (seenInBlock.has(current.path)) {
           paths.set(current.path, null);
@@ -253,7 +288,11 @@ function readBlockPorts(blocks) {
         current = null;
       }
     }
-    if (current) malformed = true;
+    if (current) {
+      malformed = true;
+      paths.set(current.path, null);
+      reasons.set(current.path, 'incomplete handle block');
+    }
   }
   const ports = [...paths.values()];
   const singlePort = !malformed && ports.length > 0 && ports.every(port => port !== null && port === ports[0])
@@ -262,7 +301,44 @@ function readBlockPorts(blocks) {
     : ports.length === 0 ? 'no recognizable handle routes'
       : new Set(ports.filter(port => port !== null)).size > 1 ? 'existing blocks use different ports'
         : 'existing port cannot be determined uniquely';
-  return { paths, reasons, singlePort, globalReason };
+  return { paths, reasons, singlePort, globalReason, records, hasSocket, legacySocketPaths };
+}
+
+// A missing key in a complete record means the path was added in sandbox mode.
+// Null means an existing port could not be determined.
+function previousHostPort(old, pathname) {
+  if (old.paths.has(pathname)) return old.paths.get(pathname);
+  if (!old.records.length && !old.hasSocket) return old.singlePort;
+  if (old.records.includes(null) || !old.records.length || old.legacySocketPaths.has(pathname)) return null;
+  const values = old.records.map(record => Object.hasOwn(record, pathname) ? record[pathname] : undefined);
+  return values.every(port => port === values[0]) ? values[0] : null;
+}
+
+function recordHostPorts(httpRoutes, blocks, unreadable) {
+  const old = readBlockPorts(blocks);
+  const entries = [];
+  for (const route of unreadable || blocks.length ? httpRoutes : []) {
+    if (route?.type !== 'reverse_proxy') continue;
+    const port = unreadable ? null : previousHostPort(old, route.path);
+    if (port !== undefined) entries.push([route.path, port]);
+  }
+  return Object.fromEntries(entries);
+}
+
+export function resolvePublicWebSelection(root, name, httpRoutes, profile) {
+  if (!profile?.enabled || !profile.publicWeb?.enabled || !httpRoutes.length) {
+    return selectPublicWebRoutes(name, httpRoutes, profile);
+  }
+  let caddyfile;
+  let unreadable;
+  try {
+    caddyfile = fs.readFileSync(path.join(root, 'http/Caddyfile'), 'utf8');
+  } catch (error) {
+    unreadable = error.code !== 'ENOENT';
+  }
+  const inspection = inspectCaddyRouteMarkers(caddyfile ?? '', name);
+  const hostPorts = recordHostPorts(httpRoutes, inspection.blocks ?? [], unreadable || !inspection.success);
+  return selectPublicWebRoutes(name, httpRoutes, profile, caddyfile, hostPorts);
 }
 
 /** Generate routes from the new manifest, substituting only known old ports. */
@@ -275,9 +351,13 @@ export function resolveCaddyRoutePorts(componentName, httpRoutes, blocks) {
   for (const route of httpRoutes) {
     if (route.type !== 'reverse_proxy') { routes.push(route); continue; }
     const matched = old.paths.has(route.path);
-    const port = matched ? old.paths.get(route.path) : old.singlePort;
+    const port = previousHostPort(old, route.path);
+    if (port === undefined) {
+      routes.push(route);
+      continue;
+    }
     const target = typeof route.target === 'string' ? /^(.*):([0-9]+)$/.exec(route.target) : null;
-    if (port !== null && port !== undefined && target) {
+    if (port !== null && target) {
       routes.push({ ...route, target: `${target[1]}:${port}` });
       usedCaddy = true;
     } else {
@@ -437,9 +517,12 @@ export function applyCaddyRoutes(componentName, httpRoutes, deps = {}) {
   if (!inspection.success) return { success: false, action: 'skipped', error: inspection.error };
 
   let resolved;
+  let hostPorts;
   if (sandboxed) {
-    const selected = selectPublicWebRoutes(componentName, Array.isArray(httpRoutes) ? httpRoutes : [], profile, original);
-    if (!selected.routes.length) {
+    const declared = Array.isArray(httpRoutes) ? httpRoutes : [];
+    hostPorts = recordHostPorts(declared, inspection.blocks, readError && readError.code !== 'ENOENT');
+    const selected = selectPublicWebRoutes(componentName, declared, profile, original, hostPorts);
+    if (!selected.routes.length && !Object.keys(hostPorts).length) {
       const result = removeCaddyRoutes(componentName, deps);
       return { ...result, notice: [...selected.notices, result.notice].filter(Boolean).join(' ') || undefined };
     }
@@ -459,7 +542,8 @@ export function applyCaddyRoutes(componentName, httpRoutes, deps = {}) {
     };
   }
   if (readError && readError.code !== 'ENOENT' && !isAvailable()) {
-    resolved.notice = `Could not read Caddyfile (${readError.message}); used the new default target.`;
+    const notice = `Could not read Caddyfile (${readError.message}); used the new default target.`;
+    resolved.notice = [resolved.notice, notice].filter(Boolean).join(' ');
   }
 
   try {
@@ -470,7 +554,7 @@ export function applyCaddyRoutes(componentName, httpRoutes, deps = {}) {
         error: 'caddy_not_available',
         caddyfile,
         caddyBin,
-        manualConfig: generateManualRouteSnippet(componentName, resolved.routes, sandboxed),
+        manualConfig: generateManualRouteSnippet(componentName, resolved.routes, sandboxed, hostPorts),
         manualConfigPlacement: 'inside_primary_site_block',
         message: 'Zylos-managed Caddy is not available. HTTP routes were not configured automatically.',
         notice: routeNotice(resolved, 'manual'),
@@ -485,7 +569,7 @@ export function applyCaddyRoutes(componentName, httpRoutes, deps = {}) {
     // content through EOF or touch another component's marker prefix.
     const content = stripMarkerBlocks(original, inspection.blocks);
     const isUpdate = inspection.blocks.length > 0;
-    const markedBlock = generateManualRouteSnippet(componentName, resolved.routes, sandboxed);
+    const markedBlock = generateManualRouteSnippet(componentName, resolved.routes, sandboxed, hostPorts);
 
     // Insert into the first (Zylos-managed) site block.
     const primaryBrace = findPrimaryBlockEnd(content);

@@ -2,13 +2,17 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { READY_TIMEOUT_MS } from '../../comm-bridge/scripts/c4-config.js';
 import { loadCoreModule } from './core-modules.js';
+const { launcherProcess } = await loadCoreModule('launcher-process.js');
 const { assertSessionGroup, sessionGroupRunRoot } = await loadCoreModule('session-group-paths.js');
+
+const LAUNCH_RESERVATION_MAX_AGE_MS = 10 * 60 * 1000;
 
 /** Reconcile persistent running identities; scene snapshots only exclude live groups. */
 export class SupervisorRunEndings {
   constructor({ db, readIdentity, env, alert, diagnostic, reportError = () => {}, now = Date.now,
     readFile = fs.readFile, isObservable = () => true }) {
     Object.assign(this, { db, readIdentity, env, alert, diagnostic, reportError, now, readFile, isObservable });
+    this.firstDeadObservation = new Map();
     this.failures = new Map();
     this.globalFailure = null;
     this.shortRuns = new Map();
@@ -102,29 +106,69 @@ export class SupervisorRunEndings {
   }
 
   async prune(context, deferred = false) {
-    let slots, fences;
-    try { slots = await this.db.listSlotOccupancy(); }
+    let slots, fences, records;
+    try {
+      slots = await this.db.listSlotOccupancy();
+      records = await this.db.listSessionRuns();
+    }
     catch (cause) { this.reportReadFailure(cause); return false; }
     this.syncFailures(slots);
     try { fences = await this.db.listDrainFences(); }
     catch (cause) { this.reportReadFailure(cause); await this.pruneHeld(); this.notifyPending(slots); return false; }
     const orphans = [];
-    for (const row of slots) {
+    const expiredReservations = new Map();
+    const byGroup = new Map(records.map(row => [row.sessionGroup, row]));
+    const deadKeys = new Set();
+    const launcherStatuses = new Map();
+    const now = this.now();
+    for (const record of records) {
+      if (record.phase !== 'launching') continue;
+      const status = launcherProcess.status(record);
+      launcherStatuses.set(record.sessionGroup, status);
+      if (status !== 'dead') continue;
+      const key = JSON.stringify([record.sessionGroup, record.runId, record.bootId, record.pid, record.startedAt]);
+      deadKeys.add(key);
+      if (!this.firstDeadObservation.has(key)) this.firstDeadObservation.set(key, now);
+    }
+    for (const key of this.firstDeadObservation.keys()) {
+      if (!deadKeys.has(key)) this.firstDeadObservation.delete(key);
+    }
+    const origin = byGroup.get('origin');
+    for (const row of origin ? [...slots, { ...origin, state: 'running' }] : slots) {
       const group = row.sessionGroup;
       if (row.state !== 'running') continue;
+      const record = byGroup.get(group);
+      const matching = record?.runId === row.runId ? record : null;
+      const ageMs = matching?.phase === 'launching' ? now - matching.createdAt * 1000 : 0;
+      const expired = ageMs >= LAUNCH_RESERVATION_MAX_AGE_MS;
+      if (matching?.phase === 'launching' && !expired) {
+        const key = JSON.stringify([group, matching.runId, matching.bootId, matching.pid, matching.startedAt]);
+        const first = this.firstDeadObservation.get(key);
+        if (first === undefined || now - first < 30_000) continue;
+      }
       if (!this.isObservable(group) || fences.some(fence => fence.sessionGroup === '*' || fence.sessionGroup === group)) continue;
       if (this.scenePresent(context, group)) { if (!deferred) this.clearFailure(group); continue; }
       const failure = this.failures.get(group);
       if (failure && this.now() - failure.since < 60000) continue;
       try {
         const fresh = await this.readIdentity(group);
-        if (fresh?.present === false) orphans.push({ sessionGroup: group, runId: row.runId });
+        if (fresh?.present === false) {
+          const { phase, bootId, pid, startedAt } = matching ?? {};
+          orphans.push({ sessionGroup: group, runId: row.runId, ...(phase === 'launching' && { phase, bootId, pid, startedAt }) });
+          if (expired) expiredReservations.set(group, {
+            event: 'launch_reservation_expired', session_group: group, run_id: row.runId, age_ms: ageMs,
+            launcher_status: launcherStatuses.get(group),
+            message: 'A launch reservation reached 10 minutes without a tmux session and was cleared. The next message will start a new session.',
+          });
+        }
         else if (fresh?.present === true && !deferred) this.clearFailure(group);
       } catch { /* Unobservable tmux is not evidence of absence and preserves timing. */ }
     }
     try {
       const result = await this.db.pruneSlots({ orphans, minAgeSeconds: READY_TIMEOUT_MS / 1000 });
       for (const row of result.deletedOrphans) {
+        const expired = expiredReservations.get(row.sessionGroup);
+        if (expired?.run_id === row.runId) this.notify('', expired, true);
         const failure = this.failures.get(row.sessionGroup);
         if (failure?.runId === row.runId && this.now() - failure.since >= 60000) {
           this.notify('', { event: 'run_ending_reconciliation_failed', session_group: row.sessionGroup,

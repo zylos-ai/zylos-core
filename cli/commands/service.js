@@ -13,7 +13,7 @@ import path from 'node:path';
 import { ZYLOS_DIR, SKILLS_DIR, readZylosConfigOrThrow } from '../lib/config.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
 import { commandExists } from '../lib/shell-utils.js';
-import { deletePm2Process, filteredComponentServices, getCoreEcosystemPath, restartFromEcosystem, restartManagedProcess } from '../lib/pm2.js';
+import { componentServiceNames, deletePm2Process, getCoreEcosystemPath, restartFromEcosystem, restartManagedProcess } from '../lib/pm2.js';
 import { alertTargetNotice, formatAlertTargetNotice } from '../lib/alert-target-notice.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 
@@ -201,8 +201,8 @@ export async function startServices() {
   const ecosystemPath = getCoreEcosystemPath();
   if (fs.existsSync(ecosystemPath)) {
     try {
-      // PM2 merges the old environment when an ecosystem app already exists.
-      for (const name of filteredComponentServices(ecosystemPath)) deletePm2Process(name);
+      // PM2 can retain the old executable path and environment for existing apps.
+      for (const name of componentServiceNames(ecosystemPath)) deletePm2Process(name);
       execSync(`${shellTool('pm2')} start "${ecosystemPath}"`, { stdio: 'pipe', env: systemSendEnvironment() });
       await stopSandboxGatewayIfIdle(ZYLOS_DIR, { persist: false });
       savePm2ProcessList({save: () => execSync(`${shellTool('pm2')} save 2>/dev/null`, { stdio: 'pipe' })});

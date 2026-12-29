@@ -39,7 +39,7 @@ test('installing a sandbox component does not publish a route without a grant', 
   const original = site();
   fs.writeFileSync(caddyfile, original);
   const cli = new URL('../cli/zylos.js', import.meta.url);
-  const result = spawnSync(process.execPath, [cli.pathname, 'add', source, '--yes', '--json'], {
+  const result = spawnSync(process.execPath, ['--import', new URL('../cli/lib/__tests__/helpers/mock-sandbox-probe.js', import.meta.url).href, cli.pathname, 'add', source, '--yes', '--json'], {
     env, encoding: 'utf8', timeout: 10000,
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -63,12 +63,19 @@ function reconcileExistingRoute({ name, caddyfile, source, env }) {
 }
 
 for (const invalidProfile of [false, true]) {
-  test(invalidProfile ? 'upgrade removes managed routes when the sandbox profile is unreadable' :
-    'upgrade route reconciliation removes a sandbox route without a grant', t => {
+  test(invalidProfile ? 'upgrade keeps a Host port record without publishing routes when the sandbox profile is unreadable' :
+    'upgrade keeps a Host port record without publishing sandbox routes without a grant', t => {
     const fixture = sandboxCaddyFixture(t);
     if (invalidProfile) fs.writeFileSync(fixture.profileFile, '{');
-    assert.equal(reconcileExistingRoute(fixture).caddy.action, 'removed');
-    assert.equal(inspectCaddyRouteMarkers(fs.readFileSync(fixture.caddyfile, 'utf8'), fixture.name).blocks.length, 0);
+    assert.equal(reconcileExistingRoute(fixture).caddy.action, 'updated');
+    const content = fs.readFileSync(fixture.caddyfile, 'utf8');
+    const { blocks } = inspectCaddyRouteMarkers(content, fixture.name);
+    assert.equal(blocks.length, 1);
+    const lines = blocks[0].lines.join('\n');
+    const record = /^\s*# zylos-host-ports (.+)$/m.exec(lines);
+    assert.ok(record, 'expected a Host port record');
+    assert.deepEqual(JSON.parse(record[1]), { '/example/*': 18081 });
+    assert.doesNotMatch(lines, /^\s*(?:handle|redir|reverse_proxy)\b/m);
   });
 }
 

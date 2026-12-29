@@ -2,11 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { configLockArgs, detectConfigLockCapability } from '../config-lock.js';
-import { validateSandboxName } from './profile.js';
+import { validateSandboxName } from './profile-storage.js';
 import { ensurePrivateDirectory, readBootId, readProcStat } from './run-record.js';
+import { operationIsInProgress, read as readComponentOperation } from './component-operation.js';
 
 export const UPGRADE_IN_PROGRESS = 'UPGRADE_IN_PROGRESS';
 export const UPGRADE_BLOCKED_EXIT = 75;
+
+export function isComponentBusy(code) {
+  return code === UPGRADE_IN_PROGRESS || code === 'operation_in_progress';
+}
 
 export function upgradeInProgress() {
   return Object.assign(new Error('Component upgrade in progress (UPGRADE_IN_PROGRESS)'), {
@@ -29,7 +34,18 @@ export function upgradeOwnerIsLive(transaction, { boot = readBootId, stat = read
   }
 }
 
-export function assertComponentAdmission(root, name, opId, { parentPid = process.ppid, id } = {}) {
+export function assertComponentAdmission(root, name, opId, { operationId = opId, ...runner } = {}) {
+  if (!/^[a-z0-9][a-z0-9._-]{0,95}$/.test(name)) return;
+  const operation = readComponentOperation(root, name);
+  const ownsOperation = operation?.opId === operationId && typeof operationId === 'string';
+  if (operationIsInProgress(operation) && !ownsOperation) {
+    throw Object.assign(new Error('Component operation in progress'), { code: 'operation_in_progress', status: 409 });
+  }
+  return assertTransactionAdmission(root, name, opId, runner);
+}
+
+// Runtime launches use transaction admission so the coordinator can restart the committed service.
+export function assertTransactionAdmission(root, name, opId, { parentPid = process.ppid, id } = {}) {
   const transaction = transactionFor(root, name, opId);
   if (!transaction) return;
   if (transaction.runId === id && typeof id === 'string' && transaction.ownerPid === parentPid &&

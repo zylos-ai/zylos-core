@@ -1,3 +1,4 @@
+import { assertComponentCoreVersion } from '../component-core-version.js';
 import { assertHostProvider, PROVIDER_HOST_MESSAGE } from '../providers.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,10 +8,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { isLocked } from '../lock.js';
 import { formatUpgradeField } from '../upgrade-failure.js';
 import { Worker } from 'node:worker_threads';
-import { assertComponentAdmission } from './admission.js';
+import { assertComponentAdmission, isComponentBusy } from './admission.js';
 import { rpcError } from './gateway-http.js';
-import { allows } from './policy.js';
-import { hashUpgradeProfile, previewComponentProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
+import { addedPermissions, applyPermissions, permissionGroups } from './permission-items.js';
+import { hashUpgradeProfile, previewComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
 import { hashComponentSourceTree, installStagedDependencies, readStagedSkill, removeComponentStaging } from './staging.js';
 import { commitComponentUpgrade } from './upgrade-transaction.js';
 import { sourceTreeSha256 } from './source-tree.mjs';
@@ -29,13 +30,6 @@ const approvalReasons = {
   declarations_changed: { en: 'Component declarations or lifecycle scripts changed.', zh: '组件声明或生命周期脚本有变更。' },
   script_hooks: { en: 'The upgrade includes hooks that run code.', zh: '升级包含会执行代码的钩子。' },
 };
-
-const permissionGroups = [
-  { kind: 'env', grant: 'env', label: 'Environment variable access' },
-  { kind: 'domain', grant: 'domains', label: 'Outbound network domain' },
-  { kind: 'route', grant: 'publicWeb', label: 'Public web route' },
-  { kind: 'dashboard', grant: 'dashboardApi', label: 'Dashboard API action' },
-];
 
 export async function notifyComponentUpgradeApproval(preview, { execute, notifyOwner }) {
   const { name, current, latest, opId, approval: { reasons, items } } = preview;
@@ -112,51 +106,6 @@ function installedUpgrade(root, name, automatic) {
   return { directory, profile, registration: registry[name] };
 }
 
-function additions(old, next) {
-  return next.filter(value => !old.some(existing => isDeepStrictEqual(existing, value)));
-}
-
-function addedPermissions(root, name, installed, staged, beforeSkill, afterSkill, current) {
-  const previous = previewComponentProfile(root, name, installed, beforeSkill);
-  const next = previewComponentProfile(root, name, staged, afterSkill);
-  const grants = {};
-  grants.env = additions(previous.requests.env, next.requests.env).filter(name => !current.env.allowNames.includes(name));
-  grants.domains = additions(previous.requests.domains, next.requests.domains)
-    .filter(domain => !allows(current, { source: 'network', key: domain.toLowerCase() }));
-  grants.publicWeb = additions(previous.requests.publicWeb, next.requests.publicWeb)
-    .filter(route => !current.publicWeb.enabled || !current.publicWeb.routes.includes(route));
-  const requestedDashboard = preview => preview.dashboardApi.filter(item => item.requested).map(({ action, scope }) =>
-    scope ? { action, scope } : { action });
-  grants.dashboardApi = additions(requestedDashboard(previous), requestedDashboard(next))
-    .filter(({ action, scope }) => !allows(current, { source: 'dashboardApi', key: action, scope }));
-
-  // With the owner's proxy resolution on, an approved listed domain is also resolved and reached by the upstream proxy.
-  // "*" never goes to the proxy (proxyResolves), so only a listed domain carries the mark.
-  const proxied = current.network.proxyResolve === true;
-  return permissionGroups.flatMap(({ kind, grant }) => grants[grant].map(value => {
-    const key = kind === 'dashboard' ? value.action + (value.scope ? `@${value.scope.channel}` : '') : value;
-    const proxyResolve = proxied && kind === 'domain' && value !== '*';
-    return { id: `${kind}:${key}`, kind, value, ...(proxyResolve && { proxyResolve }) };
-  }));
-}
-
-function applyPermissions(root, name, current, items) {
-  const grants = Object.fromEntries(permissionGroups.map(({ kind, grant }) =>
-    [grant, items.filter(item => item.kind === kind).map(item => item.value)]));
-  const profile = structuredClone(current);
-  profile.env.allowNames.push(...new Set(grants.env));
-  profile.network.allowDomains.push(...new Set(grants.domains));
-  if (grants.publicWeb.length) profile.publicWeb.enabled = true;
-  profile.publicWeb.routes = [...new Set([...profile.publicWeb.routes, ...grants.publicWeb])];
-  profile.dashboardApi.push(...grants.dashboardApi);
-  try {
-    return { targetProfile: validateComponentProfile(profile, { root, name }), grants };
-  } catch (error) {
-    if (error.code === 'INVALID_SANDBOX_PROFILE') throw rpcError(400, error.code);
-    throw error;
-  }
-}
-
 function scriptPath(directory, relative) {
   if (typeof relative !== 'string' || !relative || path.isAbsolute(relative) ||
       relative.split('/').some(part => !part || part === '.' || part === '..')) {
@@ -198,7 +147,9 @@ function upgradePlan(root, name, installed, staged, current) {
     !isDeepStrictEqual(before.hooks, after.hooks) || !isDeepStrictEqual(before.sandbox?.hooks, after.sandbox?.hooks) ||
     !isDeepStrictEqual(before.c4, after.c4) ||
     !isDeepStrictEqual(before.http_routes, after.http_routes) || !isDeepStrictEqual(before.bin, after.bin);
-  const items = addedPermissions(root, name, installed, staged, beforeSkill, afterSkill, current);
+  const beforePreview = previewComponentProfile(root, name, installed, beforeSkill);
+  const afterPreview = previewComponentProfile(root, name, staged, afterSkill);
+  const items = addedPermissions(beforePreview, afterPreview, current);
   const reasons = [];
   if (items.length) reasons.push('permissions_added');
   if (declarationChanged || !isDeepStrictEqual(previous, next)) reasons.push('declarations_changed');
@@ -208,8 +159,10 @@ function upgradePlan(root, name, installed, staged, current) {
       Object.hasOwn(c4, 'session_start_shards')) reasons.push('script_hooks');
   const service = afterLifecycle.service;
   if (service?.entry) scriptPath(staged, service.entry);
+  const permissions = applyPermissions(root, name, current, items);
+  permissions.targetProfile.mount.persistentHome ||= afterPreview.manifest.persistentHome;
   return {
-    ...applyPermissions(root, name, current, items), items, reasons,
+    ...permissions, items, reasons,
     preUpgrade: afterLifecycle.hooks?.['pre-upgrade'],
     postUpgrade: afterLifecycle.hooks?.['post-upgrade'],
     rollback: afterLifecycle.hooks?.rollback,
@@ -242,7 +195,7 @@ export function createComponentUpgrades(root, {
       });
     }
     const staged = await entries(stagingDirectory);
-    const pattern = /^([a-z0-9][a-z0-9._-]{0,95})-(upgrade-[0-9a-f-]{36})$/;
+    const pattern = /^([a-z0-9][a-z0-9._-]{0,95})-((?:upgrade|switch)-[0-9a-f-]{36})$/;
     const abandoned = [];
     for (const basename of staged) {
       const match = basename.match(pattern);
@@ -274,19 +227,21 @@ export function createComponentUpgrades(root, {
         assertComponentAdmission(root, name);
         removeComponentStaging(root, name, basename);
       } catch (error) {
-        if (error.code !== 'UPGRADE_IN_PROGRESS') throw error;
+        if (!isComponentBusy(error.code)) throw error;
       }
     }
   }
 
   function publicState(job) {
     const { name, opId, phase, failure, current, latest, binding, plan, expiresAt, caddy,
-      sessionShardsSync, hookApprovals } = job;
+      sessionShardsSync, hookApprovals, compatibilityFailure, commandEntryError } = job;
     return {
       name, opId, phase, failure, current, latest, binding, expiresAt,
+      ...compatibilityFailure,
       ...(failure === 'PROVIDER_HOST_REQUIRED' && { message: PROVIDER_HOST_MESSAGE }), ...(caddy && { caddy }),
       ...(sessionShardsSync && { sessionShardsSync }),
       ...(hookApprovals && { hookApprovals }),
+      ...(commandEntryError && { commandEntryError }),
       approval: plan?.reasons.length ? { reasons: plan.reasons, grants: plan.grants, items: plan.items,
         declined: job.declined,
         service: plan.serviceScript, preUpgrade: plan.preUpgrade, postUpgrade: plan.postUpgrade,
@@ -304,7 +259,7 @@ export function createComponentUpgrades(root, {
       assertComponentAdmission(root, job.name);
       removeComponentStaging(root, job.name, job.staged.staging);
     } catch (error) {
-      if (error.code !== 'UPGRADE_IN_PROGRESS') log('Component staging cleanup failed for ' + job.name);
+      if (!isComponentBusy(error.code)) log('Component staging cleanup failed for ' + job.name);
     }
     job.staged = undefined;
   }
@@ -339,9 +294,10 @@ export function createComponentUpgrades(root, {
 
   function fail(job, error, recovery) {
     const code = error.code || 'COMPONENT_UPGRADE_FAILED';
-    log('Component upgrade failed for ' + job.name + ' (' + code + ')');
+    const busy = isComponentBusy(code);
+    log('Component upgrade ' + (busy ? 'deferred' : 'failed') + ' for ' + job.name + ' (' + code + ')');
     finish(job, 'failed', code);
-    if (!recovery || !notifyFailure || code === 'UPGRADE_IN_PROGRESS') return;
+    if (!recovery || !notifyFailure || busy) return;
     const { rollback = 'none', rollbackDetail } = recovery;
     const failureCode = error.code || error.errors?.[0]?.code || code;
     const { name, current, latest } = job;
@@ -358,7 +314,8 @@ export function createComponentUpgrades(root, {
       assertComponentAdmission(root, job.name);
       checkEligibility(job);
       recovery = {};
-      await install({ root, name: job.name, staging: job.staged.staging, skill: job.staged.skill });
+      await install({ root, name: job.name, staging: job.staged.staging, skill: job.staged.skill,
+        domains: job.plan.targetProfile.network.allowDomains });
       const approvalsBefore = snapshotComponentHookApprovals(root, job.name);
       let expectedSourceTreeSha256 = null;
       try { expectedSourceTreeSha256 = sourceTreeSha256(job.staged.directory); }
@@ -372,14 +329,16 @@ export function createComponentUpgrades(root, {
         version: job.latest, source: job.source, downloadResult: job.staged.downloadResult,
       });
       job.caddy = result?.caddy;
+      job.commandEntryError = result?.commandEntryError;
       if (result?.status === 'upgraded' || result?.status === 'restart_pending') {
         job.hookApprovals = renewComponentHookApprovals(root, job.name, approvalsBefore, { expectedSourceTreeSha256 });
         job.sessionShardsSync = await syncSessionShards(root, syncRuntimeHooks, { upgradedComponent: job.name });
       }
       finish(job, result?.status === 'restart_pending' ? 'restart_pending' : 'upgraded');
-      if (job.phase === 'upgraded' && job.automatic && notifySuccess) {
-        const { name, current, latest } = job;
-        Promise.resolve().then(() => notifySuccess({ name, current, latest }))
+      if (job.automatic && notifySuccess && (job.phase === 'upgraded' || job.commandEntryError)) {
+        const { name, current, latest, commandEntryError } = job;
+        Promise.resolve().then(() => notifySuccess({ name, current, latest,
+          ...(commandEntryError && { commandEntryError }) }))
           .catch(() => log('Upgrade success notification failed for ' + name));
       }
     } catch (error) {
@@ -400,6 +359,12 @@ export function createComponentUpgrades(root, {
       if (result.failure) throw rpcError(502, result.failure);
       Object.assign(job, result);
       if (!job.staged) return finish(job, 'up_to_date');
+      try {
+        assertComponentCoreVersion(job.staged.directory);
+      } catch (error) {
+        job.compatibilityFailure = { message: error.message, ...error.details };
+        throw error;
+      }
       const { directory, profile, registration } = installedUpgrade(root, job.name, job.automatic);
       job.priorProfile = profile;
       job.priorProfileHash = hashUpgradeProfile(profile);
@@ -461,6 +426,7 @@ export function createComponentUpgrades(root, {
       if (declined.size) {
         const accepted = job.plan.items.filter(item => !declined.has(item.id));
         const permissions = applyPermissions(root, name, job.priorProfile, accepted);
+        permissions.targetProfile.mount.persistentHome = job.plan.targetProfile.mount.persistentHome;
         const targetProfileHash = hashUpgradeProfile(permissions.targetProfile);
         Object.assign(job.plan, permissions);
         job.binding = { ...job.binding, targetProfileHash };
