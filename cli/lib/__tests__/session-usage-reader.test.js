@@ -161,7 +161,8 @@ test('quota readers preserve old unstamped samples and reject unowned or pre-rep
   assert.equal(await live(A), null);
   assert.equal(await f.read(A), null);
   f.ready('two', 'r2', {});
-  f.write('two', 'r2', {}, T + 500, 40, T + 500);
+  // No capturedAt: a builtin sample falls back to its file time, which is still strictly newer than T.
+  f.write('two', 'r2', {}, undefined, 40, T + 500);
   assert.deepEqual(await live(), quota(40));
   assert.deepEqual((await f.read()).value, quota(40));
   assert.deepEqual((await f.read(undefined, [{ recordedAt: T, value: quota(45) }])).value, quota(40));
