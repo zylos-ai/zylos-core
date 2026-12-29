@@ -83,7 +83,8 @@ export function createConversationConfig({ document, t, request, identity, writa
     const text = current.draft
       ? launchConfigText(draft.launchConfig, { defaultRuntime: instance?.default_runtime, meta }, t)
       : startedText(row, config.state.value, detail(), t, meta);
-    summary.textContent = text;
+    // With nothing known about the engine or model the chip still names what it opens, not a bare dash.
+    summary.textContent = text === '—' ? t('chat.page.configChipUnknown') : text;
     button.title = text;
     button.setAttribute('aria-label', label + ' · ' + text);
     if (current.draft) {
@@ -101,7 +102,7 @@ export function createConversationConfig({ document, t, request, identity, writa
     const defaultRuntime = instance?.default_runtime;
     const notFound = SUPPORTED_RUNTIMES.filter(id => runtimeNotFound({ instance }, id));
     renderGroupConfig(desired, config, {
-      document, t, writable: writable(), defaultRuntime, notFound, rotationThreshold: row.rotationThreshold,
+      document, t, writable: writable(), defaultRuntime, notFound, rotationThreshold: row.rotationThreshold, cancelFirst: true,
       async onRecheck() {
         const selected = opening;
         try {

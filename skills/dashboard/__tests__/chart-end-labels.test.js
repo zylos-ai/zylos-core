@@ -147,3 +147,165 @@ test('hidden lines get no end label and leave their space to the visible ones', 
   const visible = drawEndLabels(block, { pixel, hidden: new Set([1]) }).filter(call => call.op === 'fillText');
   assert.deepEqual(visible.map(label => [label.text, label.y]), [['50', 113.5], ['48', 128.5]]);
 });
+
+// Real Chart.js layout on a recording canvas. Text width is estimated per character (CJK 1em, space 0.3em, other
+// 0.6em), so these tests check where Chart.js and the plugin place text relative to each other, not real font metrics.
+const { Chart, registerables } = await import('chart.js');
+Chart.register(...registerables);
+
+function emWidth(text, font) {
+  const size = Number(/([\d.]+)px/.exec(font)[1]);
+  return [...text].reduce((sum, char) => sum + size * (/[\u2e80-\u9fff\uff00-\uffef]/.test(char) ? 1 : char === ' ' ? 0.3 : 0.6), 0);
+}
+
+function recordingCanvas(width, height) {
+  const texts = [], stack = [];
+  let matrix = [1, 0, 0, 1, 0, 0];
+  const apply = ([a, b, c, d, e, f], x, y) => [a * x + c * y + e, b * x + d * y + f];
+  const multiply = ([a, b, c, d, e, f], [A, B, C, D, E, F]) => [a * A + c * B, b * A + d * B, a * C + c * D, b * C + d * D, a * E + c * F + e, b * E + d * F + f];
+  const state = { font: '10px sans-serif', textAlign: 'start', textBaseline: 'alphabetic' };
+  const methods = {
+    save() { stack.push([matrix, { ...state }]); },
+    restore() { if (stack.length) { const [saved, savedState] = stack.pop(); matrix = saved; Object.assign(state, savedState); } },
+    setTransform(a, b, c, d, e, f) { matrix = [a, b, c, d, e, f]; },
+    resetTransform() { matrix = [1, 0, 0, 1, 0, 0]; },
+    translate(x, y) { matrix = multiply(matrix, [1, 0, 0, 1, x, y]); },
+    rotate(angle) { matrix = multiply(matrix, [Math.cos(angle), Math.sin(angle), -Math.sin(angle), Math.cos(angle), 0, 0]); },
+    scale(x, y) { matrix = multiply(matrix, [x, 0, 0, y, 0, 0]); },
+    measureText(text) { return { width: emWidth(String(text), state.font) }; },
+    createLinearGradient: () => ({ addColorStop() {} }),
+    getLineDash: () => [],
+    fillText(text, x, y) {
+      text = String(text);
+      const width = emWidth(text, state.font), size = Number(/([\d.]+)px/.exec(state.font)[1]);
+      const left = state.textAlign === 'right' || state.textAlign === 'end' ? x - width : state.textAlign === 'center' ? x - width / 2 : x;
+      const top = state.textBaseline === 'middle' ? y - size / 2 : state.textBaseline === 'top' ? y : state.textBaseline === 'bottom' ? y - size : y - size * 0.8;
+      const corners = [[left, top], [left + width, top], [left, top + size], [left + width, top + size]].map(([px, py]) => apply(matrix, px, py));
+      const xs = corners.map(point => point[0]), ys = corners.map(point => point[1]);
+      texts.push({ text, font: state.font, left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) });
+    }
+  };
+  const ctx = new Proxy(state, {
+    get: (target, prop) => prop in methods ? methods[prop] : prop in target ? target[prop] : prop === 'canvas' ? canvas : () => {},
+    set: (target, prop, value) => { target[prop] = value; return true; }
+  });
+  const canvas = { width, height, getContext: () => ctx };
+  return { canvas, texts };
+}
+
+function renderChart(block, width, { height = 220, palette = {} } = {}) {
+  const { canvas, texts } = recordingCanvas(width, height);
+  const config = conversationChartConfig(block, { locale: 'en-US', ...palette });
+  const chart = new Chart(canvas, config);
+  const drawn = () => {
+    texts.length = 0;
+    chart.draw();
+    return texts.slice();
+  };
+  return { chart, drawn, width };
+}
+
+const endLabelFont = text => /^600 12px/.test(text.font);
+const tickFont = text => /\b11\.5px/.test(text.font);
+// Text drawn within an axis's box (x-axis ticks at the plot's corners lie below it).
+const inside = (text, scale) => (text.left + text.right) / 2 >= scale.left && (text.left + text.right) / 2 <= scale.right
+  && (text.top + text.bottom) / 2 >= scale.top && (text.top + text.bottom) / 2 <= scale.bottom;
+
+function twoUnits({ yLabel, spend = [120, 250, 298], runs = [10, 22, 30] } = {}) {
+  const points = values => values.map((y, index) => ({ x: index * 5, y }));
+  return { type: 'time_series', data: { xType: 'number', ...(yLabel ? { yLabel } : {}),
+    series: [{ key: 'spend', label: '花费', unit: 'USD', points: points(spend) }, { key: 'runs', label: '次数', unit: '次', points: points(runs) }] } };
+}
+
+function assertWithinCanvas(texts, width) {
+  for (const text of texts) assert.ok(text.left >= -0.5 && text.right <= width + 0.5, `"${text.text}" spans ${text.left}..${text.right} on a ${width}px canvas`);
+}
+
+for (const width of [680, 334]) {
+  test(`end labels sit between the plot and the right-hand axis of a two-unit chart (${width}px)`, () => {
+    const { chart, drawn } = renderChart(twoUnits(), width);
+    const texts = drawn(), y1 = chart.scales.y1;
+    const labels = texts.filter(endLabelFont), ticks = texts.filter(text => tickFont(text) && inside(text, y1));
+    assert.deepEqual(labels.map(label => label.text).sort(), ['298 USD', '30 次']);
+    assert.ok(ticks.length >= 2, 'the right-hand axis draws its ticks');
+    // The fixture's lines end on the plot's right edge, the worst case for the labels.
+    assert.ok(Math.abs(chart.getDatasetMeta(0).data.at(-1).x - chart.chartArea.right) < 0.5);
+    const tickLeft = Math.min(...ticks.map(text => text.left));
+    for (const label of labels) assert.ok(label.right + 4 <= tickLeft, `"${label.text}" ends at ${label.right}, ticks start at ${tickLeft}`);
+    // The room is not taken from the canvas edge: every text, the outermost ticks included, stays on the canvas.
+    assertWithinCanvas(texts, width);
+    assert.equal(chart.options.layout.padding.right, 0);
+    chart.destroy();
+  });
+}
+
+test('a narrow two-unit chart keeps the left axis title clear of its ticks', () => {
+  // 320px: the end label room no longer narrows Chart.js's cap on every y axis, so the left axis fits its title and ticks.
+  const { chart, drawn } = renderChart(twoUnits({ yLabel: 'Cost' }), 320);
+  const texts = drawn(), y = chart.scales.y;
+  const title = texts.find(text => text.text === 'Cost · USD');
+  const ticks = texts.filter(text => tickFont(text) && text !== title && inside(text, y));
+  assert.ok(title, 'the left axis draws its title');
+  assert.ok(ticks.length >= 2, 'the left axis draws its ticks');
+  assert.ok(title.right <= Math.min(...ticks.map(text => text.left)), `title ends at ${title.right}`);
+  assertWithinCanvas(texts, 320);
+  chart.destroy();
+});
+
+test('axis titles of a multi-unit chart only repeat the unit when the ticks do not show it', () => {
+  const titles = block => Object.entries(conversationChartConfig(block, {}).options.scales)
+    .filter(([id]) => id !== 'x').map(([, scale]) => scale.title.display ? scale.title.text : null);
+  assert.deepEqual(titles(twoUnits()), [null, null]);
+  assert.deepEqual(titles(twoUnits({ yLabel: 'Cost' })), ['Cost · USD', 'Cost · 次']);
+  const duration = twoUnits();
+  duration.data.format = { style: 'duration' };
+  assert.deepEqual(titles(duration), ['USD', '次']);
+  // Time-series bars print the unit on their ticks the same way.
+  const bars = twoUnits();
+  bars.data.xType = 'category';
+  for (const series of bars.data.series) series.points = series.points.map((point, index) => ({ ...point, x: `w${index}` }));
+  assert.deepEqual(titles(bars), [null, null]);
+  const single = { type: 'time_series', data: { xType: 'number', yLabel: 'Cost', yUnit: 'USD', series: [series('a', [1, 2])] } };
+  assert.deepEqual(titles(single), ['Cost']);
+});
+
+test('a one-unit line chart keeps the end label room as right padding', () => {
+  const block = { type: 'time_series', data: { xType: 'number', yUnit: 'USD', series: [series('a', [1, 298]), series('b', [1, 30])] } };
+  const { chart, drawn } = renderChart(block, 334);
+  const texts = drawn();
+  assert.equal(chart.options.layout.padding.right, Math.ceil(emWidth('298 USD', '600 12px x') + 14));
+  assert.equal(chart.scales.y1, undefined);
+  assert.deepEqual(texts.filter(endLabelFont).map(label => label.text), ['298 USD', '30 USD']);
+  assertWithinCanvas(texts, 334);
+  chart.destroy();
+});
+
+test('the room right of the plot follows the visible end labels on every update', () => {
+  const block = twoUnits({ spend: [120, 250, 12345678] });
+  const { chart, drawn } = renderChart(block, 680);
+  const room = () => {
+    const y1 = chart.scales.y1, ticks = drawn().filter(text => tickFont(text) && inside(text, y1));
+    return Math.round(Math.min(...ticks.map(text => text.left)) - y1.left - 8);
+  };
+  const labelRoom = text => Math.ceil(emWidth(text, '600 12px x') + 14);
+  const wide = labelRoom('12,345,678 USD'), narrow = labelRoom('30 次');
+  assert.equal(room(), wide);
+  // Hiding the only line on the right-hand axis keeps the room there, sized for the line still shown.
+  chart.setDatasetVisibility(1, false); chart.update('none');
+  assert.equal(room(), wide);
+  chart.setDatasetVisibility(1, true); chart.setDatasetVisibility(0, false); chart.update('none');
+  assert.equal(room(), narrow);
+  chart.setDatasetVisibility(0, true); chart.update('none');
+  assert.equal(room(), wide);
+  // A theme or language change replaces the options; the room is sized for the labels in the new language.
+  const indian = labelRoom('1,23,45,678 USD');
+  assert.notEqual(indian, wide);
+  chart.options = conversationChartConfig(block, { locale: 'en-IN', text: '#d0d7de' }).options;
+  chart.update('none');
+  assert.equal(room(), indian);
+  // Once no line has a last value there is no label and the room is gone.
+  for (const dataset of chart.data.datasets) for (const point of dataset.data) point.y = null;
+  chart.update('none');
+  assert.equal(room(), 0);
+  chart.destroy();
+});

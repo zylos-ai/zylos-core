@@ -227,7 +227,7 @@ async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlag
     process.exit(1);
   }
 
-  if (branch && !gitTarget && resolved.source?.type !== 'github-release') {
+  if (branch && !gitTarget && !resolved.registryMiss && resolved.source?.type !== 'github-release') {
     if (jsonOutput) {
       console.log(JSON.stringify({
         action: 'add', component: target, success: false,
@@ -240,15 +240,22 @@ async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlag
     process.exit(1);
   }
 
-  if (!gitTarget && !resolved.repo && !resolved.source) {
-    const message = resolved.resolutionError || `Unknown component: ${target}`;
+  if (resolved.registryMiss || (!gitTarget && !resolved.repo && !resolved.source)) {
+    const hints = [];
+    if (resolved.registryMiss) {
+      hints.push('If it is on GitHub, use the full name: zylos add <owner>/<repo>');
+      if (resolved.registryError) {
+        hints.push(`Could not load the remote component registry (${resolved.registryError}); checked the local component list only.`);
+      }
+    }
+    const message = resolved.resolutionError || [`Unknown component: ${target}`, ...hints].join('\n');
     if (jsonOutput) {
       console.log(JSON.stringify({
         action: 'add_check', component: target, success: false,
         error: resolved.resolutionError ? 'invalid_local_source' : 'not_found', message,
         reply: resolved.resolutionError
           ? message
-          : `Component "${target}" not found. Use "search <keyword>" to find available components.`,
+          : [`Component "${target}" not found. Use "search <keyword>" to find available components.`, ...hints].join('\n'),
       }, null, 2));
     } else {
       console.error(error(message));

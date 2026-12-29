@@ -13,7 +13,7 @@ import test from 'node:test';
 import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAddresses } from '../sandbox/egress.js';
 import { atomicJson, openDeniedStore } from '../sandbox/denied-store.js';
 import { sandboxCommand } from '../../commands/sandbox.js';
-import { gatewayRequest, reloadSandboxGateway, restartSandboxGateway } from '../sandbox/gateway-client.js';
+import { gatewayExited, gatewayRequest, reloadSandboxGateway, restartSandboxGateway } from '../sandbox/gateway-client.js';
 import { dashboardRequestDecision, explicitSingleSession } from '../sandbox/dashboard-policy.js';
 import { dashboardBackend } from '../sandbox/gateway-backends.js';
 import { recoverSandboxRuns } from '../sandbox/gateway-recovery.js';
@@ -119,6 +119,30 @@ test('reload distinguishes confirmed process exit from an unconfirmed transport 
   const root = await fixture(t);
   assert.equal((await reloadSandboxGateway(root, undefined, { exited: async () => true })).reason, 'GATEWAY_UNREACHABLE');
   assert.equal((await reloadSandboxGateway(root, undefined, { exited: async () => false })).reason, 'GATEWAY_RELOAD_TIMEOUT');
+});
+
+test('reload reads the PM2 list to tell an absent gateway from an unconfirmed one', async t => {
+  const root = await fixture(t);
+  const row = (name, status, pid = 0) => ({ name, pid, pm2_env: { status } });
+  const notice = '[PM2] Spawning PM2 daemon with pm2_home=/tmp/pm2\n[PM2] PM2 Successfully daemonized\n';
+  const cases = [
+    ['an empty list', '[]', 'GATEWAY_UNREACHABLE'],
+    ['only unrelated processes', JSON.stringify([row('c4-dispatcher', 'online', 42)]), 'GATEWAY_UNREACHABLE'],
+    ['a stopped gateway', JSON.stringify([row('sandbox-gateway', 'stopped')]), 'GATEWAY_UNREACHABLE'],
+    ['an errored gateway', JSON.stringify([row('sandbox-gateway', 'errored')]), 'GATEWAY_UNREACHABLE'],
+    ['an online gateway', JSON.stringify([row('sandbox-gateway', 'online', 42)]), 'GATEWAY_RELOAD_TIMEOUT'],
+    ['two gateway entries', JSON.stringify([row('sandbox-gateway', 'stopped'), row('sandbox-gateway', 'stopped')]), 'GATEWAY_RELOAD_TIMEOUT'],
+    ['a daemon notice before an empty list', notice + '[]', 'GATEWAY_UNREACHABLE'],
+    ['only a daemon notice', notice, 'GATEWAY_RELOAD_TIMEOUT'],
+    ['malformed JSON', '[{"name":', 'GATEWAY_RELOAD_TIMEOUT'],
+    ['an unnamed row', '[{}]', 'GATEWAY_RELOAD_TIMEOUT'],
+    ['a failed PM2 command', new Error('pm2 failed'), 'GATEWAY_RELOAD_TIMEOUT'],
+  ];
+  for (const [label, output, reason] of cases) {
+    const runPm2 = async () => { if (output instanceof Error) throw output; return { stdout: output }; };
+    const result = await reloadSandboxGateway(root, undefined, { exited: () => gatewayExited({ runPm2 }) });
+    assert.deepEqual(result, { status: 503, error: 'GATEWAY_RELOAD_FAILED', reason }, label);
+  }
 });
 
 async function runFixture(t, root) {

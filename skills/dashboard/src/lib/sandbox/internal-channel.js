@@ -28,6 +28,7 @@ const COMPONENT_HEADER = 'x-zylos-component';
 const HEADER_PREFIX = 'x-zylos-sandbox-';
 const ACTION = /^[a-z][a-zA-Z0-9]*(?:[._-][a-zA-Z0-9]+)*$/;
 const KNOWN_ACTIONS = new Set(DASHBOARD_API_ACTIONS);
+const hostAcceptedAt = new WeakMap();
 
 /** Drop every X-Zylos-Sandbox-* header from a request that did not arrive on the internal socket. */
 export function stripSandboxHeaders(req) {
@@ -304,7 +305,7 @@ export function createHostComponentHandler(handlers, { resolve, admit, track = (
         }
         const grant = fullComponentGrant(req.method, req.url, grants);
         if (grant) {
-          const peer = await checkPeer(req.socket, identity.name);
+          const peer = await checkPeer(req.socket, identity.name, hostAcceptedAt.get(req.socket));
           if (!identity.stale?.()) return routeFull(req, res, identity, grant, { main, root, track }, peer);
         }
         if (!identity.stale?.()) { context = hostContext(identity.name, identity.dashboardApi); break; }
@@ -370,7 +371,7 @@ async function clearStaleSocket(file) {
   fs.unlinkSync(file);
 }
 
-async function listenOwnerSocket(directory, file, handler, upgrade) {
+async function listenOwnerSocket(directory, file, handler, upgrade, onConnection) {
   if (Buffer.byteLength(file) > 107) throw Object.assign(new Error('The internal socket path is too long'), { code: 'socket_path_too_long' });
   ownerOnlyDirectory(directory);
   await clearStaleSocket(file);
@@ -380,6 +381,7 @@ async function listenOwnerSocket(directory, file, handler, upgrade) {
       else if (!res.writableEnded) res.end();
     });
   });
+  if (onConnection) server.prependListener('connection', onConnection);
   server.on('upgrade', upgrade ?? ((_req, socket) => socket.destroy()));
   server.on('clientError', (_error, socket) => socket.destroy());
   const { listenPrivate } = await loadCoreModule('private-socket.js');
@@ -400,7 +402,8 @@ export function listenSandboxInternal(zylosDir, handler) {
  * Listen on ~/zylos/sock/dashboard.sock for host components, on the same terms as the internal socket. Core never
  * mounts this directory into a sandbox, so only host processes reach it. The handler may upgrade the STT stream route.
  */
-export function listenHostComponent(zylosDir, handler) {
+export function listenHostComponent(zylosDir, handler, { platform = process.platform } = {}) {
   const directory = path.join(zylosDir, 'sock');
-  return listenOwnerSocket(directory, path.join(directory, HOST_SOCKET), handler, handler.upgrade);
+  const onConnection = platform === 'darwin' ? socket => hostAcceptedAt.set(socket, Date.now() * 1000) : undefined;
+  return listenOwnerSocket(directory, path.join(directory, HOST_SOCKET), handler, handler.upgrade, onConnection);
 }

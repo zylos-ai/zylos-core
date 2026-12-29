@@ -1071,7 +1071,13 @@ path, permission, status and duration in milliseconds. Rotation at 10 MiB keeps 
 
 Full-access requests require a matching local process. On the host socket the peer is the component. On the internal socket the peer is Core's `sandbox-gateway` PM2 app, which carries an empty `ZYLOS_COMPONENT` value and forwards the sandbox identity. Own-channel requests keep their existing peer-check behavior. A program able to change component code or its launch configuration and restart it remains outside this check.
 
-Dashboard matches the Unix connection to a single holder using Linux `/proc` and `ss -xpnH` (iproute2). The holder must be a single online Node.js fork-mode PM2 process. Dashboard compares the kernel start time with PM2's launch time and requires `--disable-sigusr1` in PM2's Node arguments. It also checks the current process command line and Node options for inspector flags. PM2 can rewrite the process title, so the title marker is advisory. A missing or mismatched record allows a refresh once per identity every five seconds. Successful peer checks are cached per connection. The sandbox gateway opens a fresh upstream connection for each request.
+On Linux, Dashboard uses `/proc` and `ss -xpnH` (iproute2) to identify the sole holder of the connection. It matches that process to a single online Node.js fork-mode PM2 app, compares the kernel start time with PM2's launch time, and requires `--disable-sigusr1` in PM2's Node arguments. It checks PM2's Node arguments, the process command line, and the process's actual Node options in `/proc/<pid>/environ` for debug flags. PM2 can rewrite the process title, so the title marker is advisory. A missing or mismatched record allows a refresh once per identity every five seconds. Successful peer checks are cached per connection. The sandbox gateway uses Linux and opens a fresh upstream connection for each request.
+
+On macOS, Dashboard uses system Perl to read the kernel's PID for the process that most recently operated on the client side of the connection. It reads the PID and process start time twice, requires complete argument data, and matches the PID, Node executable, and start time to one online PM2 Node fork. The process must have started before Dashboard accepted the connection. Dashboard takes fresh kernel evidence on every full-access request. A missing or mismatched PM2 record allows a refresh once per identity every five seconds. The first lookup that finds the peer PID leaves this refresh available. Dashboard takes new kernel evidence after a PM2 refresh. Kernel evidence collection has been verified on Apple Silicon. Intel is unverified, and failed evidence collection returns HTTP 403.
+
+On a shared macOS connection, several processes can hold the socket, and Dashboard cannot attribute the request bytes to one of those holders. The start-time comparison reduces PID reuse risk, with a remaining window before Dashboard records acceptance and a dependency on the wall clock.
+
+macOS relies on the matching PM2 record to represent the startup configuration. It checks `node_args`, `NODE_OPTIONS`, and `PM2_NODE_OPTIONS` from that record, requires `--disable-sigusr1` in `node_args`, and checks kernel argv for additional evidence. Kernel argv can be rewritten. PID and start time associate the record with the process instance. The flag check covers Node arguments and options supplied through that PM2 record, so flags can be missed if the record differs from the actual launch. Core's generated launch configuration does not use Node configuration files. Changes to the PM2 daemon environment or other launch configuration, such as adding a Node configuration file, fall outside this guarantee.
 
 An unavailable or failed check returns HTTP 403. The audit entry includes the reason and any available peer PID and executable. Common reasons and remedies follow.
 
@@ -1079,11 +1085,13 @@ For entries without an explicit interpreter, Core adds the Node flag to `.js`, `
 
 | Reason | What to check |
 | --- | --- |
-| `linux_required`, `ss_or_socket_unavailable`, `process_unverifiable` | Use Linux with readable procfs, `ss` and `getconf`. The check also fails if a tool times out. |
+| `linux_required` | Use Linux, or macOS for a host component on `dashboard.sock`. |
+| `ss_or_socket_unavailable`, `process_unverifiable` | On Linux, check that procfs is readable and that `ss` and `getconf` are available. A tool timeout also causes a refusal. |
+| `macos_peer_unavailable` | On macOS, check that system Perl is available and can read the required peer and process data. A timeout or incomplete result also causes a refusal. |
 | `pm2_unavailable`, `single_pm2_node_fork_required`, `not_node` | Check PM2 availability and use one direct Node.js service. Shell wrappers, cluster mode and multiple online apps for the same component cannot use full access. |
-| `single_peer_required`, `peer_pid_mismatch`, `start_time_mismatch`, `peer_changed` | Open a fresh connection directly from the component's current main process. A child or a shared socket fails the initial check. |
+| `single_peer_required`, `peer_pid_mismatch`, `start_time_mismatch`, `peer_changed` | Open a fresh connection directly from the component's current main process. Linux also requires a single holder. |
 | `node_entry_requires_interpreter` | Use a `.js`, `.cjs` or `.mjs` entry or set the interpreter explicitly to `node`. Regenerate the PM2 configuration and restart the service. |
-| `unsafe_node_flags` with a restart instruction | Restart the component from the regenerated ecosystem with `--disable-sigusr1`. Remove inspector flags from Node arguments and `NODE_OPTIONS`. |
+| `unsafe_node_flags` with a restart instruction | Restart the component from the regenerated ecosystem with `--disable-sigusr1`. Remove debug flags from Node arguments, `NODE_OPTIONS`, and `PM2_NODE_OPTIONS`. |
 
 Dashboard rechecks grants after a profile save. While requests are open it also watches the component
 profile at 150 ms intervals for CLI changes. Losing a required grant closes the connection.
