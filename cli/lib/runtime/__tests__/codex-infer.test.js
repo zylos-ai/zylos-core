@@ -126,8 +126,8 @@ test('Codex background execution uses the same explicit credential provider as l
   }
 });
 
-test('Codex probes the saved address instead of the shared config address', async t => {
-  const { credentials } = await import('../codex/credentials.js');
+test('Codex cleans up failed link replacements and probes the saved address', async t => {
+  const { credentials, ensureCredentialLinks } = await import('../codex/credentials.js');
   const home = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'codex-credential-address-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const shared = path.join(home, '.codex');
@@ -135,8 +135,20 @@ test('Codex probes the saved address instead of the shared config address', asyn
   fs.mkdirSync(shared);
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(shared, 'config.toml'), 'openai_base_url="https://shared.invalid/v1"\n');
+  const configLink = path.join(dir, 'config.toml');
+  fs.symlinkSync(path.join(home, 'old-config.toml'), configLink);
+  const rename = fs.renameSync;
+  const failedRename = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === configLink) throw Object.assign(new Error('fixture rename denied'), { code: 'EACCES' });
+    return rename(from, to);
+  });
+  assert.throws(() => ensureCredentialLinks(dir, { HOME: home }), {
+    code: 'CREDENTIAL_UNAVAILABLE', reason: 'corrupt',
+  });
+  failedRename.mock.restore();
+  assert.deepEqual(fs.readdirSync(dir), ['config.toml']);
   credentials.store(dir, { secret: 'fixture key' }, { env: { HOME: home } });
-  assert.equal(fs.realpathSync(path.join(dir, 'config.toml')), path.join(shared, 'config.toml'));
+  assert.equal(fs.realpathSync(configLink), path.join(shared, 'config.toml'));
   assert.equal(fs.statSync(path.join(dir, 'auth.json')).mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['auth.json', 'config.toml', 'sessions']);
   const urls = [];
