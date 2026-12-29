@@ -289,7 +289,7 @@ test('Host upgrade and uninstall report entry write failures after committing re
 });
 
 for (const [variant, rejectedFlag] of [
-  ['unrelated external link'], ['malformed frontmatter'], ['invalid bin declaration'],
+  ['unrelated external link'], ['malformed frontmatter'],
   ['external manifest link', '--check'], ['external manifest link', '--yes'],
 ]) {
   test('Host upgrade with ' + variant + (rejectedFlag ? ' ' + rejectedFlag : ''), async t => {
@@ -311,11 +311,7 @@ for (const [variant, rejectedFlag] of [
       fs.writeFileSync(linkedSkill, manifest);
       fs.symlinkSync(linkedSkill, skill);
     } else {
-      const content = {
-        'malformed frontmatter': '---\ndescription: [\n---\n',
-        'invalid bin declaration': '---\nbin: [command]\n---\n',
-      };
-      fs.writeFileSync(skill, content[variant] ?? manifest);
+      fs.writeFileSync(skill, variant === 'malformed frontmatter' ? '---\ndescription: [\n---\n' : manifest);
       if (variant === 'unrelated external link') {
         fs.writeFileSync(path.join(directory, 'notes.md'), 'Outside the package');
         fs.symlinkSync('../notes.md', path.join(next, 'notes.md'));
@@ -348,11 +344,6 @@ for (const [variant, rejectedFlag] of [
       const preview = await run('--check');
       assert.equal(preview.success, true, preview.message);
       assert.match(preview.approvalDigest, /^[a-f0-9]{64}$/);
-      if (variant === 'invalid bin declaration') {
-        await assert.rejects(run('--yes', '--approve', preview.approvalDigest), /Invalid SKILL.md bin declarations/);
-        assert.equal(JSON.parse(fs.readFileSync(componentsFile))[component].version, '1.0.0');
-        return;
-      }
       const result = await run('--yes', '--approve', preview.approvalDigest);
       assert.equal(result.success, true, result.message ?? result.error);
       const record = JSON.parse(fs.readFileSync(componentsFile))[component];

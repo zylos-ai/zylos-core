@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Interactive Host installs accept sources that fail Sandbox staging checks. Terminal previews show a permission summary, and `--json` outputs JSON. [#2424](https://github.com/zylos-ai/zylos-core/issues/2424)
+
 - Host component upgrades now report a post-upgrade hook that failed or could not start: the upgrade still completes without rolling back, the step is reported as a warning, and automatic upgrades tell the owner and the agent instead of reporting a plain success. Manual upgrades show the same warning in their output and reply.
 - Weekly memory tidy now archives decision pages marked `archived` when
   they are more than 30 days old.

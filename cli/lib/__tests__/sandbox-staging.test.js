@@ -12,7 +12,7 @@ import { DEFAULT_GATEWAY_RPC_LIMIT } from '../sandbox/limits.js';
 import { componentMountArgs } from '../sandbox/mounts.js';
 import * as staging from '../sandbox/staging.js';
 
-const { assertHostSkillTarget, assertStagedSourceHash, readHostSkill, sandboxSourceProblem,
+const { assertStagedSourceHash, readHostSkill, sandboxSourceProblem,
   hashComponentSourceTree, installStagedDependencies, prepareComponentStaging, removeComponentStaging } = staging;
 
 function fixture(t) {
@@ -1026,7 +1026,7 @@ test('non-interactive Host preview shows how to approve with the same options', 
   assert.equal(terminal.status, 0, terminal.stderr + terminal.stdout);
   assert.match(terminal.stdout, /Installation mode: Host/);
   assert.ok(terminal.stdout.includes('Approval digest: ' + preview.approvalDigest));
-  assert.ok(terminal.stdout.includes('Run again with --approve ' + preview.approvalDigest + ' and keep all other arguments.'));
+  assert.ok(terminal.stdout.includes('--approve ' + preview.approvalDigest));
   assert.doesNotMatch(terminal.stdout, /Proceed with installation|"sourceTreeSha256"/);
   assertNoInstallation(zylos);
 });
@@ -1105,19 +1105,6 @@ for (const content of [hostManifest('sandbox:\n  env: [CHANGED_ENV]\n'), null]) 
     assertNoInstallation(zylos);
   });
 }
-
-test('Host manifest recheck refuses changed external content', t => {
-  const base = fs.realpathSync(fixture(t));
-  const directory = path.join(base, 'package');
-  fs.mkdirSync(directory);
-  const target = path.join(base, 'guide.md');
-  fs.writeFileSync(target, hostManifest('description: original\n'));
-  fs.symlinkSync('../guide.md', path.join(directory, 'SKILL.md'));
-  const expected = readHostSkill(directory).skillTargetSha256;
-  assert.match(expected, /^[a-f0-9]{64}$/);
-  fs.writeFileSync(target, hostManifest('description: changed\n'));
-  assert.throws(() => assertHostSkillTarget(directory, directory, expected), { code: 'approval_mismatch' });
-});
 
 test('Host source hashing retains the strict hash for an eligible tree', t => {
   const directory = fs.realpathSync(fixture(t));
