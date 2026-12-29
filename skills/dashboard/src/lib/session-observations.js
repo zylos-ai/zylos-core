@@ -33,8 +33,8 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
       const value = await accountSnapshot(runtime);
       return options?.allowRecorded ? value.recorded : value.live;
     },
-    async readRuntimeHealth(runtime) {
-      return (await loadCoreModule('session-state-reader.js')).readRuntimeHealth(runtime);
+    async readRuntimeHealth(runtime, credential) {
+      return (await loadCoreModule('session-state-reader.js')).readRuntimeHealth(runtime, credential);
     },
   };
   async function build() {
@@ -87,11 +87,19 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
     catch (error) { cache = null; throw error; }
     finally { pending = null; }
   }
-  async function resolveOfflineRuntime(sessionGroup) {
+  async function resolveOfflineLaunch(sessionGroup) {
     const { openReadStore } = await loadCoreModule('c4-read-store.js');
     const { store, close } = await openReadStore(zylosDir);
-    try { return store.resolveSessionLaunchConfig({ sessionGroup, sessionMode: sessionGroup === null ? 'single' : 'multi' }).runtime; }
+    try { return store.resolveSessionLaunchConfig({ sessionGroup, sessionMode: sessionGroup === null ? 'single' : 'multi' }); }
     finally { close(); }
+  }
+  async function resolveOfflineRuntime(sessionGroup) {
+    return (await resolveOfflineLaunch(sessionGroup)).runtime;
+  }
+  async function resolveOfflineHealthTarget(sessionGroup) {
+    const { credentialOf } = await loadCoreModule('runtime-credential.js');
+    const config = await resolveOfflineLaunch(sessionGroup);
+    return { runtime: config.runtime, credential: credentialOf(config) };
   }
   /** Whether Origin is running, from the shared batch's Origin entry (the null
    * group in single, `origin` in multi); null when that cannot be established. */
@@ -100,5 +108,5 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
     const present = observations.get(group)?.identity?.present;
     return typeof present === 'boolean' ? present : null;
   }
-  return { get, peek: () => cache, reader, resolveOfflineRuntime, originPresence, invalidate: () => { cache = null; } };
+  return { get, peek: () => cache, reader, resolveOfflineRuntime, resolveOfflineHealthTarget, originPresence, invalidate: () => { cache = null; } };
 }

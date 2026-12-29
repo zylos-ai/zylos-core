@@ -1,3 +1,4 @@
+import { healthTarget } from '../../cli/lib/runtime-credential.js';
 // Disposable supervisor process: real socket, lifecycle queue, loop and private C4.
 // Runtime observation and peripheral workers are bounded providers; no runtime,
 // dispatcher, tmux server, PM2 daemon or external sender is started here.
@@ -30,7 +31,7 @@ try {
     scenes: { observe: async () => [], observeGroup: async () => ({ present: false }),
       readIdentity: async () => ({ present: false }), listRuns: async () => [], readRun: async () => null,
       stop: forbidden, bindTarget: forbidden },
-    resolveTargetRuntime: () => 'claude', checkAuth: async () => ({ status: 'authenticated' }),
+    resolveHealthTarget: () => healthTarget('claude'), checkAuth: async () => ({ status: 'authenticated' }),
 
     legacyStatus: { tick() {}, close() {} }, machineTasks: { tick() {}, stop() {} },
     loopOptions: { schedule: () => 1, cancel() {} },

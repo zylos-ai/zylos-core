@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -116,7 +117,7 @@ for (const health of ['ok', 'auth_failed']) {
         ipcRoute: async () => { throw Error('fixture IPC unavailable'); },
         fallbackFileRoute: routeRequest => fallbackFileRoute(routeRequest, {
             getModeTransition: () => null,
-            resolveTargetRuntime: sessionGroup => store.resolveSessionLaunchConfig({ sessionGroup, sessionMode: 'multi' }).runtime,
+            resolveHealthTarget: sessionGroup => healthTarget(store.resolveSessionLaunchConfig({ sessionGroup, sessionMode: 'multi' }).runtime),
             readRuntimeHealth: runtime => {
               observed.push([runtime, count(db, 'conversations')]);
               return { publicHealth: runtime === 'codex' ? health : health === 'ok' ? 'auth_failed' : 'ok' };

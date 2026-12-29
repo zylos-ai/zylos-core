@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -31,7 +32,7 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
     legacyStatus:{tick(){},close(){}},machineTasks:{tick(){},stop(){}},
     sendAlert:async(target,message)=>{messages.push({target,message});return true;},
     log:()=>{},loopOptions:{schedule:()=>1,cancel(){}}});
-  const store=service.supervisor.health.store('claude'),health=store.read();
+  const store=service.supervisor.health.store(healthTarget('claude')),health=store.read();
   health.health='auth_failed';health.reason='authentication_failed';store.write(health);
   await service.supervisor.loop.tick();
   assert.equal(messages.length,0);

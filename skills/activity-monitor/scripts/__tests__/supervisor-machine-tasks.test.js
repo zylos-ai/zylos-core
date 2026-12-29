@@ -31,7 +31,7 @@ test('dream uses the configured local calendar, catches up once, and waits throu
       calls.push({ script: path.basename(script), date: options?.args?.[0] });
       if (options?.args?.[0] === '2026-11-12') throw new Error('example process failure');
     },
-    resolveTargetRuntime: () => { throw new Error('dream must not probe Origin'); },
+    resolveHealthTarget: () => { throw new Error('dream must not probe Origin'); },
   });
   t.after(() => tasks.stop());
   const tick = async (date, transition = null) => {
@@ -78,7 +78,7 @@ test('catalog refresh runs at the local daily boundary and records its result', 
         : { status: 'unchanged', revision: 1 };
     },
     log: line => logs.push(line),
-    resolveTargetRuntime: () => assert.fail('catalog refresh must not probe runtime health'),
+    resolveHealthTarget: () => assert.fail('catalog refresh must not probe runtime health'),
     execute: () => assert.fail('no other task is due'),
   });
   t.after(async () => {

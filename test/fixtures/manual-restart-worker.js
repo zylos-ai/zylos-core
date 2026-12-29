@@ -1,3 +1,4 @@
+import { healthTarget } from '../../cli/lib/runtime-credential.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -50,7 +51,7 @@ if (variant === 'waiting') {
   };
 }
 const service = await startSupervisor({ env: process.env, db, scenes, requestStore,
-  readMode: () => ({ mode, keyPresent: true }), readConfiguration: () => ({ mode, runtime, capacity: 4 }), resolveTargetRuntime: () => runtime,
+  readMode: () => ({ mode, keyPresent: true }), readConfiguration: () => ({ mode, runtime, capacity: 4 }), resolveHealthTarget: () => healthTarget(runtime),
   machineTasks: { tick() {}, stop() {} }, legacyStatus: { tick() {}, close() {} },
   sendAlert: () => {}, log: event => events.push(event), loopOptions: { schedule: () => 1, cancel() {} } });
 const state = async () => ({ requests: service.supervisor.admission.store.read(), fences: store.listDrainFences(),

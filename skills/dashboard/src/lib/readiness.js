@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { loadCoreModule } from './core-modules.js';
 
 const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
+const { BUILTIN_CREDENTIAL } = await loadCoreModule('runtime-credential.js');
 
 const HEALTH_STATES = new Set(['ok', 'auth_failed', 'rate_limited', 'unavailable', 'down', 'recovering']);
 
@@ -42,7 +43,7 @@ export async function readReadiness({ load = loadCoreModule } = {}) {
     const reader = await load('session-state-reader.js');
     for (const runtime of SUPPORTED_RUNTIMES) {
       let record;
-      try { record = await reader.readRuntimeHealth(runtime); } catch { record = { unreadable: true }; }
+      try { record = await reader.readRuntimeHealth(runtime, BUILTIN_CREDENTIAL); } catch { record = { unreadable: true }; }
       const source = record?.missing ? 'missing' : record?.unreadable || !HEALTH_STATES.has(record?.health) ? 'unreadable' : 'record';
       runtimeHealth[runtime] = { source, health: source === 'record' ? record.health : null };
     }

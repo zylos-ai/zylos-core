@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -145,7 +146,7 @@ test('fallback queues auth failure and unknown health using only the target runt
   for (const coreSide of [false, true]) {
     const request = { sessionGroup: 'chat:A', componentName: 'chat', coreSide };
     const reads = [];
-    const deps = { diagnostic: () => {}, getModeTransition: () => null, resolveTargetRuntime: async () => 'codex', readRuntimeHealth: runtime => { reads.push(runtime); return { health: 'auth_failed', publicHealth: 'auth_failed', reason: 'auth_failed' }; } };
+    const deps = { diagnostic: () => {}, getModeTransition: () => null, resolveHealthTarget: async () => healthTarget('codex'), readRuntimeHealth: runtime => { reads.push(runtime); return { health: 'auth_failed', publicHealth: 'auth_failed', reason: 'auth_failed' }; } };
     const authRoute = await fallbackFileRoute(request, deps);
     assert.equal(authRoute.decision, 'pending');
     assert.equal(authRoute.health, 'auth_failed');
@@ -162,7 +163,7 @@ test('fallback queues auth failure and unknown health using only the target runt
       assert.equal(result.decision, 'pending', health);
       assert.equal(result.userMessage, undefined, health);
     }
-    for (const extra of [{ getModeTransition: () => ({ state: 'open' }) }, { getModeTransition: () => { throw new Error('busy'); } }, { resolveTargetRuntime: async () => 'unknown' }]) {
+    for (const extra of [{ getModeTransition: () => ({ state: 'open' }) }, { getModeTransition: () => { throw new Error('busy'); } }, { resolveHealthTarget: async () => healthTarget('unknown') }]) {
       let healthReads = 0;
       const result = await fallbackFileRoute(request, { ...deps, ...extra, readRuntimeHealth: () => { healthReads++; return { health: 'ok', publicHealth: 'ok' }; } });
       assert.equal(result.decision, 'pending');

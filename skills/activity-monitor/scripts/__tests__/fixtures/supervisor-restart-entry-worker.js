@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../../cli/lib/runtime-credential.js';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { startSupervisor } from '../../supervisor-main.js';
@@ -18,7 +19,7 @@ const scenes=new SupervisorScenes({env:process.env,connectionOptions:{socketPath
 // Hold observations during startup so persisted gates can be queried before the next real round.
 const observeGroup=scenes.observeGroup.bind(scenes);scenes.observeGroup=async group=>{const scene=await observeGroup(group);return holding&&scene.present?{...scene,processRunning:undefined}:scene;};
 const service=await startSupervisor({env:process.env,now:()=>now,db:{...db,getDb:()=>database,...(authMode?{listPendingSessionGroups:()=>pending?[{sessionGroup:'origin'}]:[],countRunningConversations:()=>running}:{}),getModeTransition:()=>holding?{phase:'fixture_hold'}:db.getModeTransition()},scenes,requestStore:requests,
- readMode:()=>({mode:'multi'}),readConfiguration:()=>({mode:'multi',runtime:'claude',capacity:2}),resolveTargetRuntime:()=> 'claude',
+ readMode:()=>({mode:'multi'}),readConfiguration:()=>({mode:'multi',runtime:'claude',capacity:2}),resolveHealthTarget:()=>healthTarget('claude'),
  // Successful reclaim scenarios explicitly provide the reader contract.
 
  ...(authMode?{checkAuth:async()=>{checks++;return {status:'success'};}}:{}),
@@ -36,5 +37,5 @@ process.on('message',async command=>{try{
  }
  if(command==='tick')await service.supervisor.loop.tick();
  if(command==='stop'){await service.stop();database.close();process.send({stopped:true});process.disconnect();return;}
- process.send({controls:database.prepare('SELECT id,raw_content,status,ack_deadline_at,target_binding,session_group FROM control_queue ORDER BY id').all(),health:service.supervisor.health.store('claude').read(),checks,authTargets:service.supervisor.health.authTargets('claude'),requests:requests.read(),fences:db.listDrainFences(),present:(await scenes.observeGroup('origin')).present});
+ process.send({controls:database.prepare('SELECT id,raw_content,status,ack_deadline_at,target_binding,session_group FROM control_queue ORDER BY id').all(),health:service.supervisor.health.store(healthTarget('claude')).read(),checks,authTargets:service.supervisor.health.authTargets(healthTarget('claude')),requests:requests.read(),fences:db.listDrainFences(),present:(await scenes.observeGroup('origin')).present});
 }catch(error){process.send({error:error.stack});}});

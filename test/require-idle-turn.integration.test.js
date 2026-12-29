@@ -1,3 +1,5 @@
+import { healthTarget } from '../cli/lib/runtime-credential.js';
+import { SUPPORTED_RUNTIMES } from '../cli/lib/runtime/descriptors.js';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -80,8 +82,8 @@ async function fixture(t, { mode = 'single', runtime = 'claude', group = 'origin
     readScreen: async () => '❯ ',
     stop: async value => { stops.push(value.runId); present = false; scene.present = false; scene.ready = false; scene.processRunning = false; },
   };
-  const supervisor = createSupervisor({ db: store, scenes, zylosDir: root, env,
-    readConfiguration: async () => ({ mode, runtime }), readMode: async () => ({ mode, keyPresent: true }), resolveTargetRuntime: async () => runtime,
+  const supervisor = createSupervisor({listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)), db: store, scenes, zylosDir: root, env,
+    readConfiguration: async () => ({ mode, runtime }), readMode: async () => ({ mode, keyPresent: true }), resolveHealthTarget: async () => healthTarget(runtime),
     requestStore: new RestartRequestStore({ file: path.join(root, 'requests.json') }),
     resolveToolRule: async () => null,
     matchScreen: async () => ({}), checkAuth: async () => ({ status: 'uncertain' }),

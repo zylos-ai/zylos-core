@@ -1,6 +1,7 @@
 import { findRuntime, getRuntime } from './runtime/index.js';
 import { runtimesWith } from './runtime/descriptors.js';
 import path from 'node:path';
+import { credentialOf } from './runtime-credential.js';
 import { openReadStore } from './c4-read-store.js';
 import { zylosRoot } from './session-group-paths.js';
 import { groupRunDir, tmuxNameForGroup } from './session-group-paths.js';
@@ -115,17 +116,28 @@ export function createSessionReader({ open = openTmuxConnection, observe = obser
         usage: sampleResult(usage, first, last, usageFreshness, now()) };
     });
   }
-  async function resolveTargetRuntime(sessionGroup) {
+  async function resolveTargetLaunch(sessionGroup) {
     const live = await readLiveIdentity(sessionGroup);
-    if (live.present) return live.runtime;
+    if (live.present) return { runtime: live.runtime, launchConfig: live.launchConfig };
     if (!resolveConfig && sessionGroup !== null) {
       const { store, close } = await openReadStore(zylosRoot(env));
-      try { return store.resolveSessionLaunchConfig({ sessionGroup, sessionMode: 'multi' }).runtime; }
+      try {
+        const launchConfig = store.resolveSessionLaunchConfig({ sessionGroup, sessionMode: 'multi' });
+        return { runtime: launchConfig.runtime, launchConfig };
+      }
       finally { close(); }
     }
     const resolve = resolveConfig || (await import('../../skills/comm-bridge/scripts/c4-db.js')).resolveSessionLaunchConfig;
     if (typeof resolve !== 'function') throw Object.assign(new Error('Session launch configuration resolver is unavailable'), { code: 'DEPENDENCY_UNAVAILABLE' });
-    return (await resolve({ sessionGroup, sessionMode: sessionGroup === null ? 'single' : 'multi' })).runtime;
+    const launchConfig = await resolve({ sessionGroup, sessionMode: sessionGroup === null ? 'single' : 'multi' });
+    return { runtime: launchConfig.runtime, launchConfig };
+  }
+  async function resolveTargetRuntime(sessionGroup) {
+    return (await resolveTargetLaunch(sessionGroup)).runtime;
+  }
+  async function resolveHealthTarget(sessionGroup) {
+    const { runtime, launchConfig } = await resolveTargetLaunch(sessionGroup);
+    return { runtime, credential: credentialOf(launchConfig) };
   }
   async function readAccountSamples(runtime) {
     if (!runtimesWith('accountQuota').includes(runtime)) throw new TypeError('Unknown runtime');
@@ -163,5 +175,5 @@ export function createSessionReader({ open = openTmuxConnection, observe = obser
       recorded: await readRecordedAccountUsage(runtime, env, now(), samples) };
   }
   return { readLiveIdentity, readSessionState, readLiveIdentities, readSessionTargets, readSessionStates,
-    resolveTargetRuntime, readAccountUsage, readAccountUsageSnapshot };
+    resolveTargetRuntime, resolveHealthTarget, readAccountUsage, readAccountUsageSnapshot };
 }

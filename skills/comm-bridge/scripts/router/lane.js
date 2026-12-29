@@ -1,3 +1,5 @@
+import { loadCoreModule } from './core-modules.js';
+const { healthTarget, sceneTarget } = await loadCoreModule('runtime-credential.js');
 import { STOP_NOTICE_PRIORITY } from '../c4-store-control.js';
 
 /** One in-memory execution slot per group. No waiting lane owns another lane. */
@@ -91,8 +93,8 @@ export function createLane(context, group) {
     const result = await deps.deliverConversation(row, live);
     if (result?.delivered) context.deliveryBackoff.delivered(group);
     else if (result?.retryBeforePaste) {
-      const { runtime, code } = result.retryBeforePaste;
-      context.deliveryBackoff.failed(group, runtime ?? live.runtime, 'could_not_receive', { code });
+      const { runtime, credential, code } = result.retryBeforePaste;
+      context.deliveryBackoff.failed(group, runtime ? healthTarget(runtime, credential) : sceneTarget(live), 'could_not_receive', { code });
     }
     return result?.delivered === true;
   }

@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,8 +18,8 @@ import { routerFixture } from '../../../comm-bridge/scripts/__tests__/helpers/ro
 async function socketFixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'start-attempt-protocol-')));
   const health = new RuntimeHealthCoordinator({ zylosDir: root,
-    resolveTargetRuntime: () => 'claude', listScenes: () => [] });
-  const store = health.store('claude'); const state = store.read();
+    resolveHealthTarget: () => healthTarget('claude'), listScenes: () => [] });
+  const store = health.store(healthTarget('claude')); const state = store.read();
   state.health = 'unavailable'; store.write(state);
   const before = fs.readFileSync(store.file, 'utf8');
   const admission = new SupervisorAdmission({ startAttempt: request => health.registerStartAttempt(request) });

@@ -1,3 +1,5 @@
+import { healthTarget } from '../cli/lib/runtime-credential.js';
+import { SUPPORTED_RUNTIMES } from '../cli/lib/runtime/descriptors.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -66,7 +68,7 @@ async function healthGuardFixture(t, mode = 'multi') {
       present: true, ready: true, processRunning: true, state: 'idle', idleSince: 0, runDir }];
   }));
   const snapshot = () => [...scenes.values()].map(scene => ({ ...scene }));
-  const supervisor = createSupervisor({ env, zylosDir: root, now: () => 1000000,
+  const supervisor = createSupervisor({listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)), env, zylosDir: root, now: () => 1000000,
     db: { ...store, insertControl: (content, options) => { controls.push({ content, ...options }); return { id: controls.length }; } },
     scenes: { observe: async () => snapshot(),
       readIdentity: async group => ({ ...scenes.get(group) }), observeGroup: async group => ({ ...scenes.get(group) }),
@@ -74,7 +76,7 @@ async function healthGuardFixture(t, mode = 'multi') {
       stop: async scene => { stopped.push(scene.sessionGroup); Object.assign(scenes.get(scene.sessionGroup), { present: false, ready: false, processRunning: false }); },
       listRuns: async () => [], readRun: async group => ({ ...scenes.get(group) }) },
     requestStore, readMode: () => ({ mode }), readConfiguration: () => config,
-    resolveTargetRuntime: () => 'claude',
+    resolveHealthTarget: () => healthTarget('claude'),
     prompts: {}, checkAuth: async () => ({ status: 'success' }),
     loopOptions: { schedule: () => assert.fail('fixture must not start a background loop'), cancel() {} }, log() {},
   });

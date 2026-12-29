@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import { getRuntime } from '../../../../cli/lib/runtime/index.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +21,7 @@ function fixture(t,{runtime='claude',...options}={}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'health-layout-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const warnings=[];
-  const store=new HealthStore({runtime,zylosDir:root,now:()=>100000,log:message=>warnings.push(message),
+  const store=new HealthStore({target: healthTarget(runtime),zylosDir:root,now:()=>100000,log:message=>warnings.push(message),
     freezeNotice:({event:input})=>({event_id:input.event_id,...identity,conversation_id:12,
       channel:'fake',endpoint:'group|thread:t|msg:12',health:'rate_limited',reason:'rate_limit_unclassified',
       error:'rate_limit',notice:{eligible:true,noticeCode:'rate_limited'},created_at:input.received_at,status:'pending'}),...options});
