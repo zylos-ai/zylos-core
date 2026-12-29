@@ -138,8 +138,11 @@ cleanup and largest first, gets its own condensing call:
    shorten them stops condensing that page.
 4. The final call rewrites the body from the notes.
 
-The script keeps the header and writes the body only if the page did not change
-meanwhile.
+If the blank line after the header is missing, the first line starting with
+`## ` after the title marks the start of the body. If the header exceeds
+12 KiB, the final call also shortens it to at most 4 KiB and preserves the
+title, entry marker, Status, and Updated fields. The script writes the result
+only if the page did not change meanwhile.
 
 ## Weekly tidy: global rules review
 

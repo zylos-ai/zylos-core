@@ -2,7 +2,7 @@ async function phone(page) {
   return (page.viewportSize()?.width ?? await page.evaluate(() => innerWidth)) <= 760;
 }
 
-export async function openMobileMore(page) {
+async function openMobileMore(page) {
   const sheet = page.locator('#wb-mobile-more-sheet');
   if (!await sheet.isVisible()) await page.locator('#wb-mobile-more').click();
   await sheet.waitFor({ state: 'visible' });

@@ -304,7 +304,7 @@ function savedPair(value, runtime) {
 
 export function renderGroupConfig(root, controller, { document = root.ownerDocument, t = key => key, writable = true,
   defaultRuntime, rotationThreshold = null, onSave = controller.save, onCancel = () => {},
-  notFound = [], onRecheck = async () => {}, saveLabel = 'wb.config.save', pinModel = true } = {}) {
+  notFound = [], onRecheck = async () => {}, saveLabel = 'wb.config.save', pinModel = true, cancelFirst = false } = {}) {
   const { state } = controller;
   state.draft ??= {};
   const engine = state.value?.runtime;
@@ -336,12 +336,14 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const resolved = engine?.data?.resolved?.runtime;
   const globalRuntime = defaultRuntime ?? (!savedRuntimeOverride ? resolved : null) ?? resolved ?? SUPPORTED_RUNTIMES[0];
   let followGlobal = state.draft.followGlobal ?? savedFollowGlobal;
-  const followCheckbox = element(document, 'input');
+  // An on/off choice: a switch with its label in front, as on the other settings pages.
+  const followCheckbox = element(document, 'input', undefined, 'wb-switch');
   followCheckbox.type = 'checkbox';
+  followCheckbox.setAttribute('role', 'switch');
   followCheckbox.checked = followGlobal;
   followCheckbox.disabled = locked;
   const followLabelEl = element(document, 'label', undefined, 'wb-cfg-follow');
-  followLabelEl.append(followCheckbox, element(document, 'span', t('wb.config.followGlobal')));
+  followLabelEl.append(element(document, 'span', t('wb.config.followGlobal')), followCheckbox);
   const runtimeLabel = t('wb.term.runtime');
   const runtimeValue = followGlobal ? globalRuntime : (state.draft.runtime ?? savedRuntimeOverride ?? resolved ?? globalRuntime);
   const runtime = select(runtimeLabel, SUPPORTED_RUNTIMES.map(value => ({
@@ -542,7 +544,8 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const modelRow = element(document, 'div', undefined, 'wb-cfg-controls wb-cfg-model');
   modelRow.append(field(modelLabel, model), effortField);
   const actions = element(document, 'div', undefined, 'wb-cfg-controls wb-cfg-actions');
-  actions.append(save, cancel);
+  // Page order is the order shown, so keyboard focus meets the buttons left to right.
+  if (cancelFirst) actions.append(cancel, save); else actions.append(save, cancel);
   form.append(followLabelEl, engineRow);
   if (blocked) {
     const prefix = ['zylos', 'group', 'runtime', 'set', '--group'];

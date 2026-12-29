@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Agent sessions route commands declared by installed components through `zylos component exec`. In Host mode, direct invocations now resolve relative paths from `~/zylos/workspace/share/<component>/`.
 - If two components provide the same command name, upgrade both together. During a mixed-version upgrade or rollback, a component without a declaration can have its direct calls routed to the other component. Once both declare the name, direct calls print the choices. Scripts and scheduled jobs whose PATH finds that entry must use `zylos component exec <component> -- <command>` to select a provider.
 - The entry applies through PATH. A full path to a component file or globally installed command can bypass it.
+- Dashboard has a new look: the top bar, colours, buttons and switches change on every page, and the Overview and Conversations pages are redesigned. The Overview adds Groups, Cost today and System cards, today's hourly cost and a line showing when it last updated; run mode and account quota moved to the Host status panel. Other pages keep their layout and control sizes for now, but their text sizes change too.
 
 ### Fixed
 
@@ -20,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Blocked sandbox component upgrades no longer send the owner the same alert on every retry.
 - Component services recreated during upgrades and sandbox transitions keep their existing environment and no longer pick up variables set only in the shell running the upgrade. To keep using a proxy, configure it in `.env` for sandboxed components and Host components that read `.env`. For other Host components, use the component's own proxy settings.
   Services keep values they already inherited. To clear unwanted values, run `pm2 kill` followed by `zylos start` from a clean shell.
+- Uninstalling a component with public web access no longer warns that sandbox web routes could not be reloaded when the sandbox gateway was idle.
+- On macOS, host components can use granted Dashboard capabilities such as inference and speech, and writing component permissions no longer fails with `ENOENT`.
+- Dashboard: on phones, a run at either end of the Scheduled tasks timeline is
+  no longer cut off. On the Conversations page, buttons that were still 30 px,
+  such as those in the group details and the images and files panels on
+  desktop, now use the page's 36 px size.
+- Weekly memory tidy can now condense oversized pages whose header is followed
+  directly by a section heading. It also shortens very long headers while
+  keeping the title, Status, and Updated.
 
 ## [1.3.3] - 2026-12-28
 
