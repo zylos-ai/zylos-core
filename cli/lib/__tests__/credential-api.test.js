@@ -149,6 +149,10 @@ test('changing a default confirms and restarts only the group that inherits it',
   const input = { runtime: f.runtime, id: f.id };
   const preview = await setDefaultCredential(input, dependencies);
   assert.equal(preview.error.code, 'CONFIRMATION_REQUIRED');
+  assert.deepEqual(preview.error.groups, [
+    { sessionGroup: 'test:override', status: 'override_kept' },
+    { sessionGroup: 'test:inherit', status: 'restart_needed' },
+  ]);
   assert.deepEqual(preview.error.affected, [{ sessionGroup: 'test:inherit', runId: 'test:inherit-run' }]);
   const result = await setDefaultCredential({ ...input, confirmed: true }, dependencies);
   assert.equal(result.ok, true, JSON.stringify(result));

@@ -242,7 +242,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
       let loaded;
       try { loaded = loadCredential(runtime, credential, { root, adapter }); }
       catch (error) {
-        const replacing = ['replace in progress', 'changed'].includes(error.reason);
+        const replacing = ['replace in progress', 'changed', 'lock unavailable'].includes(error.reason);
         return { status: replacing ? 'uncertain' : 'failure', reason: 'credential_unavailable' };
       }
       try {

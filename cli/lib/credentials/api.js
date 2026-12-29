@@ -267,7 +267,8 @@ function confirmation(observed) {
     .filter(group => ['restart_needed', 'starting', 'unknown'].includes(group.status))
     .map(({ sessionGroup, runId }) => ({ sessionGroup, ...(runId && { runId }) }));
   if (!affected.length && observed.groupsComplete) return null;
-  return fail('CONFIRMATION_REQUIRED', 'Confirm the credential change and session restarts', { affected });
+  const groups = observed.groups.map(({ sessionGroup, status }) => ({ sessionGroup, status }));
+  return fail('CONFIRMATION_REQUIRED', 'Confirm the credential change and session restarts', { affected, groups });
 }
 
 async function finishCredentialChange(observeChange, restart) {

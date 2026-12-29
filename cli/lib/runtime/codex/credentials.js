@@ -1,3 +1,4 @@
+import { UNSUPPORTED } from '../contract.js';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -60,6 +61,7 @@ export const credentials = Object.freeze({
   kinds: Object.freeze({ 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' } }),
   envKeys: Object.freeze(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']),
   launch,
+  background: UNSUPPORTED,
   overrideWarnings: () => [],
   store(dir, { secret }, ctx = {}) {
     writePrivateFile(path.join(dir, 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: secret }) + '\n');

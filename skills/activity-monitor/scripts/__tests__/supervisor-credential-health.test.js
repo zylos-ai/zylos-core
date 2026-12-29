@@ -4,7 +4,7 @@ import path from 'node:path';
 import test, { mock } from 'node:test';
 import { createSupervisor } from '../supervisor.js';
 import { fixture as databaseFixture } from '../../../comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
-import { credentialDirectory, withCredentialLock } from '../../../../cli/lib/credentials/store.js';
+import { credentialDirectory, loadCredential, withCredentialLock } from '../../../../cli/lib/credentials/store.js';
 import { removeCredential } from '../../../../cli/lib/credentials/api.js';
 import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import { getRuntime } from '../../../../cli/lib/runtime/index.js';
@@ -94,6 +94,34 @@ test('Codex credential health is uncertain in both replacement windows and uses 
   const runtime = await getRuntime('codex');
   assert.ok(runtime.credentials.launch({ dir, baseUrl: 'https://selected.invalid/v1' }).args
     .includes('model_providers.zcred.base_url="https://selected.invalid/v1"'));
+});
+
+test('credential health remains uncertain when a backup cannot be recovered without a lock', async t => {
+  const f = await fixture(t);
+  const id = 'fixture00001';
+  const dir = f.save(id);
+  const target = healthTarget('codex', id);
+  const health = f.service.supervisor.health.store(target);
+  const before = health.read();
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ({ status: 200 }));
+  const { credentials: adapter } = await getRuntime('codex');
+  fs.renameSync(dir, dir + '.bak');
+  const access = fs.accessSync;
+  t.mock.method(fs, 'accessSync', (file, ...args) => {
+    if (path.basename(file) === 'flock') throw Object.assign(new Error('missing flock'), { code: 'ENOENT' });
+    return access(file, ...args);
+  });
+  const exists = fs.existsSync;
+  t.mock.method(fs, 'existsSync', file => file !== '/usr/bin/perl' && exists(file));
+
+  assert.throws(() => loadCredential('codex', id, { root: f.root, adapter }),
+    { code: 'CREDENTIAL_UNAVAILABLE', reason: 'lock unavailable' });
+  assert.deepEqual(await f.service.supervisor.observer.checkAuth(target),
+    { status: 'uncertain', reason: 'credential_unavailable' });
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(health.read(), before);
+  assert.equal(fs.existsSync(dir), false);
+  assert.equal(fs.existsSync(dir + '.bak'), true);
 });
 
 for (const phase of ['same run', 'new credential', 'old credential on a different run']) {

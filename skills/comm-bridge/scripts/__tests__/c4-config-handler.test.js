@@ -147,6 +147,7 @@ for (const scenario of [
   { name: 'different engine without a run record', other: true },
   { name: 'run replaced after observation', phase: 'settled', replaceRun: true, rejection: 'scope_changed' },
   { name: 'unrecognized launching record', phase: 'launching', unknown: true, rejection: 'starting' },
+  { name: 'unrecognized settled record without a restart target', phase: 'settled', unknown: true, absent: true, rejection: 'scope_changed' },
   { name: 'ready observed run without a record', confirm: true },
 ]) {
   test(`credential restart guard handles ${scenario.name}`, async t => {
@@ -173,6 +174,7 @@ for (const scenario of [
     const handler = createConfigHandler({
       store, readSessionMode: () => 'multi',
       observeRunning: () => {
+        if (scenario.absent) return { hasProcess: false };
         const observedRun = runId;
         if (replaceRun) {
           db.prepare("UPDATE slot_occupancy SET run_id='run-b' WHERE session_group=?").run(group);
