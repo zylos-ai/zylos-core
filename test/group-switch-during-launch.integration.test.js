@@ -476,6 +476,8 @@ test('a group retries with new configuration when a switch commits before the sl
   const f = routerFixture(t);
   f.put(origin);
   f.add(group);
+  // Keep the source as override so the retry depends on the change in runtime.
+  assert.equal(f.db.setSessionRuntimeConfig({ sessionGroup: group, runtime: 'claude' }).changed, true);
   afterFirstRead(f, group, () => {
     assert.equal(f.db.setSessionRuntimeConfig({ sessionGroup: group, runtime: 'codex' }).changed, true);
   });
