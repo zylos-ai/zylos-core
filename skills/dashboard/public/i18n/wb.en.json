@@ -135,6 +135,7 @@
   "wb.detail.startedAt": "started {time}",
   "wb.detail.toolSeparator": ", ",
   "wb.detail.idleElapsed": "for {duration}",
+  "wb.detail.credentialHealth": "This session's credential: {state}",
   "wb.detail.durationSecond": "1 second",
   "wb.detail.durationSeconds": "{count} seconds",
   "wb.detail.durationMinute": "1 minute",

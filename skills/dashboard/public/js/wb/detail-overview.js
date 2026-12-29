@@ -23,6 +23,9 @@ export function activeSubagents(events, runId) {
 }
 
 const technical = level => level === 'technical';
+// The session's own credential health when it keeps new work from running (the header's labels).
+const HEALTH_LABELS = { rate_limited: 'chat.page.rateLimited', recovering: 'chat.page.recovering', auth_failed: 'chat.page.authFailed',
+  unavailable: 'chat.page.unavailable', down: 'chat.page.down' };
 
 export function detailEvidence(row, snapshot = {}) {
   const wait = row.wait;
@@ -267,6 +270,12 @@ function nowCard(document, row, data, { level, t, snapshot, onRaw, showLastRecei
     const glyph = icon(document, kind === 'offline' ? 'power' : row.flags?.startFailed ? 'alert' : kind === 'unknown' ? 'help' : 'clock');
     title.append(glyph, element(document, 'span', kind === 'offline' ? t('wb.detail.standby') : t('wb.state.' + kind)));
     if (row.duration != null && !['offline', 'unknown'].includes(kind)) title.append(element(document, 'span', shortDuration(row.duration), 'wb-dur'));
+  }
+  // With no wait to explain it, an idle or offline session still shows a credential that would stop its next message.
+  const health = !row.wait && Object.hasOwn(HEALTH_LABELS, row.health) ? row.health : null;
+  if (health) {
+    card.append(element(document, 'p', t('wb.detail.credentialHealth', { state: t(HEALTH_LABELS[health]) }), 'wb-now-sub'));
+    if (!['wb-now-work', 'wb-now-err', 'wb-now-unk'].some(name => card.classList.contains(name))) card.classList.add('wb-now-wait');
   }
   annotateStatus(document, title, row, { t, now: data.now });
   if (showLastReceived && row.preview) card.append(element(document, 'p', lastReceived(row, t, { now: data.now }), 'wb-now-sub'));

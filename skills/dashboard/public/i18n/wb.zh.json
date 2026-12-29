@@ -135,6 +135,7 @@
   "wb.detail.startedAt": "{time} 开始",
   "wb.detail.toolSeparator": "、",
   "wb.detail.idleElapsed": "已 {duration}",
+  "wb.detail.credentialHealth": "这个会话所用的凭证：{state}",
   "wb.detail.durationSecond": "1 秒",
   "wb.detail.durationSeconds": "{count} 秒",
   "wb.detail.durationMinute": "1 分钟",
