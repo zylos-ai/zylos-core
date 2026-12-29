@@ -64,6 +64,9 @@ export function printStep(step) {
     console.log(`  ${success(label)}`);
   } else if (step.status === 'skipped') {
     console.log(`  ${dim('○')} ${dim(label)}`);
+  } else if (step.status === 'warning') {
+    console.log(`  ${warn(label)}`);
+    if (step.error) console.log(`       ${yellow(step.error)}`);
   } else {
     console.log(`  ${error(label)}`);
   }
@@ -136,6 +139,7 @@ export function formatC4Reply(type, data) {
     case 'upgrade': {
       const { component, success, from, to, changelog, failedStep, error, rollback, mergeConflicts, mergedFiles, skill, warnings } = data;
       const syncFailure = data.sessionShardsSync?.message;
+      const warningText = (warnings || []).map(warning => `\n\nWarning: ${warning}`).join('');
       if (!success) {
         const failureLabel = data.componentCommitted ? 'upgrade committed with command entry errors'
           : failedStep === 0 ? 'upgrade preflight failed' : `upgrade failed (step ${failedStep})`;
@@ -147,7 +151,7 @@ export function formatC4Reply(type, data) {
         const keepStopped = rollback?.steps?.find(s => s.action === 'keep_service_stopped' && !s.success);
         if (keepStopped) r += `\nkeep_service_stopped failed: ${keepStopped.error}`;
         if (syncFailure) r += `\n${syncFailure}`;
-        return r;
+        return data.componentCommitted ? r + warningText : r;
       }
       let r = `${component} upgraded: ${from} -> ${to}`;
       if (changelog) r += `\n\nChangelog:\n${changelog}`;
@@ -169,8 +173,7 @@ export function formatC4Reply(type, data) {
       if (skill?.caddy?.notice) r += `\n\nCaddy routes: ${skill.caddy.notice}`;
       if (syncFailure) r += `\n${syncFailure}`;
       if (data.hookApprovals) r += '\n' + [data.hookApprovals.message, ...data.hookApprovals.inspect].join('\n');
-      for (const warning of warnings || []) r += `\n\nWarning: ${warning}`;
-      return r;
+      return r + warningText;
     }
     case 'check-all': {
       const { total, updatable, components } = data;
