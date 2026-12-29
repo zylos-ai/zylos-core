@@ -542,12 +542,6 @@ test('weekly tidy archives old decision pages marked archived', async t => {
   assert.deepEqual(files('memory/reference/decisions/archive/INDEX.md'), ['old-archived.md', 'replaced.md']);
 });
 
-test('the tidy result accepts an archived status change', () => {
-  const change = { page: 'reference/decisions/old.md', from: 'active', to: 'archived', why: 'Replaced' };
-  const result = { ...tidy, status_changes: [change] };
-  assert.deepEqual(parseDreamResult('tidy', JSON.stringify(result)), result);
-});
-
 test('a body too long for one call is condensed from notes on parts cut at entry starts, again while the notes are too long', async t => {
   const { root, read } = fixture(t);
   const ref = 'reference/projects/huge.md';

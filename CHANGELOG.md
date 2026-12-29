@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Weekly memory tidy now archives decision pages marked `archived` when
+  they are more than 30 days old. It uses decision statuses so these pages
+  stay in the decisions index until archived.
 - Uninstalling a component with public web access no longer warns that sandbox web routes could not be reloaded when the sandbox gateway was idle.
 - On macOS, host components can use granted Dashboard capabilities such as inference and speech, and writing component permissions no longer fails with `ENOENT`.
 - Dashboard: on phones, a run at either end of the Scheduled tasks timeline is
