@@ -221,7 +221,6 @@ export class RuntimeHealthCoordinator {
     return this.serial(input.target, () => {
       let classification = classifyRecoveryResult({ ...input, runtime: input.target.runtime });
       if (classification === 'stale' || classification === 'pending') return {classification};
-      if (!sameTarget(sceneTarget(input.current), input.target)) return {classification:'stale'};
       const target = input.target, store = this.store(target), state = store.read();
       const currentHook = input.terminal !== 'done' && input.identity && state.source === 'hook' && !state.hook_ok &&
         state.session_id === input.identity.session_id && state.hook_pid === input.identity.claude_pid;
