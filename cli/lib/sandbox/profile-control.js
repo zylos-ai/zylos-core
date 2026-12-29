@@ -15,7 +15,7 @@ import { commandEntryError, rebuildCommandEntries } from '../bin-entries.js';
 import { componentSkillDirectory } from '../components.js';
 import { applyCaddyRoutes } from '../caddy.js';
 import { ensurePrivateDirectory as ensurePrivateDirectorySync } from './run-record.js';
-import { componentServiceMode } from './upgrade-transaction.js';
+import maintenance from '../upgrade-maintenance.cjs';
 import { defaultProfile, validIdentifier } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 export function reconcilePublicWebRoutes(root, name, operationId) {
@@ -73,6 +73,21 @@ export async function sandboxStatus(root) {
   }
   const gateway = await sandboxGatewayNeeded(root) ? await sandboxGatewayHealth(root) : { status: 'idle' };
   return { gateway, profiles };
+}
+
+export function componentServiceMode(root, name, row) {
+  const env = row.pm2_env;
+  const args = Array.isArray(env?.args) ? env.args : [];
+  const runnerIndex = args[0] === '--disable-sigusr1' ? 1 : 0;
+  const script = args[runnerIndex];
+  const usesRunner = typeof script === 'string' && script.endsWith('/cli/lib/sandbox/runner.js');
+  if (maintenance.sandboxRunnerComponent(args, root) === name) return 'sandbox';
+  const directory = path.join(root, '.claude/skills', name);
+  const executable = env?.pm_exec_path;
+  if (!usesRunner && (env?.ZYLOS_COMPONENT === name ||
+    (typeof executable === 'string' && path.isAbsolute(executable) && path.resolve(executable).startsWith(directory + path.sep)))) {
+    return 'host';
+  }
 }
 
 function onlineComponentService(root, name, installed, pm2) {

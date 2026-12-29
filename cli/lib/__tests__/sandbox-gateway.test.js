@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { createConnection, createServer } from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
 import { execFile, spawn } from 'node:child_process';
@@ -1739,26 +1738,25 @@ test('sandbox CLI reads status, profiles and denials and applies profile and gat
 });
 
 test('sandbox CLI reports when the component is already running in the requested mode', async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'zg-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await fixture(t);
   const { record } = await profileToggleFixture(t, root);
   writeSandboxRun(root, { ...record, bootId: readBootId() });
   const gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
   t.after(gateway.close);
 
-  // Each CLI process reads its own tool configuration. The fixture never calls live PM2.
-  const pm2 = path.join(root, 'mock-pm2');
-  await writeFile(pm2, '#!/bin/sh\ncase "$1" in\n  jlist) cat "$ZYLOS_DIR/pm2-list.json";;\n  delete|start|save) exit 0;;\n  *) exit 1;;\nesac\n',
+  // Keep the child in the runner-owned environment and pass the short socket root to the CLI.
+  const pm2 = path.join(root, 'pm2-mock', 'pm2');
+  await mkdir(path.dirname(pm2));
+  await writeFile(pm2, '#!/bin/sh\ncase "$1" in\n  jlist) cat "$(dirname "$0")/../pm2-list.json";;\n  delete|start|save) exit 0;;\n  *) exit 1;;\nesac\n',
     { mode: 0o700 });
-  await writeFile(path.join(root, '.zylos/config.json'), JSON.stringify({ tool_path_pm2: pm2 }));
   await mkdir(path.join(root, 'pm2'));
   await writeFile(path.join(root, 'pm2/ecosystem.config.cjs'), '');
   const module = new URL('../../commands/sandbox.js', import.meta.url).href;
   const run = async (action, row) => {
     await writeFile(path.join(root, 'pm2-list.json'), JSON.stringify([row]));
     const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e',
-      `import { sandboxCommand } from ${JSON.stringify(module)}; await sandboxCommand([process.argv[1], 'test']);`, action],
-    { env: { ...process.env, ZYLOS_DIR: root } });
+      `import { sandboxCommand } from ${JSON.stringify(module)}; await sandboxCommand([process.argv[1], 'test'], { root: process.argv[2] });`, action, root],
+    { env: { ...process.env, PATH: path.dirname(pm2) + path.delimiter + process.env.PATH }, timeout: 5000 });
     return JSON.parse(stdout);
   };
 

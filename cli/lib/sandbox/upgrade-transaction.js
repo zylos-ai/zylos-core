@@ -14,7 +14,6 @@ import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owne
 import { readZylosConfigOrThrow } from '../config.js';
 import { serviceEnvironmentSnapshot, serviceStartEnvironment, componentPm2Environment } from '../pm2.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
-import maintenance from '../upgrade-maintenance.cjs';
 import { commandDeclarations, commandEntryError, rebuildCommandEntries } from '../bin-entries.js';
 import { recordedSource, updateComponentRegistry } from '../components.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
@@ -26,7 +25,7 @@ import { componentProfilePath } from './policy.js';
 import { hashUpgradeProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { ensurePrivateDirectory, readBootId, readProcStat, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity } from './run-record.js';
 import { drainComponentRuns } from './upgrade-drain.js';
-import { reconcilePublicWebRoutes } from './profile-control.js';
+import { componentServiceMode, reconcilePublicWebRoutes } from './profile-control.js';
 
 const exec = promisify(execFile);
 const active = new Set();
@@ -112,21 +111,6 @@ function readTransaction(root, name, file) {
 const pm2 = (root, args, env = process.env) => exec(toolPath('pm2'), args, {
   timeout: 30_000, env: { ...env, ZYLOS_DIR: root }, maxBuffer: 2 * 1024 * 1024,
 });
-
-export function componentServiceMode(root, name, row) {
-  const env = row.pm2_env;
-  const args = Array.isArray(env?.args) ? env.args : [];
-  const runnerIndex = args[0] === '--disable-sigusr1' ? 1 : 0;
-  const script = args[runnerIndex];
-  const usesRunner = typeof script === 'string' && script.endsWith('/cli/lib/sandbox/runner.js');
-  if (maintenance.sandboxRunnerComponent(args, root) === name) return 'sandbox';
-  const directory = path.join(root, '.claude/skills', name);
-  const executable = env?.pm_exec_path;
-  if (!usesRunner && (env?.ZYLOS_COMPONENT === name ||
-    (typeof executable === 'string' && path.isAbsolute(executable) && path.resolve(executable).startsWith(directory + path.sep)))) {
-    return 'host';
-  }
-}
 
 export async function findService(root, service, name, runPm2 = (root, ...args) => pm2(root, args), { host = false, sandbox = !host } = {}) {
   const { stdout } = await runPm2(root, 'jlist');
