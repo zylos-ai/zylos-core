@@ -207,27 +207,37 @@ test('a restart answered after the owner opened another component refreshes the 
 });
 
 test('a background detail read updates the service state in place, keeping an entry being typed', async () => {
-  const held = deferred();
-  const f = sandboxPage(answers({
+  const held = deferred(), statesHeld = deferred();
+  let restarted = false;
+  const route = answers({
     'GET /api/components': [{ items: [componentItem('telegram', 'online')], unowned: { services: [], directories: [] }, updates: null },
       { items: [componentItem('telegram', 'stopped')], unowned: { services: [], directories: [] }, updates: null }],
     'GET /api/components/telegram': [componentDetail('telegram', '2026-12-24T11:00:00.000Z'), held.promise],
     'POST /api/sandbox/components/telegram/restart': [json({ ok: true })],
-  }));
+  });
+  // After the restart the isolation states are read too; that answer is held like the detail's.
+  const f = sandboxPage((method, path) => (restarted && path === '/api/sandbox/components' ? statesHeld.promise : route(method, path)));
+  const isolation = () => allNodes(f.row('telegram')).find(node => node.classList?.contains('cs-iso'))?.dataset.isolation ?? null;
   f.page.open();
   await tick();
   f.row('telegram').dispatch('click');
   await tick();
+  const statesReads = f.count('GET /api/sandbox/components');
+  restarted = true;
   f.button('wb.cs.sbx.action.restart').dispatch('click');
   await tick();
   assert.equal(f.count('GET /api/components/telegram'), 2, 'the detail is read again');
+  assert.equal(f.count('GET /api/sandbox/components'), statesReads + 1, 'the isolation states are read again');
   assert.equal(f.runningFor(), '1h 2m', 'the old detail stays until the read answers');
   const input = f.domainInput();
   input.value = 'api.telegram.test';
   input.focus();
   held.resolve(json({ ...componentDetail('telegram', null), service: { name: 'zylos-telegram', status: 'stopped', uptimeSince: null } }));
   await tick();
+  statesHeld.resolve(json({ items: [{ name: 'telegram', state: 'sandboxed' }] }));
+  await tick();
   assert.equal(f.runningFor(), 'wb.cs.service.stopped', 'the service section shows the new state');
+  assert.equal(isolation(), 'sandboxed', 'the list shows the new isolation state');
   assert.match(f.drawerPill(), /wb-stopped/, 'the drawer header shows the new state');
   assert.ok(f.nodes().includes(input), 'the rest of the drawer is not rebuilt');
   assert.equal(input.value, 'api.telegram.test');

@@ -160,7 +160,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (at !== epoch) return false;
     if (absent(answer)) { unavailable(); return false; }
     if (answer.ok) states = new Map((answer.body.items ?? []).map(item => [item.name, item]));
-    rerender();
+    // Only the list's isolation column shows these states; leave an open drawer (and anything typed there) as it is.
+    rerender({ side: false });
     return answer.ok;
   }
   function isolationPill(state) {

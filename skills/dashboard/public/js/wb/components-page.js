@@ -631,7 +631,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   }
 
   const sandboxUi = createSandboxUi({ document, t, call, post, put, modal, closeDialog,
-    rerender: () => { if (active) render(); }, renderSide: () => { if (active) renderSide(); },
+    rerender: options => { if (active) render(options); }, renderSide: () => { if (active) renderSide(); },
     unavailable: () => { if (!sandboxOn) return; sandboxOn = false; if (active) render(); }, processChanged });
 
   // Another machine shows the sandbox controls only after its list answers; an older Dashboard (404) or a non-admin
