@@ -518,7 +518,7 @@ test('host streams close when a subscribed usage or history event loses its gran
   }
 });
 
-// T8 (unit): every credential path is removed from a copy; the paths are listed here on their own.
+// Every credential path is removed from a copy; the paths are listed here on their own.
 test('sandboxGroupView removes every credential path from a copy and keeps everything else', () => {
   const B = 'credbsentnl1';
   const row = {

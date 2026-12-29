@@ -52,6 +52,9 @@ export const SANDBOX_ORIGIN_METRICS = Object.freeze({ path: '/api/groups/origin'
 export const SANDBOX_GROUP_CONTROL_ROUTE = /^\/api\/groups\/([^/]+)\/actions\/(restart|chop-chop|interrupt)$/;
 export const SETTINGS_REQUEST_BODY_LIMIT = 4096;
 
+/** An engine credential id as Core names it: the engine's own login, or a generated 12-character id. */
+export const CREDENTIAL_ID = /^(?:builtin|[a-z0-9]{12})$/;
+
 /**
  * Engine credential routes, shared by the permission table, their handler and the Fleet write allowlist so the three
  * always agree on which method and path pair is which operation. `default` is the set-default endpoint, never an id.

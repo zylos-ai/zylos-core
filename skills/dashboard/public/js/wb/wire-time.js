@@ -90,6 +90,8 @@ function project(value, schema, convert) {
 export function projectApiTimestamps(pathname, value) {
   if (typeof pathname !== 'string' || !value) return value;
   if (pathname === '/api/instance') return project(value, INSTANCE);
+  // The credential routes match with repeated slashes merged, so this entry does too.
+  if (pathname.replace(/\/{2,}/g, '/') === '/api/instance/credentials') return project(value, seconds('credentials.*.health.until'));
   if (pathname === '/api/health') return project(value, ms('startedAt', 'source.*.*.updated_at'));
   if (pathname === '/api/groups/activity') return project(value, ms('start', 'groups.*.inbound.*'));
   if (pathname === '/api/groups') return project(value, [...ms('readAt'), ...beneath('items.*', GROUP)]);

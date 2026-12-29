@@ -1,8 +1,7 @@
-import { CREDENTIAL_ROUTES, normalizePath } from '../../public/js/wb/dashboard-routes.js';
+import { CREDENTIAL_ID as ID, CREDENTIAL_ROUTES, normalizePath } from '../../public/js/wb/dashboard-routes.js';
 import { hasPermission, scopeRefusal } from './api-key-scope.js';
 import { isSameOriginRequest } from './request-origin.js';
 import { readJsonBody, sendJson } from './http.js';
-import { isoTimestamp } from '../../public/js/wb/wire-time.js';
 
 /*
  * Engine credential routes. Nothing a caller submits as a secret, and nothing the credential module says in free text,
@@ -11,7 +10,6 @@ import { isoTimestamp } from '../../public/js/wb/wire-time.js';
  */
 
 export const CREDENTIAL_BODY_LIMIT = 16384;
-const ID = /^(?:builtin|[a-z0-9]{12})$/;
 const KINDS = new Set(['api-key', 'setup-token', 'auth-token', 'login']);
 const BASE_URL_POLICIES = new Set(['none', 'optional', 'required']);
 const INPUTS = new Set(['secret', 'login']);
@@ -60,12 +58,12 @@ export function projectEngines(engines, runtimes) {
     .map(runtime => [runtime, { kinds: projectKinds(engines[runtime]?.kinds) }]));
 }
 
-// The health store keeps its cooldown in epoch seconds; on the wire it is an ISO time like every public timestamp.
-const HEALTH_UNTIL_UNIT = 's';
-
+// The health store keeps its cooldown in epoch seconds. Only a number passes here; the response's timestamp catalogue
+// (wire-time.js) turns it into an ISO time like every public timestamp.
 function projectHealth(health) {
   if (!health || typeof health !== 'object') return null;
-  const until = typeof health.until === 'number' || typeof health.until === 'string' ? isoTimestamp(health.until, HEALTH_UNTIL_UNIT) : null;
+  const until = (typeof health.until === 'number' && Number.isFinite(health.until)) ||
+    (typeof health.until === 'string' && /^\d+(?:\.\d+)?$/.test(health.until)) ? health.until : null;
   return { state: HEALTH_STATES.has(health.state) ? health.state : 'unknown', until };
 }
 

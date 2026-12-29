@@ -102,7 +102,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   t.mock.module('../src/lib/sse.js', { namedExports: {
     SseHub: class extends SseHub { constructor(...args) { super(...args); hub = this; } },
   } });
-  // T8: the own-channel group runs on credential B; each path a credential can appear in carries B.
+  // The own-channel group runs on credential B; each path a credential can appear in carries B.
   const CRED_B = 'credbsentnl1';
   const snapshot = {
     readAt: Date.now(), listKnown: true, instance: { pool: { used: 2, capacity: 4 } },
@@ -333,9 +333,10 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assertInstanceView(body);
   });
 
-  // T8: a component reads groups and the instance without any engine credential metadata. The expected paths are
-  // listed here on their own, not taken from CREDENTIAL_PATHS. flags.blocked.credential arrives with the B-phase
-  // snapshot (plan 4.6); until then sandboxGroupView's unit test covers it.
+  // A component reads groups and the instance without any engine credential metadata. The expected paths are
+  // listed here on their own, not taken from CREDENTIAL_PATHS. A list item carries no credential field yet (its flags
+  // are built here and have no flags.blocked.credential until Core reports one), so the list scan below cannot fail
+  // today; it guards later fields, and the removal from list items is covered by sandboxGroupView's unit test.
   await t.test('a component reads groups and the instance without credential metadata', async () => {
     const paths = [['config', 'credential'], ['config', 'credentialError'], ['launchConfig', 'credential'], ['target', 'credential'],
       ['live', 'credential'], ['desired', 'credential'], ['desired', 'credentialName'], ['wait', 'credential']];
@@ -387,12 +388,22 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal(instance.status, 200);
     deepScan(instance.body, 'instance');
     const events = await streamEvents('/api/stream', trusted('instance.read'), 1, () => {
-      hub.broadcast('instance', { agent: { name: 'T8 fixture' }, credentialHealth: { [CRED_B]: { status: 'ok' } }, defaultCredentials: { claude: CRED_B } });
-    }, (name, data) => name === 'instance' && data.agent?.name === 'T8 fixture');
+      hub.broadcast('instance', { agent: { name: 'credential fixture' }, credentialHealth: { [CRED_B]: { status: 'ok' } }, defaultCredentials: { claude: CRED_B } });
+    }, (name, data) => name === 'instance' && data.agent?.name === 'credential fixture');
     deepScan(events, 'stream');
 
     // The shared snapshot row is untouched: the ordinary view still shows B.
     await assertOrdinary();
+  });
+
+  // A component has no start route, so it cannot name a credential for a start either; nothing reaches Core.
+  await t.test('a component cannot start a group, with or without a credential', async () => {
+    for (const body of [{}, { credential: CRED_B }]) {
+      const { status, body: reply } = await internalJson('/api/groups/telegram%3Aown/actions/start', trusted('groups.control'),
+        JSON.stringify(body), undefined, 'POST');
+      assert.deepEqual([status, reply.error.code], [403, 'API_NOT_REGISTERED'], JSON.stringify(body));
+    }
+    assert.deepEqual(writes.filter(([kind]) => kind === 'start'), []);
   });
 
   await t.test('Dashboard checks group ownership and validates writes before submitting any action', async () => {

@@ -45,7 +45,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   const startStore = router.db;
   const lifecycle = new SupervisorLifecycle({ db: startStore,
     observeGroup: async group => router.scene.get(group) ?? { present: false } }, { now: router.now });
-  const calls = [], restarts = [], starts = [], stops = [];
+  const calls = [], restarts = [], starts = [], stops = [], startArgs = [];
   let controlFailure = null;
   let coreMode = 'multi';
   let credentialReply = null;
@@ -131,7 +131,12 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
         'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js',
         'runtime/agy/usage.js', 'runtime/agy/transcript-steps.js',
       ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
-      if (['model-rotation-thresholds.js', 'session-usage-reader.js', 'session-hot-ttl.js', 'config-store.js', 'config-lock.js', 'private-file.js', 'pm2.js', 'session-nudge.js', 'session-group-paths.js', 'dream-settings.js', 'model-catalog.js', 'group-start.js', 'group-stop.js'].includes(name)) return import(new URL('../../../cli/lib/' + name, import.meta.url));
+      if (name === 'group-start.js') {
+        // Core's own start entry point, recording what the Dashboard hands it.
+        const core = await import(new URL('../../../cli/lib/group-start.js', import.meta.url));
+        return { ...core, submitGroupStart: (body, options) => { startArgs.push(body); return core.submitGroupStart(body, options); } };
+      }
+      if (['model-rotation-thresholds.js', 'session-usage-reader.js', 'session-hot-ttl.js', 'config-store.js', 'config-lock.js', 'private-file.js', 'pm2.js', 'session-nudge.js', 'session-group-paths.js', 'dream-settings.js', 'model-catalog.js', 'group-stop.js'].includes(name)) return import(new URL('../../../cli/lib/' + name, import.meta.url));
       if (name === 'cgroup-cpu.js') return import('../../../cli/lib/cgroup-cpu.js');
       if (name === 'config.js') return { ZYLOS_DIR: root, readSessionMode: () => ({ mode: coreMode }) };
       if (name === 'am-sock-client.js') return {
@@ -169,7 +174,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const tokens = {};
-  for (const [index, scope] of ['read', 'admin'].entries()) {
+  for (const [index, scope] of ['read', 'admin', 'groups.control', 'groups.settings', 'groups.read'].entries()) {
     const token = `zylos_st_${String(index + 1).repeat(64)}`;
     const key = engine.store.insertApiKey({ name: `fixture-${scope}`, keyHash: hashApiKey(`zylos_ak_${String(index + 3).repeat(64)}`), scope });
     engine.store.insertApiSession({ apiKeyId: Number(key.lastInsertRowid), tokenHash: crypto.createHash('sha256').update(token).digest('hex'), createdAt: clock, scope, expiresAt: clock + 60000 });
@@ -228,7 +233,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.equal(starts.length, 0);
   });
 
-  // T9: a credential change goes to the Core CLI with only the id, asks for confirmation first, and answers with
+  // A credential change goes to the Core CLI with only the id, asks for confirmation first, and answers with
   // known fields and fixed wording.
   await t.test('a credential change is confirmed before it is submitted, once, with the id only', async () => {
     const SENTINEL = 'CLI-TEXT-SENTINEL-6b0d';
@@ -242,8 +247,10 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     try {
       const unconfirmed = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl' });
       assert.equal(unconfirmed.status, 409);
-      assert.deepEqual(await unconfirmed.json(), { ok: false,
-        error: { code: 'CONFIRMATION_REQUIRED', message: 'This change restarts the running session group; confirm to continue' } });
+      // The wording is the Dashboard's own, never the CLI's (the module would be loaded before this file's mocks).
+      const refusal = await unconfirmed.json();
+      assert.deepEqual([refusal.ok, Object.keys(refusal.error).sort(), refusal.error.code], [false, ['code', 'message'], 'CONFIRMATION_REQUIRED']);
+      assert.equal(refusal.error.message.includes(SENTINEL), false);
       assert.deepEqual(credentialCalls(), [base]);
 
       const confirmed = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl', confirmed: true });
@@ -255,6 +262,19 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
       credentialReply = () => ({ ok: true, data: { sessionGroup: 'telegram:a', desired: { credential: null } } });
       assert.equal((await request(route, 'admin', { kind: 'credential', runtime: 'codex', credentialId: null })).status, 200);
       assert.deepEqual(credentialCalls().at(-1), ['group', 'credential', 'reset', '--group', 'telegram:a', '--runtime', 'codex', '--json']);
+
+      // The least permissions: a groups.settings key saves a credential, a groups.read key reads the detail that names
+      // it and cannot change it.
+      const saved = credentialCalls().length;
+      assert.equal((await request(route, 'groups.settings', { kind: 'credential', runtime: 'codex', credentialId: null })).status, 200);
+      assert.equal(credentialCalls().length, saved + 1);
+      const refusedRead = await request(route, 'groups.read', { kind: 'credential', runtime: 'codex', credentialId: null });
+      assert.equal(refusedRead.status, 403);
+      await refusedRead.arrayBuffer();
+      assert.equal(credentialCalls().length, saved + 1);
+      const detail = await request('/api/groups/origin?include=config', 'groups.read');
+      assert.equal(detail.status, 200);
+      assert.ok(Object.hasOwn((await detail.json()).config, 'credential'));
 
       const before = credentialCalls().length;
       for (const change of [{ kind: 'credential', runtime: 'claude', credentialId: '../x' },
@@ -355,6 +375,28 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.equal(result.runId, 'replacement');
     assert.equal(result.evictExempt, true);
     assert.equal(startStore.listSlotOccupancy().find(row => row.sessionGroup === group)?.evictExempt, true);
+  });
+
+  // A start may name a credential with the group control permission alone. The Dashboard hands it to Core's start
+  // entry point (Core's start request carries it once Core reads it) and answers with the known result fields.
+  await t.test('a start naming a credential needs only group control and reaches Core with it', async () => {
+    const route = '/api/groups/dashboard%3Acred/actions/start';
+    const before = [starts.length, startArgs.length];
+    for (const [scope, body, status] of [['read', { credential: 'abcdefghijkl' }, 403], ['groups.control', { credential: 7 }, 400],
+      ['groups.control', { credential: ' ' }, 400]]) {
+      const refused = await request(route, scope, body);
+      assert.equal(refused.status, status, `${scope} ${JSON.stringify(body)}`);
+      await refused.arrayBuffer();
+    }
+    assert.deepEqual([starts.length, startArgs.length], before);
+    const response = await request(route, 'groups.control', { credential: 'abcdefghijkl' });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.deepEqual(startArgs.slice(before[1]), [{ credential: 'abcdefghijkl', sessionGroup: 'dashboard:cred' }]);
+    assert.equal(starts.length, before[0] + 1);
+    // The pool may be full by now: either way the supervisor's own result comes back.
+    assert.ok(['accepted', 'no_capacity'].includes(result.result), result.result);
+    assert.deepEqual({ ...result, requestId: typeof result.requestId }, { ok: true, submission: 'accepted', result: result.result, requestId: 'string' });
   });
 
   // Run when the automatic dreaming switch's instance field or defaults route changes, or how the backlog card reads it.

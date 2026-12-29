@@ -6,7 +6,7 @@ import test from 'node:test';
 import { openReadStore } from '../cli/lib/c4-read-store.js';
 import { createConfigHandler, parseConfigArgs } from '../skills/comm-bridge/scripts/c4-config-handler.js';
 import { fixture as c4Fixture } from '../skills/comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
-import { createGroupConfig } from '../skills/dashboard/src/lib/workbench/group-config.js';
+import { createGroupConfig, credentialConfigError } from '../skills/dashboard/src/lib/workbench/group-config.js';
 import { createGroupSnapshot } from '../skills/dashboard/src/lib/workbench/group-snapshot.js';
 import { createGroupsApi } from '../skills/dashboard/src/lib/workbench/groups-api.js';
 
@@ -66,7 +66,7 @@ test('group detail reuses Core config reads and its captured running state after
     // Until Core's config handler knows the credential kind, the read fails with a known code
     // and leaves the engine and model reads unchanged.
     assert.equal(credential, null);
-    assert.deepEqual(credentialError, { code: 'INVALID_ARGS', message: 'Core did not accept the credential change' });
+    assert.deepEqual(credentialError, credentialConfigError('INVALID_ARGS'));
     assert.deepEqual(config, { runtime, model, modelOverrides: store.listOverridesForGroups([key]).model
       .map(({ runtime, model, effort }) => ({ runtime, model, effort })) });
     if (key === engine) {

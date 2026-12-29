@@ -3,8 +3,9 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import test from 'node:test';
 import { AuthGate } from '../src/lib/auth.js';
-import { handleCredentialRoutes, withholdSubmitted } from '../src/lib/credential-routes.js';
+import { credentialError, handleCredentialRoutes, withholdSubmitted } from '../src/lib/credential-routes.js';
 import { sendJson } from '../src/lib/http.js';
+import { FleetProxy } from '../src/lib/fleet-proxy.js';
 import { CREDENTIAL_PATH_CASES } from './fixtures/credential-path-cases.js';
 
 // The real AuthGate and credential handler on a loopback server; only the Core credential module is a stub that
@@ -19,19 +20,9 @@ const SENTINELS = [SAVED, SUBMIT, SUBMIT_SPECIAL, 'ADDR-QUERY-5d1e', '/path?k=',
 const ID = 'abcdefghijkl';
 const NEW_ID = 'n2w3c4r5d6i7';
 
-const MESSAGES = {
-  INVALID_ARGUMENT: 'The request is missing a field or has one that is not accepted',
-  INVALID_JSON: 'The request body is not valid JSON',
-  PAYLOAD_TOO_LARGE: 'The request body is too large',
-  CREDENTIAL_NAME_TAKEN: 'Another credential of this engine already has this name',
-  CREDENTIAL_VERIFY_FAILED: 'The engine rejected this credential',
-  CREDENTIAL_NOT_FOUND: 'The credential does not exist',
-  CREDENTIAL_RUNTIME_MISMATCH: 'The credential belongs to a different engine',
-  CONFIRMATION_REQUIRED: 'Confirm the session groups that will restart',
-  IN_USE: 'The credential is still in use',
-  CREDENTIAL_ERROR: 'The credential operation failed',
-};
-const failure = (code, extra = {}) => ({ ok: false, error: { code, message: MESSAGES[code], ...extra } });
+// The expected refusal: the code with the handler's own wording (the module's wording never appears; the sentinels
+// in each module reply check that).
+const failure = (code, extra = {}) => credentialError(code, extra).body;
 
 /** What a stub module returns on success: every public field, plus fields that must never leave the server. */
 function successModule(calls) {
@@ -78,31 +69,31 @@ const EXPECTED_LIST = { ok: true,
   ] };
 
 const ROUTES = {
-  R1: { method: 'GET', path: '/api/instance/credentials', op: 'list', expected: EXPECTED_LIST },
-  R2: { method: 'POST', path: '/api/instance/credentials', op: 'addCredential',
+  list: { method: 'GET', path: '/api/instance/credentials', op: 'list', expected: EXPECTED_LIST },
+  add: { method: 'POST', path: '/api/instance/credentials', op: 'addCredential',
     body: { runtime: 'claude', name: 'Work 2', kind: 'api-key', secret: SUBMIT, baseUrl: 'https://api.example.com/v1' },
     args: { runtime: 'claude', name: 'Work 2', kind: 'api-key', secret: SUBMIT, baseUrl: 'https://api.example.com/v1' },
     expected: { ok: true, id: NEW_ID } },
-  R3: { method: 'PUT', path: '/api/instance/credentials/default', op: 'setDefaultCredential',
+  setDefault: { method: 'PUT', path: '/api/instance/credentials/default', op: 'setDefaultCredential',
     body: { runtime: 'claude', id: ID, confirmed: true }, args: { runtime: 'claude', id: ID, confirmed: true },
     expected: { ok: true, restart: { accepted: [], notRestarted: [],
       unknown: [{ sessionGroup: 'openmax:group-a', runId: null, displayName: 'Group A' }] } } },
-  R4: { method: 'PUT', path: `/api/instance/credentials/${ID}`, op: 'replaceCredential',
+  replace: { method: 'PUT', path: `/api/instance/credentials/${ID}`, op: 'replaceCredential',
     body: { secret: SUBMIT }, args: { id: ID, secret: SUBMIT },
     expected: { ok: true, id: ID, restart: {
       accepted: [{ sessionGroup: 'openmax:group-a', runId: 'run-1', displayName: 'Group A' }],
       notRestarted: [{ sessionGroup: 'telegram:dm-b', runId: null, displayName: null }], unknown: [] } } },
-  R5: { method: 'DELETE', path: `/api/instance/credentials/${ID}`, op: 'removeCredential', args: { id: ID },
+  remove: { method: 'DELETE', path: `/api/instance/credentials/${ID}`, op: 'removeCredential', args: { id: ID },
     expected: { ok: true } },
 };
 
 // Who may do what, written out here rather than derived from the permission tables.
 const ALLOWED = {
-  cookie: ['R1', 'R2', 'R3', 'R4', 'R5'],
-  admin: ['R1', 'R2', 'R3', 'R4', 'R5'],
-  read: ['R1'],
-  'instance.read': ['R1'],
-  'instance.settings': ['R2', 'R3', 'R4', 'R5'],
+  cookie: ['list', 'add', 'setDefault', 'replace', 'remove'],
+  admin: ['list', 'add', 'setDefault', 'replace', 'remove'],
+  read: ['list'],
+  'instance.read': ['list'],
+  'instance.settings': ['add', 'setDefault', 'replace', 'remove'],
   'groups.settings': [],
   'groups.read': [],
 };
@@ -125,6 +116,8 @@ async function fixture(t, { module, credentials } = {}) {
   const state = { module: module ?? successModule(calls) };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    // As index.js does: the raw path names the response's timestamp catalogue.
+    res.apiPath = url.pathname;
     if (await auth.handle(req, res, url)) return;
     if (await handleCredentialRoutes(req, res, url, { auth, runtimes: ['claude', 'codex'],
       credentials: credentials ?? (async () => state.module),
@@ -152,7 +145,7 @@ async function fixture(t, { module, credentials } = {}) {
     const response = await fetch(base + pathname, { method: 'HEAD', headers: { authorization: `Bearer ${tokens[identity]}` } });
     return { status: response.status, text: await response.text() };
   }
-  return { request, head, calls, logs, state };
+  return { request, head, calls, logs, state, base, tokens };
 }
 
 /** Everything written to the console or the process streams while the test runs. */
@@ -176,7 +169,7 @@ function assertNoSentinel(where, ...texts) {
   }
 }
 
-test('T1: each identity reaches exactly the credential routes it may use, and no response or log holds a secret', async t => {
+test('each identity reaches exactly the credential routes it may use, and no response or log holds a secret', async t => {
   const f = await fixture(t);
   for (const [identity, allowed] of Object.entries(ALLOWED)) {
     for (const [name, route] of Object.entries(ROUTES)) {
@@ -203,9 +196,9 @@ test('T1: each identity reaches exactly the credential routes it may use, and no
   assertNoSentinel('logs', f.logs.join('\n'));
 });
 
-test('T1: a signed-in page writes only from its own origin, and an unauthenticated caller reaches nothing', async t => {
+test('a signed-in page writes only from its own origin, and an unauthenticated caller reaches nothing', async t => {
   const f = await fixture(t);
-  for (const name of ['R2', 'R3', 'R4', 'R5']) {
+  for (const name of ['add', 'setDefault', 'replace', 'remove']) {
     const response = await f.request(ROUTES[name], { origin: 'https://elsewhere.example' });
     assert.deepEqual([response.status, response.body.error.code], [403, 'same_origin_required'], name);
   }
@@ -216,28 +209,28 @@ test('T1: a signed-in page writes only from its own origin, and an unauthenticat
   assert.deepEqual(f.calls, []);
 });
 
-test('T1: requests outside the accepted shape are refused before the module is called', async t => {
+test('requests outside the accepted shape are refused before the module is called', async t => {
   const f = await fixture(t);
   const cases = [
-    ['R2', { ...ROUTES.R2.body, extra: 1 }],
-    ['R2', { ...ROUTES.R2.body, kind: 'login' }],
-    ['R2', { ...ROUTES.R2.body, runtime: 'unsupported' }],
-    ['R2', { ...ROUTES.R2.body, secret: '   ' }],
-    ['R2', { runtime: 'claude', name: 'No secret', kind: 'api-key' }],
-    ['R2', { ...ROUTES.R2.body, name: 'x'.repeat(65) }],
-    ['R2', [ROUTES.R2.body]],
-    ['R3', { runtime: 'claude', id: '../x' }],
-    ['R3', { runtime: 'claude', id: ID, confirmed: 'yes' }],
-    ['R4', {}],
-    ['R4', { secret: SUBMIT, name: 'rename' }],
-    ['R4', { baseUrl: '' }],
-    // T17 (rule B): a replacement takes no address, with or without a new key, and always needs the new key.
-    ['R4', { baseUrl: 'https://api.example.com/v1' }],
-    ['R4', { secret: SUBMIT, baseUrl: 'https://api.example.com/v1' }],
-    ['R4', { secret: SUBMIT, baseUrl: '' }],
-    ['R4', { confirmed: true }],
-    ['R4', { secret: '   ', confirmed: true }],
-    ['R4', { secret: 7 }],
+    ['add', { ...ROUTES.add.body, extra: 1 }],
+    ['add', { ...ROUTES.add.body, kind: 'login' }],
+    ['add', { ...ROUTES.add.body, runtime: 'unsupported' }],
+    ['add', { ...ROUTES.add.body, secret: '   ' }],
+    ['add', { runtime: 'claude', name: 'No secret', kind: 'api-key' }],
+    ['add', { ...ROUTES.add.body, name: 'x'.repeat(65) }],
+    ['add', [ROUTES.add.body]],
+    ['setDefault', { runtime: 'claude', id: '../x' }],
+    ['setDefault', { runtime: 'claude', id: ID, confirmed: 'yes' }],
+    ['replace', {}],
+    ['replace', { secret: SUBMIT, name: 'rename' }],
+    ['replace', { baseUrl: '' }],
+    // A replacement takes no address, with or without a new key, and always needs the new key.
+    ['replace', { baseUrl: 'https://api.example.com/v1' }],
+    ['replace', { secret: SUBMIT, baseUrl: 'https://api.example.com/v1' }],
+    ['replace', { secret: SUBMIT, baseUrl: '' }],
+    ['replace', { confirmed: true }],
+    ['replace', { secret: '   ', confirmed: true }],
+    ['replace', { secret: 7 }],
   ];
   for (const [name, body] of cases) {
     const response = await f.request(ROUTES[name], { body });
@@ -246,15 +239,15 @@ test('T1: requests outside the accepted shape are refused before the module is c
   }
   const badId = await f.request({ method: 'DELETE', path: '/api/instance/credentials/NOT-AN-ID' });
   assert.deepEqual([badId.status, badId.body], [400, failure('INVALID_ARGUMENT')]);
-  const invalid = await f.request(ROUTES.R2, { raw: `{"secret":"${SUBMIT}",` });
+  const invalid = await f.request(ROUTES.add, { raw: `{"secret":"${SUBMIT}",` });
   assert.deepEqual([invalid.status, invalid.body], [400, failure('INVALID_JSON')]);
-  const large = await f.request(ROUTES.R2, { body: { ...ROUTES.R2.body, secret: `${SUBMIT}${'x'.repeat(17000)}` } });
+  const large = await f.request(ROUTES.add, { body: { ...ROUTES.add.body, secret: `${SUBMIT}${'x'.repeat(17000)}` } });
   assert.deepEqual([large.status, large.body], [413, failure('PAYLOAD_TOO_LARGE')]);
   assertNoSentinel('responses', invalid.text, large.text, f.logs.join('\n'));
   assert.deepEqual(f.calls, []);
 });
 
-test('T2a: unknown codes, module wording and thrown errors become fixed errors; logs carry only the mapped code', async t => {
+test('unknown codes, module wording and thrown errors become fixed errors; logs carry only the mapped code', async t => {
   const outcomes = [
     [{ ok: false, error: { code: `WEIRD_${SAVED}`, message: SAVED } }, 500, failure('CREDENTIAL_ERROR')],
     [{ ok: false, error: { code: 'CREDENTIAL_NAME_TAKEN', message: `name in use: ${SAVED}` } }, 409, failure('CREDENTIAL_NAME_TAKEN')],
@@ -274,7 +267,7 @@ test('T2a: unknown codes, module wording and thrown errors become fixed errors; 
     // Named by position: the runner prints test names while the logs are captured.
     await t.test(`outcome ${index}`, async t => {
       const f = await fixture(t, { module });
-      const response = await f.request(ROUTES.R2);
+      const response = await f.request(ROUTES.add);
       assert.deepEqual([response.status, response.body], [status, body]);
       assertNoSentinel('response', response.text, response.headers);
       const logs = f.logs.join('\n');
@@ -284,34 +277,34 @@ test('T2a: unknown codes, module wording and thrown errors become fixed errors; 
   }
 });
 
-test('T2a: a Core module that cannot be loaded, or lacks an operation, is a fixed error', async t => {
+test('a Core module that cannot be loaded, or lacks an operation, is a fixed error', async t => {
   const missing = await fixture(t, { credentials: async () => { throw new Error(`Cannot find module ${SAVED}`); } });
-  const loaded = await missing.request(ROUTES.R1);
+  const loaded = await missing.request(ROUTES.list);
   assert.deepEqual([loaded.status, loaded.body], [500, failure('CREDENTIAL_ERROR')]);
   assertNoSentinel('load failure', loaded.text, missing.logs.join('\n'));
   const partial = await fixture(t, { module: { describeEngines: async () => ({ ok: true, data: {} }) } });
-  const listed = await partial.request(ROUTES.R1);
+  const listed = await partial.request(ROUTES.list);
   assert.deepEqual([listed.status, listed.body], [500, failure('CREDENTIAL_ERROR')]);
 });
 
-test('T2a: a refused write keeps only the lists needed to decide what to do next', async t => {
+test('a refused write keeps only the lists needed to decide what to do next', async t => {
   const f = await fixture(t, { module: {
     replaceCredential: async () => ({ ok: false, error: { code: 'CONFIRMATION_REQUIRED', message: SAVED,
       affected: [{ sessionGroup: 'openmax:group-a', runId: 'run-1', secret: SAVED }, 'openmax:group-c', 42] } }),
     removeCredential: async () => ({ ok: false, error: { code: 'IN_USE', message: SAVED, isDefault: true,
       references: [{ sessionGroup: 'openmax:group-a', runId: 'run-1', runtime: 'claude' }], detail: SAVED } }),
   } });
-  const replaced = await f.request(ROUTES.R4);
+  const replaced = await f.request(ROUTES.replace);
   assert.deepEqual([replaced.status, replaced.body], [409, failure('CONFIRMATION_REQUIRED', { affected: [
     { sessionGroup: 'openmax:group-a', runId: 'run-1', displayName: 'Group A' },
     { sessionGroup: 'openmax:group-c', runId: null, displayName: 'Group C' }] })]);
-  const removed = await f.request(ROUTES.R5);
+  const removed = await f.request(ROUTES.remove);
   assert.deepEqual([removed.status, removed.body], [409, failure('IN_USE', {
     references: [{ sessionGroup: 'openmax:group-a', displayName: 'Group A' }], isDefault: true })]);
   assertNoSentinel('responses', replaced.text, removed.text, f.logs.join('\n'));
 });
 
-test('T2c: a failed verification shows neither the full address nor the adapter text', async t => {
+test('a failed verification shows neither the full address nor the adapter text', async t => {
   const cases = [
     [{ code: 'CREDENTIAL_VERIFY_FAILED', baseHost: 'https://ADDR-SENTINEL.example' },
       failure('CREDENTIAL_VERIFY_FAILED', { baseHost: 'https://ADDR-SENTINEL.example' })],
@@ -322,24 +315,24 @@ test('T2c: a failed verification shows neither the full address nor the adapter 
   for (const [error, body] of cases) {
     const f = await fixture(t, { module: { addCredential: async () => ({ ok: false, error: { ...error,
       message: `401 from ${ADDRESS}: ${RAW}`, url: ADDRESS, cause: { body: RAW, request: { url: ADDRESS } } } }) } });
-    const response = await f.request(ROUTES.R2);
+    const response = await f.request(ROUTES.add);
     assert.deepEqual([response.status, response.body], [422, body], JSON.stringify(error));
     assertNoSentinel('verify failure', response.text, response.headers, f.logs.join('\n'));
   }
 });
 
-test('T2b: a response holding the submitted secret is replaced as a whole, whatever its characters', async t => {
+test('a response holding the submitted secret is replaced as a whole, whatever its characters', async t => {
   for (const [submitted, echoed] of [[SUBMIT, SUBMIT], [SUBMIT_SPECIAL, SUBMIT_SPECIAL], [`  ${SUBMIT}\n`, SUBMIT]]) {
     const f = await fixture(t, { module: { replaceCredential: async () => ({ ok: true, data: { id: ID,
       restart: { accepted: [{ sessionGroup: `openmax:group-${echoed}`, runId: 'run-1' }], notRestarted: [], unknown: [] } } }) } });
-    const response = await f.request(ROUTES.R4, { body: { secret: submitted } });
+    const response = await f.request(ROUTES.replace, { body: { secret: submitted } });
     assert.deepEqual([response.status, response.body], [500, failure('CREDENTIAL_ERROR')], JSON.stringify(submitted));
     assert.equal(response.text.includes('SUBMIT-SENTINEL'), false);
     assert.match(f.logs.join('\n'), /\[credentials\] response withheld/);
   }
 });
 
-test('T2b: the last check compares string values before serialization and only for a non-empty secret', () => {
+test('the last check compares string values before serialization and only for a non-empty secret', () => {
   const ok = { status: 200, body: { ok: true, id: ID } };
   const holding = { status: 200, body: { ok: true, nested: [{ name: `a${SUBMIT_SPECIAL}b` }] } };
   const logs = [];
@@ -357,17 +350,17 @@ test('T2b: the last check compares string values before serialization and only f
   assert.deepEqual(logs, ['[credentials] response withheld', '[credentials] response withheld']);
 });
 
-test('T4: each credential method and path reaches the operation the table names, and nothing else does', async t => {
+test('each credential method and path reaches the operation the table names, and nothing else does', async t => {
   const f = await fixture(t);
   const reached = async (method, path, body) => {
     f.calls.length = 0;
     const response = await f.request({ method, path, body }, { identity: 'admin' });
     return [response.status, f.calls.map(([op]) => op)];
   };
-  assert.deepEqual(await reached('PUT', '/api/instance/credentials/default', ROUTES.R3.body), [200, ['setDefaultCredential']]);
-  assert.deepEqual(await reached('PUT', `/api/instance/credentials/${ID}`, ROUTES.R4.body), [200, ['replaceCredential']]);
-  assert.deepEqual(await reached('PUT', '/api/instance/credentials/builtin', ROUTES.R4.body), [200, ['replaceCredential']]);
-  assert.deepEqual(await reached('PUT', `/api/instance/credentials/${ID}`, { ...ROUTES.R4.body, confirmed: true }), [200, ['replaceCredential']]);
+  assert.deepEqual(await reached('PUT', '/api/instance/credentials/default', ROUTES.setDefault.body), [200, ['setDefaultCredential']]);
+  assert.deepEqual(await reached('PUT', `/api/instance/credentials/${ID}`, ROUTES.replace.body), [200, ['replaceCredential']]);
+  assert.deepEqual(await reached('PUT', '/api/instance/credentials/builtin', ROUTES.replace.body), [200, ['replaceCredential']]);
+  assert.deepEqual(await reached('PUT', `/api/instance/credentials/${ID}`, { ...ROUTES.replace.body, confirmed: true }), [200, ['replaceCredential']]);
   for (const [method, path] of [['GET', `/api/instance/credentials/${ID}`], ['PATCH', `/api/instance/credentials/${ID}`],
     ['DELETE', '/api/instance/credentials/default'], ['GET', '/api/instance/credentials/default'],
     ['PUT', '/api/instance/credentials'], ['DELETE', '/api/instance/credentials']]) {
@@ -375,13 +368,13 @@ test('T4: each credential method and path reaches the operation the table names,
   }
   // HEAD is looked up as GET: a read key may send it, the list operation runs and no body comes back.
   f.calls.length = 0;
-  const head = await f.head(ROUTES.R1.path, 'read');
+  const head = await f.head(ROUTES.list.path, 'read');
   assert.deepEqual([head.status, head.text], [200, '']);
   assert.deepEqual(f.calls.map(([op]) => op).sort(), ['describeEngines', 'listCredentials']);
 });
 
-// Piper review 1, item 3: the path edges the fleet proxy test sends too; the same requests reach the same operations.
-test('T4: credential writes at path edges reach the same operations as through the fleet', async t => {
+// The path edges the fleet proxy test sends too: the same requests reach the same operations.
+test('credential writes at path edges reach the same operations as through the fleet', async t => {
   const f = await fixture(t);
   for (const route of CREDENTIAL_PATH_CASES) {
     f.calls.length = 0;
@@ -391,4 +384,60 @@ test('T4: credential writes at path edges reach the same operations as through t
     if (route.op) assert.equal(response.status, 200, label);
     else assert.ok(response.status >= 400, label);
   }
+});
+
+// The list's health time goes out as an ISO time from the response's timestamp catalogue, which matches the path the
+// handler matches: repeated slashes merged.
+test('the list sends the credential health time as an ISO time, also on a path with repeated slashes', async t => {
+  const f = await fixture(t);
+  for (const path of [ROUTES.list.path, '/api//instance///credentials']) {
+    const response = await f.request({ method: 'GET', path }, { identity: 'admin' });
+    assert.equal(response.status, 200, path);
+    assert.deepEqual(response.body.credentials.map(item => item.health?.until ?? null),
+      EXPECTED_LIST.credentials.map(item => item.health?.until ?? null), path);
+  }
+});
+
+// The fleet path: the real AuthGate and FleetProxy of a local Dashboard relay over loopback to the remote Dashboard of
+// fixture() (its real AuthGate and credential handler; only the Core credential module is stubbed). The secret reaches
+// the remote module and nothing else: neither reply nor the logs of either Dashboard (one process) hold a sentinel.
+test('through the fleet, the remote receives the request and no reply or log on either side holds a secret', async t => {
+  const remote = await fixture(t);
+  const digest = value => crypto.createHash('sha256').update(value).digest('hex');
+  const cookie = 'fleet-hub-cookie';
+  const hubAuth = new AuthGate({ auth: { enabled: true, password: 'scrypt:fixture' } }, {
+    getSession: hash => hash === digest(cookie) ? { created_at: Date.now(), last_activity_at: Date.now() } : null,
+    touchSession() {}, deleteSession() {}, cleanupSessions() {}, cleanupExpiredApiSessions() {}, getApiSession: () => null,
+  });
+  const proxy = new FleetProxy({ config: { fleet: { agents: [{ name: 'Remote', base_url: remote.base }] } },
+    poller: { getSessionToken: async () => remote.tokens.admin }, authGate: hubAuth });
+  const hub = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (await hubAuth.handle(req, res, url)) return;
+    if (!await proxy.handle(req, res, url)) sendJson(res, 404, { error: 'not_found' });
+  });
+  await new Promise(resolve => hub.listen(0, '127.0.0.1', resolve));
+  const hubBase = `http://127.0.0.1:${hub.address().port}`;
+  t.after(async () => {
+    clearInterval(hubAuth._cleanupTimer); hub.closeAllConnections();
+    await new Promise(resolve => hub.close(resolve));
+  });
+  for (const name of ['list', 'add', 'replace']) {
+    const route = ROUTES[name];
+    const where = `fleet ${name}`;
+    remote.calls.length = 0;
+    const response = await fetch(`${hubBase}/fleet/Remote${route.path}`, { method: route.method,
+      headers: { 'content-type': 'application/json', origin: hubBase, cookie: `__Secure-zylos_dashboard_session=${cookie}` },
+      ...(route.body ? { body: JSON.stringify(route.body) } : {}) });
+    const text = await response.text();
+    assertNoSentinel(where, text, [...response.headers].flat().join('\n'));
+    assert.equal(response.status, 200, where);
+    assert.deepEqual(JSON.parse(text), route.expected, `${where} relays only the projected fields`);
+    if (route.op === 'list') {
+      assert.deepEqual(remote.calls.map(([op]) => op).sort(), ['describeEngines', 'listCredentials'], where);
+    } else {
+      assert.deepEqual(remote.calls, [[route.op, route.args]], `${where} reaches the remote module with the secret`);
+    }
+  }
+  assertNoSentinel('logs of both Dashboards', remote.logs.join('\n'));
 });

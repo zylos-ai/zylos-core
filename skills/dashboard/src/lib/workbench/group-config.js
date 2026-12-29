@@ -4,8 +4,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { configFailure, createConfigHandler } from '../../../../comm-bridge/scripts/c4-config-handler.js';
 import { loadCoreModule as defaultLoadCoreModule } from '../core-modules.js';
+import { CREDENTIAL_ID } from '../../../public/js/wb/dashboard-routes.js';
 
-const CREDENTIAL_ID = /^(?:builtin|[a-z0-9]{12})$/;
 const CREDENTIAL_KINDS = new Set(['api-key', 'setup-token', 'auth-token', 'login']);
 const RESOLVED_SOURCES = new Set(['group', 'default', 'builtin']);
 const RESTART_STATUSES = new Set(['accepted', 'not_restarted', 'unknown']);
@@ -16,7 +16,7 @@ const CREDENTIAL_CONFIG_ERRORS = Object.freeze({
   CREDENTIAL_NOT_FOUND: 'The selected credential no longer exists',
   CREDENTIAL_RUNTIME_MISMATCH: 'The selected credential belongs to a different engine',
   INVALID_ARGUMENT: 'A runtime and a credential id or null are required',
-  INVALID_ARGS: 'Core did not accept the credential change',
+  INVALID_ARGS: 'Core did not accept the credential request',
   SESSION_GROUP_INVALID: 'Invalid session group',
   UPGRADE_IN_PROGRESS: 'An upgrade is in progress; try again after it finishes',
   CONFIG_UNREADABLE: 'The configuration could not be read',

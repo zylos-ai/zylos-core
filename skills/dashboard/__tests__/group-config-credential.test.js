@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createGroupConfig } from '../src/lib/workbench/group-config.js';
+import { createGroupConfig, credentialConfigError } from '../src/lib/workbench/group-config.js';
 
-// R11 server side: the group detail's `config.credential` is rebuilt from the named fields of
+// Server side: the group detail's `config.credential` is rebuilt from the named fields of
 // Core's credential read and the public credential list; a failed read shows only a known code.
-const SENTINEL = 'R11-SENTINEL-4f2a';
+const SENTINEL = 'MODULE-TEXT-SENTINEL-4f2a';
 const ID = 'abcdefghijkl', OTHER = 'mnopqrstuvwx', THIRD = 'yz0123456789';
 
 function fixture({ credential, list, runtime = { ok: true, data: { resolved: { runtime: 'claude' } } } }) {
@@ -80,9 +80,8 @@ test('an unset or invalid configured value and an invalid resolved value become 
   }
 });
 
-// T2a for R11: a failed read keeps the engine and model and shows only a known code with fixed wording.
+// A failed read keeps the engine and model and shows only a known code with fixed wording.
 test('a failed credential read shows a known code with fixed wording and keeps the engine and model', async () => {
-  const fixed = 'The credential setting could not be read or changed';
   for (const [setup, code] of [
     [{ credential: { ok: false, error: { code: `ODD_${SENTINEL}`, message: SENTINEL } }, list: listing }, 'CREDENTIAL_ERROR'],
     [{ credential: { ok: false, error: { code: 'SESSION_GROUP_INVALID', message: SENTINEL } }, list: listing }, 'SESSION_GROUP_INVALID'],
@@ -95,7 +94,7 @@ test('a failed credential read shows a known code with fixed wording and keeps t
     const config = await f.groupConfig.get('telegram:a');
     assert.equal(config.credential, null);
     assert.equal(config.credentialError.code, code);
-    if (code === 'CREDENTIAL_ERROR') assert.equal(config.credentialError.message, fixed);
+    assert.equal(config.credentialError.message, credentialConfigError(code).message);
     assert.deepEqual(Object.keys(config.credentialError).sort(), ['code', 'message']);
     assert.equal(config.runtime.data.resolved.runtime, 'claude');
     assert.equal(config.model.ok, true);

@@ -28,7 +28,7 @@ function validateStartBody(body) {
 
 // A start that names a credential answers only with these codes and this wording; anything else is
 // GROUP_START_FAILED. The list follows Core's start replies and is checked again against Core's final contract.
-const CREDENTIAL_START_ERRORS = Object.freeze({
+export const CREDENTIAL_START_ERRORS = Object.freeze({
   CREDENTIAL_NOT_FOUND: 'The selected credential no longer exists',
   CREDENTIAL_RUNTIME_MISMATCH: 'The selected credential belongs to a different engine',
   START_ADMISSION_CLOSED: 'Session groups cannot be started right now',
@@ -38,24 +38,47 @@ const CREDENTIAL_START_ERRORS = Object.freeze({
   IDENTITY_UNAVAILABLE: 'The session group could not be identified',
   RESULT_UNKNOWN: 'The result of the start is unknown',
   GROUP_START_FAILED: 'The session group could not be started',
+  // Transport results of the start request, kept as they are so the status and the unknown result stay what a start
+  // without a credential reports.
+  connect_failed: 'The start request could not reach the activity monitor',
+  deadline_exceeded: 'The start request timed out; its result is unknown',
+  timeout: 'The start request timed out; its result is unknown',
+  no_reply: 'The start request got no reply; its result is unknown',
+  invalid_reply: 'The start request got an unreadable reply; its result is unknown',
 });
+// The reasons the supervisor gives when it refuses a start (supervisor-lifecycle.js requestStart): codes only, so they
+// pass as they are, which keeps the status a start without a credential gets.
+const START_REJECTIONS = new Set(['SESSION_GROUP_INVALID', 'INVALID_ARGS', 'RUNTIME_UNSUPPORTED', 'MODEL_PAIR_REQUIRED',
+  'MODEL_CONFIG_INVALID', 'CONFIG_UNREADABLE', 'start_config_conflict', 'not_multi', 'transition_open', 'fence_conflict',
+  'DB_BUSY', 'DB_WRITE_FAILED', 'identity_unavailable', 'capacity_unavailable', 'CREDENTIAL_NOT_FOUND',
+  'CREDENTIAL_RUNTIME_MISMATCH']);
+const START_RESULTS = new Set(['accepted', 'already_running', 'no_capacity', 'rejected']);
 const SUBMISSIONS = new Set(['rejected', 'not_submitted', 'unknown']);
 
 /** The start result when the request named a credential: the existing shape, rebuilt from known fields only. */
 export function projectCredentialStart(result) {
   const requestId = typeof result?.requestId === 'string' ? result.requestId : null;
-  if (result?.ok === true && result.submission === 'accepted') return { ok: true, submission: 'accepted', requestId };
+  // What the supervisor decided: started, already running (with its run and exemption marks), queued for capacity.
+  const outcome = {
+    ...(START_RESULTS.has(result?.result) ? { result: result.result } : {}),
+    ...(typeof result?.runId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(result.runId) ? { runId: result.runId } : {}),
+    ...(typeof result?.evictExempt === 'boolean' ? { evictExempt: result.evictExempt } : {}),
+    ...(typeof result?.ttlExempt === 'boolean' ? { ttlExempt: result.ttlExempt } : {}),
+  };
+  if (result?.ok === true && result.submission === 'accepted') return { ok: true, submission: 'accepted', requestId, ...outcome };
   const raw = result?.error;
-  const code = typeof raw === 'string' ? raw : raw?.code;
-  const known = typeof code === 'string' && Object.hasOwn(CREDENTIAL_START_ERRORS, code) ? code : 'GROUP_START_FAILED';
-  const error = { code: known, message: CREDENTIAL_START_ERRORS[known] };
+  const reason = result?.submission === 'rejected' && START_REJECTIONS.has(result.reason) ? result.reason : null;
+  const code = typeof raw === 'string' ? raw : raw?.code ?? reason;
+  const known = typeof code === 'string' && (Object.hasOwn(CREDENTIAL_START_ERRORS, code) || START_REJECTIONS.has(code))
+    ? code : 'GROUP_START_FAILED';
+  const error = { code: known, message: CREDENTIAL_START_ERRORS[known] ?? 'Core refused the start' };
   if (raw && typeof raw === 'object') {
     if ([true, false, null].includes(raw.persisted)) error.persisted = raw.persisted;
     if (typeof raw.phase === 'string' && /^[a-z_]{1,32}$/.test(raw.phase)) error.phase = raw.phase;
     if (typeof raw.waiting === 'boolean') error.waiting = raw.waiting;
   }
   return { ok: false, submission: SUBMISSIONS.has(result?.submission) ? result.submission : 'unknown',
-    unknown: result?.unknown === true, requestId, error };
+    unknown: result?.unknown === true, requestId, ...outcome, ...(reason ? { reason } : {}), error };
 }
 
 const uncertain = message => ({ ok: false, unknown: true, error: { code: 'RESULT_UNKNOWN', message } });

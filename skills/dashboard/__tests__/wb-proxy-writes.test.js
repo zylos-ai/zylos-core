@@ -168,7 +168,7 @@ test('credential writes outside the allowed method and path pairs are not forwar
   assert.equal(f.forwarded.length, 0);
 });
 
-// Piper review 1, item 3: the fleet matches credential writes on the path the local handler matches (repeated slashes
+// The fleet matches credential writes on the path the local handler matches (repeated slashes
 // merged), so the edge cases the local handler test sends are forwarded, or refused, alike.
 test('credential writes at path edges are forwarded exactly when the local handler accepts them', { timeout: 5000 }, async t => {
   for (const route of CREDENTIAL_PATH_CASES) {
