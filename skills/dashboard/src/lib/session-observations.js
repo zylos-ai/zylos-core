@@ -32,7 +32,7 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
     const samples = [...(cache?.observations.values() ?? [])]
       .filter(item => item.identity.present && item.identity.ready && item.identity.runtime === runtime &&
         !item.observationError && item.status.reason !== 'identity_changed' && item.sampled)
-      .map(item => item.sampled);
+      .map(item => item.sampled).sort((a, b) => b.mtime - a.mtime);
     return { live: readLiveAccountUsageByCredential(samples, versions),
       recorded: await readRecordedAccountUsageByCredential(runtime, env, now(), samples, { versions }), versions };
   }

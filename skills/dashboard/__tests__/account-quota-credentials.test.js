@@ -82,7 +82,7 @@ function fixture(t, { mode = 'multi' } = {}) {
 // Recorded selections wrap the sample value; live selections are the value itself.
 const percentOf = record => (record?.value ?? record)?.seven_day?.used_percentage ?? null;
 
-// Case 2, Dashboard entry: a credential's samples recorded before its replacement time never count.
+// A credential's samples recorded before its replacement time never count.
 test('dashboard account snapshot drops samples recorded before the credential was replaced', async t => {
   const f = fixture(t);
   const replacedAt = NOW - 60000;
@@ -120,7 +120,7 @@ function snapshotService(f) {
     now: f.now, sessionObservations: f.observations, loadCoreModule: f.loadCoreModule, readChannels: () => [] });
 }
 
-// Case 6: the top bar shows the engine's default credential and follows a default change at once.
+// The top bar shows the engine's default credential and follows a default change at once.
 test('the overview quota follows the default credential and the Origin card follows the running credential', async t => {
   const f = fixture(t);
   f.writeMeta(A, { updatedAt: NOW - 600000, rev: 'aaaaaaaaaaaaaaaa' });
@@ -141,6 +141,13 @@ test('the overview quota follows the default credential and the Origin card foll
   f.advance(5000);
   assert.equal((await service.getSnapshot(f.now())).instance.accounts.claude.used_percentage, 90);
   assert.equal(f.scans(), scans, 'a default change reuses the cached per-credential records');
+  // An unreadable configuration names no default, so the top bar shows no credential's quota.
+  fs.writeFileSync(path.join(f.root, '.zylos', 'config.json'), '{ not json');
+  f.advance(5000);
+  const unreadable = await service.getSnapshot(f.now());
+  assert.equal(unreadable.instance.accounts.claude, null);
+  assert.equal(unreadable.sources.accounts.claude.ok, false);
+  f.writeDefaults({});
 
   // Origin still runs A, so its card keeps A's quota whatever the default is.
   const state = new CoreState({ zylosDir: f.root, sessionObservations: f.observations,
@@ -153,7 +160,7 @@ test('the overview quota follows the default credential and the Origin card foll
   assert.equal(state.accountUsage, null);
 });
 
-// Case 6, replacement: both account caches drop a replaced credential's quota after the
+// After a replacement, both account caches drop a replaced credential's quota after the
 // whole-snapshot reuse window, including a build that started before the replacement.
 test('a replaced credential stops showing its old quota once the snapshot reuse window passes', async t => {
   const f = fixture(t);

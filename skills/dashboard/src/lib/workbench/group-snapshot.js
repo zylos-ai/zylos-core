@@ -18,15 +18,15 @@ const { resolveSessionHotTtl } = await defaultLoadCoreModule('session-hot-ttl.js
 const { rotationThresholdWarning } = await defaultLoadCoreModule('model-rotation-thresholds.js');
 import { readPool, poolPositions } from './pool-capacity.js';
 import { sameVersions } from '../account-usage-cache.js';
-import fs from 'node:fs';
 import path from 'node:path';
+const { readConfigStrict } = await defaultLoadCoreModule('config-store.js');
 
 /** The instance's default credential per engine; a missing file means none are configured. */
 function readInstanceDefaultCredentials(zylosDir) {
-  let text;
-  try { text = fs.readFileSync(path.join(zylosDir, '.zylos', 'config.json'), 'utf8'); }
-  catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
-  return JSON.parse(text).default_credentials ?? {};
+  const result = readConfigStrict(path.join(zylosDir, '.zylos', 'config.json'));
+  if (result.state === 'missing') return {};
+  if (result.state === 'error') throw result.error;
+  return result.config.default_credentials ?? {};
 }
 
 const { readPaneProcess } = await defaultLoadCoreModule('runtime/pane-process.js');
