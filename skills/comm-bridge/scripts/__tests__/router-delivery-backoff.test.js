@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createDeliveryBackoff } from '../router/delivery-backoff.js';
 import { deferred, flush, routerFixture } from './helpers/router-fixture.js';
 
 function setup(t, { timeout = false } = {}) {
@@ -208,4 +209,154 @@ test('with the default router configuration, two groups whose launches fail toge
   assert.equal(count(late), 1, 'the r ≈ 1 group must not retry before 75 s (60 s + 25 %)');
   await after(1);
   assert.equal(count(late), 2);
+});
+
+function backoffFixture() {
+  let clock = 0;
+  const config = { runtime: 'codex', credential: 'x' };
+  const revisions = new Map([['x', 1], ['y', 1]]);
+  const health = new Map();
+  const healthReads = [];
+  let clockReads = 0;
+  const state = { mode: 'multi' };
+  const deps = {
+    random: () => 0.5,
+    db: { readSessionLaunchConfig: () => ({ launchConfig: { ...config } }) },
+    readCredentialMeta: (_root, id) => {
+      if (!revisions.has(id)) throw Error('metadata unavailable');
+      return { rev: revisions.get(id) };
+    },
+    readRuntimeHealth: (runtime, id) => {
+      healthReads.push([runtime, id]);
+      return { health: health.get(id) ?? 'ok' };
+    },
+  };
+  const backoff = createDeliveryBackoff({
+    deps, state, now: () => { clockReads++; return clock; },
+  });
+  return {
+    backoff, config, revisions, health, healthReads, deps,
+    failed: () => backoff.failed('a', 'could_not_receive', { code: 'CONNECTION_FAILED' }),
+    mayAttempt: () => backoff.mayAttempt('a'),
+    advance: ms => { clock += ms; },
+    clockReads: () => clockReads,
+  };
+}
+
+test('a new revision advances the deadline once and preserves the next retry tier', () => {
+  const f = backoffFixture();
+  f.failed();
+  f.advance(1);
+  assert.equal(f.mayAttempt(), false);
+  f.revisions.set('x', 2);
+  f.backoff.refreshHealth();
+  assert.equal(f.mayAttempt(), true);
+  for (let round = 0; round < 2; round++) {
+    f.advance(1);
+    const reads = f.clockReads();
+    f.backoff.refreshHealth();
+    assert.equal(f.clockReads(), reads, 'unchanged revision must not reschedule the deadline');
+    assert.equal(f.mayAttempt(), true);
+  }
+
+  f.failed();
+  f.advance(299999);
+  assert.equal(f.mayAttempt(), false);
+  f.advance(1);
+  assert.equal(f.mayAttempt(), true);
+});
+
+test('a configured credential switch uses the new target health, including builtin transitions', async t => {
+  for (const [before, after, blocked] of [
+    ['x', 'y', false], ['x', 'y', true], ['builtin', 'y', false], ['x', 'builtin', false],
+  ]) {
+    await t.test(`${before} to ${after} (${blocked ? 'restricted' : 'healthy'})`, () => {
+      const f = backoffFixture();
+      f.config.credential = before;
+      f.health.set(before, 'auth_failed');
+      if (blocked) f.health.set(after, 'auth_failed');
+      f.failed();
+      f.advance(1);
+      f.backoff.refreshHealth();
+      assert.deepEqual(f.healthReads.splice(0), [['codex', before]]);
+      assert.equal(f.mayAttempt(), false);
+
+      f.config.credential = after;
+      f.backoff.refreshHealth();
+      assert.deepEqual(f.healthReads, [['codex', after]]);
+      assert.equal(f.mayAttempt(), !blocked);
+      if (blocked) {
+        f.health.set(after, 'ok');
+        f.backoff.refreshHealth();
+        assert.equal(f.mayAttempt(), true);
+      }
+    });
+  }
+});
+
+test('unreadable configuration or metadata permits a later comparable change', async t => {
+  await t.test('first observed target fills the baseline', () => {
+    const f = backoffFixture();
+    const readLaunch = f.deps.db.readSessionLaunchConfig;
+    const unavailable = () => { throw Error('configuration unavailable'); };
+    f.deps.db.readSessionLaunchConfig = unavailable;
+    f.failed();
+    f.advance(1);
+    f.deps.db.readSessionLaunchConfig = readLaunch;
+    f.backoff.refreshHealth();
+    assert.equal(f.mayAttempt(), false);
+
+    f.deps.db.readSessionLaunchConfig = unavailable;
+    f.healthReads.length = 0;
+    f.backoff.refreshHealth();
+    assert.deepEqual(f.healthReads, [['codex', 'x']], 'keep the last known target during a read failure');
+    assert.equal(f.mayAttempt(), false);
+
+    f.deps.db.readSessionLaunchConfig = readLaunch;
+    f.config.credential = 'y';
+    f.backoff.refreshHealth();
+    assert.equal(f.mayAttempt(), true);
+    f.failed();
+    f.backoff.refreshHealth();
+    assert.equal(f.mayAttempt(), false);
+  });
+
+  await t.test('first observed revision fills the baseline', () => {
+    const f = backoffFixture();
+    f.revisions.delete('x');
+    f.failed();
+    f.advance(1);
+    f.revisions.set('x', 1);
+    f.backoff.refreshHealth();
+    assert.equal(f.mayAttempt(), false);
+    f.revisions.delete('x');
+    f.backoff.refreshHealth();
+    assert.equal(f.mayAttempt(), false);
+    f.revisions.set('x', 2);
+    f.backoff.refreshHealth();
+    assert.equal(f.mayAttempt(), true);
+    f.failed();
+    f.backoff.refreshHealth();
+    assert.equal(f.mayAttempt(), false);
+  });
+
+  await t.test('another group is scheduled when a retry configuration read throws', async t => {
+    const f = setup(t);
+    await f.start();
+    assert.equal(f.launches(), 1);
+    const readLaunch = f.db.readSessionLaunchConfig;
+    const failures = [];
+    f.db.readSessionLaunchConfig = args => {
+      if (args.sessionGroup === f.group) {
+        failures.push(args.sessionGroup);
+        throw Error('configuration unavailable');
+      }
+      return readLaunch(args);
+    };
+    const other = f.add('b');
+    await f.after(1);
+    assert.ok(failures.length > 0);
+    assert.equal(f.launches(), 1);
+    assert.equal(f.row(other.id).status, 'delivered');
+  });
 });

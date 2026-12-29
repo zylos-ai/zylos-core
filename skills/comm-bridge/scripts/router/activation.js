@@ -421,12 +421,12 @@ export function createActivationManager(context) {
     const reason = activation.launchError ? { kind: 'launch_error', code: activation.launchError.code ?? 'unknown' }
       : { kind: 'timeout', seconds: Math.floor((now() - activation.startedAt) / 1000) };
     if (activation.message && deps.db.requeueConversation(activation.message.id)) {
-      context.deliveryBackoff.failed(group, healthTarget(activation.launchConfig.runtime, credentialOf(activation.launchConfig)), 'could_not_restart', reason);
+      context.deliveryBackoff.failed(group, 'could_not_restart', reason);
     }
     state.activations.delete(group);
     state.live.delete(group); // Observation must be refreshed, never fabricate READY.
     if (activation.resident) state.resident.absentSince = now();
-    if (activation.continuation) context.continuationRestarts.failed(group, activation.runId, reason);
+    if (activation.continuation || activation.resident) context.continuationRestarts.failed(group, activation.runId, reason);
     diagnostic(activation.launchError ? 'activate_failed' : 'activate_timeout', {
       session_group: group, runId: activation.runId, conversation_id: activation.message?.id ?? null,
       reason: activation.launchError?.code ?? 'ready_timeout',
