@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   they are more than 30 days old.
 - `zylos upgrade --self` and `zylos upgrade --self --check` no longer list files in component skills as Core local modifications.
 - Memory dreaming no longer skips existing project and decision pages whose filenames don't follow the current naming rule (such as `plan-1.2.md`); new pages must still follow it. The warning for a page header that could not be repaired now says what is wrong.
+- Dashboard now keeps SQLite's query planner statistics up to date, checking after startup and every hour, so long-running instances with a large event history read less data each time the workbench refreshes.
 
 ## [1.4.0-beta.1] - 2026-12-29
 
