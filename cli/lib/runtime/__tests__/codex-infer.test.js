@@ -94,3 +94,34 @@ test('local inference sign-in reads the effective Codex home and checks CLI stat
   assert.equal(await status('Not logged in', { code: 1 }), 'signed_out');
   assert.equal(await status('Not logged in', { code: null, signal: 'SIGKILL' }), 'unknown');
 });
+
+test('Codex background execution uses the same explicit credential provider as launch', async t => {
+  const { credentials } = await import('../codex/credentials.js');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-credential-args-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const executable = path.join(cwd, 'fake-cli');
+  fs.writeFileSync(executable, '#!' + process.execPath + '\nconsole.log("[]");\n', { mode: 0o700 });
+  const options = {
+    cwd, env: { ...process.env, CODEX_BIN: executable }, model: 'test',
+    instructions: '', input: '', messages: [], tools: false,
+  };
+  for (const adapter of [dream, infer]) {
+    const defaults = await adapter.prepare(options);
+    const builtin = await adapter.prepare({ ...options, credential: { builtin: true } });
+    assert.deepEqual(builtin.args, defaults.args);
+    for (const [baseUrl, provider, address] of [
+      [undefined, 'model_provider="openai"', 'openai_base_url="https://api.openai.com/v1"'],
+      ['https://fixture.invalid/v1', 'model_provider="zcred"', 'model_providers.zcred.base_url="https://fixture.invalid/v1"'],
+    ]) {
+      const credential = { dir: cwd, baseUrl };
+      const launchArgs = credentials.launch(credential).args;
+      const { args } = await adapter.prepare({ ...options, credential });
+      assert.ok(launchArgs.includes(provider));
+      assert.ok(launchArgs.includes(address));
+      assert.equal(args.filter(arg => arg.startsWith('model_provider=')).length, 1);
+      const start = args.indexOf(provider) - 1;
+      assert.deepEqual(args.slice(start, start + launchArgs.length), launchArgs);
+      assert.deepEqual([...args.slice(0, start), ...args.slice(start + launchArgs.length)], builtin.args);
+    }
+  }
+});

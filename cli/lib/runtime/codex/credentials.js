@@ -32,14 +32,18 @@ export function ensureCredentialLinks(dir, env = process.env) {
   }
 }
 
-function launch(credential) {
+export function codexCredentialArgs(credential) {
+  if (!credential || credential.builtin) return [];
   const { official, baseUrl } = effectiveAddress(credential);
-  const args = official
+  return official
     ? ['-c', 'model_provider="openai"', '-c', `openai_base_url=${JSON.stringify(baseUrl)}`]
     : ['-c', 'model_provider="zcred"', '-c', 'model_providers.zcred.name="Credential"',
         '-c', `model_providers.zcred.base_url=${JSON.stringify(baseUrl)}`,
         '-c', 'model_providers.zcred.wire_api="responses"', '-c', 'model_providers.zcred.requires_openai_auth=true'];
-  return { env: { CODEX_HOME: credential.dir }, args };
+}
+
+function launch(credential) {
+  return { env: { CODEX_HOME: credential.dir }, args: codexCredentialArgs(credential) };
 }
 
 export const credentials = Object.freeze({

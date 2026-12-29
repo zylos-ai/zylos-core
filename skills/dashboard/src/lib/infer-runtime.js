@@ -33,12 +33,12 @@ export function createRuntimeInfer({
   const signInCache = new Map();
 
   async function sources() {
-    const [runtimes, { launchEnvironment, backgroundCredential, applyBackgroundCredential }, catalog] = await Promise.all([
+    const [runtimes, { launchEnvironment, backgroundCredential }, catalog] = await Promise.all([
       loadCore('runtime/index.js'), loadCore('runtime/session-command.js'), loadCore('model-catalog.js'),
     ]);
     const current = catalog.currentCatalog({ zylosDir: root });
     const versions = installedVersions();
-    return { ...runtimes, launchEnvironment, backgroundCredential, applyBackgroundCredential, catalog, current, versions };
+    return { ...runtimes, launchEnvironment, backgroundCredential, catalog, current, versions };
   }
 
   function selectableModels(id, { catalog, current, versions }) {
@@ -73,7 +73,7 @@ export function createRuntimeInfer({
     return record.promise;
   }
 
-  async function prepareRuntime(id, { getRuntime, launchEnvironment, backgroundCredential, applyBackgroundCredential }) {
+  async function prepareRuntime(id, { getRuntime, launchEnvironment, backgroundCredential }) {
     const runtime = await getRuntime(id);
     if (typeof runtime.infer?.prepare !== 'function') return { reason: 'runtime_unavailable' };
     const credential = runtime.credentials ? backgroundCredential(root, runtime) : undefined;
@@ -83,7 +83,7 @@ export function createRuntimeInfer({
     const executable = runtime.identity.findExecutable(env);
     if (!executable) return { reason: 'runtime_unavailable' };
     if (await localSignIn(runtime, executable, env, credential) === 'signed_out') return { reason: 'not_signed_in' };
-    return { plan: { runtime, executable, env, credential, applyBackgroundCredential, vision: runtime.infer.vision } };
+    return { plan: { runtime, executable, env, credential, vision: runtime.infer.vision } };
   }
 
   return {
@@ -169,10 +169,9 @@ export function createRuntimeInfer({
         remaining();
         const { system, model, effort } = fields;
         const prepared = await plan.runtime.infer.prepare({
-          system, messages, cwd, env: plan.env, model, effort, signal: budget,
+          system, messages, cwd, env: plan.env, model, effort, signal: budget, credential: plan.credential,
         });
-        const invocation = plan.credential ? plan.applyBackgroundCredential(prepared, plan.credential, plan.runtime, root) : prepared;
-        const stdout = await runModel(plan.executable, invocation, {
+        const stdout = await runModel(plan.executable, prepared, {
           cwd, timeout: remaining(), signal: budget, outputLimit: 4 * 1024 * 1024, label: 'Runtime inference',
         });
         const { text, usage, entries } = prepared.decode(stdout, { cwd });

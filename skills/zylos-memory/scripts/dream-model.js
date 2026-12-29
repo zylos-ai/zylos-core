@@ -39,7 +39,7 @@ function describeFailure(runtime, error, stdout, stderr, code, env) {
 
 export async function createDreamModel(root, config) {
   const { DEFAULT_RUNTIME, getRuntime } = await loadCoreModule('runtime/index.js');
-  const { launchEnvironment, backgroundCredential, applyBackgroundCredential } = await loadCoreModule('runtime/session-command.js');
+  const { launchEnvironment, backgroundCredential } = await loadCoreModule('runtime/session-command.js');
   const { dreamSettings } = await loadCoreModule('dream-settings.js');
   const { runModel } = await loadCoreModule('runtime/run-model.js');
   const { recordCallUsage } = await loadCoreModule('model-call-usage.js');
@@ -56,8 +56,8 @@ export async function createDreamModel(root, config) {
     const cwd = fs.mkdtempSync(path.join(temporaryRoot, 'zylos-dream-'));
     const toolStats = tools && path.join(cwd, 'tool-result-bytes');
     try {
-      const prepared = applyBackgroundCredential(await runtime.dream.prepare({
-        instructions, input, tools, cwd, schema, root, env, model, effort, signal,
+      const prepared = await runtime.dream.prepare({
+        instructions, input, tools, cwd, schema, root, env, model, effort, signal, credential,
         server: fileURLToPath(new URL('./memory-mcp-server.js', import.meta.url)),
         serverEnv: {
           ZYLOS_MEMORY_DREAM_ROOT: root,
@@ -65,7 +65,7 @@ export async function createDreamModel(root, config) {
           ...(page ? { ZYLOS_MEMORY_DREAM_PAGE: page } : {}),
           ...(toolStats ? { ZYLOS_MEMORY_DREAM_TOOL_STATS: toolStats } : {}),
         },
-      }), credential, runtime, root);
+      });
       const diagnosticEnv = { ...prepared.env, ZYLOS_MEMORY_DREAM_TOKEN: token };
       let stdout;
       try {

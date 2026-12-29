@@ -22,7 +22,7 @@ export function modelTitle(value, sanitizer) {
 
 export function createNamingModel({ root, sanitizer, loadCore = loadCoreModule }) {
   async function invoke(runtimeId, instructions, data, { deadline, signal }) {
-    const [{ getRuntime }, { launchEnvironment, backgroundCredential, applyBackgroundCredential }, { runModel }, { recordCallUsage }] = await Promise.all([
+    const [{ getRuntime }, { launchEnvironment, backgroundCredential }, { runModel }, { recordCallUsage }] = await Promise.all([
       loadCore('runtime/index.js'), loadCore('runtime/session-command.js'),
       loadCore('runtime/run-model.js'), loadCore('model-call-usage.js'),
     ]);
@@ -44,11 +44,10 @@ export function createNamingModel({ root, sanitizer, loadCore = loadCoreModule }
       if (timeLeft <= 0) return null;
       const expiration = AbortSignal.timeout(timeLeft);
       const callSignal = signal ? AbortSignal.any([signal, expiration]) : expiration;
-      const prepared = await runtime.dream.prepare({ instructions, input, tools: false, cwd, root, env, model, effort, signal: callSignal });
-      const invocation = credential ? applyBackgroundCredential(prepared, credential, runtime, root) : prepared;
+      const prepared = await runtime.dream.prepare({ instructions, input, tools: false, cwd, root, env, model, effort, signal: callSignal, credential });
       const timeout = deadline - Date.now();
       if (timeout <= 0) return null;
-      const stdout = await runModel(command, invocation, {
+      const stdout = await runModel(command, prepared, {
         cwd, timeout, signal: callSignal, outputLimit: 4 * 1024 * 1024, label: 'Naming model',
       });
       recordCallUsage({ runtime, stdout, caller: 'naming', model, env });
