@@ -124,3 +124,45 @@ test('object proxy writes reject missing or cross-site browser origins before re
     }
   }
 });
+
+// Credential sign-ins show a link and device code: a local read key is refused before any remote request, while the
+// same read through a local administrator reaches the remote machine.
+test('credential sign-in reads through the fleet need a local administrator', { timeout: 5000 }, async t => {
+  for (const path of ['/api/instance/credential-logins/login-fixture', '/api/instance/credential-logins']) {
+    const f = fixture(t, 'admin');
+    let response = await f.request({ method: 'GET', path, body: null }, 'read');
+    assert.equal(response.status, 403, path);
+    assert.equal(f.forwarded.length, 0, path);
+    assert.equal(f.tokenReads(), 0, path);
+    response = await f.request({ method: 'GET', path, body: null });
+    assert.equal(response.status, 200, path);
+    assert.equal(f.forwarded.length, 1, path);
+    assert.equal(f.forwarded[0].url, `https://remote.invalid/dashboard${path}?exact=1`);
+  }
+  // The credential list stays readable to a read key, as other instance reads are.
+  const f = fixture(t, 'admin');
+  const response = await f.request({ method: 'GET', path: '/api/instance/credentials', body: null }, 'read');
+  assert.equal(response.status, 200);
+  assert.equal(f.forwarded.length, 1);
+});
+
+test('credential writes outside the allowed method and path pairs are not forwarded', { timeout: 5000 }, async t => {
+  const f = fixture(t, 'admin');
+  for (const route of [
+    { method: 'PATCH', path: '/api/instance/credentials/abcdefghijkl', body: '{}' },
+    { method: 'POST', path: '/api/instance/credentials/abcdefghijkl', body: '{}' },
+    { method: 'PUT', path: '/api/instance/credentials', body: '{}' },
+    { method: 'DELETE', path: '/api/instance/credentials', body: null },
+    { method: 'DELETE', path: '/api/instance/credentials/default', body: null },
+    { method: 'POST', path: '/api/instance/credentials/default', body: '{}' },
+    { method: 'PUT', path: '/api/instance/credential-logins/login-fixture', body: '{}' },
+    { method: 'POST', path: '/api/instance/credential-logins/login-fixture', body: '{}' },
+    { method: 'PUT', path: '/api/instance/credential-logins/login-fixture/code', body: '{}' },
+    { method: 'POST', path: '/api/instance/credentials/abcdefghijkl/extra', body: '{}' },
+  ]) {
+    const response = await f.request(route);
+    assert.equal(response.status, 403, `${route.method} ${route.path}`);
+    assert.equal(JSON.parse(response.body).error.code, 'not_allowed_via_fleet', `${route.method} ${route.path}`);
+  }
+  assert.equal(f.forwarded.length, 0);
+});

@@ -7,7 +7,7 @@ export { API_KEY_PERMISSIONS, normalizeApiKeyScope };
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 export { routePermission };
 
-/** The read scope's fixed boundary: every write, conversations, terminal history, key and Fleet management, memory files, the sandbox control plane, here or behind /fleet/<name>/. */
+/** The read scope's fixed boundary: every write, conversations, terminal history, key and Fleet management, memory files, the sandbox control plane, credential sign-ins, here or behind /fleet/<name>/. */
 function readScopeRefuses(pathname, method) {
   pathname = normalizePath(pathname);
   if (!READ_METHODS.has(method)) return true;
@@ -18,12 +18,18 @@ function readScopeRefuses(pathname, method) {
   if (pathname === '/api/sandbox' || pathname.startsWith('/api/sandbox/')) return true;
   if (pathname === '/api/capabilities/v1' || pathname.startsWith('/api/capabilities/v1/')) return true;
   if (pathname === '/api/memory/file' || pathname === '/api/memory/git') return true;
+  if (isCredentialLoginPath(pathname)) return true;
   const proxied = pathname.match(/^\/fleet\/[^/]+(\/api\/.*)$/);
   if (!proxied) return false;
   const remotePath = proxied[1];
   return remotePath === '/api/memory/file' || remotePath === '/api/memory/git' || remotePath === '/api/groups/naming-prompt' ||
     isConversationApiPath(remotePath) || remotePath.startsWith('/api/observer/history/') ||
-    remotePath === '/api/sandbox' || remotePath.startsWith('/api/sandbox/');
+    remotePath === '/api/sandbox' || remotePath.startsWith('/api/sandbox/') || isCredentialLoginPath(remotePath);
+}
+
+/** A sign-in in progress shows its link and device code: whoever holds them could sign this machine in to their account. */
+function isCredentialLoginPath(pathname) {
+  return pathname === '/api/instance/credential-logins' || pathname.startsWith('/api/instance/credential-logins/');
 }
 
 export function isCustomScope(scope) {

@@ -294,3 +294,25 @@ test('purging with an API session preserves revoked administrator keys and their
   assert.equal(password.body.purged, 2);
   assert.equal(store.listApiKeys().length, 0);
 });
+
+test('the auth gate refuses a read key every credential sign-in route before any handler', async t => {
+  const { key, send } = gateWithKey(t, 'read');
+  for (const method of ['GET', 'HEAD']) {
+    for (const path of ['/api/instance/credential-logins', '/api/instance/credential-logins/login-1']) {
+      key.scope = 'read';
+      assert.deepEqual(await send(method, path), { status: 403, required: 'admin' }, `read ${method} ${path}`);
+      key.scope = 'admin';
+      assert.deepEqual(await send(method, path), { status: 'pass' }, `admin ${method} ${path}`);
+    }
+  }
+  key.scope = 'read';
+  assert.deepEqual(await send('GET', '/api/instance/credentials'), { status: 'pass' });
+  assert.deepEqual(await send('POST', '/api/instance/credentials'), { status: 403, required: 'admin' });
+  key.scope = 'instance.read';
+  assert.deepEqual(await send('GET', '/api/instance/credentials'), { status: 'pass' });
+  assert.deepEqual(await send('GET', '/api/instance/credential-logins/login-1'), { status: 403, required: 'instance.settings' });
+  key.scope = 'instance.settings';
+  assert.deepEqual(await send('GET', '/api/instance/credential-logins/login-1'), { status: 'pass' });
+  assert.deepEqual(await send('PUT', '/api/instance/credentials/default'), { status: 'pass' });
+});
+
