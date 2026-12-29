@@ -488,3 +488,57 @@ test('same-target rerun rejects an upgrade already in progress', async () => {
   assert.equal(result.error?.code, 'UPGRADE_IN_PROGRESS');
   assert.deepEqual(f.requests, []);
 });
+
+test('the saved runtime is observed again and the restart deadline starts before that observation', async () => {
+  let now = 1000;
+  const requests = [];
+  const observations = [];
+  const f = fixture({
+    restartOptions: { now: () => now, window: runtime => {
+      assert.equal(runtime, 'claude');
+      return 28750;
+    } },
+    observe: (runtime, mode, options) => {
+      const saved = f.calls.includes('write');
+      observations.push({ runtime, mode, afterSave: options.afterSave, saved });
+      if (!saved) {
+        now = 5000;
+        return { groups: [], groupsComplete: true, observationErrors: [] };
+      }
+      now = 8000;
+      return { groups: [{ sessionGroup: 'origin', runId: 'new-observation', liveRuntime: 'claude',
+        status: 'restart_needed', inherits: true }], groupsComplete: true, observationErrors: [] };
+    },
+    restart: request => { requests.push(request); return { status: 'accepted' }; },
+  });
+  const result = await f.run();
+  assert.equal(result.data.result, 'saved');
+  assert.deepEqual(observations, [
+    { runtime: 'codex', mode: 'multi', afterSave: false, saved: false },
+    { runtime: 'codex', mode: 'multi', afterSave: true, saved: true },
+  ]);
+  assert.deepEqual(requests, [{ sessionGroup: 'origin', runId: 'new-observation', deadlineAt: 78750 }]);
+});
+
+test('wait observation failures are reported per run after the runtime is saved', async () => {
+  const errors = [Object.assign(new Error('identity unavailable'), { code: 'READ_FAILED' }), new Error('uncoded')];
+  const f = fixture({
+    observe: (_, __, { afterSave }) => ({
+      groups: afterSave ? errors.map((error, index) => ({
+        sessionGroup: 'chat:' + index, runId: 'run-' + index, liveRuntime: 'claude', status: 'starting', inherits: true,
+      })) : [], groupsComplete: true, observationErrors: [],
+    }),
+    restartOptions: {
+      window: () => 25000,
+      identity: sessionGroup => { throw errors[Number(sessionGroup.split(':')[1])]; },
+    },
+    restart: () => assert.fail('an observation failure must not submit a restart'),
+  });
+  const result = await f.run();
+  assert.equal(result.ok, true);
+  assert.equal(result.data.result, 'saved');
+  assert.deepEqual(result.data.groups.map(group => group.restart), [
+    { status: 'not_restarted', reason: 'READ_FAILED' },
+    { status: 'not_restarted', reason: 'observation_failed' },
+  ]);
+});

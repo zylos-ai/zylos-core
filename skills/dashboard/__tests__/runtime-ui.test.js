@@ -230,3 +230,29 @@ test('a successful model save displays the waiting count once', async () => {
   assert.doesNotMatch(feedback, /wb\.settings\.savedRestartFailed/);
   f.panel.destroy();
 });
+
+test('a successful runtime save displays the waiting count once', async () => {
+  const document = createDocument();
+  const root = document.createElement('div');
+  const calls = [];
+  const panel = renderDefaults(root, {
+    document, instance: { default_runtime: 'claude' }, t: checkText,
+    read: async () => ({ total: 0, items: [], listKnown: true }),
+    execute: async (action, body) => {
+      calls.push([action, body]);
+      return { ok: true, data: { baseline: 'codex', waiting: 2 } };
+    },
+  });
+  const engine = allNodes(root).find(node => node.id === 'settings-engine');
+  engine.value = 'codex';
+  engine.dispatch('change');
+  const save = allNodes(root).find(node => node.id === 'settings-set-default');
+  assert.equal(save.disabled, false);
+  save.dispatch('click');
+  await tick();
+  assert.deepEqual(calls, [['switch-runtime', { runtime: 'codex' }]]);
+  const feedback = allNodes(root).filter(node => !node.hidden && node.children.length === 0)
+    .map(node => node.textContent).join('\n');
+  assert.equal(feedback.match(/wb\.settings\.savedRestartWaiting 2/g)?.length, 1);
+  panel.destroy();
+});

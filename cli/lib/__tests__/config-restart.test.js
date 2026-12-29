@@ -272,3 +272,103 @@ test('a mode change ends the pending check before reading or submitting the run'
   }));
   assert.deepEqual(result, rejected('mode_changed'));
 });
+
+test('a starting session already on the saved runtime keeps its run without a background check', async () => {
+  const observed = await observeRuntimeGroups('codex', 'multi', {
+    afterSave: true, list: () => [{ sessionGroup }], runs: () => [], overrides: () => [],
+    identity: name => name === sessionGroup ? live('X', 'codex', false) : { present: false },
+  });
+  const group = observed.groups.find(row => row.sessionGroup === sessionGroup);
+  assert.equal(group.status, 'effective');
+  assert.equal(group.runId, 'X');
+  await restartAfterConfigSave(observed, 'multi', {
+    ...dependencies(), observedAt: 0, noWait: true, window: () => 25000,
+  });
+  assert.equal(observed.waiting, 0);
+  assert.equal(group.restart, undefined);
+});
+
+test('submission uses the earlier of the caller deadline and ten seconds from now', async t => {
+  const now = 100000;
+  t.mock.method(Date, 'now', () => now);
+  for (const [deadlineAt, expected] of [[now + 3000, now + 3000], [now + 20000, now + 10000]]) {
+    const send = t.mock.fn(() => ({ kind: 'accepted', reply: { result: 'accepted' } }));
+    assert.deepEqual(await requestConfigRestart({ sessionGroup, runId: 'X', deadlineAt }, send), accepted);
+    assert.equal(send.mock.calls.length, 1);
+    assert.equal(send.mock.calls[0].arguments[1].deadlineAt, expected);
+  }
+});
+
+test('a recorded run without live identity keeps waiting until it becomes ready', async () => {
+  const time = clock();
+  const submissions = [];
+  const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+    ...time,
+    identity: () => time.now() === 0 ? { present: false } : live('X', 'claude'),
+    runs: () => [{ sessionGroup, runId: 'X', phase: 'launching' }],
+    restart: request => { submissions.push([time.now(), request.runId]); return accepted; },
+  }));
+  assert.deepEqual(result, accepted);
+  assert.deepEqual(submissions, [[1000, 'X']]);
+});
+
+test('a model override saved while a session starts prevents its default model restart', async () => {
+  const time = clock();
+  const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+    ...time, modelRuntime: 'codex',
+    identity: () => live('X', 'codex', time.now() > 0),
+    overrides: (groups, runtime) => {
+      assert.deepEqual(groups, [sessionGroup]);
+      assert.equal(runtime, 'codex');
+      return time.now() > 0 ? [{ sessionGroup, runtime }] : [];
+    },
+  }));
+  assert.deepEqual(result, { status: 'effective' });
+});
+
+test('a stale or stopped run is submitted only once while its replacement is checked', async () => {
+  for (const reason of ['stale_target', 'already_stopped']) {
+    const time = clock();
+    const requests = [];
+    const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+      ...time, identity: () => live(time.now() < 2000 ? 'X' : 'Y', 'claude'),
+      restart: request => {
+        requests.push([time.now(), request.runId, request.deadlineAt]);
+        return request.runId === 'X' ? rejected(reason) : accepted;
+      },
+    }));
+    assert.deepEqual(result, accepted);
+    assert.deepEqual(requests, [[0, 'X', 3000], [2000, 'Y', 3000]]);
+  }
+});
+
+test('a changed session mode blocks restart admission after the save', async () => {
+  const group = { sessionGroup, status: 'restart_needed', runId: 'X', liveRuntime: 'claude' };
+  const observed = { groups: [group] };
+  const restart = () => assert.fail('restart must not be submitted after the mode changes');
+  await restartAfterConfigSave(observed, 'single', {
+    ...dependencies({ restart }), observedAt: 0, modeChanged: true, window: () => 25000,
+  });
+  assert.deepEqual(group.restart, rejected('mode_changed'));
+});
+
+test('a foreground already-stopped response hands replacement tracking to the background', async () => {
+  const group = { sessionGroup, status: 'restart_needed', runId: 'X', liveRuntime: 'claude' };
+  const observed = { groups: [group] };
+  const requests = [];
+  await restartAfterConfigSave(observed, 'multi', {
+    ...dependencies({ restart: request => { requests.push(request.runId); return rejected('already_stopped'); } }),
+    observedAt: 0, noWait: true, window: () => 25000,
+  });
+  assert.equal(observed.waiting, 1);
+  assert.deepEqual(group.restart, {
+    status: 'waiting', reason: 'stale_target', runId: 'X', runtime: 'claude', deadlineAt: 70000,
+  });
+  const time = clock();
+  const result = await waitForConfigRestart(group, 'multi', dependencies({
+    ...time, identity: () => live(time.now() === 0 ? 'X' : 'Y', 'claude'),
+    restart: request => { requests.push(request.runId); return accepted; },
+  }));
+  assert.deepEqual(result, accepted);
+  assert.deepEqual(requests, ['X', 'Y']);
+});

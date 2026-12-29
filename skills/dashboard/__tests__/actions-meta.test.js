@@ -323,3 +323,51 @@ test('the automatic dreaming switch saves only strict booleans to the workspace 
     assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).memory_dream_enabled, true);
   } finally { fs.rmSync(zylosDir, { recursive: true, force: true }); }
 });
+
+test('default model save hands the sessions observed after persistence to the background', async t => {
+  const zylosDir = makeZylosDir();
+  t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
+  const file = path.join(zylosDir, '.codex/config.toml');
+  fs.writeFileSync(file, 'model = "gpt-6-astra"\n');
+  const before = { groupsComplete: true, groups: [{ sessionGroup: 'chat:before', status: 'not_running' }] };
+  const group = { sessionGroup: 'chat:after', status: 'starting', runId: 'new-run' };
+  const after = { groupsComplete: true, groups: [group] };
+  const observations = [];
+  const background = [];
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  t.after(() => finish({ status: 'effective' }));
+  const result = await handleAction('switch-model', { runtime: 'codex', model: 'gpt-6.1-sol', confirmed: true },
+    { runtime: 'codex', zylosDir }, { loadCore: async name => {
+      if (name === 'config.js') return { readSessionMode: () => ({ mode: 'multi' }) };
+      assert.equal(name, 'config-restart.js');
+      return {
+        observeRuntimeGroups(runtime, mode, options) {
+          observations.push([runtime, mode, options, fs.readFileSync(file, 'utf8').trim()]);
+          return options.afterSave ? after : before;
+        },
+        restartAfterConfigSave(observed, mode, { noWait, modelRuntime }) {
+          assert.equal(observed, after);
+          assert.equal(mode, 'multi');
+          assert.equal(modelRuntime, 'codex');
+          assert.equal(noWait, true);
+          group.restart = { status: 'waiting', reason: 'starting', runId: 'new-run' };
+          observed.waiting = 1;
+        },
+        waitForConfigRestart(...args) {
+          background.push(args);
+          return pending;
+        },
+        configRestartMessage: result => result.status,
+      };
+    } });
+  assert.equal(result.ok, true);
+  assert.equal(result.data, after);
+  assert.equal(result.data.waiting, 1);
+  assert.deepEqual(observations, [
+    ['codex', 'multi', { modelRuntime: 'codex' }, 'model = "gpt-6-astra"'],
+    ['codex', 'multi', { modelRuntime: 'codex', afterSave: true }, 'model = "gpt-6.1-sol"'],
+  ]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(background, [[group, 'multi', { modelRuntime: 'codex' }]]);
+});
