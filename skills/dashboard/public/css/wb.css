@@ -1644,6 +1644,21 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .wb-once p { margin: 0; }
 .wb-once code { display: block; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--wb-line-strong); border-radius: 6px; background: var(--wb-panel); color: var(--text); font-family: "JetBrains Mono", ui-monospace, monospace; font-size: var(--fs-body-sm); word-break: break-all; }
 .wb-self-name { color: var(--text); font-size: var(--fs-body); }
+/* Engine credentials in the AI settings: same table as the keys, a first-load placeholder of its height, one dialog for add and replace. */
+.wb-cred-placeholder { height: 36px; margin-bottom: 8px; border-radius: 8px; background: var(--c-fill); }
+.wb-cred-failure { margin: 0 0 8px; }
+.wb-cred-table td:nth-child(4) { font-family: "JetBrains Mono", ui-monospace, monospace; }
+.wb-cred-table td:first-child .wb-default-badge { min-height: 20px; margin-left: 6px; vertical-align: middle; }
+.wb-modal.wb-cred-dialog { width: min(480px, 100%); max-height: min(86dvh, 720px); overflow-y: auto; }
+.wb-cred-form { display: flex; flex-direction: column; gap: 12px; }
+.wb-cred-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wb-cred-field[hidden] { display: none; }
+.wb-cred-field .wb-input { width: 100%; height: var(--wb-control-large); }
+.wb-cred-field .wb-select-wrap { width: 100%; }
+.wb-cred-field .wb-note { color: var(--text-muted); font-size: var(--fs-caption); }
+.wb-cred-fixed { color: var(--text); font-size: var(--fs-body-sm); overflow-wrap: anywhere; }
+.wb-cred-form > .wb-note { margin: 0; }
+.wb-cred-form > .wb-modal-acts { margin-top: 4px; }
 .wb-self-machine { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .wb-self-machine[hidden] { display: none; }
 /* A card another machine opened here cannot change: the lock line sits between its header and its content. */

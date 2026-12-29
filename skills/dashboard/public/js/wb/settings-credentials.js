@@ -1,0 +1,377 @@
+import { countLabel } from '../count-label.js';
+import { formatZoned } from './instance-zone.js';
+import { element, icon, runtimeName } from './plain-text.js';
+import { settingsCard } from './settings.js';
+
+// Error codes the credential routes answer with; anything else reads as the generic failure.
+const ERROR_CODES = new Set(['INVALID_ARGUMENT', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_NAME_TAKEN', 'CREDENTIAL_VERIFY_FAILED',
+  'CREDENTIAL_VERIFY_UNCERTAIN', 'CREDENTIAL_RUNTIME_MISMATCH', 'IN_USE', 'GROUP_STARTING']);
+const BASE = '/api/instance/credentials';
+
+/** The page's wording for a refused credential request. */
+export function credentialErrorText(code, t = key => key) {
+  return t('wb.cred.error.' + (ERROR_CODES.has(code) ? code : 'CREDENTIAL_ERROR'));
+}
+
+/** "api.example.com" from "https://api.example.com"; the scheme adds nothing in a list. */
+export function addressText(baseHost) {
+  return typeof baseHost === 'string' && baseHost ? baseHost.replace(/^https?:\/\//, '') : '';
+}
+
+/** A credential's state as shown in its row; a rate limit names the time it ends when that is known. */
+export function healthText(health, t = key => key, locale) {
+  const state = ['ok', 'rate_limited', 'auth_failed'].includes(health?.state) ? health.state : 'unknown';
+  if (state === 'rate_limited' && Number.isFinite(health.until)) {
+    const time = formatZoned(health.until, locale, { hour: '2-digit', minute: '2-digit' });
+    if (time) return t('wb.cred.health.rate_limitedUntil', { time });
+  }
+  return t('wb.cred.health.' + state);
+}
+
+const groupNames = (groups, t) => {
+  const names = (Array.isArray(groups) ? groups : []).map(group => group?.displayName || group?.sessionGroup).filter(Boolean);
+  return names.length ? names.join(t('wb.settings.listSep')) : '';
+};
+
+/** The restart outcome of a change: which groups restarted, which did not, and which are not known. */
+export function restartText(restart, t = key => key) {
+  if (!restart) return [];
+  return ['accepted', 'notRestarted', 'unknown'].flatMap(kind => {
+    const names = groupNames(restart[kind], t);
+    return names ? [t('wb.cred.result.' + kind, { groups: names })] : [];
+  });
+}
+
+/**
+ * The credentials card of the AI settings: the chosen engine's credentials (its own login included), and, where the
+ * page may write, adding, replacing the key of, choosing the default among and deleting them. A change that restarts
+ * session groups lists them for confirmation first. Keys and tokens live only in the open dialog's field: never in
+ * the page's state, its drafts or storage, and the field is emptied when the dialog closes.
+ *
+ * - `request(method, path, body?)` resolves to `{ ok, data }` with the route's JSON answer (a refusal is `ok:false`);
+ *   it rejects when the answer is unknown. Paths are this machine's; another machine's prefix is the caller's.
+ * - `confirm(text, options)` is the page's confirmation dialog; `writable()` says whether the viewed machine takes
+ *   changes from this page.
+ */
+export function mountCredentials(root, { document = root.ownerDocument, t = key => key, request, confirm = async () => false,
+  writable = () => true, runtime, locale } = {}) {
+  let view = runtime, data, loading = null, busy = false, destroyed = false, notice = null, dialog = null, shownWritable;
+  let stale = false;
+  const card = settingsCard(document, { icon: 'key', id: 'settings-credentials' });
+  const add = element(document, 'button', undefined, 'wb-btn wb-btn-sm');
+  add.type = 'button';
+  add.id = 'settings-credential-add';
+  add.append(icon(document, 'plus', 'xs'), element(document, 'span', t('wb.cred.add')));
+  add.addEventListener('click', () => { if (!add.disabled) openForm({ mode: 'add' }); });
+  card.acts.append(add);
+  const body = element(document, 'div', undefined, 'wb-cred-body');
+  const status = element(document, 'p', '', 'wb-note wb-action-result');
+  status.setAttribute('role', 'status');
+  card.card.append(body, status);
+  root.append(card.card);
+
+  async function load() {
+    const current = loading = {};
+    let value = null;
+    try {
+      const answer = await request('GET', BASE);
+      value = answer?.ok === true && Array.isArray(answer.data?.credentials) ? answer.data : null;
+    } catch { value = null; }
+    if (destroyed || current !== loading) return;
+    loading = null;
+    // A failed refresh keeps the list shown before it, with a line above it that says so.
+    if (value) { data = value; stale = false; } else if (data) stale = true;
+    else data = null;
+    draw();
+  }
+
+  // A name the list could not pass (too long, missing) reads as the id, so every row stays tellable apart.
+  const shownName = item => item.id === 'builtin' ? t('wb.cred.builtin') : (item.name ?? item.id);
+  const kindText = kind => kind ? t('wb.cred.kind.' + kind) : '';
+  const engineKinds = () => (data?.engines?.[view]?.kinds ?? []).filter(kind => kind?.input === 'secret');
+  const items = () => (data?.credentials ?? []).filter(item => item.runtime === view);
+
+  function draw() {
+    if (destroyed) return;
+    card.label.textContent = t('wb.cred.title', { engine: runtimeName(view) });
+    shownWritable = writable();
+    const canWrite = shownWritable && !busy;
+    add.hidden = !writable() || !data || !engineKinds().length;
+    add.disabled = !canWrite;
+    status.textContent = notice?.text ?? '';
+    status.hidden = !notice;
+    status.classList.toggle('wb-txt-warn', notice?.ok === false);
+    if (data === undefined) {
+      body.replaceChildren(...[0, 1].map(() => element(document, 'div', undefined, 'wb-cred-placeholder')));
+      return;
+    }
+    const failure = text => {
+      const retry = element(document, 'button', t('wb.cred.retry'), 'wb-btn wb-btn-sm');
+      retry.type = 'button';
+      retry.addEventListener('click', () => { if (data === null) { data = undefined; draw(); } void load(); });
+      const line = element(document, 'p', undefined, 'wb-note wb-note-act wb-cred-failure');
+      line.append(element(document, 'span', text), retry);
+      return line;
+    };
+    if (data === null) {
+      body.replaceChildren(failure(t('wb.cred.loadFailed')));
+      return;
+    }
+    const list = items();
+    const table = element(document, 'table', undefined, 'wb-ktable wb-cred-table');
+    const head = element(document, 'tr');
+    for (const key of ['name', 'kind', 'address', 'key', 'state', 'quota', 'users', '']) {
+      head.append(element(document, 'th', key ? t('wb.cred.col.' + key) : ''));
+    }
+    const thead = element(document, 'thead'); thead.append(head);
+    const rows = element(document, 'tbody');
+    for (const item of list) rows.append(row(item, canWrite));
+    table.append(thead, rows);
+    const scroll = element(document, 'div', undefined, 'settings-table-scroll');
+    scroll.append(table);
+    const notes = list.length ? [] : [element(document, 'p', t('wb.cred.empty'), 'wb-note')];
+    if (list.some(item => item.id === 'builtin')) notes.push(element(document, 'p', t('wb.cred.builtinNote'), 'wb-note'));
+    if (!writable()) notes.push(element(document, 'p', t('wb.readOnly'), 'wb-note'));
+    body.replaceChildren(...(stale ? [failure(t('wb.cred.refreshFailed'))] : []), ...(list.length ? [scroll] : []), ...notes);
+  }
+
+  function row(item, canWrite) {
+    const builtin = item.id === 'builtin';
+    const tr = element(document, 'tr', undefined, 'wb-cred-row');
+    tr.dataset.credential = item.id;
+    const name = element(document, 'td');
+    const label = element(document, 'b', shownName(item));
+    label.title = label.textContent;
+    name.append(label);
+    if (item.isDefault) name.append(' ', element(document, 'span', t('wb.cred.default'), 'wb-default-badge'));
+    const kind = element(document, 'td', builtin ? '' : kindText(item.kind));
+    const address = element(document, 'td', addressText(item.baseHost), 'wb-addr');
+    const key = element(document, 'td', typeof item.last4 === 'string' ? '••••' + item.last4 : '');
+    const state = element(document, 'td', healthText(item.health, t, locale));
+    // Quota arrives with its own change; until then it is unknown.
+    const quota = element(document, 'td', '—');
+    const count = item.users?.count;
+    const users = element(document, 'td', Number.isInteger(count) ? countLabel(t, 'wb.cred.users', count) : t('wb.unknown'));
+    const actions = element(document, 'td');
+    const box = element(document, 'div', undefined, 'wb-k-acts');
+    const action = (text, run, className = '') => {
+      const button = element(document, 'button', t(text), 'wb-btn wb-btn-sm' + className);
+      button.type = 'button';
+      button.disabled = !canWrite;
+      button.addEventListener('click', () => { if (!button.disabled) void run(); });
+      box.append(button);
+    };
+    if (writable()) {
+      if (!item.isDefault) action('wb.cred.setDefault', () => setDefault(item));
+      if (!builtin && item.kind !== 'login') action('wb.cred.replace', () => openForm({ mode: 'replace', item }));
+      if (!builtin) action('wb.cred.remove', () => remove(item), ' wb-btn-danger-text');
+    }
+    actions.append(box);
+    tr.append(name, kind, address, key, state, quota, users, actions);
+    return tr;
+  }
+
+
+  // One write: its result goes to the card's notice, the list is read again, and the buttons stay off meanwhile.
+  async function write(run) {
+    busy = true; notice = null; draw();
+    try { return await run(); }
+    finally {
+      busy = false;
+      if (!destroyed) { draw(); void load(); }
+    }
+  }
+
+  // A change that restarts groups is sent once to learn which, then again after they are confirmed.
+  async function confirmedRequest(method, path, payload, ask) {
+    let answer = await request(method, path, payload);
+    if (answer?.ok === false && answer.data?.error?.code === 'CONFIRMATION_REQUIRED') {
+      const names = groupNames(answer.data.error.affected, t);
+      if (destroyed || !(await confirm([ask.text, names ? t('wb.cred.confirmRestart', { groups: names }) : ''].filter(Boolean).join('\n'),
+        { title: ask.title, ok: t('btn.confirm'), danger: true }))) return null;
+      if (destroyed) return null;
+      answer = await request(method, path, { ...payload, confirmed: true });
+    }
+    return answer;
+  }
+
+  function outcome(answer, done) {
+    if (answer == null) return;
+    if (answer.ok === true && answer.data?.ok === true) {
+      notice = { text: [t(done), ...restartText(answer.data.restart, t)].join('\n'), ok: true };
+    } else notice = { text: credentialErrorText(answer.data?.error?.code, t), ok: false };
+  }
+
+  function setDefault(item) {
+    return write(async () => {
+      try {
+        const answer = await confirmedRequest('PUT', BASE + '/default', { runtime: view, id: item.id },
+          { title: t('wb.cred.confirmTitle.setDefault'), text: t('wb.cred.confirmDefault', { name: shownName(item) }) });
+        outcome(answer, 'wb.cred.defaultSaved');
+      } catch { notice = { text: t('wb.cred.resultUnknown'), ok: false }; }
+    });
+  }
+
+  async function remove(item) {
+    if (!(await confirm(t('wb.cred.confirmRemove', { name: shownName(item) }), { title: t('wb.cred.confirmTitle.remove'), ok: t('wb.cred.remove'), danger: true }))) return;
+    if (destroyed) return;
+    await write(async () => {
+      try {
+        const answer = await request('DELETE', BASE + '/' + encodeURIComponent(item.id));
+        const error = answer?.data?.error;
+        if (answer?.ok !== true && error?.code === 'IN_USE') {
+          const names = groupNames(error.references, t);
+          notice = { ok: false, text: [t('wb.cred.inUse', { name: shownName(item) }),
+            names ? t('wb.cred.inUseGroups', { groups: names }) : '',
+            error.isDefault === true ? t('wb.cred.inUseDefault') : '', t('wb.cred.inUseHint')].filter(Boolean).join('\n') };
+        } else outcome(answer, 'wb.cred.removed');
+      } catch { notice = { text: t('wb.cred.resultUnknown'), ok: false }; }
+    });
+  }
+
+  // Adding and replacing share one dialog. Replacing changes only the key or token: name, type and address stay.
+  function openForm({ mode, item }) {
+    if (dialog || !writable()) return;
+    const replacing = mode === 'replace';
+    // The dialog belongs to the engine it was opened for, even if the page switches engines meanwhile.
+    const engine = view;
+    const kinds = engineKinds();
+    const backdrop = element(document, 'div', undefined, 'wb-modal-bg');
+    const box = element(document, 'div', undefined, 'wb-modal wb-cred-dialog');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    const title = element(document, 'h3', replacing ? t('wb.cred.replaceTitle', { name: shownName(item) }) : t('wb.cred.addTitle', { engine: runtimeName(engine) }));
+    title.id = 'settings-credential-dialog-title';
+    box.setAttribute('aria-labelledby', title.id);
+    const form = element(document, 'form', undefined, 'wb-cred-form');
+    const field = (text, control, note) => {
+      const wrap = element(document, 'label', undefined, 'wb-cred-field');
+      wrap.append(element(document, 'span', text, 'wb-fld-l'), control);
+      if (note) wrap.append(element(document, 'small', note, 'wb-note'));
+      form.append(wrap);
+      return wrap;
+    };
+    const name = element(document, 'input', undefined, 'wb-input');
+    name.maxLength = 64; name.autocomplete = 'off';
+    const kind = element(document, 'select', undefined, 'wb-input wb-select');
+    for (const entry of kinds) {
+      const option = element(document, 'option', kindText(entry.kind));
+      option.value = entry.kind;
+      kind.append(option);
+    }
+    const baseUrl = element(document, 'input', undefined, 'wb-input');
+    baseUrl.type = 'url'; baseUrl.autocomplete = 'off'; baseUrl.spellcheck = false; baseUrl.placeholder = 'https://';
+    const secret = element(document, 'input', undefined, 'wb-input');
+    secret.type = 'password'; secret.autocomplete = 'new-password'; secret.spellcheck = false;
+    secret.setAttribute('autocapitalize', 'off');
+    let addressField = null;
+    if (replacing) {
+      field(t('wb.cred.name'), element(document, 'span', shownName(item), 'wb-cred-fixed'));
+      field(t('wb.cred.kindLabel'), element(document, 'span', kindText(item.kind) || '—', 'wb-cred-fixed'));
+      field(t('wb.cred.address'), element(document, 'span', addressText(item.baseHost) || '—', 'wb-cred-fixed'), t('wb.cred.addressFixed'));
+    } else {
+      field(t('wb.cred.name'), name);
+      const kindWrap = element(document, 'span', undefined, 'wb-select-wrap');
+      kindWrap.append(kind, icon(document, 'chev', 'xs'));
+      field(t('wb.cred.kindLabel'), kindWrap);
+      addressField = field(t('wb.cred.baseUrl'), baseUrl);
+    }
+    field(t('wb.cred.secret'), secret, t('wb.cred.secretNote'));
+    const error = element(document, 'p', '', 'wb-note wb-txt-warn');
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    const cancel = element(document, 'button', t('btn.cancel'), 'wb-btn');
+    const save = element(document, 'button', t(replacing ? 'wb.cred.replace' : 'wb.cred.add'), 'wb-btn wb-btn-primary');
+    cancel.type = 'button'; save.type = 'submit';
+    const acts = element(document, 'div', undefined, 'wb-modal-acts');
+    acts.append(cancel, save);
+    form.append(error, acts);
+    box.append(title, form);
+    backdrop.append(box);
+    let submitting = false;
+    const policy = () => kinds.find(entry => entry.kind === kind.value)?.baseUrl ?? 'none';
+    const complete = () => Boolean(secret.value.trim()) && (replacing ||
+      (Boolean(name.value.trim()) && Boolean(kind.value) && (policy() !== 'required' || Boolean(baseUrl.value.trim()))));
+    const sync = () => {
+      if (addressField) {
+        addressField.hidden = policy() === 'none';
+        baseUrl.required = policy() === 'required';
+      }
+      save.disabled = submitting || !complete();
+      cancel.disabled = submitting;
+      for (const control of [name, kind, baseUrl, secret]) control.disabled = submitting;
+    };
+    for (const control of [name, kind, baseUrl, secret]) {
+      control.addEventListener('input', () => { error.hidden = true; sync(); });
+      control.addEventListener('change', sync);
+    }
+    const previous = document.activeElement;
+    const close = () => {
+      if (!dialog) return;
+      // The key or token leaves with the dialog.
+      secret.value = '';
+      document.removeEventListener('keydown', keydown, true);
+      backdrop.remove();
+      dialog = null;
+      previous?.focus?.();
+    };
+    // A confirmation opened over this dialog takes Escape first.
+    const keydown = event => {
+      if (event.key !== 'Escape' || document.body.lastElementChild !== backdrop || submitting) return;
+      event.preventDefault(); event.stopPropagation(); close();
+    };
+    cancel.addEventListener('click', () => { if (!submitting) close(); });
+    backdrop.addEventListener('click', event => { if (event.target === backdrop && !submitting) close(); });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (submitting || !complete()) return;
+      submitting = true; error.hidden = true; sync();
+      let answer;
+      try {
+        if (replacing) {
+          answer = await confirmedRequest('PUT', BASE + '/' + encodeURIComponent(item.id), { secret: secret.value },
+            { title: t('wb.cred.confirmTitle.replace'), text: t('wb.cred.confirmReplace', { name: shownName(item) }) });
+        } else {
+          const address = baseUrl.value.trim();
+          answer = await request('POST', BASE, { runtime: engine, name: name.value.trim(), kind: kind.value, secret: secret.value,
+            ...(policy() !== 'none' && address ? { baseUrl: address } : {}) });
+        }
+      } catch { answer = undefined; }
+      submitting = false;
+      if (destroyed) { close(); return; }
+      if (answer === null) { sync(); return; }
+      if (answer?.ok === true && answer.data?.ok === true) {
+        close();
+        notice = { text: [t(replacing ? 'wb.cred.replaced' : 'wb.cred.added'), ...restartText(answer.data.restart, t)].join('\n'), ok: true };
+        draw();
+        void load();
+        return;
+      }
+      // A refusal keeps what was typed, so it can be corrected; an unknown result says to check first.
+      error.textContent = answer === undefined ? t('wb.cred.resultUnknown') : credentialErrorText(answer.data?.error?.code, t);
+      error.hidden = false;
+      sync();
+      if (answer === undefined) void load();
+    });
+    dialog = { close };
+    sync();
+    document.addEventListener('keydown', keydown, true);
+    document.body.append(backdrop);
+    (replacing ? secret : name).focus?.();
+  }
+
+  draw();
+  void load();
+  return {
+    /** Shows another engine's credentials, as the AI settings switch engines. */
+    setRuntime(next) {
+      if (next === view) return;
+      view = next; notice = null;
+      draw();
+    },
+    /** Redraws only when the page's write access changed, so a lock refresh does not rebuild the list under focus. */
+    refreshLocks() { if (!destroyed && writable() !== shownWritable) draw(); },
+    reload: load,
+    destroy() { destroyed = true; dialog?.close(); },
+  };
+}
