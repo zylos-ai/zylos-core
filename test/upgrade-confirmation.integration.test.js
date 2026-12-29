@@ -124,6 +124,11 @@ function assertSelfCheck(result, skills) {
   assert.deepEqual(modificationLines(reply), skills.map(skill => `M ${skill}/local.md`), 'C4 reply modification lines');
 }
 
+// These four cases cover the local modification lists in Core self-upgrade
+// previews: localChanges and reply in --self --check --json, and the list
+// shown before interactive confirmation. Run them for changes to
+// detectCoreSkillChanges, either call site, or declared in upgrade-protection.js.
+// Skip them for changes unrelated to these preview paths.
 test('Core check lists only declared Core skill changes in JSON and the C4 reply', async t => {
   const f = selfPreviewFixture(t);
   assertSelfCheck(await f.run(['--self', '--check', '--json']), expectedCoreSkills);

@@ -1264,7 +1264,8 @@ async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEv
 }
 
 /**
- * Detect local modifications across all core skills.
+ * Detect local modifications only in skills declared under skills/ in packageDirs.
+ * @param {string[]} packageDirs - Roots of the installed and, when available, downloaded Core packages.
  * Returns array of { skill, changes } for skills with modifications.
  */
 function detectCoreSkillChanges(packageDirs) {
