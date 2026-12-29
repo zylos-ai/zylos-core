@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Component sandbox extra mounts now block `~/zylos/.env` and runtime engine
+  login directories. After upgrading, components with one of these mounts
+  fail to start and notify the owner. Remove the mount in Dashboard sandbox
+  settings, save, and restart the component. If you previously mounted one
+  of these paths, rotate the affected credentials.
+
 ## [1.4.0-beta.1] - 2026-12-29
 
 First beta of 1.4.0, on top of 1.3.3. On hosts that can run bubblewrap,

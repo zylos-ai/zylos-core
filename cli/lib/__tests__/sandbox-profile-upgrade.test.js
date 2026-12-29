@@ -189,3 +189,40 @@ test('a failed mode change leaves the profile, registration and command entry un
   assert.deepEqual(readComponentProfile(root, 'example'), profile);
   assertEntryAndRegistration();
 });
+
+test('upgrade directs owners to Dashboard only for rejected mounts', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-mount-upgrade-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const directory = path.join(root, 'sandbox/profiles/components');
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const profileWithMount = (name, field, mounts) => {
+    const profile = defaultProfile(name);
+    profile.enabled = true;
+    profile.mount[field] = mounts;
+    return JSON.stringify(profile);
+  };
+  const cases = {
+    credentials: profileWithMount('credentials', 'extraReadOnly', [path.join(root, '.env')]),
+    control: profileWithMount('control', 'extraReadOnly', [path.join(root, 'activity-monitor')]),
+    readonly: profileWithMount('readonly', 'extraReadWrite', [path.join(root, 'data')]),
+    malformed: '{',
+    format: JSON.stringify({ ...defaultProfile('format'), schemaVersion: 99 }),
+    overlap: profileWithMount('overlap', 'extraReadOnly', [path.join(root, 'data'), path.join(root, 'data/subdir')]),
+  };
+  for (const [name, original] of Object.entries(cases)) {
+    fs.writeFileSync(path.join(directory, name + '.json'), original, { mode: 0o600 });
+  }
+  const notices = [];
+  await repairComponentProfiles(root, { log: () => {}, notice: message => notices.push(message) });
+  assert.equal(notices.length, Object.keys(cases).length);
+  for (const [name, original] of Object.entries(cases)) {
+    const notice = notices.find(message => message.startsWith(`Sandbox profile for ${name} needs review:`));
+    assert.ok(notice, name);
+    if (['credentials', 'control', 'readonly'].includes(name)) {
+      assert.match(notice, /Remove the mount in Dashboard sandbox settings, save the profile, and restart the component/);
+    } else {
+      assert.ok(notice.includes(`Fix sandbox/profiles/components/${name}.json`), notice);
+    }
+    assert.equal(fs.readFileSync(path.join(directory, name + '.json'), 'utf8'), original);
+  }
+});
