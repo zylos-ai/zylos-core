@@ -581,7 +581,7 @@ async function addStagedComponent(resolved, {
     }
     if (sandbox) staged = promoteStagedComponentToSandbox(ZYLOS_DIR, name, staged);
     preview.profile.enabled = sandbox;
-    preview.profile.mount.persistentHome = sandbox;
+    preview.profile.mount.persistentHome = sandbox && preview.manifest.persistentHome;
     const empty = { requests: { env: [], domains: [], publicWeb: [] }, dashboardApi: [] };
     const items = describePermissionItems(addedPermissions(empty, preview, preview.profile), { sandbox });
     const { selected } = selectPermissionItems(items, declines, { sandbox });

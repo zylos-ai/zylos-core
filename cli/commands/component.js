@@ -587,7 +587,7 @@ function hostUpgradePermissions(component, skillDir, tempDir, declines) {
   }
   const items = next ? describePermissionItems(addedPermissions(previous, next, next.profile), { sandbox: false }) : [];
   const { selectable, selected } = selectPermissionItems(items, declines, { sandbox: false });
-  return { items, selected, approvalRequired: selectable.length > 0 };
+  return { items, selected, approvalRequired: selectable.length > 0, persistentHome: next?.manifest.persistentHome === true };
 }
 
 function hostUpgradeApprovalDigest(tempDir, { items, selected }) {
@@ -1061,6 +1061,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
         const persistWarning = message => { (result.warnings ??= []).push(message); };
         try {
           const saved = await updateSandboxProfile(ZYLOS_DIR, component, profile => ({
+            mount: { ...profile.mount, persistentHome: profile.mount.persistentHome || permissions.persistentHome },
             dashboardApi: [...profile.dashboardApi, ...permissions.selected.map(item => item.value)
               .filter(grant => !profile.dashboardApi.some(existing => grantKey(existing) === grantKey(grant)))],
           }));

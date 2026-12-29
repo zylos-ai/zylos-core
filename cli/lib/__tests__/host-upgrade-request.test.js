@@ -285,9 +285,11 @@ test('a Host upgrade preview can replace a malformed installed manifest', async 
 for (const mode of ['new profile', 'existing profile', 'declined', 'yes only', 'all']) {
   test(`Host upgrade permissions with ${mode}`, async t => {
     const f = await upgradeFixture(t, '');
-    await addUpgradeRequests(f, sensitiveRequest + domainRequest);
+    const declaresHome = mode !== 'existing profile';
+    await addUpgradeRequests(f, sensitiveRequest + domainRequest + (declaresHome ? '  persistent_home: true\n' : ''));
     if (mode === 'new profile' || mode === 'yes only') await fs.unlink(f.profileFile);
-    else await f.writeProfile({ autoUpgrade: true, network: { allowDomains: ['user.example.net'] },
+    else await f.writeProfile({ mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: mode === 'existing profile' },
+      autoUpgrade: true, network: { allowDomains: ['user.example.net'] },
       dashboardApi: [{ action: 'usage.read' }, { action: 'instance.read' }] });
     const before = await fs.readFile(f.profileFile, 'utf8').catch(error => {
       if (error.code !== 'ENOENT') throw error;
@@ -316,7 +318,11 @@ for (const mode of ['new profile', 'existing profile', 'declined', 'yes only', '
       const profile = JSON.parse(await fs.readFile(f.profileFile, 'utf8'));
       const base = before ? JSON.parse(before) : previewComponentProfile(f.root, 'example', f.installed).profile;
       assert.equal(profile.enabled, false);
-      assert.deepEqual(profile, { ...base, dashboardApi: [...base.dashboardApi, sensitiveGrant] });
+      assert.deepEqual(profile, {
+        ...base,
+        mount: { ...base.mount, persistentHome: true },
+        dashboardApi: [...base.dashboardApi, sensitiveGrant],
+      });
       const { hostComponentGrants } = await import('../sandbox/host-component.js');
       const effective = hostComponentGrants({ name: 'example', skillDir: f.installed, profile }, { root: f.root });
       assert.deepEqual(effective.dashboardApi, [...base.dashboardApi, sensitiveGrant, hostDefaultGrant]);

@@ -162,6 +162,20 @@ test('preview lists only additional Sandbox permissions and binds the selection'
   assert.notEqual(initial.approvalDigest, f.preview([domain]).approvalDigest);
 });
 
+test('switch preview enables persistent HOME for a manifest opt-in or an existing owner setting', t => {
+  for (const [declared, alreadyEnabled, expected] of [
+    [true, false, true],
+    [false, false, false],
+    [false, true, true],
+  ]) {
+    const f = fixture(t, { sandbox: declared ? 'sandbox:\n  persistent_home: true\n' : 'sandbox:\n' });
+    const profile = defaultProfile(name);
+    profile.mount.persistentHome = alreadyEnabled;
+    f.seed(profile);
+    assert.equal(f.preview().targetProfile.mount.persistentHome, expected);
+  }
+});
+
 test('approval stages fresh dependencies, retains existing grants and keeps the Host service run state', async t => {
   for (const running of [true, false]) {
     const f = fixture(t, { running });
@@ -176,7 +190,7 @@ test('approval stages fresh dependencies, retains existing grants and keeps the 
     const saved = readComponentProfile(f.root, name);
     assert.equal(result.status, 'switched');
     assert.equal(saved.enabled, true);
-    assert.equal(saved.mount.persistentHome, true);
+    assert.equal(saved.mount.persistentHome, false);
     assert.deepEqual(saved.network.allowDomains, ['existing.example.com']);
     assert.equal(saved.dashboardApi.some(({ action }) => action === 'memory.read'), true);
     assert.equal(saved.autoUpgrade, true);

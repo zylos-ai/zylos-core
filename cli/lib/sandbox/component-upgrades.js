@@ -147,11 +147,9 @@ function upgradePlan(root, name, installed, staged, current) {
     !isDeepStrictEqual(before.hooks, after.hooks) || !isDeepStrictEqual(before.sandbox?.hooks, after.sandbox?.hooks) ||
     !isDeepStrictEqual(before.c4, after.c4) ||
     !isDeepStrictEqual(before.http_routes, after.http_routes) || !isDeepStrictEqual(before.bin, after.bin);
-  const items = addedPermissions(
-    previewComponentProfile(root, name, installed, beforeSkill),
-    previewComponentProfile(root, name, staged, afterSkill),
-    current,
-  );
+  const beforePreview = previewComponentProfile(root, name, installed, beforeSkill);
+  const afterPreview = previewComponentProfile(root, name, staged, afterSkill);
+  const items = addedPermissions(beforePreview, afterPreview, current);
   const reasons = [];
   if (items.length) reasons.push('permissions_added');
   if (declarationChanged || !isDeepStrictEqual(previous, next)) reasons.push('declarations_changed');
@@ -161,8 +159,10 @@ function upgradePlan(root, name, installed, staged, current) {
       Object.hasOwn(c4, 'session_start_shards')) reasons.push('script_hooks');
   const service = afterLifecycle.service;
   if (service?.entry) scriptPath(staged, service.entry);
+  const permissions = applyPermissions(root, name, current, items);
+  permissions.targetProfile.mount.persistentHome ||= afterPreview.manifest.persistentHome;
   return {
-    ...applyPermissions(root, name, current, items), items, reasons,
+    ...permissions, items, reasons,
     preUpgrade: afterLifecycle.hooks?.['pre-upgrade'],
     postUpgrade: afterLifecycle.hooks?.['post-upgrade'],
     rollback: afterLifecycle.hooks?.rollback,
@@ -426,6 +426,7 @@ export function createComponentUpgrades(root, {
       if (declined.size) {
         const accepted = job.plan.items.filter(item => !declined.has(item.id));
         const permissions = applyPermissions(root, name, job.priorProfile, accepted);
+        permissions.targetProfile.mount.persistentHome = job.plan.targetProfile.mount.persistentHome;
         const targetProfileHash = hashUpgradeProfile(permissions.targetProfile);
         Object.assign(job.plan, permissions);
         job.binding = { ...job.binding, targetProfileHash };

@@ -318,7 +318,8 @@ export function declaredInstallation(frontmatter) {
     ? packages[manager].filter(isText)
     : [];
   const systemPackages = packagesDeclared ? { apt: packageNames('apt'), pip: packageNames('pip') } : null;
-  return { service, sandboxSection, systemPackages };
+  const persistentHome = isPlain(sandbox) && sandbox.persistent_home === true;
+  return { service, sandboxSection, systemPackages, persistentHome };
 }
 
 /**
