@@ -27,7 +27,8 @@ const technical = level => level === 'technical';
 export function detailEvidence(row, snapshot = {}) {
   const wait = row.wait;
   const runtime = wait?.runtime ?? row.target?.runtime;
-  const health = runtime ? snapshot.instance?.runtimeHealth?.[runtime] : null;
+  // The health of the credential this session runs, starts or would start with, not the engine default's.
+  const health = runtime && typeof row.health === 'string' ? { health: row.health } : null;
   const headline = health && ['rate_wait', 'auth_wait'].includes(wait?.kind)
     ? `${runtime} · ${health.health}`
     : wait?.reasonCode ?? wait?.reason ?? wait?.fenceReason ?? row.state?.reasonCode ?? row.state?.reason ?? row.reason ?? 'no_rule';

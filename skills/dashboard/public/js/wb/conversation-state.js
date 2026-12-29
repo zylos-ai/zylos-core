@@ -1191,12 +1191,10 @@ export function createConversationState({
         if (!stillCurrent()) return;
         const origin = sessionGroup === 'origin';
         const group = data;
-        const instance = await request('/api/instance', { signal: record.controller.signal });
-        if (!stillCurrent()) return;
         const trusted = (group?.sessionGroup ?? group?.id) === sessionGroup && group?.state && ['running', 'not_running'].includes(group.presence) && Number.isFinite(instantMs(data.readAt));
         current.groupProcessing = trusted && origin && group?.processing === 'scheduled_task' ? 'scheduled_task' : null;
         applyGroupReading(current, trusted ? { readAt: instantMs(data.readAt), presence: group?.presence ?? null,
-          wait: group?.wait ?? null, health: instance?.runtimeHealth?.[group?.target?.runtime]?.health ?? null,
+          wait: group?.wait ?? null, health: group?.health ?? null,
           working: group?.working ?? null } : null);
       } catch {
         if (!stillCurrent()) return;
