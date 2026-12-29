@@ -131,7 +131,8 @@ function replaceEnvFile(file, content) {
 
 /**
  * Append new entries to the component section and replace changed entries in
- * place. Leave equal values and unrelated content as they are.
+ * place. Leave equal values and unrelated content as they are. An empty value
+ * keeps the one that is there, as in the interactive install.
  *
  * @param {Map<string, string> | Record<string, string>} entries - Explicit configuration values
  * @param {string} componentName - Used as section comment header
@@ -163,10 +164,11 @@ export function writeEnvEntries(entries, componentName) {
       invalid.push(key);
     } else if (!expected.has(key)) {
       additions.set(key, `${key}=${encoded}`);
-    } else if (expected.get(key) !== cleanValue) {
-      replacements.set(key, `${key}=${encoded}`);
-    } else {
+    } else if (cleanValue === '' || expected.get(key) === cleanValue) {
       unchanged.push(key);
+      continue;
+    } else {
+      replacements.set(key, `${key}=${encoded}`);
     }
     expected.set(key, cleanValue);
   }

@@ -55,6 +55,14 @@ test('an equal value preserves file content and mtime', t => {
   assert.equal(fs.statSync(envFile).mtimeMs, oldTime.getTime());
 });
 
+test('an empty value keeps the existing one, also next to a changed key', t => {
+  envFixture(t, 'KEY=old\nCHANGED=previous\n');
+  assert.deepEqual(writeEnvEntries({ KEY: '', CHANGED: 'next' }, 'fixture'), {
+    written: [], updated: ['CHANGED'], unchanged: ['KEY'],
+  });
+  assert.equal(fs.readFileSync(envFile, 'utf8'), 'KEY=old\nCHANGED=next\n');
+});
+
 test('a mixed batch appends new keys, replaces changed keys and preserves other bytes', t => {
   const before = '\uFEFFexport CHANGED="previous" # old note\r\n# keep this adjacent comment\r\nUNCHANGED=same\nOTHER=value';
   envFixture(t, before);
