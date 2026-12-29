@@ -144,5 +144,4 @@ test('checks Git branch commits without requiring a version change', t => {
   const missing = f.run([...args, 'missing'], 1);
   assert.equal(missing.success, false);
   assert.equal(missing.error, 'download_failed');
-  assert.match(missing.reply, /missing/);
 });

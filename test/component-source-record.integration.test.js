@@ -350,7 +350,7 @@ it('reports the branch download failure after a successful GitHub release lookup
   assert.equal(result.error, 'download_failed');
   assert.equal(Object.hasOwn(result, 'hasUpdate'), false);
   assert.equal(Object.hasOwn(result, 'latest'), false);
-  const diagnostic = /Cannot download branch missing: .*404.*Cannot determine whether an update is available/;
+  const diagnostic = /Cannot download branch missing: .*404.*Cannot determine whether an update is available/s;
   assert.match(result.reply, diagnostic);
   assert.match(host.ok(args, options).stderr, diagnostic);
 

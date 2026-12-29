@@ -242,7 +242,7 @@ test('self branch check fails when only the raw version is reachable', t => {
   const output = JSON.parse(result.stdout);
   assert.equal(output.success, false);
   assert.equal(output.error, 'download_failed');
-  assert.match(output.reply, /Cannot download branch topic\/test: .*404/);
+  assert.match(output.reply, /Cannot download branch topic\/test: .*404/s);
   assert.equal(Object.hasOwn(output, 'hasUpdate'), false);
   assert.ok(f.calls().some(call => call.args.at(-1).includes('/archive/refs/heads/')));
   assert.ok(f.calls().every(call => !call.args.at(-1).endsWith('/CHANGELOG.md')));
