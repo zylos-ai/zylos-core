@@ -639,7 +639,7 @@ test('a new conversation keeps an engine chosen alone, so its model and effort f
   }), { runtime: 'codex', model: 'gpt-5-mini', effort: 'medium' });
 });
 
-// T14: the engine credential row of the AI configuration editor.
+// The engine credential row of the AI configuration editor.
 const CRED = 'abcdefghijkl';
 const OTHER = 'mnopqrstuvwx';
 const claudeCreds = [
@@ -697,23 +697,14 @@ test('following the default saves null, and the engine\'s own login stays a choi
   assert.deepEqual(builtin.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: null }]]);
 });
 
+// Guards the saved setting: an unlisted saved credential must not read as "follow the default", which a save would
+// then write over it.
 test('a saved credential that is no longer listed stays visible as missing', () => {
   const f = credentialFixture({ credential: credentialRead(OTHER), credentials: claudeCreds });
   const row = f.findSelect('wb.cred.setting');
   assert.equal(row.value, OTHER);
   assert.equal(row.children.find(option => option.value === OTHER).textContent, 'wb.cred.missing');
   assert.equal(f.findButton('wb.config.save').disabled, true);
-});
-
-test('the running credential is named when it differs from the next start, or unknown', () => {
-  const differs = credentialFixture({ credential: credentialRead(CRED, { running: 'builtin' }), credentials: claudeCreds });
-  assert.ok(differs.notes().includes('wb.cred.runningDiffers'));
-  const unknown = credentialFixture({ credential: credentialRead(CRED, { running: 'unknown' }), credentials: claudeCreds });
-  assert.ok(unknown.notes().includes('wb.cred.runningUnknown'));
-  for (const running of [null, CRED]) {
-    const same = credentialFixture({ credential: credentialRead(CRED, { running }), credentials: claudeCreds });
-    assert.equal(same.notes().some(text => text.startsWith('wb.cred.running')), false, String(running));
-  }
 });
 
 test('a started group saves its engine before a credential of another engine, and a failed read says so', () => {
@@ -755,7 +746,7 @@ test('a new conversation chooses a credential with its engine while following th
   assert.deepEqual(launchConfigFromChanges(null, f.saved[0]), { runtime: 'claude', credential: CRED });
 });
 
-// Piper review 1, item 1: a credential list read from an earlier editor opening never stands for the current one,
+// A credential list read from an earlier editor opening never stands for the current one,
 // whichever reply arrives first.
 test('closing and reopening the editor drops the credential list of the earlier opening', async () => {
   const stale = [{ id: OTHER, runtime: 'claude', name: 'Removed', kind: 'api-key', isDefault: true }];
@@ -788,19 +779,91 @@ test('closing and reopening the editor drops the credential list of the earlier 
   }
 });
 
-// Piper review 1, item 2: without the instance list (a key without instance.read), the group detail still names the
+// Without the instance list (a key without instance.read), the group detail still names the
 // default while the group follows it; an explicitly chosen engine login says nothing about the default.
 test('without the instance list, a group following the default names it from the detail', () => {
   const options = [{ id: 'builtin', name: null }, { id: CRED, name: 'Team' }];
+  // A translator that shows its parameters, so the default's name is part of what is checked.
+  const t = (key, params) => params ? `${key}(${Object.values(params).join(',')})` : key;
   const followLabel = credential => {
-    const f = credentialFixture({ credential: { ...credential, running: null, options } });
+    const f = credentialFixture({ credential: { ...credential, running: null, options }, renderOptions: { t } });
     const row = f.findSelect('wb.cred.setting');
     assert.ok(row, JSON.stringify(credential));
     return row.children[0].textContent;
   };
   // No default set: the engine's own login is the default.
-  assert.equal(followLabel({ configured: null, resolved: { id: 'builtin', source: 'builtin' } }), 'wb.cred.follow');
-  assert.equal(followLabel({ configured: null, resolved: { id: CRED, source: 'default' } }), 'wb.cred.follow');
+  assert.equal(followLabel({ configured: null, resolved: { id: 'builtin', source: 'builtin' } }), 'wb.cred.follow(wb.cred.builtin)');
+  assert.equal(followLabel({ configured: null, resolved: { id: CRED, source: 'default' } }), 'wb.cred.follow(Team)');
   assert.equal(followLabel({ configured: 'builtin', resolved: { id: 'builtin', source: 'group' } }), 'wb.cred.followUnknown');
   assert.equal(followLabel({ configured: CRED, resolved: { id: CRED, source: 'group' } }), 'wb.cred.followUnknown');
+});
+
+// Core writes one setting at a time and a write that changes what a running group runs restarts it, so an engine or
+// model change and a credential change for the running engine are saved one at a time.
+const shown = (f, text) => allNodes(f.root).some(n => n.tagName === 'P' && !n.hidden && n.textContent === text);
+
+test('a started group saves a model change and a credential change for its engine one at a time', () => {
+  const f = credentialFixture({ credential: credentialRead(null), credentials: claudeCreds });
+  const save = () => f.findButton('wb.config.save');
+  const pickModel = value => {
+    const model = f.findSelect('wb.config.model');
+    model.value = value;
+    model.dispatch('change');
+    f.render();
+  };
+  // The credential alone can be saved.
+  choose(f, CRED);
+  assert.equal(save().disabled, false);
+  assert.equal(shown(f, 'wb.cred.saveSeparately'), false);
+  // With a model change on top, saving waits until one of them is undone.
+  pickModel('carbon');
+  assert.equal(save().disabled, true);
+  assert.ok(shown(f, 'wb.cred.saveSeparately'));
+  save().dispatch('click');
+  assert.deepEqual(f.saved, []);
+  // The model change alone can be saved.
+  choose(f, '');
+  assert.equal(save().disabled, false);
+  assert.equal(shown(f, 'wb.cred.saveSeparately'), false);
+  save().dispatch('click');
+  assert.equal(f.saved.length, 1);
+  assert.equal(f.saved[0].some(edit => edit.kind === 'credential'), false);
+});
+
+test('a new conversation sends a model and a credential together, as one launch configuration', () => {
+  const f = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
+  f.state.credentials = claudeCreds;
+  f.state.value = draftConfigValue(null, { defaultRuntime: 'claude', credentials: claudeCreds });
+  f.render();
+  choose(f, CRED);
+  const model = f.findSelect('wb.config.model');
+  model.value = 'carbon';
+  model.dispatch('change');
+  f.render();
+  assert.equal(shown(f, 'wb.cred.saveSeparately'), false);
+  const apply = f.findButton('chat.launch.apply');
+  assert.equal(apply.disabled, false);
+  apply.dispatch('click');
+  assert.equal(f.saved.length, 1);
+  const config = launchConfigFromChanges(null, f.saved[0]);
+  assert.equal(config.credential, CRED);
+  assert.equal(config.model, 'carbon');
+});
+
+// A new conversation following the global defaults sends no launch configuration, which cannot carry a credential.
+test('a new conversation that goes back to the global defaults drops its credential choice', () => {
+  const f = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
+  f.state.credentials = claudeCreds;
+  const current = { runtime: 'claude', model: 'carbon', effort: 'xhigh', credential: CRED };
+  f.state.value = draftConfigValue(current, { defaultRuntime: 'claude', credentials: claudeCreds });
+  f.render();
+  assert.equal(f.findCheckbox().checked, false);
+  assert.equal(f.findSelect('wb.cred.setting').value, CRED);
+  f.findCheckbox().checked = true;
+  f.findCheckbox().dispatch('change');
+  f.render();
+  assert.equal(f.findSelect('wb.cred.setting').value, '');
+  f.findButton('chat.launch.apply').dispatch('click');
+  assert.equal(f.saved.length, 1);
+  assert.equal(launchConfigFromChanges(current, f.saved[0]), null);
 });

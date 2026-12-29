@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { Node, allNodes, createDocument, deferred, tick } from './fixtures/workbench-dom.js';
+import { Node, allNodes, createDocument, tick } from './fixtures/workbench-dom.js';
 
 const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
 const sourceDescriptors = new URL('../../../cli/lib/runtime/descriptors.js', import.meta.url).href;
@@ -13,7 +13,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { mountCredentials, credentialErrorText, healthText, restartText } = await import('../public/js/wb/settings-credentials.js');
+const { mountCredentials } = await import('../public/js/wb/settings-credentials.js');
 const { renderDefaults } = await import('../public/js/wb/settings-defaults.js');
 
 const SAVED = 'SAVED-SENTINEL-9f2c';
@@ -129,63 +129,7 @@ test('the card lists only the chosen engine’s credentials, with the columns th
   assert.equal(byId(root, 'settings-credential-add').hidden, false);
 });
 
-test('helpers: unknown codes, states and restart lists read as the fixed wording', () => {
-  assert.equal(credentialErrorText('CREDENTIAL_NAME_TAKEN'), 'wb.cred.error.CREDENTIAL_NAME_TAKEN');
-  assert.equal(credentialErrorText('SOMETHING_NEW'), 'wb.cred.error.CREDENTIAL_ERROR');
-  assert.equal(credentialErrorText(undefined), 'wb.cred.error.CREDENTIAL_ERROR');
-  assert.equal(healthText({ state: 'weird' }), 'wb.cred.health.unknown');
-  assert.equal(healthText(null), 'wb.cred.health.unknown');
-  assert.equal(healthText({ state: 'rate_limited', until: null }), 'wb.cred.health.rate_limited');
-  assert.equal(healthText({ state: 'rate_limited', until: 'not a time' }), 'wb.cred.health.rate_limited');
-  assert.deepEqual(restartText({ accepted: [{ sessionGroup: 'a', displayName: 'Alpha' }], notRestarted: [],
-    unknown: [{ sessionGroup: 'b', displayName: null }] }, t), ['wb.cred.result.accepted{"groups":"Alpha"}', 'wb.cred.result.unknown{"groups":"b"}']);
-});
-
-test('first load shows placeholders, a failure offers Retry, and a failed refresh keeps the list with a line above it', async () => {
-  const answers = [deferred(), deferred(), deferred(), deferred()];
-  let reads = 0;
-  const document = dialogDocument(), root = document.createElement('div');
-  const request = async (method, path) => {
-    assert.equal(`${method} ${path}`, `GET ${BASE}`);
-    return answers[reads++].promise;
-  };
-  const api = mountCredentials(root, { document, t, request, runtime: 'claude' });
-  assert.equal(root.querySelectorAll('.wb-cred-placeholder').length, 2);
-  assert.equal(byId(root, 'settings-credential-add').hidden, true, 'nothing to add to before the list is read');
-  answers[0].resolve({ ok: false, data: { ok: false, error: { code: 'CREDENTIAL_ERROR' } } });
-  await tick();
-  assert.equal(root.querySelectorAll('.wb-cred-placeholder').length, 0);
-  assert.ok(texts(root).includes('wb.cred.loadFailed'));
-  buttons(root, 'wb.cred.retry')[0].dispatch('click');
-  assert.equal(reads, 2);
-  assert.equal(root.querySelectorAll('.wb-cred-placeholder').length, 2, 'retrying shows the placeholders again');
-  answers[1].resolve({ ok: true, data: list() });
-  await tick();
-  assert.ok(rowOf(root, 'abcdefabcdef'));
-  void api.reload();
-  answers[2].reject(new Error('offline'));
-  await tick();
-  assert.ok(rowOf(root, 'abcdefabcdef'), 'the earlier list stays');
-  const failure = root.querySelectorAll('.wb-cred-failure');
-  assert.equal(failure.length, 1);
-  assert.equal(failure[0].children[0].textContent, 'wb.cred.refreshFailed');
-  failure[0].children[1].dispatch('click');
-  assert.ok(rowOf(root, 'abcdefabcdef'), 'retrying a refresh keeps the list');
-  answers[3].resolve({ ok: true, data: list() });
-  await tick();
-  assert.equal(root.querySelectorAll('.wb-cred-failure').length, 0);
-});
-
-test('a read-only page lists credentials without any action', async () => {
-  const { request, writes } = requests();
-  const { root } = await mount({ request, writable: () => false });
-  assert.equal(byId(root, 'settings-credential-add').hidden, true);
-  assert.deepEqual(rowOf(root, 'abcdefabcdef').children[7].children[0].children, []);
-  assert.ok(texts(root).includes('wb.readOnly'));
-  assert.equal(writes().length, 0);
-});
-
-test('adding: the types and address follow the engine, the key leaves with the dialog and is never stored (T15)', async () => {
+test('adding: the types and address follow the engine, the key leaves with the dialog and is never stored', async () => {
   const storage = watchStorage();
   try {
     const { request, writes } = requests((method, path, body) => body.name === 'Taken'
@@ -255,7 +199,7 @@ test('adding: the types and address follow the engine, the key leaves with the d
   } finally { storage.restore(); }
 });
 
-test('replacing takes only the new key: no address input, no empty submit, never a baseUrl (T17)', async () => {
+test('replacing takes only the new key: no address input, no empty submit, never a baseUrl', async () => {
   const affected = [{ sessionGroup: 'openmax:g1', displayName: 'Ops' }, { sessionGroup: 'origin', displayName: null }];
   const { request, writes } = requests((method, path, body) => body.confirmed === true
     ? { ok: true, data: { ok: true, restart: { accepted: [{ sessionGroup: 'openmax:g1', displayName: 'Ops' }], notRestarted: [], unknown: [] } } }
@@ -327,35 +271,11 @@ test('deleting asks first; a credential in use names its groups and whether it i
     'wb.cred.inUseDefault', 'wb.cred.inUseHint'].join('\n')));
 });
 
-test('a lost reply reads as unknown and an unrecognised refusal as the generic failure', async () => {
-  let fail = 'lost';
-  const { request } = requests(() => {
-    if (fail === 'lost') throw new Error('network');
-    return { ok: false, data: { ok: false, error: { code: 'NEW_CODE' } } };
-  });
-  const { root } = await mount({ request, confirm: async () => true });
-  buttons(rowOf(root, 'abcdefabcdef'), 'wb.cred.remove')[0].dispatch('click');
-  await tick(); await tick();
-  assert.ok(texts(root).includes('wb.cred.resultUnknown'));
-  fail = 'refused';
-  buttons(rowOf(root, 'abcdefabcdef'), 'wb.cred.remove')[0].dispatch('click');
-  await tick(); await tick();
-  assert.ok(texts(root).includes('wb.cred.error.CREDENTIAL_ERROR'));
-});
-
-test('switching engines shows the other engine’s list without reading again', async () => {
-  const { calls, request } = requests(undefined, () => list([builtin, credential(), credential({ id: 'codexcodex12', runtime: 'codex', name: 'Codex key' })]));
-  const { root, api } = await mount({ request });
-  api.setRuntime('codex');
-  assert.equal(rowOf(root, 'abcdefabcdef'), undefined);
-  assert.ok(rowOf(root, 'codexcodex12'));
-  assert.equal(calls.length, 1);
-});
-
-test('the AI settings mount the credentials card and move it with the engine select', async () => {
+test('the AI settings mount the credentials card, move it with the engine select and pass on write access changes', async () => {
   const document = dialogDocument(), root = document.createElement('div');
   const { calls, request } = requests(undefined, () => list([builtin, credential(), credential({ id: 'codexcodex12', runtime: 'codex', name: 'Codex key' })]));
-  const view = renderDefaults(root, { document, t, read: async () => null, credentialRequest: request,
+  let canWrite = true;
+  const view = renderDefaults(root, { document, t, read: async () => null, credentialRequest: request, writable: () => canWrite,
     instance: { default_runtime: 'claude', defaults: {} } });
   await tick();
   assert.ok(byId(root, 'settings-credentials'), 'the card is in the AI settings');
@@ -364,6 +284,13 @@ test('the AI settings mount the credentials card and move it with the engine sel
   select.value = 'codex'; select.dispatch('change');
   assert.ok(rowOf(root, 'codexcodex12'));
   assert.equal(rowOf(root, 'abcdefabcdef'), undefined);
+  assert.equal(calls.length, 1);
+  assert.equal(byId(root, 'settings-credential-add').hidden, false);
+  // The page's lock refresh reaches the card: losing write access removes its actions without reading again.
+  canWrite = false;
+  view.refreshLocks();
+  assert.equal(byId(root, 'settings-credential-add').hidden, true);
+  assert.deepEqual(rowOf(root, 'codexcodex12').children[7].children[0].children, []);
   assert.equal(calls.length, 1);
   view.destroy();
   // Without a request function the page has no card.

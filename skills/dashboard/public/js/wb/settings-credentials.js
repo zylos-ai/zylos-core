@@ -372,7 +372,6 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     },
     /** Redraws only when the page's write access changed, so a lock refresh does not rebuild the list under focus. */
     refreshLocks() { if (!destroyed && writable() !== shownWritable) draw(); },
-    reload: load,
     destroy() { destroyed = true; dialog?.close(); },
   };
 }

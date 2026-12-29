@@ -489,7 +489,7 @@ address (host name only), the key's last four characters after ••••, sta
 quota (a dash until quota is available), the number of session groups using it,
 and actions. The local login has no Replace or Delete and a note says it is
 managed with zylos auth. The first load shows placeholder bars of the table's
-height; a failed first load shows the reason with Retry, and a failed refresh
+height; a failed first load says the list could not be loaded, with Retry, and a failed refresh
 keeps the list with one line above it and Retry (section 5.3). Add credential
 sits in the card header and, like every action, shows only where the page may
 write. Add and Replace share one dialog: the key field is a password field that

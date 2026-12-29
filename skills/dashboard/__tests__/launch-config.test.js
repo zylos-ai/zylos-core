@@ -49,7 +49,7 @@ test('a stored first send keeps only a valid configuration', () => {
   assert.equal(validComposeDraft(draft({ ...base, launchConfig: { runtime: 'codex', model: 'gpt-5' } })), false);
 });
 
-// T11 (frontend): a new conversation's credential belongs to its engine.
+// A new conversation's credential belongs to its engine.
 const CRED = 'abcdefghijkl';
 test('either launch shape can carry a credential id, and only a non-empty one', () => {
   for (const value of [{ runtime: 'codex', credential: CRED }, { runtime: 'codex', model: 'gpt-5', effort: 'low', credential: CRED },

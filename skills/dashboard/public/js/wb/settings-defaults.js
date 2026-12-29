@@ -128,7 +128,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   t = key => key, read, recheck, checkRuntimeAuth, execute, confirm = async () => false, writable = () => true, onGroup = () => {}, version = () => {},
   operation = () => instance?.operation_in_progress ?? null, onInstance = () => {}, credentialRequest } = {}) {
   root.replaceChildren();
-  let baselineRuntime = instance?.default_runtime ?? null, destroyed = false, dream = null;
+  let baselineRuntime = instance?.default_runtime ?? null, destroyed = false, dream = null, credentials = null;
   const loadedNames = new Map();
   function remember(row) {
     if (row.displayName != null) loadedNames.set(row.id, row.displayName);
@@ -369,7 +369,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   engine.card.append(line, operationNote, loginNote, installNote, recheckResult, engineVersion, split, modelSettings);
   root.append(engine.card);
   // ─── The chosen engine's credentials ───
-  const credentials = credentialRequest ? mountCredentials(root, { document, t, request: credentialRequest, confirm,
+  credentials = credentialRequest ? mountCredentials(root, { document, t, request: credentialRequest, confirm,
     writable: () => !destroyed && writable(), runtime: view }) : null;
   async function checkUnrecordedRuntimes() {
     if (!checkRuntimeAuth || !writable()) return;
@@ -833,6 +833,8 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     operationNote.textContent = runtimeOperationText(current, t);
     for (const { node, lock: fn } of controls) node.disabled = fn();
     dream?.refresh();
+    // The credential card follows write access only: Core serializes credential changes with runtime operations itself.
+    credentials?.refreshLocks();
   }
   // The server's newest instance data. With nothing in progress, its default runtime is the current one.
   function applyInstance(next) {

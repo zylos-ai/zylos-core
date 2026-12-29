@@ -1,6 +1,7 @@
 import { renderModelRole } from './group-model-role.js';
 import { SUPPORTED_RUNTIMES, runtimesWith } from '../../runtime-descriptors.js';
 import { groupDetailPath } from './group-data.js';
+import { CREDENTIAL_ID } from './dashboard-routes.js';
 import { element, icon, runtimeName } from './plain-text.js';
 import { credentialName } from './draft-launch-config.js';
 import { catalogMessage, effortAfterModelChange, mismatchText, modelEfforts, NO_MODEL_EFFORT, visibleEffort } from '../runtime-ui.js';
@@ -47,7 +48,6 @@ function restartText(restart, t) {
   return t(key) + (restart.reason ? ' · ' + restart.reason : '');
 }
 
-const CREDENTIAL_ID = /^(?:builtin|[a-z0-9]{12})$/;
 
 export function validConfigChange(change) {
   if (change?.kind === 'credential') {
@@ -492,14 +492,16 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     !selections[index] || models.some(({ variants }) => variants.some(({ id }) => id === selections[index])));
   const customChanged = () => validSelections() && (!baselineSelections || selections.some((id, index) => id !== (baselineSelections[index] ?? '')));
 
-  // Engine credential (plan 5.2). The saved choice is known for the engine the detail read (a new conversation: its
+  // Engine credential. The saved choice is known for the engine the detail read (a new conversation: its
   // own selection, none for another engine); for another engine of a started group it is saved after the engine.
   const credentialData = state.value?.credential ?? null;
   const credentialList = Array.isArray(state.credentials) ? state.credentials : null;
   if (ready && controller.loadCredentials) void controller.loadCredentials();
   const draftEditor = controller.key == null;
   const credentialKnown = target === resolved ? Boolean(credentialData) : draftEditor;
-  const credentialBaseline = target === resolved ? (credentialData?.configured ?? null) : null;
+  // A new conversation that follows the global defaults sends no launch configuration, which carries no credential: it
+  // starts on the default credential, so that is what the row shows.
+  const credentialBaseline = target === resolved && !(draftEditor && followGlobal) ? (credentialData?.configured ?? null) : null;
   const credentialOptions = credentialList ? credentialList.filter(item => item?.runtime === target)
     : target === resolved ? (credentialData?.options ?? []) : [];
   const nameOf = id => credentialName(id, credentialOptions, t);
@@ -510,7 +512,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     ['default', 'builtin'].includes(credentialData?.resolved?.source);
   const defaultId = credentialList ? (credentialOptions.find(item => item.isDefault)?.id ?? 'builtin')
     : followsDefault ? credentialData.resolved.id : null;
-  // §3.8: an engine with only its own login has nothing to choose.
+  // An engine with only its own login has nothing to choose.
   const credentialChoosable = credentialOptions.some(item => item.id !== 'builtin') || Boolean(credentialBaseline && credentialBaseline !== 'builtin');
   const credentialShown = credentialKnown && credentialChoosable;
   const credentialLabel = t('wb.cred.setting');
@@ -541,8 +543,8 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     }
   }
 
-  // A credential for another engine is staged before the engine switch, so that switch restarts once with it; for
-  // the running engine it is saved last, as the setting that restarts the group.
+  // A credential for another engine is staged before the engine switch, so that switch restarts once with it. For the
+  // engine a started group runs, see splitSave below; only a new conversation sends both, as one launch configuration.
   const changes = () => {
     const edits = engineChanges();
     const edit = credentialEdit();
@@ -588,11 +590,19 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   };
   const save = element(document, 'button', t(saveLabel), 'wb-btn wb-btn-primary wb-btn-sm');
   save.type = 'button';
+  // Core writes one setting at a time, and each write that changes what a running group runs restarts it. An engine or
+  // model change and a credential change for the engine the group runs are therefore saved one at a time: saved
+  // together, the first restart would stop the loop with the credential unsaved.
+  const splitSave = () => !draftEditor && target === resolved && Boolean(credentialEdit()) && engineChanges().length > 0;
+  const splitNote = element(document, 'p', t('wb.cred.saveSeparately'), 'wb-note wb-txt-warn');
   const syncSave = () => {
     const edits = changes();
-    save.disabled = locked || blocked || edits.length === 0 || !edits.every(validConfigChange);
+    const split = splitSave();
+    splitNote.hidden = !split;
+    save.disabled = locked || blocked || split || edits.length === 0 || !edits.every(validConfigChange);
   };
   // The credential choice is its own setting: following the global engine or switching engines keeps it for its engine.
+  // A new conversation is the exception for following the defaults, which leaves it no engine to keep the credential for.
   const credentialDraft = () => 'credentialRuntime' in state.draft
     ? { credentialRuntime: state.draft.credentialRuntime, credential: state.draft.credential } : {};
   const rememberPair = () => {
@@ -606,7 +616,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   followCheckbox.addEventListener('change', () => {
     if (followCheckbox.checked) {
       controller.closeCustom();
-      state.draft = { followGlobal: true, ...credentialDraft() };
+      state.draft = { followGlobal: true, ...(draftEditor ? {} : credentialDraft()) };
       controller.redraw();
       return;
     }
@@ -766,6 +776,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     form.append(credentialRow);
   }
   for (const [key, className, translated] of credentialNotes) form.append(element(document, 'p', translated ? key : t(key), className));
+  if (credentialShown) form.append(splitNote);
   form.append(actions);
   root.append(form);
   if (!writable) root.append(element(document, 'p', t('wb.readOnly'), 'wb-note'));
