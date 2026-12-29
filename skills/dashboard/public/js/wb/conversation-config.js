@@ -69,6 +69,8 @@ export function createConversationConfig({ document, t, request, identity, writa
   // The new conversation being configured ({ id, launchConfig, frozen }), its editor and the runtime options read
   // for its summary. draftGeneration drops replies meant for an earlier draft or opening.
   let draft = null, draftConfig = null, draftRevision = 0, draftGeneration = 0, summaryMeta = {};
+  // The instance credential list that names a new conversation's chosen credential in its summary, read once per draft.
+  let summaryCredentials;
   const controller = createGroupDetail({
     root: panel, document, t, fetch: request, identity, writable, onConfigSaved,
     configView(value) { current = value; draw(); },
@@ -81,7 +83,7 @@ export function createConversationConfig({ document, t, request, identity, writa
     const label = t('wb.detail.config');
     const meta = { ...summaryMeta, ...loaded(config.state.meta) };
     const text = current.draft
-      ? launchConfigText(draft.launchConfig, { defaultRuntime: instance?.default_runtime, meta }, t)
+      ? launchConfigText(draft.launchConfig, { defaultRuntime: instance?.default_runtime, meta, credentials: draftCredentials() }, t)
       : startedText(row, config.state.value, detail(), t, meta);
     // With nothing known about the engine or model the chip still names what it opens, not a bare dash.
     summary.textContent = text === '—' ? t('chat.page.configChipUnknown') : text;
@@ -92,6 +94,7 @@ export function createConversationConfig({ document, t, request, identity, writa
       button.disabled = draft.frozen;
     } else button.disabled = false;
     void loadSummary(summaryRuntime());
+    if (current.draft && draft.launchConfig?.credential) void loadSummaryCredentials();
     title.textContent = t(current.draft ? 'chat.launch.title' : 'chat.page.aiConfiguration');
     if (panel.hidden) return;
     if (phone?.matches) panel.setAttribute('aria-modal', 'true');
@@ -172,7 +175,7 @@ export function createConversationConfig({ document, t, request, identity, writa
     button.setAttribute('aria-expanded', 'true');
     if (current.draft) {
       // The editor shows the selection as if it were saved; it stays unreadable until the default engine is known.
-      draftConfig.state.value = instance ? draftConfigValue(draft.launchConfig, { defaultRuntime: instance.default_runtime }) : null;
+      draftConfig.state.value = instance ? draftConfigValue(draft.launchConfig, { defaultRuntime: instance.default_runtime, credentials: draftCredentials() }) : null;
       draftConfig.state.draft = {};
       draftRevision++;
       draftConfig.state.error = draftConfig.state.result = null;
@@ -190,7 +193,7 @@ export function createConversationConfig({ document, t, request, identity, writa
       return;
     }
     if (current.draft) {
-      draftConfig.state.value = draftConfigValue(draft.launchConfig, { defaultRuntime: instance.default_runtime });
+      draftConfig.state.value = draftConfigValue(draft.launchConfig, { defaultRuntime: instance.default_runtime, credentials: draftCredentials() });
       draftRevision++;
     }
     draw();
@@ -241,6 +244,21 @@ export function createConversationConfig({ document, t, request, identity, writa
     summaryMeta[runtime] = value;
     draw();
   }
+  function draftCredentials() {
+    const listed = draftConfig?.state.credentials;
+    return Array.isArray(listed) ? listed : summaryCredentials ?? null;
+  }
+  async function loadSummaryCredentials() {
+    if (summaryCredentials !== undefined) return;
+    summaryCredentials = null;
+    const generation = draftGeneration;
+    let list;
+    try { list = (await fetchJson(request, '/api/instance/credentials'))?.credentials; }
+    catch { /* The summary shows the id until a later draft reads the list. */ }
+    if (generation !== draftGeneration || !Array.isArray(list)) return;
+    summaryCredentials = list;
+    draw();
+  }
   function openDraft() {
     const generation = ++draftGeneration;
     const active = () => generation === draftGeneration && draft != null;
@@ -252,6 +270,7 @@ export function createConversationConfig({ document, t, request, identity, writa
     };
     draftRevision = 0;
     summaryMeta = {};
+    summaryCredentials = undefined;
     draftConfig = createGroupConfig({ key: null, request: guarded, t, active, onChange: () => { draftRevision++; draw(); } });
     // A chosen custom model is the editor's own selection, not a saved model name the catalog can check.
     const checkModel = draftConfig.checkModel;
@@ -260,6 +279,8 @@ export function createConversationConfig({ document, t, request, identity, writa
     current = { draft: true, row: { rotationThreshold: null }, config: draftConfig, save(changes) {
       if (!active() || draft.frozen) return;
       draft.launchConfig = launchConfigFromChanges(draft.launchConfig, changes);
+      // Keep the list the editor read: closing the editor forgets it, and the summary names the choice from it.
+      if (Array.isArray(draftConfig.state.credentials)) summaryCredentials = draftConfig.state.credentials;
       onLaunchConfig(draft.launchConfig);
       close();
       draw();
@@ -300,6 +321,7 @@ export function createConversationConfig({ document, t, request, identity, writa
       draftGeneration++;
       draftConfig = null;
       summaryMeta = {};
+      summaryCredentials = undefined;
       owner = nextOwner;
       anchor.hidden = !key && !(draft && writable());
       // The summary of a started conversation names the source of its settings, so the settings are read with it.

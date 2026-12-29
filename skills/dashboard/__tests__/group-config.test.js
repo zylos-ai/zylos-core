@@ -28,6 +28,9 @@ function createFixture({
   extraMeta = {},
   key = 'dashboard:test',
   renderOptions = {},
+  credential,
+  credentials,
+  credentialError,
 } = {}) {
   const document = createDocument();
   const root = document.createElement('div');
@@ -55,7 +58,10 @@ function createFixture({
       modelOverrides: savedModel
         ? [{ runtime: savedRuntimeMode === 'override' ? savedRuntime : defaultRuntime, model: savedModel, effort: savedEffort }]
         : [],
+      ...(credential !== undefined ? { credential } : {}),
+      ...(credentialError !== undefined ? { credentialError } : {}),
     },
+    ...(credentials !== undefined ? { credentials } : {}),
     meta: {
       [runtime]: {
         combined_model_effort: true,
@@ -102,7 +108,8 @@ function createFixture({
   const findCheckbox = () => allNodes(root).find(n => n.tagName === 'INPUT' && n.type === 'checkbox');
   const findSelect = ariaLabel => allNodes(root).find(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === ariaLabel);
   const findButton = text => allNodes(root).find(n => n.tagName === 'BUTTON' && n.textContent === text);
-  return { root, state, saved, findCheckbox, findSelect, findButton, render };
+  const notes = () => allNodes(root).filter(n => n.tagName === 'P').map(n => n.textContent);
+  return { root, state, saved, findCheckbox, findSelect, findButton, notes, render };
 }
 
 test('single follow-global checkbox displays concrete defaults, unchecks on effort edit without auto-revert, and saves atomic edits', () => {
@@ -630,4 +637,120 @@ test('a new conversation keeps an engine chosen alone, so its model and effort f
     model.dispatch('change');
     f.render();
   }), { runtime: 'codex', model: 'gpt-5-mini', effort: 'medium' });
+});
+
+// T14: the engine credential row of the AI configuration editor.
+const CRED = 'abcdefghijkl';
+const OTHER = 'mnopqrstuvwx';
+const claudeCreds = [
+  { id: CRED, runtime: 'claude', name: 'Team', kind: 'api-key', isDefault: false },
+  { id: 'zyxwvutsrqpo', runtime: 'codex', name: 'Codex key', kind: 'api-key', isDefault: true },
+];
+const credentialRead = (configured, { running = null, resolved } = {}) => ({
+  configured,
+  resolved: resolved ?? (configured ? { id: configured, source: configured === 'builtin' ? 'builtin' : 'group' } : { id: 'builtin', source: 'builtin' }),
+  running,
+  options: [],
+});
+const credentialFixture = options => createFixture({ runtime: 'claude', defaultRuntime: 'claude', ...options });
+const choose = (f, value) => {
+  const node = f.findSelect('wb.cred.setting');
+  node.value = value;
+  node.dispatch('change');
+  f.render();
+};
+
+test('an engine with only its own login shows no credential row', () => {
+  for (const credentials of [[], [{ id: 'zyxwvutsrqpo', runtime: 'codex', name: 'Codex key', kind: 'api-key', isDefault: true }], undefined]) {
+    const f = credentialFixture({ credential: credentialRead(null), credentials });
+    assert.equal(f.findSelect('wb.cred.setting'), undefined, JSON.stringify(credentials));
+    assert.equal(f.notes().includes('wb.cred.saveEngineFirst'), false);
+  }
+});
+
+test('a listed credential can be chosen and saved as the group credential of its engine', () => {
+  const f = credentialFixture({ credential: credentialRead(null), credentials: claudeCreds });
+  const row = f.findSelect('wb.cred.setting');
+  assert.equal(row.value, '');
+  // Following the default, the engine's own login, and this engine's credentials only.
+  assert.deepEqual(row.children.map(option => [option.value, option.textContent]),
+    [['', 'wb.cred.follow'], ['builtin', 'wb.cred.builtin'], [CRED, 'Team']]);
+  assert.equal(f.findButton('wb.config.save').disabled, true);
+  choose(f, CRED);
+  assert.equal(f.findSelect('wb.cred.setting').value, CRED);
+  f.findButton('wb.config.save').dispatch('click');
+  assert.deepEqual(f.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: CRED }]]);
+});
+
+test('following the default saves null, and the engine\'s own login stays a choice of its own', () => {
+  const chosen = credentialFixture({ credential: credentialRead(CRED), credentials: claudeCreds });
+  assert.equal(chosen.findSelect('wb.cred.setting').value, CRED);
+  choose(chosen, '');
+  chosen.findButton('wb.config.save').dispatch('click');
+  assert.deepEqual(chosen.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: null }]]);
+
+  const builtin = credentialFixture({ credential: credentialRead('builtin'), credentials: claudeCreds });
+  assert.equal(builtin.findSelect('wb.cred.setting').value, 'builtin');
+  assert.equal(builtin.findButton('wb.config.save').disabled, true);
+  choose(builtin, '');
+  builtin.findButton('wb.config.save').dispatch('click');
+  assert.deepEqual(builtin.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: null }]]);
+});
+
+test('a saved credential that is no longer listed stays visible as missing', () => {
+  const f = credentialFixture({ credential: credentialRead(OTHER), credentials: claudeCreds });
+  const row = f.findSelect('wb.cred.setting');
+  assert.equal(row.value, OTHER);
+  assert.equal(row.children.find(option => option.value === OTHER).textContent, 'wb.cred.missing');
+  assert.equal(f.findButton('wb.config.save').disabled, true);
+});
+
+test('the running credential is named when it differs from the next start, or unknown', () => {
+  const differs = credentialFixture({ credential: credentialRead(CRED, { running: 'builtin' }), credentials: claudeCreds });
+  assert.ok(differs.notes().includes('wb.cred.runningDiffers'));
+  const unknown = credentialFixture({ credential: credentialRead(CRED, { running: 'unknown' }), credentials: claudeCreds });
+  assert.ok(unknown.notes().includes('wb.cred.runningUnknown'));
+  for (const running of [null, CRED]) {
+    const same = credentialFixture({ credential: credentialRead(CRED, { running }), credentials: claudeCreds });
+    assert.equal(same.notes().some(text => text.startsWith('wb.cred.running')), false, String(running));
+  }
+});
+
+test('a started group saves its engine before a credential of another engine, and a failed read says so', () => {
+  const f = credentialFixture({ credential: credentialRead(CRED), credentials: claudeCreds,
+    extraMeta: { codex: { combined_model_effort: false, current_model: 'gpt-5', current_effort: 'low',
+      models: [{ id: 'gpt-5', display_name: 'GPT-5' }], efforts_by_model: { 'gpt-5': ['low'] }, model_thresholds: { 'gpt-5': 70 } } } });
+  // A credential chosen for this engine is kept when the engine switch is undone.
+  choose(f, 'builtin');
+  const engine = f.findSelect('wb.term.runtime');
+  engine.value = 'codex';
+  engine.dispatch('change');
+  f.render();
+  assert.equal(f.findSelect('wb.cred.setting'), undefined);
+  assert.ok(f.notes().includes('wb.cred.saveEngineFirst'));
+  f.findSelect('wb.term.runtime').value = 'claude';
+  f.findSelect('wb.term.runtime').dispatch('change');
+  f.render();
+  assert.equal(f.findSelect('wb.cred.setting').value, 'builtin');
+  // The follow-global switch is about engine and model; the credential choice survives it.
+  f.findCheckbox().checked = true;
+  f.findCheckbox().dispatch('change');
+  f.render();
+  assert.equal(f.findSelect('wb.cred.setting').value, 'builtin');
+
+  const failed = credentialFixture({ credential: null, credentialError: { code: 'INVALID_ARGS' }, credentials: claudeCreds });
+  assert.equal(failed.findSelect('wb.cred.setting'), undefined);
+  assert.ok(failed.notes().includes('wb.cred.readFailed'));
+});
+
+test('a new conversation chooses a credential with its engine while following the global defaults', () => {
+  const f = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
+  f.state.credentials = claudeCreds;
+  f.state.value = draftConfigValue(null, { defaultRuntime: 'claude', credentials: claudeCreds });
+  f.render();
+  assert.equal(f.findCheckbox().checked, true);
+  choose(f, CRED);
+  f.findButton('chat.launch.apply').dispatch('click');
+  assert.deepEqual(f.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: CRED }]]);
+  assert.deepEqual(launchConfigFromChanges(null, f.saved[0]), { runtime: 'claude', credential: CRED });
 });
