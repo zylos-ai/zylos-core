@@ -5,6 +5,59 @@ import { promisify } from 'node:util';
 import { configFailure, createConfigHandler } from '../../../../comm-bridge/scripts/c4-config-handler.js';
 import { loadCoreModule as defaultLoadCoreModule } from '../core-modules.js';
 
+const CREDENTIAL_ID = /^(?:builtin|[a-z0-9]{12})$/;
+const CREDENTIAL_KINDS = new Set(['api-key', 'setup-token', 'auth-token', 'login']);
+const RESOLVED_SOURCES = new Set(['group', 'default', 'builtin']);
+const RESTART_STATUSES = new Set(['accepted', 'not_restarted', 'unknown']);
+const credentialId = value => typeof value === 'string' && CREDENTIAL_ID.test(value) ? value : null;
+// The session-config credential branch answers only with these codes and this wording.
+const CREDENTIAL_CONFIG_ERRORS = Object.freeze({
+  CONFIRMATION_REQUIRED: 'This change restarts the running session group; confirm to continue',
+  CREDENTIAL_NOT_FOUND: 'The selected credential no longer exists',
+  CREDENTIAL_RUNTIME_MISMATCH: 'The selected credential belongs to a different engine',
+  INVALID_ARGUMENT: 'A runtime and a credential id or null are required',
+  INVALID_ARGS: 'Core did not accept the credential change',
+  SESSION_GROUP_INVALID: 'Invalid session group',
+  UPGRADE_IN_PROGRESS: 'An upgrade is in progress; try again after it finishes',
+  CONFIG_UNREADABLE: 'The configuration could not be read',
+  RESULT_UNKNOWN: 'The result of the change is unknown',
+  CREDENTIAL_ERROR: 'The credential setting could not be read or changed',
+});
+
+/** A known code with our wording; anything else is CREDENTIAL_ERROR. */
+export function credentialConfigError(code) {
+  const known = typeof code === 'string' && Object.hasOwn(CREDENTIAL_CONFIG_ERRORS, code) ? code : 'CREDENTIAL_ERROR';
+  return { code: known, message: CREDENTIAL_CONFIG_ERRORS[known] };
+}
+
+/** `config.credential` for the group detail, rebuilt from the named fields; anything else is dropped. */
+export function projectCredentialConfig(data, options) {
+  const resolved = data?.resolved;
+  const running = data?.running;
+  return {
+    configured: credentialId(data?.configured),
+    resolved: credentialId(resolved?.id) && RESOLVED_SOURCES.has(resolved?.source) ? { id: resolved.id, source: resolved.source } : null,
+    running: running === null ? null : credentialId(running) ?? 'unknown',
+    options: (Array.isArray(options) ? options : []).flatMap(item => credentialId(item?.id) ? [{ id: item.id,
+      name: typeof item.name === 'string' && item.name.length <= 64 ? item.name : null,
+      kind: CREDENTIAL_KINDS.has(item.kind) ? item.kind : null }] : []),
+  };
+}
+
+/** The result of a credential change: the existing result shape with only the fields the page needs. */
+export function projectCredentialChange(result) {
+  if (result?.ok === true) {
+    const data = result.data ?? {};
+    const restart = RESTART_STATUSES.has(data.restart?.status) ? { restart: { status: data.restart.status } } : {};
+    const desired = data.desired && typeof data.desired === 'object' ? credentialId(data.desired.credential) : null;
+    return { ok: true, data: { sessionGroup: typeof data.sessionGroup === 'string' ? data.sessionGroup : null,
+      desired: { credential: desired }, ...restart } };
+  }
+  const code = result?.error?.code;
+  return { ok: false, ...(code === 'RESULT_UNKNOWN' || result?.unknown === true ? { unknown: true } : {}),
+    error: credentialConfigError(result?.unknown === true ? 'RESULT_UNKNOWN' : code) };
+}
+
 const unknown = message => ({ ok: false, unknown: true, error: { code: 'RESULT_UNKNOWN', message } });
 function parse(stdout) {
   try {
@@ -22,7 +75,8 @@ async function describeResult(result) {
 
 /** Configuration writes are submitted once; the caller owns the one readback. */
 export function createGroupConfig({ zylosDir, execute = promisify(execFile), env = process.env,
-  loadCoreModule = defaultLoadCoreModule } = {}) {
+  loadCoreModule = defaultLoadCoreModule, loadCredentials = () => loadCoreModule('credentials/index.js'),
+  createHandler = createConfigHandler } = {}) {
   const childEnv = { ...env, ZYLOS_DIR: zylosDir };
   delete childEnv.ZYLOS_SESSION_GROUP;
   async function command(args) {
@@ -40,7 +94,7 @@ export function createGroupConfig({ zylosDir, execute = promisify(execFile), env
       ]);
       const { store, close } = await openReadStore(zylosDir);
       try {
-        const handle = createConfigHandler({ store, readSessionMode: () => readSessionMode().mode, observeRunning });
+        const handle = createHandler({ store, readSessionMode: () => readSessionMode().mode, observeRunning });
         const runtime = await handle('runtime', { action: 'get', sessionGroup: key });
         const resolvedRuntime = runtime.data.resolved?.runtime;
         if (typeof resolvedRuntime !== 'string') {
@@ -48,7 +102,7 @@ export function createGroupConfig({ zylosDir, execute = promisify(execFile), env
         }
         const model = await handle('model', { action: 'get', sessionGroup: key, runtime: resolvedRuntime })
           .catch(error => configFailure(error));
-        return { runtime, model: await describeResult(model) };
+        return { runtime, model: await describeResult(model), ...await readCredential(handle, key, resolvedRuntime) };
       } finally {
         close();
       }
@@ -56,7 +110,34 @@ export function createGroupConfig({ zylosDir, execute = promisify(execFile), env
       return { runtime: configFailure(error), model: null };
     }
   }
+  // A failed credential read leaves the engine and model as they are and shows only a known code.
+  async function readCredential(handle, key, runtime) {
+    try {
+      const [result, list] = await Promise.all([
+        handle('credential', { action: 'get', sessionGroup: key, runtime }),
+        loadCredentials().then(module => module.listCredentials({ runtime })),
+      ]);
+      if (result?.ok !== true || list?.ok !== true) {
+        return { credential: null, credentialError: credentialConfigError(result?.ok !== true ? result?.error?.code : list?.error?.code) };
+      }
+      return { credential: projectCredentialConfig(result.data, (Array.isArray(list.data) ? list.data : []).filter(item => item?.runtime === runtime)) };
+    } catch (error) {
+      return { credential: null, credentialError: credentialConfigError(error?.code) };
+    }
+  }
   async function submit(key, change) {
+    if (change?.kind === 'credential') {
+      if (typeof change.runtime !== 'string' || !change.runtime ||
+          (change.credentialId !== null && !credentialId(change.credentialId)) ||
+          (Object.hasOwn(change, 'confirmed') && typeof change.confirmed !== 'boolean')) {
+        return { ok: false, error: credentialConfigError('INVALID_ARGUMENT') };
+      }
+      const args = change.credentialId === null
+        ? ['group', 'credential', 'reset', '--group', key, '--runtime', change.runtime, '--json']
+        : ['group', 'credential', 'set', '--group', key, '--runtime', change.runtime, '--credential', change.credentialId, '--json'];
+      if (change.confirmed === true) args.push('--yes');
+      return projectCredentialChange(await command(args));
+    }
     if (change?.kind === 'runtime') {
       const args = change.value === 'inherit'
         ? ['group', 'runtime', 'reset', '--group', key, '--json']
@@ -84,7 +165,7 @@ export function createGroupConfig({ zylosDir, execute = promisify(execFile), env
       if (change.confirmed === true) args.push('--yes');
       return describeResult(await command(args));
     }
-    return { ok: false, error: { code: 'INVALID_ARGUMENT', message: 'Submit one runtime or model change' } };
+    return { ok: false, error: { code: 'INVALID_ARGUMENT', message: 'Submit one runtime, model or credential change' } };
   }
   return { get, submit };
 }

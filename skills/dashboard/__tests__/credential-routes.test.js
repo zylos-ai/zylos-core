@@ -187,7 +187,7 @@ test('T1: each identity reaches exactly the credential routes it may use, and no
       assert.match(response.headers, /cache-control\nno-store/, `${where} is not cached`);
       if (!allowed.includes(name)) {
         assert.equal(response.status, 403, where);
-        assert.equal(response.body.error, 'insufficient_scope', where);
+        assert.equal(response.body.error.code, 'insufficient_scope', where);
         assert.deepEqual(f.calls, [], `${where} never reaches the module`);
         continue;
       }
@@ -207,7 +207,7 @@ test('T1: a signed-in page writes only from its own origin, and an unauthenticat
   const f = await fixture(t);
   for (const name of ['R2', 'R3', 'R4', 'R5']) {
     const response = await f.request(ROUTES[name], { origin: 'https://elsewhere.example' });
-    assert.deepEqual([response.status, response.body], [403, { error: 'same_origin_required' }], name);
+    assert.deepEqual([response.status, response.body.error.code], [403, 'same_origin_required'], name);
   }
   for (const name of Object.keys(ROUTES)) {
     const response = await f.request(ROUTES[name], { identity: 'nobody' });
@@ -258,12 +258,13 @@ test('T2a: unknown codes, module wording and thrown errors become fixed errors; 
     [null, 500, failure('CREDENTIAL_ERROR')],
     ['throw', 500, failure('CREDENTIAL_ERROR')],
   ];
-  for (const [outcome, status, body] of outcomes) {
+  for (const [index, [outcome, status, body]] of outcomes.entries()) {
     const module = { addCredential: async () => {
       if (outcome === 'throw') throw Object.assign(new Error(`adapter said ${SAVED}`), { code: 'CREDENTIAL_NAME_TAKEN' });
       return outcome;
     } };
-    await t.test(JSON.stringify(outcome), async t => {
+    // Named by position: the runner prints test names while the logs are captured.
+    await t.test(`outcome ${index}`, async t => {
       const f = await fixture(t, { module });
       const response = await f.request(ROUTES.R2);
       assert.deepEqual([response.status, response.body], [status, body]);

@@ -48,6 +48,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   const calls = [], restarts = [], starts = [], stops = [];
   let controlFailure = null;
   let coreMode = 'multi';
+  let credentialReply = null;
   const previous = process.env.ZYLOS_DIR;
   t.after(async () => {
     if (previous === undefined) delete process.env.ZYLOS_DIR; else process.env.ZYLOS_DIR = previous;
@@ -75,6 +76,11 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   ];
   const execute = (file, args) => {
     calls.push({ file, args });
+    if (file === 'zylos' && args[0] === 'group' && args[1] === 'credential' && credentialReply) {
+      const reply = credentialReply(args);
+      if (reply instanceof Error) throw reply;
+      return { stdout: JSON.stringify(reply) };
+    }
     if (file === 'zylos' && args[0] === 'group') {
       return { stdout: JSON.stringify({ ok: true, data: { resolved: { runtime: 'claude' }, marker: 'configuration-handler' } }) };
     }
@@ -220,6 +226,59 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.equal(calls.length, before);
     assert.equal(restarts.length, restartBefore);
     assert.equal(starts.length, 0);
+  });
+
+  // T9: a credential change goes to the Core CLI with only the id, asks for confirmation first, and answers with
+  // known fields and fixed wording.
+  await t.test('a credential change is confirmed before it is submitted, once, with the id only', async () => {
+    const SENTINEL = 'CLI-TEXT-SENTINEL-6b0d';
+    const route = '/api/groups/telegram%3Aa/config';
+    const credentialCalls = () => calls.filter(({ file, args }) => file === 'zylos' && args[1] === 'credential').map(({ args }) => args);
+    const base = ['group', 'credential', 'set', '--group', 'telegram:a', '--runtime', 'claude', '--credential', 'abcdefghijkl', '--json'];
+    credentialReply = args => args.includes('--yes')
+      ? { ok: true, data: { sessionGroup: 'telegram:a', desired: { credential: 'abcdefghijkl', path: SENTINEL },
+        restart: { status: 'accepted', reason: SENTINEL }, running: { launchConfig: { credential: 'abcdefghijkl' } } } }
+      : { ok: false, error: { code: 'CONFIRMATION_REQUIRED', message: `This change will interrupt ${SENTINEL}`, persisted: [] } };
+    try {
+      const unconfirmed = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl' });
+      assert.equal(unconfirmed.status, 409);
+      assert.deepEqual(await unconfirmed.json(), { ok: false,
+        error: { code: 'CONFIRMATION_REQUIRED', message: 'This change restarts the running session group; confirm to continue' } });
+      assert.deepEqual(credentialCalls(), [base]);
+
+      const confirmed = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl', confirmed: true });
+      assert.equal(confirmed.status, 200);
+      assert.deepEqual(await confirmed.json(), { ok: true,
+        data: { sessionGroup: 'telegram:a', desired: { credential: 'abcdefghijkl' }, restart: { status: 'accepted' } } });
+      assert.deepEqual(credentialCalls(), [base, [...base, '--yes']]);
+
+      credentialReply = () => ({ ok: true, data: { sessionGroup: 'telegram:a', desired: { credential: null } } });
+      assert.equal((await request(route, 'admin', { kind: 'credential', runtime: 'codex', credentialId: null })).status, 200);
+      assert.deepEqual(credentialCalls().at(-1), ['group', 'credential', 'reset', '--group', 'telegram:a', '--runtime', 'codex', '--json']);
+
+      const before = credentialCalls().length;
+      for (const change of [{ kind: 'credential', runtime: 'claude', credentialId: '../x' },
+        { kind: 'credential', credentialId: 'abcdefghijkl' }, { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl', confirmed: 'yes' }]) {
+        const refused = await request(route, 'admin', change);
+        assert.equal((await refused.json()).error.code, 'INVALID_ARGUMENT', JSON.stringify(change));
+      }
+      assert.equal(credentialCalls().length, before);
+
+      // A CLI failure or crash shows only a known code with fixed wording.
+      for (const [reply, code] of [
+        [{ ok: false, error: { code: `ODD_${SENTINEL}`, message: SENTINEL } }, 'CREDENTIAL_ERROR'],
+        [{ ok: false, error: { code: 'CREDENTIAL_NOT_FOUND', message: SENTINEL } }, 'CREDENTIAL_NOT_FOUND'],
+        [Object.assign(new Error(SENTINEL), { stdout: '' }), 'RESULT_UNKNOWN'],
+      ]) {
+        credentialReply = () => reply;
+        const response = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl', confirmed: true });
+        const text = await response.text();
+        assert.equal(JSON.parse(text).error.code, code);
+        assert.equal(text.includes(SENTINEL), false);
+      }
+    } finally {
+      credentialReply = null;
+    }
   });
 
   await t.test('group stop submits its options and returns the accepted run', async () => {

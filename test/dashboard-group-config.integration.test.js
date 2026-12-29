@@ -51,6 +51,7 @@ test('group detail reuses Core config reads and its captured running state after
   const commands = [];
   const groupConfig = createGroupConfig({ zylosDir: root, loadCoreModule: async name =>
     name === 'config.js' ? { readSessionMode: () => ({ mode: 'multi' }) } : { openReadStore },
+  loadCredentials: async () => ({ listCredentials: async () => ({ ok: true, data: [] }) }),
   execute: async (command, args) => {
     commands.push([command, ...args]);
     const { request } = parseConfigArgs(args[1], args.slice(2));
@@ -59,9 +60,13 @@ test('group detail reuses Core config reads and its captured running state after
   const api = createGroupsApi({ workbench, groupConfig });
   const read = key => api.detail(key, new URLSearchParams('include=config'));
   const compare = async key => {
-    const { config, launchConfig } = await read(key);
+    const { config: { credential, credentialError, ...config }, launchConfig } = await read(key);
     const runtime = await handle('runtime', { action: 'get', sessionGroup: key });
     const model = await handle('model', { action: 'get', sessionGroup: key, runtime: runtime.data.resolved.runtime });
+    // Until Core's config handler knows the credential kind, the read fails with a known code
+    // and leaves the engine and model reads unchanged.
+    assert.equal(credential, null);
+    assert.deepEqual(credentialError, { code: 'INVALID_ARGS', message: 'Core did not accept the credential change' });
     assert.deepEqual(config, { runtime, model, modelOverrides: store.listOverridesForGroups([key]).model
       .map(({ runtime, model, effort }) => ({ runtime, model, effort })) });
     if (key === engine) {

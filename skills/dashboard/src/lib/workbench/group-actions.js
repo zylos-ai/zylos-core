@@ -15,14 +15,47 @@ function parse(text) {
   } catch { return null; }
 }
 const invalid = (code, message, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
-const startFields = new Set(['runtime', 'model', 'effort', 'evictExempt']);
+const startFields = new Set(['runtime', 'model', 'effort', 'credential', 'evictExempt']);
 
 function validateStartBody(body) {
   if (Object.keys(body).some(key => !startFields.has(key)) ||
       ['runtime', 'model', 'effort'].some(key => Object.hasOwn(body, key) && typeof body[key] !== 'string') ||
+      (Object.hasOwn(body, 'credential') && (typeof body.credential !== 'string' || !body.credential.trim())) ||
       (Object.hasOwn(body, 'evictExempt') && typeof body.evictExempt !== 'boolean')) {
     throw invalid('INVALID_ARGUMENT', 'Invalid group start options');
   }
+}
+
+// A start that names a credential answers only with these codes and this wording; anything else is
+// GROUP_START_FAILED. The list follows Core's start replies and is checked again against Core's final contract.
+const CREDENTIAL_START_ERRORS = Object.freeze({
+  CREDENTIAL_NOT_FOUND: 'The selected credential no longer exists',
+  CREDENTIAL_RUNTIME_MISMATCH: 'The selected credential belongs to a different engine',
+  START_ADMISSION_CLOSED: 'Session groups cannot be started right now',
+  INSTANCE_ROOT_MISMATCH: 'Core instance root does not match this Dashboard',
+  INVALID_ARGS: 'Core did not accept the start options',
+  CONFIG_UNREADABLE: 'The configuration could not be read',
+  IDENTITY_UNAVAILABLE: 'The session group could not be identified',
+  RESULT_UNKNOWN: 'The result of the start is unknown',
+  GROUP_START_FAILED: 'The session group could not be started',
+});
+const SUBMISSIONS = new Set(['rejected', 'not_submitted', 'unknown']);
+
+/** The start result when the request named a credential: the existing shape, rebuilt from known fields only. */
+export function projectCredentialStart(result) {
+  const requestId = typeof result?.requestId === 'string' ? result.requestId : null;
+  if (result?.ok === true && result.submission === 'accepted') return { ok: true, submission: 'accepted', requestId };
+  const raw = result?.error;
+  const code = typeof raw === 'string' ? raw : raw?.code;
+  const known = typeof code === 'string' && Object.hasOwn(CREDENTIAL_START_ERRORS, code) ? code : 'GROUP_START_FAILED';
+  const error = { code: known, message: CREDENTIAL_START_ERRORS[known] };
+  if (raw && typeof raw === 'object') {
+    if ([true, false, null].includes(raw.persisted)) error.persisted = raw.persisted;
+    if (typeof raw.phase === 'string' && /^[a-z_]{1,32}$/.test(raw.phase)) error.phase = raw.phase;
+    if (typeof raw.waiting === 'boolean') error.waiting = raw.waiting;
+  }
+  return { ok: false, submission: SUBMISSIONS.has(result?.submission) ? result.submission : 'unknown',
+    unknown: result?.unknown === true, requestId, error };
 }
 
 const uncertain = message => ({ ok: false, unknown: true, error: { code: 'RESULT_UNKNOWN', message } });
@@ -55,6 +88,11 @@ export function createGroupActions({ zylosDir, config = { zylosDir },
       currentRunId: reply.error?.runId ?? null };
   }
   async function groupAction(key, action, body = {}) {
+    const result = await runGroupAction(key, action, body);
+    const namesCredential = action === 'start' && body && typeof body === 'object' && Object.hasOwn(body, 'credential');
+    return namesCredential ? projectCredentialStart(result) : result;
+  }
+  async function runGroupAction(key, action, body = {}) {
     if (!['interrupt', 'chop-chop', 'restart', 'start', 'stop'].includes(action)) throw invalid('UNKNOWN_ACTION', 'Unknown group action');
     if (!parseSessionGroup(key)) throw invalid('SESSION_GROUP_INVALID', 'Invalid session group');
     if (key === 'origin') {

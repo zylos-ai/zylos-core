@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGroupActions } from '../src/lib/workbench/group-actions.js';
+import { createGroupActions, projectCredentialStart } from '../src/lib/workbench/group-actions.js';
 import * as sessionNudge from '../../../cli/lib/session-nudge.js';
 import * as groupStop from '../../../cli/lib/group-stop.js';
 
-function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', reply = { kind: 'accepted', reply: { result: 'accepted' } }, completion = 'accepted', coreRoot } = {}) {
+function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', reply = { kind: 'accepted', reply: { result: 'accepted' } }, completion = 'accepted', coreRoot, start } = {}) {
   let clock = 1000;
-  const calls = [], sleeps = [], submissions = [], lookups = [], origin = [], interrupts = [];
+  const calls = [], sleeps = [], submissions = [], lookups = [], origin = [], interrupts = [], starts = [];
   const config = { zylosDir: '/isolated/instance', extra: 'retained' };
   const action = createGroupActions({ zylosDir: config.zylosDir, config,
     env: { HOME: '/isolated/home', ZYLOS_SESSION_GROUP: 'wrong-group', RETAIN: 'yes' },
@@ -23,6 +23,7 @@ function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', re
       if (name === 'config.js') return { readSessionMode: () => ({ mode }), ZYLOS_DIR: coreRoot };
       if (name === 'session-nudge.js') return sessionNudge;
       if (name === 'group-stop.js') return groupStop;
+      if (name === 'group-start.js' && start) return { submitGroupStart: async (body, options) => { starts.push(body); return start(body, options); } };
       assert.equal(name, 'am-sock-client.js');
       return { submit: async (...args) => { submissions.push(args); return reply; },
         lookupRestartRequest: async (...args) => { lookups.push(args); return completion; } };
@@ -33,7 +34,7 @@ function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', re
       if (result instanceof Error) throw result;
       return { stdout: typeof result === 'string' ? result : JSON.stringify(result) };
     } });
-  return { action, calls, sleeps, submissions, lookups, origin, config, interrupts };
+  return { action, calls, sleeps, submissions, lookups, origin, config, interrupts, starts };
 }
 const target = { runId: 'snapshot-run', sessionId: 'snapshot-session' };
 
@@ -118,4 +119,70 @@ test('stop preserves supervisor outcomes and uncertain submissions', async () =>
     assert.deepEqual(await f.action('telegram:A', 'stop'), { ...expected, requestId: 'stop-request-fixture' });
     assert.equal(f.submissions.length, 1);
   }
+});
+
+// T10: a standalone start may name a credential; Core decides whether it exists and fits the engine.
+const SENTINEL = 'CORE-TEXT-SENTINEL-4e2a';
+const accepted = { kind: 'accepted', requestId: 'start-1', sent: true,
+  reply: { ok: true, result: 'accepted', runId: 'run-9', detail: SENTINEL, credentialPath: `/home/${SENTINEL}` } };
+
+test('a start naming a credential hands it to Core and returns only the known result fields', async () => {
+  const f = fixture({ start: async () => accepted });
+  const result = await f.action('telegram:A', 'start', { runtime: 'codex', credential: 'abcdefghijkl' });
+  assert.deepEqual(f.starts, [{ runtime: 'codex', credential: 'abcdefghijkl', sessionGroup: 'telegram:A' }]);
+  assert.deepEqual(result, { ok: true, submission: 'accepted', requestId: 'start-1' });
+});
+
+test('a start without a credential hands Core no credential key and keeps its existing result', async () => {
+  const f = fixture({ start: async () => accepted });
+  const result = await f.action('telegram:A', 'start', { runtime: 'codex' });
+  assert.deepEqual(f.starts, [{ runtime: 'codex', sessionGroup: 'telegram:A' }]);
+  assert.deepEqual(result, { ...accepted.reply, ok: true, requestId: 'start-1', submission: 'accepted' });
+});
+
+test('a credential that is not a non-empty string is refused before Core is called', async () => {
+  const f = fixture({ start: async () => accepted });
+  for (const credential of ['', ' ', 7, null, ['abcdefghijkl']]) {
+    await assert.rejects(f.action('telegram:A', 'start', { credential }), { code: 'INVALID_ARGUMENT' }, JSON.stringify(credential));
+  }
+  await assert.rejects(f.action('origin', 'start', { credential: 'abcdefghijkl' }), { code: 'SESSION_GROUP_INVALID' });
+  assert.deepEqual(f.starts, []);
+});
+
+for (const code of ['CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH']) {
+  test(`Core refusing the credential with ${code} keeps the code with fixed wording`, async () => {
+    const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-2', sent: true,
+      reply: { ok: false, result: 'rejected', error: { code, message: SENTINEL, credential: SENTINEL } } }) });
+    const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
+    assert.equal(result.error.code, code);
+    assert.equal(JSON.stringify(result).includes(SENTINEL), false);
+    assert.deepEqual(Object.keys(result).sort(), ['error', 'ok', 'requestId', 'submission', 'unknown']);
+    assert.deepEqual([result.ok, result.submission, result.unknown], [false, 'rejected', false]);
+  });
+}
+
+test('a failed credential start keeps only valid diagnostics and never Core wording', async () => {
+  const thrown = Object.assign(new Error(SENTINEL), { code: 'CONFIG_LOCK_TIMEOUT', persisted: false, phase: 'prepare', waiting: true });
+  const f = fixture({ start: async () => { throw thrown; } });
+  assert.deepEqual(await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' }), {
+    ok: false, submission: 'not_submitted', unknown: false, requestId: null,
+    error: { code: 'GROUP_START_FAILED', message: 'The session group could not be started', persisted: false, phase: 'prepare', waiting: true } });
+  const odd = Object.assign(new Error(SENTINEL), { code: `X_${SENTINEL}`, persisted: 'yes', phase: `Phase ${SENTINEL}`, waiting: 'no' });
+  const g = fixture({ start: async () => { throw odd; } });
+  const result = await g.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
+  assert.deepEqual(result.error, { code: 'GROUP_START_FAILED', message: 'The session group could not be started' });
+  const h = fixture({ start: async () => ({ kind: 'no_reply', requestId: 'start-3', sent: true }) });
+  assert.deepEqual(await h.action('telegram:A', 'start', { credential: 'abcdefghijkl' }), {
+    ok: false, submission: 'unknown', unknown: true, requestId: 'start-3',
+    error: { code: 'GROUP_START_FAILED', message: 'The session group could not be started' } });
+});
+
+test('the credential start projection rebuilds the result from known fields only', () => {
+  assert.deepEqual(projectCredentialStart({ ok: true, submission: 'accepted', requestId: 7, extra: SENTINEL }),
+    { ok: true, submission: 'accepted', requestId: null });
+  assert.deepEqual(projectCredentialStart({ ok: true, submission: 'weird' }).submission, 'unknown');
+  assert.deepEqual(projectCredentialStart({ ok: false, submission: 'rejected', error: { code: 'START_ADMISSION_CLOSED', persisted: null } }).error,
+    { code: 'START_ADMISSION_CLOSED', message: 'Session groups cannot be started right now', persisted: null });
+  assert.deepEqual(projectCredentialStart(null), { ok: false, submission: 'unknown', unknown: false, requestId: null,
+    error: { code: 'GROUP_START_FAILED', message: 'The session group could not be started' } });
 });
