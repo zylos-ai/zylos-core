@@ -99,11 +99,20 @@ export class CoreState {
       } catch { this.costKey = null; }
       let targetRuntime = observation.identity.runtime, facts = null, view = null;
       if (mode === 'multi' || sessionMode === 'single') {
-        if (!observation.identity.present) {
-          try { targetRuntime = await this.sessionObservations.resolveOfflineRuntime('origin'); } catch { targetRuntime = null; }
-        }
         let health = null;
-        try { health = targetRuntime ? await reader.readRuntimeHealth(targetRuntime) : null; } catch { /* Unreadable health is not an authentication block. */ }
+        if (!observation.identity.present) {
+          targetRuntime = null;
+          try {
+            const target = await this.sessionObservations.resolveOfflineHealthTarget('origin');
+            targetRuntime = target.runtime;
+            if (targetRuntime) health = await reader.readRuntimeHealth(targetRuntime, target.credential);
+          } catch { /* Unreadable health is not an authentication block. */ }
+        } else {
+          try {
+            const { credentialOf } = await loadCoreModule('runtime-credential.js');
+            if (targetRuntime) health = await reader.readRuntimeHealth(targetRuntime, credentialOf(observation.identity.launchConfig));
+          } catch { /* Unreadable health is not an authentication block. */ }
+        }
         if (!observation.identity.present || health?.health === 'auth_failed') {
           const { readOriginFacts, describeOrigin } = await loadCoreModule('origin-presence.js');
           const nowSec = Math.floor(Date.now() / 1000);

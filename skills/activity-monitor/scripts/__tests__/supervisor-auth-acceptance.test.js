@@ -1,3 +1,5 @@
+import { SUPPORTED_RUNTIMES } from '../../../../cli/lib/runtime/descriptors.js';
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -42,11 +44,11 @@ function fixture(t, { mode = 'multi', runtime = 'codex', checkAuth, create = cre
   let supervisor;
   const reopen = async () => {
     await supervisor?.stop();
-    supervisor = create({ db, scenes, zylosDir: root, env: { ZYLOS_DIR: root }, now: () => state.now,
+    supervisor = create({ listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)), db, scenes, zylosDir: root, env: { ZYLOS_DIR: root }, now: () => state.now,
       readMode: () => ({ mode, keyPresent: true }), readConfiguration: () => ({ mode, runtime, capacity: 4 }),
-      resolveTargetRuntime: () => runtime, requestStore: new RestartRequestStore({ file: path.join(root, 'requests.json') }),
+      resolveHealthTarget: () => healthTarget(runtime), requestStore: new RestartRequestStore({ file: path.join(root, 'requests.json') }),
 
-      checkAuth: async checked => { state.checks.push(checked); return checkAuth ? checkAuth(checked) : { status: 'success' }; },
+      checkAuth: async ({runtime: checked}) => { state.checks.push(checked); return checkAuth ? checkAuth(checked) : { status: 'success' }; },
       loopOptions: { schedule: () => 1, cancel: () => {} },
     });
     await supervisor.loop.deps.readConfiguration();
@@ -56,7 +58,7 @@ function fixture(t, { mode = 'multi', runtime = 'codex', checkAuth, create = cre
   t.after(async () => supervisor?.stop());
   const tick = () => supervisor.loop.deps.writeMetricsAndMaintain({scenes:[...state.live.values()],fences:db.listDrainFences()});
   const seed = (active = false, cooldown = 0) => {
-    const store = supervisor.health.store(runtime), health = store.read();
+    const store = supervisor.health.store(healthTarget(runtime)), health = store.read();
     health.health = 'auth_failed'; health.reason = 'authentication_failed'; health.rateLimitActive = active;
     health.scheduling.cooldownUntil = cooldown; health.scheduling.restartFailureCount = 2;
     store.write(health);
@@ -67,11 +69,11 @@ function fixture(t, { mode = 'multi', runtime = 'codex', checkAuth, create = cre
 test('composed multi auth captures only affected runtime, retains until old target and are gone, rechecks after restart', async t => {
   const f = fixture(t); await f.reopen(); f.seed(); f.add(); f.add('claude', 'lark:other', 'claude-run');
   await f.tick();
-  assert.equal(f.supervisor.health.store('codex').read().health, 'auth_failed');
-  assert.deepEqual(f.supervisor.health.authTargets('codex').map(s => s.runId), ['old-run']);
+  assert.equal(f.supervisor.health.store(healthTarget('codex')).read().health, 'auth_failed');
+  assert.deepEqual(f.supervisor.health.authTargets(healthTarget('codex')).map(s => s.runId), ['old-run']);
   assert.equal(f.state.fences.get(f.group).reason, 'auth'); assert.deepEqual(f.state.stops, []);
   await f.reopen();
-  assert.equal(f.supervisor.health.store('codex').read().health, 'auth_failed');
+  assert.equal(f.supervisor.health.store(healthTarget('codex')).read().health, 'auth_failed');
   assert.equal(f.supervisor.health.authRecoveries.size, 0);
   // The persisted auth fence excludes this pending group from recovery demand.
   // Startup rechecks even though the persisted auth fence excludes demand.
@@ -80,13 +82,13 @@ test('composed multi auth captures only affected runtime, retains until old targ
   const fence = f.state.fences.get(f.group);
   f.state.running = 1;
   assert.equal(await f.supervisor.lifecycle.advanceReclaim(fence, {configuration:{mode:'multi'},scenes:[...f.state.live.values()],fences:[...f.state.fences.values()],restartRequests:[],transition:null}), 'waiting_inflight');
-  await f.tick(); assert.equal(f.supervisor.health.store('codex').read().health, 'auth_failed');
+  await f.tick(); assert.equal(f.supervisor.health.store(healthTarget('codex')).read().health, 'auth_failed');
   f.state.running = 0;
   assert.equal(await f.supervisor.lifecycle.advanceReclaim(fence, {configuration:{mode:'multi'},scenes:[...f.state.live.values()],fences:[...f.state.fences.values()],restartRequests:[],transition:null}), 'done');
   await f.tick();
   assert.deepEqual(f.state.checks, ['codex', 'codex']);
   assert.deepEqual(f.state.stops, ['old-run']); assert.equal(f.state.live.get('lark:other').runId, 'claude-run');
-  assert.equal(f.supervisor.health.store('codex').read().health, 'ok'); assert.equal(f.state.fences.size, 0);
+  assert.equal(f.supervisor.health.store(healthTarget('codex')).read().health, 'ok'); assert.equal(f.state.fences.size, 0);
 });
 
 // Composed auth recovery must use the same dependency preflight.

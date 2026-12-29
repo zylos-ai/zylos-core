@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
@@ -12,10 +13,10 @@ function fixture(t, overrides = {}) {
   t.after(() => fs.rmSync(cacheDirectory, { recursive: true, force: true }));
   const states = { claude: { health: 'ok', reason: '', scheduling: {} }, codex: { health: 'unavailable', reason: 'heartbeat_timeout', scheduling: {} } };
   const calls = { probes: [], notify: [], targets: [] };
-  const coordinator = { store: runtime => ({ read: () => states[runtime] }), notifyUserMessage: runtime => { calls.notify.push(runtime); return false; } };
+  const coordinator = { store: ({runtime}) => ({ read: () => states[runtime] }), notifyUserMessage: ({runtime}) => { calls.notify.push(runtime); return false; } };
   const router = new MessageRouter({ healthCoordinator: coordinator, cacheDirectory,
-    resolveTargetRuntime: group => { calls.targets.push(group); return group === 'telegram:two' ? 'codex' : 'claude'; },
-    requestProbe: async runtime => calls.probes.push(runtime), ...overrides });
+    resolveHealthTarget: group => { calls.targets.push(group); return healthTarget(group === 'telegram:two' ? 'codex' : 'claude'); },
+    requestProbe: async ({runtime}) => calls.probes.push(runtime), ...overrides });
   return { router, states, calls, coordinator, cacheDirectory };
 }
 
@@ -35,8 +36,8 @@ test('transition holds before target resolution or probe', async t => {
 });
 test('rate limit is pending; non-noReply acceleration runs before cache', async t => {
   const f = fixture(t); f.states.claude.health = 'rate_limited'; f.states.claude.reason = 'rate_limit_detected';
-  f.coordinator.notifyUserMessage = runtime => { assert.equal(runtime, 'claude'); f.calls.notify.push(runtime); return true; };
-  f.router.writeNegativeCache('claude', 'rate_limited', 'rate_limit_detected');
+  f.coordinator.notifyUserMessage = ({runtime}) => { assert.equal(runtime, 'claude'); f.calls.notify.push(runtime); return true; };
+  f.router.writeNegativeCache(healthTarget('claude'), 'rate_limited', 'rate_limit_detected');
   const result = await f.router.route(request());
   assert.deepEqual(f.calls.probes, ['claude']); assert.deepEqual(f.calls.notify, ['claude']);
   assert.equal(result.decision, 'pending'); assert.equal(result.recovered, true); assert.equal(result.userMessage, undefined);

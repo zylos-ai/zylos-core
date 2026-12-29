@@ -1,3 +1,5 @@
+import { healthTarget } from '../cli/lib/runtime-credential.js';
+import { SUPPORTED_RUNTIMES } from '../cli/lib/runtime/descriptors.js';
 import { getRuntime } from '../cli/lib/runtime/index.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,7 +35,7 @@ function setup(t,runtime='claude') {
  let now=1000000;
  const coordinator=new RuntimeHealthCoordinator({zylosDir:root,now:()=>now,freezeNotice:options=>freezeFirstFailureNotice(f.db,options)});
  const reader=new HealthEventReader({coordinator,zylosDir:root,now:()=>now,quota:()=>null,getControl:id=>f.db.prepare('SELECT * FROM control_queue WHERE id=?').get(id),expireControl:f.store.expireControlById});t.after(()=>reader.close());
- const store=coordinator.store(runtime);
+ const store=coordinator.store(healthTarget(runtime));
  const binding={expectedRunId:'r1',tmuxTarget:{serverGeneration:'g1',sessionId:'$1',paneId:'%1'}};
  const write=(event,error=null,extra={})=>{
   now+=100;
@@ -112,12 +114,12 @@ test('three failed continuations preserve delays and send one existing error not
 // Dedicated test user, TZ=Asia/Singapore, temporary ZYLOS_DIR and C4 database, zero runtime or tmux processes and isolated from live resources.
 test('service outage reminders survive ordinary delivery and run replacement, then reset on a normal stop',async t=>{
  const f=setup(t);
- const supervisor=createSupervisor({
+ const supervisor=createSupervisor({listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)),
    db:f.c4,scenes:{readRun:async()=>f.scene},zylosDir:f.root,env:{ZYLOS_DIR:f.root},now:f.now,
    requestStore:new RestartRequestStore({file:path.join(f.root,'requests.json')}),
    readMode:()=>({mode:'multi',keyPresent:true}),
    readConfiguration:async()=>({mode:'multi',runtime:f.scene.runtime,capacity:3}),
-   resolveTargetRuntime:async()=>f.scene.runtime,
+   resolveHealthTarget:async()=>healthTarget(f.scene.runtime),
    checkAuth:async()=>({status:'uncertain'}),matchScreen:async()=>({}),
  });
  t.after(()=>supervisor.stop());
@@ -143,7 +145,7 @@ test('service outage reminders survive ordinary delivery and run replacement, th
  await f.consume();
  Object.assign(f.scene,{runId:'r2',sessionId:'s2',runDir:path.join(f.root,'replacement-run')});
  Object.assign(f.identity,{session_id:'s2',claude_pid:456});
- const reloaded=new HealthStore({runtime:f.scene.runtime,zylosDir:f.root,now:f.now});
+ const reloaded=new HealthStore({target: healthTarget(f.scene.runtime),zylosDir:f.root,now:f.now});
  assert.equal(reloaded.read(f.group).service_error?.since,first.received_at);
  await f.process({store:reloaded});
  assert.equal(reloaded.read(f.group).failure_retry,undefined);
@@ -221,7 +223,7 @@ test('ordinary input queued at the retry deadline cancels it permanently without
  assert.equal(f.db.prepare('SELECT status FROM control_queue WHERE id=?').get(retry.controlId).status,'timeout');
  f.c4.claimConversation(input.id);f.c4.markDelivered(input.id,{sessionId:'s1'});
  f.advance(600000);await f.process();
- const restarted=new HealthStore({runtime:'claude',zylosDir:f.root,now:f.now});await f.process({store:restarted});
+ const restarted=new HealthStore({target: healthTarget('claude'),zylosDir:f.root,now:f.now});await f.process({store:restarted});
  assert.equal(f.db.prepare('SELECT count(*) n FROM control_queue').get().n,1);
  assert.equal(restarted.read(f.group).pending_notice,undefined);
 });
@@ -238,13 +240,13 @@ test('a running continuation never blocks terminal hooks in another group',async
  const second=f.write('stop_failure','rate_limit');
  appendEvent(path.join(other.runDir,'events.jsonl'),second);
  const reopened=new RuntimeHealthCoordinator({zylosDir:f.root,now:f.now});
- reopened.store('claude').read(f.group);
+ reopened.store(healthTarget('claude')).read(f.group);
  const reader=new HealthEventReader({coordinator:reopened,zylosDir:f.root,now:f.now,quota:()=>null,
    getControl:id=>f.db.prepare('SELECT * FROM control_queue WHERE id=?').get(id)});
  t.after(()=>reader.close());
  const results=await reader.consumeScene(other,f.identity,{hookHealth});
  assert.equal(results.length,1);assert.equal(results[0].status,'processed');
- assert.equal(reopened.store('claude').read(other.sessionGroup).failure_retry,undefined);
- assert.equal(reopened.store('claude').read(other.sessionGroup).last_processed.event_id,second.event_id);
- assert.equal(reopened.store('claude').read(f.group).failure_retry.controlId,retry.controlId);
+ assert.equal(reopened.store(healthTarget('claude')).read(other.sessionGroup).failure_retry,undefined);
+ assert.equal(reopened.store(healthTarget('claude')).read(other.sessionGroup).last_processed.event_id,second.event_id);
+ assert.equal(reopened.store(healthTarget('claude')).read(f.group).failure_retry.controlId,retry.controlId);
 });

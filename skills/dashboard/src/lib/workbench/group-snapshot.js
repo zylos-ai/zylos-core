@@ -132,13 +132,14 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       if (!batch) throw new Error('Sessions have not been observed');
       mode = batch.mode;
       const { collectStatus } = await loadCoreModule('status-view.js');
+      const { BUILTIN_CREDENTIAL } = await loadCoreModule('runtime-credential.js');
       // Status gets the raw mode (null without the key). In native single it reads Origin, which the
       // shared batch and the single-view row both keep under the null key.
       const sessionMode = batch.sessionMode === undefined ? batch.mode : batch.sessionMode;
       status = await collectStatus({ mode: () => ({ mode: sessionMode }),
         list: () => [...batch.observations].filter(([, item]) => item.identity.present)
           .map(([sessionGroup]) => ({ sessionGroup })),
-        health: runtime => reader.readRuntimeHealth(runtime),
+        health: runtime => reader.readRuntimeHealth(runtime, BUILTIN_CREDENTIAL),
         session: async requested => {
           const group = sessionMode === 'single' && requested === 'origin' ? null : requested;
           const observation = batch.observations.get(group);

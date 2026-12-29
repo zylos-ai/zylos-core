@@ -8,6 +8,7 @@ import { enqueueMachineControl } from './machine-control.js';
 import { UsageMonitor } from './usage-monitor.js';
 import { systemSendEnvironment } from '../../comm-bridge/scripts/c4-system-send-env.js';
 import { calendarInTimeZone } from '../../zylos-memory/scripts/shared.js';
+const { healthTarget } = await loadCoreModule('runtime-credential.js');
 
 const { findRuntime, getRuntime, runtimesWith } = await loadCoreModule('runtime/index.js');
 const { UNSUPPORTED } = await loadCoreModule('runtime/contract.js');
@@ -33,9 +34,9 @@ function runScript(script, timeoutMs, { args = [], signal, env } = {}) {
 /** Machine maintenance never owns lifecycle state and never blocks the loop on a child. */
 export class SupervisorMachineTasks {
   constructor({zylosDir=zylosRoot(),readMode=readSessionMode,readConfig=readZylosConfigOrThrow,
-    resolveTargetRuntime,readHealth=readRuntimeHealth,readUsage=readAccountUsage,now=Date.now,
+    resolveHealthTarget,readHealth=({runtime,credential})=>readRuntimeHealth(runtime,credential),readUsage=readAccountUsage,now=Date.now,
     enqueue=enqueueMachineControl,execute=runScript,refresh=refreshCatalog,log=()=>{}}={}) {
-    Object.assign(this,{zylosDir,readMode,readConfig,resolveTargetRuntime,readHealth,readUsage,now,enqueue,execute,refresh,log});
+    Object.assign(this,{zylosDir,readMode,readConfig,resolveHealthTarget,readHealth,readUsage,now,enqueue,execute,refresh,log});
     this.pending=new Map();this.monitors=new Map();this.stopped=false;
     this.dreamAbort = new AbortController();
   }
@@ -120,13 +121,13 @@ export class SupervisorMachineTasks {
       return sample||alert?[{runtime,monitor,sample,alert}]:[];
     });
     if(!upgradeDue && !dailyUpgradeDue && !usageDue.length)return;
-    const targetRuntime=await this.resolveTargetRuntime('origin');
-    const health=await this.readHealth(targetRuntime);
+    const target=await this.resolveHealthTarget('origin');
+    const health=await this.readHealth(target);
     const healthy=health && !health.unreadable && (health.missing||health.health==='ok');
     if(healthy) {
       if(upgradeDue)this.daily('upgrade-check-state',6,parts,()=>this.execute(fileURLToPath(new URL('./upgrade-check.js',import.meta.url)),300000),{catchUp:true});
       if (dailyUpgradeDue) {
-        const rt = await findRuntime(targetRuntime);
+        const rt = await findRuntime(target.runtime);
         const prompt = rt?.install.dailyUpgradePrompt;
         if (prompt && prompt !== UNSUPPORTED) {
           this.daily('daily-upgrade-state', 5, parts, () => this.control(prompt), { catchUp: true });
@@ -134,7 +135,7 @@ export class SupervisorMachineTasks {
       }
     }
     for(const {runtime,monitor,sample,alert} of usageDue) {
-      const account=await this.readHealth(runtime);if(account.unreadable||(!account.missing&&account.health!=='ok'))continue;
+      const account=await this.readHealth(healthTarget(runtime));if(account.unreadable||(!account.missing&&account.health!=='ok'))continue;
       if(!monitor.canRunTask())continue;
       if(sample) {
         this.schedule(`usage:${runtime}`,()=>monitor.runMonitor({currentTime:seconds}));

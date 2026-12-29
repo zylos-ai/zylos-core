@@ -1,3 +1,5 @@
+import { healthTarget } from '../cli/lib/runtime-credential.js';
+import { SUPPORTED_RUNTIMES } from '../cli/lib/runtime/descriptors.js';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -59,10 +61,10 @@ test('multi terminal delivery recovery respects open admission', { timeout: 8000
     stop: async scene => { assert.equal(scene.sessionGroup, 'origin'); assert.equal(scene.runId, live.runId); stops++; },
   };
   // Keep real requireGroup validation at both observer and stop admission.
-  const supervisor = createSupervisor({ db: database, scenes, zylosDir: root, env: process.env,
+  const supervisor = createSupervisor({listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)), db: database, scenes, zylosDir: root, env: process.env,
     readConfiguration: async () => ({ mode: 'multi', runtime: 'codex', capacity: 1 }),
     readMode: readSessionMode,
-    resolveTargetRuntime: async () => 'codex', now: () => clock,
+    resolveHealthTarget: async () => healthTarget('codex'), now: () => clock,
     requestStore: new RestartRequestStore({ file: path.join(root, 'requests.json') }),
     loopOptions: { schedule: () => 1, cancel() {} }, log() {},
   });

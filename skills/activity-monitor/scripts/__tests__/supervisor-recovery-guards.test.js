@@ -1,3 +1,5 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
+import { SUPPORTED_RUNTIMES } from '../../../../cli/lib/runtime/descriptors.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -43,14 +45,14 @@ function fixture(t, { group = 'telegram:a' } = {}) {
     insertControl: (content, options) => { const row = { id: controls.length + 1, content, ...options }; controls.push(row); return row; },
     getControlById: id => controls[id - 1],
   };
-  const supervisor = createSupervisor({ db, scenes, requestStore: requests, zylosDir: root, env: { ZYLOS_DIR: root },
+  const supervisor = createSupervisor({listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)), db, scenes, requestStore: requests, zylosDir: root, env: { ZYLOS_DIR: root },
     now: () => clock, readMode: () => ({ mode: 'multi' }),
     readConfiguration: async () => ({ mode: 'multi', runtime: 'claude', capacity: 2 }),
-    resolveTargetRuntime: async () => 'claude', checkAuth: async () => ({ status: 'uncertain' }),
+    resolveHealthTarget: async () => healthTarget('claude'), checkAuth: async () => ({ status: 'uncertain' }),
     matchScreen: async () => ({}), resolveToolRule: () => null, log: error => errors.push(error),
     loopOptions: { schedule: () => 1, cancel: () => {} },
   });
-  const health = supervisor.health.store('claude'), state = health.read();
+  const health = supervisor.health.store(healthTarget('claude')), state = health.read();
   state.health = 'ok'; health.write(state);
   const append = (event, fields = {}) => fs.appendFileSync(path.join(runDir, 'events.jsonl'), `${JSON.stringify({
     v: 1, ts: clock, runtime: scene.runtime, run_id: scene.runId, session_id: scene.sessionId, event, ...fields,

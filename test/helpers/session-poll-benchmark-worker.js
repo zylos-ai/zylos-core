@@ -1,3 +1,5 @@
+import { healthTarget } from '../../cli/lib/runtime-credential.js';
+import { SUPPORTED_RUNTIMES } from '../../cli/lib/runtime/descriptors.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -30,9 +32,9 @@ try {
     const scenes = new SupervisorScenes({ env: process.env,
       connectionOptions: { socketPath: process.env.BENCH_SOCKET, binary: process.env.BENCH_CLIENT },
       readMode: () => ({ mode: 'multi' }), reportError: report });
-    const supervisor = createSupervisor({ db: database.store, scenes, env: process.env, zylosDir: process.env.ZYLOS_DIR,
+    const supervisor = createSupervisor({ listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)), db: database.store, scenes, env: process.env, zylosDir: process.env.ZYLOS_DIR,
       readConfiguration: async () => ({ mode: 'multi', runtime: 'claude', capacity: 12 }),
-      readMode: () => ({ mode: 'multi' }), resolveTargetRuntime: async () => 'claude',
+      readMode: () => ({ mode: 'multi' }), resolveHealthTarget: () => healthTarget('claude'),
       prompts: { REFERENCE_REORG_PROMPT: 'Reference organization check' }, prepareReferenceReorg: async () => false,
       requestStore: new RestartRequestStore({ file: path.join(process.env.ZYLOS_DIR, 'requests.json') }),
       log: value => { if (value.error) report(new Error(JSON.stringify(value))); },

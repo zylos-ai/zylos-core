@@ -3,6 +3,7 @@ import { readOriginFacts } from './origin-presence.js';
 import { readSessionMode, ZYLOS_DIR } from './config.js';
 import { listGroupTmuxSessions } from './session-group-paths.js';
 import { readSessionState, readRuntimeHealth } from './session-state-reader.js';
+import { BUILTIN_CREDENTIAL } from './runtime-credential.js';
 import { SUPPORTED_RUNTIMES } from './runtime/index.js';
 import fs from 'node:fs';
 import { RestartRequestStore } from '../../skills/activity-monitor/scripts/restart-request-store.js';
@@ -10,7 +11,9 @@ import { RestartRequestStore } from '../../skills/activity-monitor/scripts/resta
 const readError = error => ({ code: 'READ_FAILED', message: error.message });
 
 export async function collectStatus({ mode = readSessionMode, list = listGroupTmuxSessions,
-  session = readSessionState, health = readRuntimeHealth, runtimes = SUPPORTED_RUNTIMES,
+  session = readSessionState,
+  // The engine overview shows builtin (local sign-in). Per-credential display is a follow-up.
+  health = runtime => readRuntimeHealth(runtime, BUILTIN_CREDENTIAL), runtimes = SUPPORTED_RUNTIMES,
   now = Date.now, facts = readOriginFacts, configIssue = readInstanceConfigurationIssue, resolveRoot = () => fs.realpathSync(ZYLOS_DIR),
   requests = () => new RestartRequestStore().read() } = {}) {
   const configurationIssue = configIssue();

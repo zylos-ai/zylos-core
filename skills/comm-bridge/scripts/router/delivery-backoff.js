@@ -1,3 +1,5 @@
+import { loadCoreModule } from './core-modules.js';
+const { healthKey } = await loadCoreModule('runtime-credential.js');
 import { recoveryBackoff } from '../../../activity-monitor/scripts/runtime-health.js';
 
 // Symmetric retry jitter: groups that failed at the same moment spread their retries
@@ -9,22 +11,24 @@ export function createDeliveryBackoff({ deps, now, diagnostic }) {
   const random = deps.random ?? Math.random;
   const delay = failures => Math.round(recoveryBackoff(failures) * 1000 * (1 + RETRY_JITTER * (2 * random() - 1)));
   function refreshHealth() {
-    const healthByRuntime = new Map();
+    const healthByTarget = new Map();
     for (const [group, entry] of entries) {
-      if (!healthByRuntime.has(entry.runtime)) {
-        try { healthByRuntime.set(entry.runtime, deps.readRuntimeHealth(entry.runtime)); }
-        catch { healthByRuntime.set(entry.runtime, { unreadable: true }); }
+      if (!entry.target) continue;
+      const key = healthKey(entry.target);
+      if (!healthByTarget.has(key)) {
+        try { healthByTarget.set(key, deps.readRuntimeHealth(entry.target.runtime, entry.target.credential)); }
+        catch { healthByTarget.set(key, { unreadable: true }); }
       }
-      const health = healthByRuntime.get(entry.runtime);
+      const health = healthByTarget.get(key);
       entry.restricted = !health.missing && !health.unreadable && (health.publicHealth ?? health.health) !== 'ok';
       if (entry.restricted) entry.sawRestricted = true;
       else if (entry.sawRestricted && health.health === 'ok') entries.delete(group);
     }
   }
 
-  function failed(group, runtime, noticeCode, reason) {
+  function failed(group, target, noticeCode, reason) {
     const failures = (entries.get(group)?.failures ?? 0) + 1;
-    entries.set(group, { runtime, failures, notBefore: now() + delay(failures) });
+    entries.set(group, { target, failures, notBefore: now() + delay(failures) });
     if (failures !== 2) return;
     const logFailure = error => diagnostic('delivery_backoff_alert_failed', {
       session_group: group, reason: error?.code ?? 'unknown',

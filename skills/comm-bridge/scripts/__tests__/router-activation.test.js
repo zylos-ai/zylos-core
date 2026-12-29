@@ -84,3 +84,36 @@ test('failed launcher identity still allows activation and settlement', async t 
     });
   }
 });
+
+test('activation reads the credentials of Origin, queued groups and continuations', async t => {
+  const f = routerFixture(t, { poolSize: 4 });
+  const blocked = f.add('a');
+  const allowed = f.add('b');
+  f.db.getOriginNeed = () => ({ controls: { count: 1 } });
+  const previous = f.add('c');
+  f.sqlite.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(previous.id);
+  f.db.recordRunEnd('c', { runId: 'old-c', reason: 'unexpected' });
+  const credentials = new Map([['origin', 'x'], ['a', 'y'], ['c', 'z'], ['b', 'w']]);
+  const blockedCredentials = new Set(['x', 'y', 'z']);
+  const readLaunch = f.db.readSessionLaunchConfig;
+  f.db.readSessionLaunchConfig = input => {
+    const launch = readLaunch(input);
+    return { ...launch, launchConfig: { ...launch.launchConfig, credential: credentials.get(input.sessionGroup) } };
+  };
+  const reads = [];
+  f.deps.readRuntimeHealth = (runtime, credential) => {
+    reads.push([runtime, credential]);
+    return { health: blockedCredentials.has(credential) ? 'auth_failed' : 'ok' };
+  };
+  await f.create().initialize();
+  await f.rounds(2);
+  f.advance(5000);
+  await f.rounds(4);
+  assert.deepEqual(calls(f, 'launch').map(([, input]) => input.sessionGroup), ['b']);
+  assert.equal(f.row(blocked.id).status, 'pending');
+  assert.equal(f.row(allowed.id).status, 'delivered');
+  assert.deepEqual(new Set(reads.map(([, credential]) => credential)), new Set(credentials.values()));
+  assert.ok(reads.every(([runtime]) => runtime === 'claude'));
+  assert.ok(f.events.some(event => event.session_group === 'c' && event.code === 'auth_blocked'));
+  assert.ok(f.events.some(event => event.session_group === 'origin' && event.code === 'auth_blocked'));
+});

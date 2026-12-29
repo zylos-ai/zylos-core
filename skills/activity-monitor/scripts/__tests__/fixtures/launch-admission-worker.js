@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../../cli/lib/runtime-credential.js';
 // Process fixture: production dispatcher scheduler / supervisor entry, real SQLite, socket and tmux.
 // External runtime, clock, transport faults and D3 terminal outcomes are injected.
 import fs from 'node:fs';
@@ -38,7 +39,7 @@ if (role === 'm4') {
   const scenes = new SupervisorScenes({ env, connectionOptions: tmux, readMode });
   service = await startSupervisor({ env, db, scenes, now: () => clock, readMode,
     readConfiguration: () => ({ mode: readMode().mode, runtime: 'claude', capacity: 4 }),
-    resolveTargetRuntime: group => db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: readMode().mode }).runtime,
+    resolveHealthTarget: group => healthTarget(db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: readMode().mode }).runtime),
     machineTasks: { tick() {}, stop() {} }, legacyStatus: { tick() {}, close() {} },
     sendAlert: async () => { throw new Error('external send forbidden'); }, log: value => trace('log', { value }),
     loopOptions: { schedule: () => 1, cancel() {} } });
@@ -47,9 +48,9 @@ if (role === 'm4') {
   service.supervisor.health.registerStartAttempt = async request => {
     trace('request', { request });
     // Deliberate negative-control defects are local to this fixture process.
-    if(fault==='bad-backoff'){const s=service.supervisor.health.store(request.runtime),v=s.read();v.scheduling.lastRecoveryAt=0;s.write(v)}
+    if(fault==='bad-backoff'){const s=service.supervisor.health.store(healthTarget(request.runtime)),v=s.read();v.scheduling.lastRecoveryAt=0;s.write(v)}
     const response = await realRegister(request);
-    trace('persisted-response', { request, response, health: service.supervisor.health.store(request.runtime).read() });
+    trace('persisted-response', { request, response, health: service.supervisor.health.store(healthTarget(request.runtime)).read() });
     if (fault === 'hold' && response.result === 'registered') await new Promise(resolve => held.push(resolve));
     if(fault==='no-reply')for(const socket of peers)socket.destroy();
     if (fault === 'invalid' && response.result === 'registered') response.reason = 'invalid-reason';
@@ -89,10 +90,10 @@ process.on('message', async message => {
     else if (op === 'round') { router.tick(); for(let i=0;i<6;i++) { await router.idle(); await delay(0); } }
     else if (op === 'scan') await service.supervisor.loop.runRound();
     else if (op === 'seed') {
-      const s = service.supervisor.health.store(arg.runtime || 'claude'), value = s.read();
+      const s = service.supervisor.health.store(healthTarget(arg.runtime || 'claude')), value = s.read();
       value.health = arg.health || 'unavailable'; value.reason = value.health === 'rate_limited' ? 'rate_limit' : 'runtime_unavailable';
       Object.assign(value.scheduling, arg.budget || {}); s.write(value);
-    } else if (op === 'health') result = service.supervisor.health.store(arg.runtime || 'claude').read();
+    } else if (op === 'health') result = service.supervisor.health.store(healthTarget(arg.runtime || 'claude')).read();
     else if (op === 'message') {
       const request={version:2,type:'route',requestId:'input-'+clock,noReply:false,receivedAt:clock,channel:'fixture',endpoint:'input',componentName:'fixture',sessionGroup:arg.group || 'chat'};
       result=await new Promise((resolve,reject)=>{const socket=net.createConnection(path.join(root,'activity-monitor/am.sock'));let text='';socket.on('error',reject);socket.on('connect',()=>socket.write(JSON.stringify(request)+'\n'));socket.on('data',chunk=>text+=chunk);socket.on('end',()=>{try{resolve(JSON.parse(text))}catch(e){reject(e)}})});trace('route',{request,result});
@@ -106,7 +107,7 @@ process.on('message', async message => {
     else if (op === 'runtime') result = db.setSessionRuntimeConfig({sessionGroup:arg.group,runtime:arg.runtime});
     else if (op === 'probe') {
       const observer=service.supervisor.observer;
-      const pending=observer.requestProbe('claude',{force:true});
+      const pending=observer.requestProbe(healthTarget('claude'),{force:true});
       await Promise.all([...observer.preparations]);
       const probe=observer.probes.get('claude');
       if(!probe?.controlId) throw new Error('probe did not create D3: '+JSON.stringify({result:await pending,live:await reader.readLiveIdentity(arg.group),trace:fs.readFileSync(traceFile,'utf8')}));
@@ -114,7 +115,7 @@ process.on('message', async message => {
       sqlite.prepare('UPDATE control_queue SET status=?,last_error=? WHERE id=?').run(arg.terminal==='STALE_TARGET'?'failed':arg.terminal||'failed',arg.terminal==='STALE_TARGET'?'STALE_TARGET':null,probe.controlId);
       if(fault==='bad-group-link'){const association=service.supervisor.health.associations.get('claude');if(association?.sessionGroup===probe.scene.sessionGroup)association.runId=probe.scene.runId;}
       await observer.pollProbe(probe);result=await pending;trace('probe',{group:arg.group,runId:probe.scene.runId,controlId:probe.controlId,result});
-    } else if (op === 'exit') await service.supervisor.health.noteRunExited('claude', arg.runId);
+    } else if (op === 'exit') await service.supervisor.health.noteRunExited(healthTarget('claude'), arg.runId);
     else if (op === 'add') {
       const row = db.insertConversation('in', arg.group === 'origin' ? 'system' : arg.group, 'fixture', 'incoming');
       sqlite.prepare("UPDATE conversations SET timestamp=datetime(?,'unixepoch') WHERE id=?").run(clock / 1000, row.id); result = row;

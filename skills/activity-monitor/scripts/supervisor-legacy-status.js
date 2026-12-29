@@ -4,6 +4,7 @@ import { loadCoreModule } from './core-modules.js';
 import { SessionActivity } from './session-activity.js';
 import { durableJson } from './runtime-generation.js';
 import { publicHealthFields } from './status-writer.js';
+const { healthTarget } = await loadCoreModule('runtime-credential.js');
 
 const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
 const { legacyRunDir, zylosRoot } = await loadCoreModule('session-group-paths.js');
@@ -50,7 +51,7 @@ export class SupervisorLegacyStatus {
         if(foreground.runtime==='claude')this.activity.transcriptPath=path.join(this.env.HOME,'.claude','projects',
           zylosRoot(this.env).replace(/\//g,'-'),`${foreground.session_id}.jsonl`);
       }
-      const now=this.now(),activity=this.activity.read(now),health=await this.readHealth(foreground.runtime);
+      const now=this.now(),activity=this.activity.read(now),health=await this.readHealth(healthTarget(foreground.runtime));
       await revalidateSessionTarget({connection,target});
       if(!sameForeground(foreground,this.foreground()))return;
       const payload={runId:null,sessionId:foreground.session_id,runtime:foreground.runtime,
