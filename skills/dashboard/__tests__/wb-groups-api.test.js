@@ -570,6 +570,8 @@ test('each session waits on its own credential and pending restarts compare the 
       { sessionGroup: 'telegram:run-plain', runtime: 'claude', credentialId: 'builtin' }],
     defaultCredentials: { claude: Y, codex: Z } };
   f.core.readOverrides = async () => ({ ok: true, readAt: f.now(), data: overrides });
+  // Readable, empty pool: a healthy offline session falls through to no_rule rather than an unreadable pool.
+  f.c4Reader.listSlotOccupancy = () => [];
   f.core.groupQueues = async () => ({ ok: true, readAt: f.now(), data: { globalFence: null, groups: keys.map(sessionGroup => ({ sessionGroup,
     pending: { count: 1, oldestAt: f.now() / 1000 - 5, head: null }, running: { count: 0 }, fence: null })) } });
   let health = {};
@@ -602,8 +604,8 @@ test('each session waits on its own credential and pending restarts compare the 
   health = { 'claude.builtin': 'auth_failed', ['claude.' + B]: 'ok', ['claude.' + X]: 'ok', ['claude.' + Y]: 'ok' };
   let rows = await read();
   assert.deepEqual(Object.fromEntries(keys.map(key => [key, verdict(rows[key])])), {
-    'telegram:run-b': 'other', 'telegram:run-old': 'auth_wait:builtin', 'telegram:run-plain': 'auth_wait:builtin', 'telegram:start-b': 'other', 'telegram:off-x': 'other',
-    'telegram:off-y': 'other', 'telegram:off-gone': 'unknown:credential_target_unknown', 'telegram:run-unread': 'unknown:launch_config_unreadable' });
+    'telegram:run-b': 'other', 'telegram:run-old': 'auth_wait:builtin', 'telegram:run-plain': 'auth_wait:builtin', 'telegram:start-b': 'other', 'telegram:off-x': 'unknown:no_rule',
+    'telegram:off-y': 'unknown:no_rule', 'telegram:off-gone': 'unknown:credential_target_unknown', 'telegram:run-unread': 'unknown:launch_config_unreadable' });
   assert.equal(rows['telegram:run-old'].wait.credentialName, null);
   assert.equal(healthReads.some(key => key.endsWith('.' + GONE)), false);
 
