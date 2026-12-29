@@ -337,7 +337,7 @@ test('default model save hands the sessions observed after persistence to the ba
   let finish;
   const pending = new Promise(resolve => { finish = resolve; });
   t.after(() => finish({ status: 'effective' }));
-  const result = await handleAction('switch-model', { runtime: 'codex', model: 'gpt-6.1-sol', confirmed: true },
+  const result = await handleAction('switch-model', { runtime: 'codex', model: 'gpt-6.1-sol-fast', confirmed: true },
     { runtime: 'codex', zylosDir }, { loadCore: async name => {
       if (name === 'config.js') return { readSessionMode: () => ({ mode: 'multi' }) };
       assert.equal(name, 'config-restart.js');
@@ -366,7 +366,7 @@ test('default model save hands the sessions observed after persistence to the ba
   assert.equal(result.data.waiting, 1);
   assert.deepEqual(observations, [
     ['codex', 'multi', { modelRuntime: 'codex' }, 'model = "gpt-6-astra"'],
-    ['codex', 'multi', { modelRuntime: 'codex', afterSave: true }, 'model = "gpt-6.1-sol"'],
+    ['codex', 'multi', { modelRuntime: 'codex', afterSave: true }, 'model = "gpt-6.1-sol-fast"'],
   ]);
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(background, [[group, 'multi', { modelRuntime: 'codex' }]]);
