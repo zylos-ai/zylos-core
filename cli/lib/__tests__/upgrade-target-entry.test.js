@@ -245,7 +245,7 @@ test('target packing precedes installation intent and rejects unsafe npm archive
 test('downloaded executable rejects unsupported source without target node_modules', t => {
   const input = fixture(t, '0.9.2');
   const source = path.resolve('.');
-  for (const relative of ['cli/lib', 'skills/comm-bridge/scripts', 'skills/dashboard/public/js/wb']) {
+  for (const relative of ['cli/lib', 'skills/activity-monitor/scripts', 'skills/comm-bridge/scripts', 'skills/dashboard/public/js/wb']) {
     fs.cpSync(path.join(source, relative), path.join(input.tempDir, relative), {recursive:true,
       filter:file => !file.split(path.sep).includes('__tests__') && !file.split(path.sep).includes('node_modules')});
   }

@@ -133,8 +133,6 @@ sandbox:                         # service-type components with this section (ev
   domains:
     - open.larksuite.com
     - "*.larksuite.com"          # to be completed after testing
-  dashboard_api:
-    - { action: groups.read, scope: own_channel }
   public_web:
     routes: [/lark/webhook]
 ```
@@ -174,7 +172,7 @@ The manifest and the profile are stored separately, following macOS: entitlement
 | Install | Installer | Writes the checked subset (current state: writes an empty profile) |
 | Upgrade | Installer + user | Asks about new items; existing items (requested by the manifest or added by the user) are always kept, including those the new version no longer requests; the owner can remove them in the Dashboard. Until confirmed, the old version keeps running; auto-upgrade pauses the same way |
 | Day to day | User (Dashboard) | Adjust permissions, allow blocked domains, add mounted directories |
-| Host to sandbox | Installer + user | Same card as install; dependencies are reinstalled inside the sandbox, falling back to host on failure; log in again after switching. "Move into sandbox" in the Dashboard keeps the per-item checkbox dialog and, once confirmed, goes through the same flow |
+| Host to sandbox | Installer + user | Same card as install; dependencies are reinstalled inside the sandbox, falling back to host on failure; HOME differs between modes, so login state kept in HOME is not carried over; lark and feishu set up their bot credentials again when the service starts, but a personal user login (for example `lark-cli auth login`) must be done again in a mode where you have not logged in before. "Move into sandbox" in the Dashboard keeps the per-item checkbox dialog and, once confirmed, goes through the same flow |
 
 ### 3.5 Runner and lifecycle
 
