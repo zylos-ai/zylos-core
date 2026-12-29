@@ -81,14 +81,14 @@ function claudeFixture(t) {
       baseUrl: null, updatedAt: new Date(T).toISOString() }));
     return file;
   };
-  function write(group, run, stamp, recordedAt, percent) {
+  function write(group, run, stamp, recordedAt, percent, mtime = now) {
     const dir = path.join(activity, 'session-groups', group);
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'statusline.json');
     fs.writeFileSync(file, JSON.stringify({ session_id: run, cost: { total_api_duration_ms: 1 },
       rate_limits: percent === null ? null : quota(percent),
       zylos: { v: 1, runId: run, capturedAt: recordedAt, ...stamp } }));
-    fs.utimesSync(file, now / 1000, now / 1000);
+    fs.utimesSync(file, mtime / 1000, mtime / 1000);
     return file;
   }
   const ready = (group, run, stamp) => live.set(group, { present: true, ready: true, runtime: 'claude',
@@ -161,7 +161,7 @@ test('quota readers preserve old unstamped samples and reject unowned or pre-rep
   assert.equal(await live(A), null);
   assert.equal(await f.read(A), null);
   f.ready('two', 'r2', {});
-  f.write('two', 'r2', {}, undefined, 40);
+  f.write('two', 'r2', {}, T + 500, 40, T + 500);
   assert.deepEqual(await live(), quota(40));
   assert.deepEqual((await f.read()).value, quota(40));
   assert.deepEqual((await f.read(undefined, [{ recordedAt: T, value: quota(45) }])).value, quota(40));
@@ -171,7 +171,7 @@ test('quota readers preserve old unstamped samples and reject unowned or pre-rep
   for (const [group, credential] of [['three', null], ['four', '../bad']]) {
     f.ready(group, group, { credential });
     f.write(group, group, { credential }, T + 1000, 99);
+    assert.deepEqual(await live(), quota(40));
+    assert.deepEqual((await f.read()).value, quota(40));
   }
-  assert.deepEqual(await live(), quota(40));
-  assert.deepEqual((await f.read()).value, quota(40));
 });

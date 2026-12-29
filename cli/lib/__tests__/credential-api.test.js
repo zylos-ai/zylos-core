@@ -86,7 +86,8 @@ function credentialFixture(t, runtime = 'codex') {
   fs.writeFileSync(config, '{}\n');
   const { db, store } = databaseFixture(t);
   const observe = async () => ({ groups: [], groupsComplete: true });
-  return { id, root, runtime, dir, config, meta, old, db, store, observe, database: async () => db };
+  return { id, root, runtime, dir, config, meta, old, db, store, observe, database: async () => db,
+    readQuotas: async () => new Map() };
 }
 
 for (const runtime of ['claude', 'codex', 'agy']) {

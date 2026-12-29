@@ -110,12 +110,14 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
   });
   const targetReader=createSessionReader({env,connectionOptions:baseScenes.connectionOptions ?? {},resolveConfig:input=>db.resolveSessionLaunchConfig(input)});
   const resolveHealthTarget=async group=>targetReader.resolveHealthTarget(group==='origin' && (await readMode()).legacy?null:group);
+  const credentialDisplayName = (name, id) =>
+    typeof name === 'string' ? name.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 100) : id;
   const credentialLabel = ({ runtime, credential }) => {
     const engine = runtimeDisplayName(runtime);
     if (!credential || credential === BUILTIN_CREDENTIAL) return engine;
     try {
       const { name } = readCredentialMeta(root, credential);
-      return engine + ' / ' + (typeof name === 'string' ? name.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 100) : credential);
+      return engine + ' / ' + credentialDisplayName(name, credential);
     }
     catch { return engine + ' / ' + credential; }
   };
@@ -183,7 +185,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         if (!/^[a-z0-9]{12}$/.test(id)) continue;
         try {
           const { runtime, name } = readCredentialMeta(root, id);
-          if (runtimes.has(runtime)) targets.push({ ...healthTarget(runtime, id), name });
+          if (runtimes.has(runtime)) targets.push({ ...healthTarget(runtime, id), name: credentialDisplayName(name, id) });
         } catch { log('Cannot read credential metadata for health checks: ' + id); }
       }
       return targets;

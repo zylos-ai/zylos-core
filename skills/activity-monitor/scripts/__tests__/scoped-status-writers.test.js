@@ -42,6 +42,11 @@ test('quota writers stamp the producing run and preserve builtin bytes', async t
   assert.equal(fs.readFileSync(eventFile, 'utf8'), JSON.stringify({
     v: 1, ts: 123, event: 'session_start', runtime: 'claude', session_group: 'origin', run_id: 'r', session_id: 's',
   }) + '\n');
+  const legacyEnv = { ZYLOS_DIR: env.ZYLOS_DIR };
+  await handleHookActivity(onStart, { env: legacyEnv, nowMs: 123 });
+  assert.equal(fs.readFileSync(path.join(env.ZYLOS_DIR, 'activity-monitor', 'events.jsonl'), 'utf8'), JSON.stringify({
+    v: 1, ts: 123, event: 'session_start', runtime: 'claude', session_group: null, run_id: null, session_id: 's',
+  }) + '\n');
   const credential = 'fixture00001';
   const custom = { ...env, ZYLOS_MODEL_CONFIG: JSON.stringify({ ...config, credential }) };
   await publishContextSample(raw, { env: custom, now: 123 });
