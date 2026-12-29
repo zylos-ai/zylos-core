@@ -521,6 +521,7 @@ test('the saved runtime is observed again and the restart deadline starts before
 });
 
 test('wait observation failures are reported per run after the runtime is saved', async () => {
+  let now = 1000;
   const errors = [Object.assign(new Error('identity unavailable'), { code: 'READ_FAILED' }), new Error('uncoded')];
   const f = fixture({
     observe: (_, __, { afterSave }) => ({
@@ -529,6 +530,8 @@ test('wait observation failures are reported per run after the runtime is saved'
       })) : [], groupsComplete: true, observationErrors: [],
     }),
     restartOptions: {
+      now: () => now,
+      pause: ms => { now += ms; },
       window: () => 25000,
       identity: sessionGroup => { throw errors[Number(sessionGroup.split(':')[1])]; },
     },

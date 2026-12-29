@@ -156,8 +156,8 @@ export async function restartAfterConfigSave(observed, sessionMode, { observedAt
       if (!windows.has(id)) windows.set(id, window(id));
       return windows.get(id);
     })));
-    group.restart = status === 'starting' || now() >= deadlineAt
-      ? { status: 'not_restarted', reason: status === 'starting' ? 'starting' : 'deadline_exceeded' }
+    group.restart = status === 'starting'
+      ? { status: 'not_restarted', reason: 'starting' }
       : await restart({ sessionGroup, runId, deadlineAt });
     if (group.restart.status !== 'not_restarted') return;
     const reason = group.restart.reason === 'already_stopped' ? 'stale_target' : group.restart.reason;
