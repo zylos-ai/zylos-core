@@ -660,14 +660,6 @@ const choose = (f, value) => {
   f.render();
 };
 
-test('an engine with only its own login shows no credential row', () => {
-  for (const credentials of [[], [{ id: 'zyxwvutsrqpo', runtime: 'codex', name: 'Codex key', kind: 'api-key', isDefault: true }], undefined]) {
-    const f = credentialFixture({ credential: credentialRead(null), credentials });
-    assert.equal(f.findSelect('wb.cred.setting'), undefined, JSON.stringify(credentials));
-    assert.equal(f.notes().includes('wb.cred.saveEngineFirst'), false);
-  }
-});
-
 test('a listed credential can be chosen and saved as the group credential of its engine', () => {
   const f = credentialFixture({ credential: credentialRead(null), credentials: claudeCreds });
   const row = f.findSelect('wb.cred.setting');
@@ -771,27 +763,9 @@ test('a new conversation sends a model and a credential together, as one launch 
   assert.equal(config.model, 'carbon');
 });
 
-// A new conversation following the global defaults sends no launch configuration, which cannot carry a credential.
-test('a new conversation that goes back to the global defaults drops its credential choice', () => {
-  const f = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
-  f.state.credentials = claudeCreds;
-  const current = { runtime: 'claude', model: 'carbon', effort: 'xhigh', credential: CRED };
-  f.state.value = draftConfigValue(current, { defaultRuntime: 'claude', credentials: claudeCreds });
-  f.render();
-  assert.equal(f.findCheckbox().checked, false);
-  assert.equal(f.findSelect('wb.cred.setting').value, CRED);
-  f.findCheckbox().checked = true;
-  f.findCheckbox().dispatch('change');
-  f.render();
-  assert.equal(f.findSelect('wb.cred.setting').value, '');
-  f.findButton('chat.launch.apply').dispatch('click');
-  assert.equal(f.saved.length, 1);
-  assert.equal(launchConfigFromChanges(current, f.saved[0]), null);
-});
-
-// The launch configuration that carries a credential names the engine, so the editor must not keep showing "follow the
-// global defaults" for what it sends.
-test('a new conversation that chooses a credential while following the global defaults leaves them for that engine', () => {
+// The launch configuration a new conversation sends matches the choice it shows: a chosen credential names its engine
+// and leaves "follow the global defaults"; going back to the global defaults sends nothing, so no credential either.
+test('the launch configuration a new conversation sends matches the credential choice it shows', () => {
   const f = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
   f.state.credentials = claudeCreds;
   f.state.value = draftConfigValue(null, { defaultRuntime: 'claude', credentials: claudeCreds });
@@ -801,6 +775,12 @@ test('a new conversation that chooses a credential while following the global de
   assert.equal(f.findCheckbox().checked, false);
   assert.equal(f.findSelect('wb.cred.setting').value, CRED);
   f.findButton('chat.launch.apply').dispatch('click');
-  assert.equal(f.saved.length, 1);
   assert.deepEqual(launchConfigFromChanges(null, f.saved[0]), { runtime: 'claude', credential: CRED });
+  f.findCheckbox().checked = true;
+  f.findCheckbox().dispatch('change');
+  f.render();
+  assert.equal(f.findSelect('wb.cred.setting').value, '');
+  f.findButton('chat.launch.apply').dispatch('click');
+  assert.equal(f.saved.length, 2);
+  assert.equal(launchConfigFromChanges({ runtime: 'claude', credential: CRED }, f.saved[1]), null);
 });

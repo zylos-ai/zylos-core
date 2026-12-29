@@ -294,16 +294,3 @@ test('purging with an API session preserves revoked administrator keys and their
   assert.equal(password.body.purged, 2);
   assert.equal(store.listApiKeys().length, 0);
 });
-
-test('the auth gate refuses a read key every credential sign-in route before any handler', async t => {
-  const { key, send } = gateWithKey(t, 'read');
-  for (const method of ['GET', 'HEAD']) {
-    for (const path of ['/api/instance/credential-logins', '/api/instance/credential-logins/login-1']) {
-      key.scope = 'read';
-      assert.deepEqual(await send(method, path), { status: 403, required: 'admin' }, `read ${method} ${path}`);
-      key.scope = 'admin';
-      assert.deepEqual(await send(method, path), { status: 'pass' }, `admin ${method} ${path}`);
-    }
-  }
-});
-

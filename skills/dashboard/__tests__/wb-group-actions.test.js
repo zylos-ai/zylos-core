@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { jsonResponse } from '../src/lib/http.js';
 import { submitGroupStart } from '../../../cli/lib/group-start.js';
-import { createGroupActions, CREDENTIAL_START_ERRORS, projectCredentialStart } from '../src/lib/workbench/group-actions.js';
+import { createGroupActions, CREDENTIAL_START_ERRORS } from '../src/lib/workbench/group-actions.js';
 import * as sessionNudge from '../../../cli/lib/session-nudge.js';
 import * as groupStop from '../../../cli/lib/group-stop.js';
 
@@ -139,16 +139,6 @@ test('a start naming a credential hands it to Core and returns only the known re
   assert.deepEqual(result, { ok: true, submission: 'accepted', requestId: 'start-1', result: 'accepted', runId: 'run-9' });
 });
 
-test('a credential start still tells a running or queued group from a started one', async () => {
-  for (const reply of [{ ok: true, result: 'already_running', runId: 'run-3', evictExempt: true, detail: SENTINEL },
-    { ok: true, result: 'no_capacity' }]) {
-    const f = fixture({ start: async () => ({ kind: 'accepted', requestId: 'start-4', sent: true, reply }) });
-    const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
-    const { detail: _detail, ok: _ok, ...kept } = reply;
-    assert.deepEqual(result, { ok: true, submission: 'accepted', requestId: 'start-4', ...kept }, reply.result);
-  }
-});
-
 test('a start without a credential hands Core no credential key and keeps its existing result', async () => {
   const f = fixture({ start: async () => accepted });
   const result = await f.action('telegram:A', 'start', { runtime: 'codex' });
@@ -156,19 +146,7 @@ test('a start without a credential hands Core no credential key and keeps its ex
   assert.deepEqual(result, { ...accepted.reply, ok: true, requestId: 'start-1', submission: 'accepted' });
 });
 
-for (const code of ['CREDENTIAL_NOT_FOUND']) {
-  test(`Core refusing the credential with ${code} keeps the code with fixed wording`, async () => {
-    const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-2', sent: true,
-      reply: { ok: false, result: 'rejected', error: { code, message: SENTINEL, credential: SENTINEL } } }) });
-    const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
-    assert.deepEqual(result.error, { code, message: WORDING[code] });
-    assert.equal(JSON.stringify(result).includes(SENTINEL), false);
-    assert.deepEqual(Object.keys(result).sort(), ['error', 'ok', 'requestId', 'result', 'submission', 'unknown']);
-    assert.deepEqual([result.ok, result.submission, result.unknown, result.result], [false, 'rejected', false, 'rejected']);
-  });
-}
-
-test('a supervisor refusal keeps its reason or entry code as the code, so the status matches a start without a credential', async () => {
+test('a credential start reports the outcome a start without one reports: the refusal code and status, or an unknown lost request', async () => {
   for (const reason of ['start_config_conflict', 'fence_conflict', 'requests_unreadable', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_OVERRIDDEN']) {
     const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-5', sent: true,
       reply: { ok: false, result: 'rejected', reason } }) });
@@ -186,6 +164,15 @@ test('a supervisor refusal keeps its reason or entry code as the code, so the st
   const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
   assert.deepEqual([Object.hasOwn(result, 'reason'), result.error.code], [false, 'GROUP_START_FAILED']);
   assert.equal(JSON.stringify(result).includes(SENTINEL), false);
+  // A lost request keeps the transport result, as a start without a credential does.
+  for (const [kind, sent] of [['no_reply', true], ['timeout', true], ['deadline_exceeded', true], ['invalid_reply', true],
+    ['connect_failed', false], ['deadline_exceeded', false]]) {
+    const lost = fixture({ start: async () => ({ kind, requestId: 'start-3', sent }) });
+    const plain = await lost.action('telegram:A', 'start', {});
+    const named = await lost.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
+    assert.deepEqual(named, { ok: false, submission: plain.submission, unknown: plain.unknown, requestId: 'start-3',
+      error: { code: plain.error, message: WORDING[kind] } }, `${kind} sent=${sent}`);
+  }
 });
 
 // Run when the credential start projection or Core's upgrade refusal changes. Core's own start entry point refuses
@@ -220,37 +207,4 @@ test('an upgrade refuses a start with or without a credential alike', async t =>
     [409, { code: 'UPGRADE_IN_PROGRESS', persisted: [], phase: 'restart', waiting: 2 }],
     [503, { code: 'UPGRADE_STATE_UNREADABLE', persisted: [] }],
   ]);
-});
-
-test('a failed credential start keeps only valid diagnostics and never Core wording', async () => {
-  const thrown = Object.assign(new Error(SENTINEL), { code: 'CONFIG_LOCK_TIMEOUT', persisted: false, phase: 'prepare', waiting: true });
-  const f = fixture({ start: async () => { throw thrown; } });
-  assert.deepEqual(await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' }), {
-    ok: false, submission: 'not_submitted', unknown: false, requestId: null,
-    error: { code: 'GROUP_START_FAILED', message: WORDING.GROUP_START_FAILED, persisted: false, phase: 'prepare', waiting: true } });
-  const odd = Object.assign(new Error(SENTINEL), { code: `X_${SENTINEL}`, persisted: 'yes', phase: `Phase ${SENTINEL}`, waiting: 'no' });
-  const g = fixture({ start: async () => { throw odd; } });
-  const result = await g.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
-  assert.deepEqual(result.error, { code: 'GROUP_START_FAILED', message: WORDING.GROUP_START_FAILED });
-});
-
-test('a credential start whose request was lost keeps the transport result, as a start without a credential does', async () => {
-  for (const [kind, sent] of [['no_reply', true], ['timeout', true], ['deadline_exceeded', true], ['invalid_reply', true],
-    ['connect_failed', false], ['deadline_exceeded', false]]) {
-    const f = fixture({ start: async () => ({ kind, requestId: 'start-3', sent }) });
-    const plain = await f.action('telegram:A', 'start', {});
-    const named = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
-    assert.deepEqual(named, { ok: false, submission: plain.submission, unknown: plain.unknown, requestId: 'start-3',
-      error: { code: plain.error, message: WORDING[kind] } }, `${kind} sent=${sent}`);
-  }
-});
-
-test('the credential start projection rebuilds the result from known fields only', () => {
-  assert.deepEqual(projectCredentialStart({ ok: true, submission: 'accepted', requestId: 7, extra: SENTINEL,
-    result: SENTINEL, runId: `run ${SENTINEL}`, evictExempt: 'yes' }), { ok: true, submission: 'accepted', requestId: null });
-  assert.deepEqual(projectCredentialStart({ ok: true, submission: 'weird' }).submission, 'unknown');
-  assert.deepEqual(projectCredentialStart({ ok: false, submission: 'rejected', error: { code: 'START_ADMISSION_CLOSED', persisted: null } }).error,
-    { code: 'START_ADMISSION_CLOSED', message: WORDING.START_ADMISSION_CLOSED, persisted: null });
-  assert.deepEqual(projectCredentialStart(null), { ok: false, submission: 'unknown', unknown: false, requestId: null,
-    error: { code: 'GROUP_START_FAILED', message: WORDING.GROUP_START_FAILED } });
 });

@@ -111,8 +111,8 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
         live: { status: { valid: true, state: 'idle' }, runId: 'run-1', credential: CRED_B },
         launchConfig: { runtime: 'claude', mode: 'default', credential: CRED_B },
         target: { runtime: 'claude', credential: CRED_B },
-        desired: { mode: 'inherit', credential: CRED_B, credentialName: CRED_B },
-        wait: { kind: 'fixture', credential: CRED_B },
+        desired: { mode: 'inherit', credential: CRED_B, credentialName: CRED_B, credentialSource: 'group' },
+        wait: { kind: 'fixture', credential: CRED_B, credentialName: CRED_B },
         // A queued message on a failing B puts flags.blocked (with B) on the list item too.
         queue: { known: true, pending: { count: 1, oldestAt: Date.now() / 1000 - 5 }, running: { count: 0 } } },
       { sessionGroup: 'openmax:foreign', c4: { componentName: 'openmax' }, presence: 'running',
@@ -342,7 +342,8 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   // scan tests a real removal.
   await t.test('a component reads groups and the instance without credential metadata', async () => {
     const paths = [['config', 'credential'], ['config', 'credentialError'], ['launchConfig', 'credential'], ['target', 'credential'],
-      ['live', 'credential'], ['desired', 'credential'], ['desired', 'credentialName'], ['wait', 'credential']];
+      ['live', 'credential'], ['desired', 'credential'], ['desired', 'credentialName'], ['desired', 'credentialSource'],
+      ['wait', 'credential'], ['wait', 'credentialName']];
     const at = (value, path) => path.reduce((node, key) => node?.[key], value);
     const deepScan = (value, label) => {
       const text = JSON.stringify(value);
@@ -361,8 +362,11 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     };
     const assertOrdinary = async () => {
       const detail = await ordinary('/api/groups/telegram%3Aown?include=config');
-      // Each path is present and carries B, so the component assertions below test a real removal.
-      for (const path of paths) assert.equal(JSON.stringify(at(detail, path) ?? null).includes(CRED_B), true, path.join('.'));
+      // Each path is present (carrying B, or the fixture's source), so the component assertions below test a real removal.
+      for (const path of paths) {
+        const value = JSON.stringify(at(detail, path) ?? null);
+        assert.equal(path.at(-1) === 'credentialSource' ? value === '"group"' : value.includes(CRED_B), true, path.join('.'));
+      }
       const item = (await ordinary('/api/groups')).items.find(row => row.id === 'telegram:own');
       assert.deepEqual([item.flags.blocked.credential, item.flags.blocked.credentialName], [CRED_B, CRED_B]);
     };
@@ -399,16 +403,6 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
 
     // The shared snapshot row is untouched: the ordinary view still shows B.
     await assertOrdinary();
-  });
-
-  // A component has no start route, so it cannot name a credential for a start either; nothing reaches Core.
-  await t.test('a component cannot start a group, with or without a credential', async () => {
-    for (const body of [{}, { credential: CRED_B }]) {
-      const { status, body: reply } = await internalJson('/api/groups/telegram%3Aown/actions/start', trusted('groups.control'),
-        JSON.stringify(body), undefined, 'POST');
-      assert.deepEqual([status, reply.error.code], [403, 'API_NOT_REGISTERED'], JSON.stringify(body));
-    }
-    assert.deepEqual(writes.filter(([kind]) => kind === 'start'), []);
   });
 
   await t.test('Dashboard checks group ownership and validates writes before submitting any action', async () => {

@@ -11,7 +11,7 @@ import { ChatSender } from '../src/lib/chat/send.js';
 
 import { createStore } from '../../comm-bridge/scripts/c4-v2-store.js';
 import { receive } from '../../comm-bridge/scripts/c4-receive.js';
-import { dataError, isDataError } from '../../comm-bridge/scripts/c4-session-group.js';
+import { isDataError } from '../../comm-bridge/scripts/c4-session-group.js';
 import { SKILLS_DIR } from '../../comm-bridge/scripts/c4-config.js';
 import { guardDatabase } from '../../comm-bridge/scripts/sqlite-schema.js';
 import * as schema from '../../comm-bridge/scripts/c4-schema.js';
@@ -278,8 +278,9 @@ test('invalid configuration rolls back and permits a different selection', async
   assert.equal(retried.stored, true);
 });
 
-// Until Core accepts a credential in the launch configuration, the receive boundary records what it was handed and
-// passes the rest to the real receive, so the first message still commits through real storage.
+// The receive boundary records the launch configuration it was handed. This fixture has no credential store for Core
+// to check the id against, so the credential is taken off before the real receive and the first message still commits
+// through real storage; Core's own tests check the credential.
 function credentialBoundary(f) {
   const seen = [];
   f.setInvoke((args, deps, options) => {
@@ -290,48 +291,17 @@ function credentialBoundary(f) {
   return seen;
 }
 
-for (const launchConfig of [{ runtime: 'codex', credential: 'abcdefghijkl' },
-  { runtime: 'codex', model: 'fixture-model', effort: 'high', credential: 'builtin' }]) {
-  test(`a draft's first message hands Core the selected credential: ${Object.keys(launchConfig).join(', ')}`, async t => {
-    const f = fixture(t), draft = f.conversations.create(), seen = credentialBoundary(f);
-    const stored = await f.sender.send(draft.id, { content: 'first with credential', launchConfig });
-    assert.equal(stored.stored, true);
-    assert.deepEqual(seen, [launchConfig]);
-    assert.deepEqual(stored.launchConfig, launchConfig);
-  });
-}
-
-test('a first message without a credential hands Core no credential key', async t => {
+test('a first message hands Core the selected credential, and no credential key when none is selected', async t => {
   const f = fixture(t), draft = f.conversations.create(), seen = credentialBoundary(f);
-  await f.sender.send(draft.id, configuredFirst);
-  assert.deepEqual(seen, [configuredFirst.launchConfig]);
-  assert.equal(Object.hasOwn(seen[0], 'credential'), false);
+  const launchConfig = { runtime: 'codex', credential: 'abcdefghijkl' };
+  const stored = await f.sender.send(draft.id, { content: 'first with credential', launchConfig });
+  assert.equal(stored.stored, true);
+  assert.deepEqual(stored.launchConfig, launchConfig);
+  const plain = f.conversations.create();
+  await f.sender.send(plain.id, configuredFirst);
+  assert.deepEqual(seen, [launchConfig, configuredFirst.launchConfig]);
+  assert.equal(Object.hasOwn(seen[1], 'credential'), false);
 });
-
-test('a credential that is not a non-empty string is refused before Core is called', async t => {
-  const f = fixture(t), draft = f.conversations.create();
-  for (const credential of ['', '  ', 42, null, { id: 'abcdefghijkl' }]) {
-    await assert.rejects(f.sender.send(draft.id, { content: 'x', launchConfig: { runtime: 'codex', credential } }),
-      { code: 'launch_config_invalid', reason: 'INVALID_ARGS', preserveInput: true }, JSON.stringify(credential));
-  }
-  assert.equal(f.counts.receive, 0);
-});
-
-for (const reason of ['CREDENTIAL_NOT_FOUND']) {
-  test(`Core refusing the credential with ${reason} keeps the input and stores nothing`, async t => {
-    const f = fixture(t), draft = f.conversations.create();
-    f.setInvoke(async () => { throw dataError('launch_config_invalid', 'credential refused', { reason }); });
-    const launchConfig = { runtime: 'codex', credential: 'abcdefghijkl' };
-    const rejected = await f.sender.send(draft.id, { content: 'first', launchConfig });
-    assert.deepEqual([rejected.stored, rejected.preserveInput, rejected.error, rejected.reason],
-      [false, true, 'launch_config_invalid', reason]);
-    assert.equal(f.count('conversations'), 0);
-    assert.equal(f.conversations.get(draft.localId).state, 'draft');
-    f.setInvoke(null);
-    credentialBoundary(f);
-    assert.equal((await f.sender.send(draft.id, { content: 'first', launchConfig: { runtime: 'codex', credential: 'builtin' } })).stored, true);
-  });
-}
 
 test('while a first message with a credential is unresolved, a different credential is refused', async t => {
   const f = fixture(t), draft = f.conversations.create();

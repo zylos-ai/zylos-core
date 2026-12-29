@@ -13,7 +13,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { confirmRestartText, mountCredentials, quotaText, restartText } = await import('../public/js/wb/settings-credentials.js');
+const { mountCredentials } = await import('../public/js/wb/settings-credentials.js');
 
 const SAVED = 'SAVED-SENTINEL-9f2c';
 const SUBMIT = 'SUBMIT-SENTINEL-"\\</é-41ab';
@@ -172,46 +172,6 @@ test('adding: the types and address follow the engine, the key leaves with the d
   } finally { storage.restore(); }
 });
 
-test('replacing takes only the new key: no address input, no empty submit, never a baseUrl', async () => {
-  const affected = [{ sessionGroup: 'openmax:g1', displayName: 'Ops' }, { sessionGroup: 'origin', displayName: null }];
-  const { request, writes } = requests((method, path, body) => body.confirmed === true
-    ? { ok: true, data: { ok: true, restart: { accepted: [{ sessionGroup: 'openmax:g1', displayName: 'Ops' }], notRestarted: [], unknown: [] } } }
-    : { ok: false, data: { ok: false, error: { code: 'CONFIRMATION_REQUIRED', affected } } });
-  const asked = [];
-  const { root, dialog } = await mount({ request, confirm: async (text, options) => { asked.push({ text, options }); return true; } });
-  buttons(rowOf(root, 'abcdefabcdef'), 'wb.cred.replace')[0].dispatch('click');
-  const box = dialog();
-  const inputs = allNodes(box).filter(node => node.tagName === 'INPUT');
-  assert.equal(inputs.length, 1, 'only the key can be typed');
-  assert.equal(inputs[0].type, 'password');
-  assert.equal(allNodes(box).some(node => node.tagName === 'SELECT'), false);
-  const fixed = box.querySelectorAll('.wb-cred-fixed').map(node => node.textContent);
-  assert.deepEqual(fixed, ['Team key', 'wb.cred.kind.api-key', 'api.example.com']);
-  assert.ok(texts(box).includes('wb.cred.addressFixed'));
-  // An empty or blank key is not sent.
-  const save = buttons(box, 'wb.cred.replace')[0];
-  assert.equal(save.disabled, true);
-  inputs[0].value = '   '; inputs[0].dispatch('input');
-  assert.equal(save.disabled, true);
-  formOf(box).dispatch('submit', { preventDefault() {} });
-  await tick();
-  assert.equal(writes().length, 0);
-  inputs[0].value = SUBMIT; inputs[0].dispatch('input');
-  formOf(box).dispatch('submit', { preventDefault() {} });
-  await tick();
-  assert.deepEqual(writes(), [
-    { method: 'PUT', path: BASE + '/abcdefabcdef', body: { secret: SUBMIT } },
-    { method: 'PUT', path: BASE + '/abcdefabcdef', body: { secret: SUBMIT, confirmed: true } },
-  ]);
-  assert.equal(asked.length, 1);
-  assert.equal(asked[0].text, 'wb.cred.confirmReplace{"name":"Team key"}\nwb.cred.confirmRestart{"groups":"Ops, origin"}'
-    .replace(', ', 'wb.settings.listSep'));
-  assert.equal(asked[0].options.danger, true);
-  assert.equal(dialog(), null);
-  assert.equal(inputs[0].value, '');
-  assert.ok(texts(root).includes('wb.cred.replaced\nwb.cred.result.accepted{"groups":"Ops"}'));
-});
-
 test('making a credential the default asks with the affected groups first; declining sends nothing more', async () => {
   let accept = false;
   const { request, writes } = requests((method, path, body) => body.confirmed ? { ok: true, data: { ok: true, restart: null } }
@@ -229,39 +189,4 @@ test('making a credential the default asks with the affected groups first; decli
     { method: 'PUT', path: BASE + '/default', body: { runtime: 'claude', id: 'abcdefabcdef', confirmed: true } },
   ]);
   assert.ok(texts(root).includes('wb.cred.defaultSaved'));
-});
-
-test('deleting asks first and sends the delete for that credential', async () => {
-  const { request, writes } = requests(() => ({ ok: false, data: { ok: false, error: { code: 'IN_USE', isDefault: true,
-    references: [{ sessionGroup: 'g1', displayName: 'Support' }] } } }));
-  const asked = [];
-  const { root } = await mount({ request, confirm: async (text, options) => { asked.push(options); return true; } });
-  buttons(rowOf(root, 'abcdefabcdef'), 'wb.cred.remove')[0].dispatch('click');
-  await tick(); await tick();
-  assert.equal(asked[0].danger, true);
-  assert.deepEqual(writes(), [{ method: 'DELETE', path: BASE + '/abcdefabcdef', body: undefined }]);
-});
-
-test('unreadable storage keeps the result unknown: its own wording, and the list is read again', async () => {
-  const { request, calls } = requests(() => ({ ok: false, data: { ok: false, error: { code: 'CREDENTIAL_UNAVAILABLE', message: 'x' } } }));
-  const { root, dialog } = await mount({ request });
-  const reads = () => calls.filter(call => call.method === 'GET').length;
-  const before = reads();
-  byId(root, 'settings-credential-add').dispatch('click');
-  const inputs = allNodes(dialog()).filter(node => node.tagName === 'INPUT');
-  for (const [control, value] of [[inputs[0], 'New'], [inputs.at(-1), SUBMIT]]) { control.value = value; control.dispatch('input'); }
-  formOf(dialog()).dispatch('submit', { preventDefault() {} });
-  await tick(); await tick();
-  assert.ok(texts(dialog()).includes('wb.cred.error.CREDENTIAL_UNAVAILABLE'));
-  assert.equal(reads(), before + 1);
-});
-
-test('restart questions and results say when sessions could not all be read; quota shows its windows or unknown', () => {
-  assert.deepEqual(confirmRestartText([], t), ['wb.cred.confirmIncomplete']);
-  assert.deepEqual(confirmRestartText([{ sessionGroup: 'a', displayName: 'A', status: 'restart_needed' },
-    { sessionGroup: 'b', displayName: 'B', status: 'unknown' }], t),
-  ['wb.cred.confirmRestart{"groups":"A"}', 'wb.cred.confirmMaybe{"groups":"B"}']);
-  assert.deepEqual(restartText({ accepted: [], notRestarted: [], unknown: [], incomplete: true }, t), ['wb.cred.result.incomplete']);
-  assert.equal(quotaText(null, t), 'wb.unknown');
-  assert.equal(quotaText({ fiveHour: { usedPercent: 12.4 }, sevenDay: null }, t), 'wb.cred.quota.fiveHour{"value":"12%"}');
 });

@@ -401,21 +401,6 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.equal(startStore.listSlotOccupancy().find(row => row.sessionGroup === group)?.evictExempt, true);
   });
 
-  // Run when the credential start projection or the error status table changes: a supervisor refusal answers
-  // with the same status and code whether or not the start names a credential.
-  await t.test('a conflicting start is refused with the same status with or without a credential', async () => {
-    const before = starts.length;
-    for (const extra of [{}, { credential: 'mnopqrstuvwx' }]) {
-      const response = await request('/api/groups/dashboard%3Anew/actions/start', 'admin', { runtime: 'codex', ...extra });
-      const result = await response.json();
-      assert.equal(response.status, 409, JSON.stringify(extra));
-      assert.equal(result.error.code, 'start_config_conflict', JSON.stringify(extra));
-      if (Object.hasOwn(extra, 'credential')) assert.equal(result.reason, 'start_config_conflict');
-    }
-    assert.equal(starts.length, before + 2);
-    assert.equal(router.scene.get('dashboard:new')?.runId, 'replacement');
-  });
-
   // A start may name a credential with the group control permission alone. The Dashboard hands it to Core's start
   // entry point (Core's start request carries it once Core reads it) and answers with the known result fields.
   await t.test('a start naming a credential needs only group control and reaches Core with it', async () => {

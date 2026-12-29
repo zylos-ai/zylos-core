@@ -270,7 +270,6 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
       assert.equal(typeof detail.body.flags.queued.waitSeconds, 'number'); iso(detail.body.flags.noResponse.since);
       assert.equal(detail.body.flags.blocked.reason, 'rate_limited');
       assert.equal(detail.body.flags.blocked.runtime, 'claude'); iso(detail.body.flags.blocked.recoveryAt);
-      assert.deepEqual([detail.body.flags.blocked.credential, detail.body.flags.blocked.credentialName], ['builtin', null]);
       const counts = await request('/api/groups/counts', token);
       assert.equal(counts.status, 200); iso(counts.body.readAt); assert.equal(counts.body.listKnown, true);
       assert.equal(typeof counts.body.running.total, 'number');

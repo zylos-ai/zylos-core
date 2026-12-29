@@ -27,7 +27,7 @@ const outsideTable = [
   ['POST', '/api/instance/credentials/abcdefghijkl/extra'], ['GET', '/api/instance/credentials/'],
 ];
 
-test('each credential method and path pair needs its own permission and maps to one operation', () => {
+test('each credential pair needs its own permission and one operation, and no other pair or read key reaches a change or sign-in', () => {
   for (const [method, path, permission, operation] of credentialRoutes) {
     assert.equal(routePermission(method, path), permission, `${method} ${path}`);
     assert.deepEqual(Object.entries(CREDENTIAL_ROUTES).filter(([, pattern]) => pattern.test(path)).map(([name]) => name),
@@ -39,23 +39,13 @@ test('each credential method and path pair needs its own permission and maps to 
   // The permission layer merges repeated slashes before matching.
   assert.equal(routePermission('PUT', '//api//instance/credentials//default'), 'instance.settings');
   assert.equal(CREDENTIAL_ROUTES.item.test('/api/instance/credentials/default'), false);
-});
-
-test('credential pairs outside the table reach no custom key', () => {
+  // Pairs outside the table reach no custom key.
   for (const [method, path] of outsideTable) {
     assert.equal(routePermission(method, path), null, `${method} ${path}`);
     assert.deepEqual(apiKeyRequestDecision('instance.read,instance.settings,instance.ops', method, path),
       { allowed: false, required: 'admin' }, `${method} ${path}`);
   }
-});
-
-test('components have no credential route', () => {
-  for (const [method, path] of [...credentialRoutes, ...outsideTable]) {
-    assert.equal(componentRoute(method, path), null, `${method} ${path}`);
-  }
-});
-
-test('API keys: reads need instance.read, changes and every sign-in route need instance.settings', () => {
+  // API keys: reads need instance.read, changes and every sign-in route need instance.settings.
   const decide = (scope, method, path) => apiKeyRequestDecision(scope, method, path);
   for (const [method, path, permission] of credentialRoutes) {
     assert.deepEqual(decide('admin', method, path), { allowed: true });
@@ -75,5 +65,11 @@ test('API keys: reads need instance.read, changes and every sign-in route need i
   assert.deepEqual(decide('read', 'GET', '/fleet/Remote/api/instance/credentials'), { allowed: true });
   for (const [method, path] of credentialRoutes.filter(([method]) => method !== 'GET')) {
     assert.deepEqual(decide('read', method, path), { allowed: false, required: 'admin' }, `read ${method} ${path}`);
+  }
+});
+
+test('components have no credential route', () => {
+  for (const [method, path] of [...credentialRoutes, ...outsideTable]) {
+    assert.equal(componentRoute(method, path), null, `${method} ${path}`);
   }
 });

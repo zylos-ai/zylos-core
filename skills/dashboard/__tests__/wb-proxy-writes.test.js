@@ -147,8 +147,11 @@ test('credential sign-in reads through the fleet need a local administrator', { 
   assert.equal(f.forwarded.length, 1);
 });
 
-test('credential writes outside the allowed method and path pairs are not forwarded', { timeout: 5000 }, async t => {
-  const f = fixture(t, 'admin');
+// The fleet forwards only the credential writes the local handler accepts: pairs outside the allowed method and path
+// pairs are refused, and on path edges (repeated slashes merged) the cases the local handler test sends are forwarded,
+// or refused, alike.
+test('the fleet forwards exactly the credential writes the local handler accepts', { timeout: 5000 }, async t => {
+  const outside = fixture(t, 'admin');
   for (const route of [
     { method: 'PATCH', path: '/api/instance/credentials/abcdefghijkl', body: '{}' },
     { method: 'POST', path: '/api/instance/credentials/abcdefghijkl', body: '{}' },
@@ -161,16 +164,11 @@ test('credential writes outside the allowed method and path pairs are not forwar
     { method: 'PUT', path: '/api/instance/credential-logins/login-fixture/code', body: '{}' },
     { method: 'POST', path: '/api/instance/credentials/abcdefghijkl/extra', body: '{}' },
   ]) {
-    const response = await f.request(route);
+    const response = await outside.request(route);
     assert.equal(response.status, 403, `${route.method} ${route.path}`);
     assert.equal(JSON.parse(response.body).error.code, 'not_allowed_via_fleet', `${route.method} ${route.path}`);
   }
-  assert.equal(f.forwarded.length, 0);
-});
-
-// The fleet matches credential writes on the path the local handler matches (repeated slashes
-// merged), so the edge cases the local handler test sends are forwarded, or refused, alike.
-test('credential writes at path edges are forwarded exactly when the local handler accepts them', { timeout: 5000 }, async t => {
+  assert.equal(outside.forwarded.length, 0);
   for (const route of CREDENTIAL_PATH_CASES) {
     const f = fixture(t, 'admin');
     const label = `${route.method} ${route.path}`;

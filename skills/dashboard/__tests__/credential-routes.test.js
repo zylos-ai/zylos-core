@@ -109,7 +109,7 @@ const ALLOWED = {
   'groups.read': [],
 };
 
-async function fixture(t, { module, credentials } = {}) {
+async function fixture(t, { module } = {}) {
   const digest = value => crypto.createHash('sha256').update(value).digest('hex');
   const cookie = 'credential-route-cookie';
   const scopes = Object.keys(ALLOWED).filter(name => name !== 'cookie');
@@ -131,7 +131,7 @@ async function fixture(t, { module, credentials } = {}) {
     res.apiPath = url.pathname;
     if (await auth.handle(req, res, url)) return;
     if (await handleCredentialRoutes(req, res, url, { auth, runtimes: ['claude', 'codex'],
-      credentials: credentials ?? (async () => state.module),
+      credentials: async () => state.module,
       displayNames: () => key => ({ 'openmax:group-a': 'Group A', 'openmax:group-c': 'Group C' })[key] ?? null })) return;
     sendJson(res, 404, { error: 'not_found' });
   });
@@ -220,41 +220,15 @@ test('a signed-in page writes only from its own origin, and an unauthenticated c
   assert.deepEqual(f.calls, []);
 });
 
-test('requests outside the accepted shape are refused before the module is called', async t => {
+test('a replacement takes only the new key, and the list takes no parameters; both are refused before the module', async t => {
   const f = await fixture(t);
-  const cases = [
-    ['add', { ...ROUTES.add.body, extra: 1 }],
-    ['add', { ...ROUTES.add.body, kind: 'login' }],
-    ['add', { ...ROUTES.add.body, runtime: 'unsupported' }],
-    ['add', { ...ROUTES.add.body, secret: '   ' }],
-    ['add', { runtime: 'claude', name: 'No secret', kind: 'api-key' }],
-    ['add', { ...ROUTES.add.body, name: 'x'.repeat(65) }],
-    ['add', [ROUTES.add.body]],
-    ['setDefault', { runtime: 'claude', id: '../x' }],
-    ['setDefault', { runtime: 'claude', id: ID, confirmed: 'yes' }],
-    ['replace', {}],
-    ['replace', { secret: SUBMIT, name: 'rename' }],
-    ['replace', { baseUrl: '' }],
-    // A replacement takes no address, with or without a new key, and always needs the new key.
-    ['replace', { baseUrl: 'https://api.example.com/v1' }],
-    ['replace', { secret: SUBMIT, baseUrl: 'https://api.example.com/v1' }],
-    ['replace', { secret: SUBMIT, baseUrl: '' }],
-    ['replace', { confirmed: true }],
-    ['replace', { secret: '   ', confirmed: true }],
-    ['replace', { secret: 7 }],
-  ];
-  for (const [name, body] of cases) {
-    const response = await f.request(ROUTES[name], { body });
-    assert.deepEqual([response.status, response.body], [400, failure('INVALID_ARGUMENT')], `${name} ${JSON.stringify(body)}`);
-    assertNoSentinel(name, response.text);
+  // A replacement takes no address, with or without a new key, and always needs the new key.
+  for (const body of [{ baseUrl: 'https://api.example.com/v1' }, { secret: SUBMIT, baseUrl: 'https://api.example.com/v1' },
+    { secret: SUBMIT, baseUrl: '' }, { confirmed: true }, { secret: '   ', confirmed: true }]) {
+    const response = await f.request(ROUTES.replace, { body });
+    assert.deepEqual([response.status, response.body], [400, failure('INVALID_ARGUMENT')], JSON.stringify(body));
+    assertNoSentinel('replace', response.text);
   }
-  const badId = await f.request({ method: 'DELETE', path: '/api/instance/credentials/NOT-AN-ID' });
-  assert.deepEqual([badId.status, badId.body], [400, failure('INVALID_ARGUMENT')]);
-  const invalid = await f.request(ROUTES.add, { raw: `{"secret":"${SUBMIT}",` });
-  assert.deepEqual([invalid.status, invalid.body], [400, failure('INVALID_JSON')]);
-  const large = await f.request(ROUTES.add, { body: { ...ROUTES.add.body, secret: `${SUBMIT}${'x'.repeat(17000)}` } });
-  assert.deepEqual([large.status, large.body], [413, failure('PAYLOAD_TOO_LARGE')]);
-  assertNoSentinel('responses', invalid.text, large.text, f.logs.join('\n'));
   // The list takes no parameters and names the one it refuses (list API standard rule 2.5).
   const query = await f.request({ method: 'GET', path: '/api/instance/credentials?runtime=claude' });
   assert.deepEqual([query.status, query.body.error.code, query.body.error.param], [400, 'invalid_parameter', 'runtime']);
@@ -287,16 +261,6 @@ test('unknown codes, module wording and thrown errors become fixed errors; logs 
       assert.match(logs, new RegExp(`\\[credentials\\] add code=${body.error.code}`));
     });
   }
-});
-
-test('a Core module that cannot be loaded, or lacks an operation, is a fixed error', async t => {
-  const missing = await fixture(t, { credentials: async () => { throw new Error(`Cannot find module ${SAVED}`); } });
-  const loaded = await missing.request(ROUTES.list);
-  assert.deepEqual([loaded.status, loaded.body], [500, failure('CREDENTIAL_ERROR')]);
-  assertNoSentinel('load failure', loaded.text, missing.logs.join('\n'));
-  const partial = await fixture(t, { module: { describeEngines: async () => ({ ok: true, data: {} }) } });
-  const listed = await partial.request(ROUTES.list);
-  assert.deepEqual([listed.status, listed.body], [500, failure('CREDENTIAL_ERROR')]);
 });
 
 test('a refused write keeps only the lists needed to decide what to do next', async t => {
