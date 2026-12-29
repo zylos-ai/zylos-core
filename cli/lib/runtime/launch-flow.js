@@ -4,6 +4,8 @@ import { getRuntime } from './index.js';
 import { connection as openConnection, dependencies } from './session-ops.js';
 import { adapterError, runtimeExecutable, runtimeHelpAsync, effectiveLaunchConfig, launchEnvironment, shellQuote, writeSessionLaunchScript } from './session-command.js';
 import { applyUpgradePrompt, discoverUpgradeContext } from './upgrade-context.js';
+import { credentialUnavailable, loadCredential } from '../credentials/store.js';
+import { credentialOf } from '../runtime-credential.js';
 import { ZYLOS_DIR } from '../config.js';
 import { isTmuxDirectoryError } from './tmux-client-args.js';
 import { openTmuxConnection, runTmuxCommand } from './tmux-connection.js';
@@ -128,9 +130,24 @@ export async function settleLaunch({tmuxName,runId,launchConfig,sessionGroup,roo
   }
 }
 
+function preflightTiming() {
+  return { preflight_ms: 0, new_session_ms: 0, executor_init_ms: 0, exec_confirm_ms: 0,
+    cleanup_ms: 0, total_ms: 0, timeout_ms: LAUNCH_TIMEOUT_MS, last_phase: 'preflight' };
+}
+
 export async function launchSession({runtime,sessionGroup,runId,launchConfig,sessionMode}, options = {}) {
   const impl = await getRuntime(runtime);
-  await impl.launch.prepare(options);
+  let credential;
+  try {
+    credential = loadCredential(runtime, credentialOf(launchConfig), {
+      root: options.root || ZYLOS_DIR, adapter: impl.credentials,
+    });
+  } catch (error) {
+    const failure = error.code === 'CREDENTIAL_UNAVAILABLE' ? error : credentialUnavailable('invalid or unreadable');
+    failure.launchTiming = preflightTiming();
+    throw failure;
+  }
+  await impl.launch.prepare({ ...options, credential });
   const startedAt = performance.now();
   const remaining = () => {
     const ms = Math.ceil(startedAt + LAUNCH_TIMEOUT_MS - performance.now());
@@ -172,8 +189,8 @@ export async function launchSession({runtime,sessionGroup,runId,launchConfig,ses
       } catch { /* non-fatal */ }
     }
 
-    const cleanEnv = launchEnvironment(root,env,{ runtimeEnv: impl.launch.env });
-    const context = { root, help, env: cleanEnv, command };
+    const cleanEnv = launchEnvironment(root,env,{ runtimeEnv: impl.launch.env, credential, adapter: impl });
+    const context = { root, help, env: cleanEnv, command, credential };
     if (launchConfig.mode === 'default' && impl.launch.passesDefaultModel === true &&
         typeof impl.launch.modelConfig?.read === 'function') {
       context.defaultModel = impl.launch.modelConfig.read(root);
@@ -195,10 +212,9 @@ export async function launchSession({runtime,sessionGroup,runId,launchConfig,ses
     return await settleLaunch({tmuxName,runId,launchConfig,sessionGroup,root,script,launchDefault:context.defaultModel,tmux:options.tmux,
       startedAt, preflightMs: performance.now() - startedAt });
   } catch (error) {
-    failure = isTmuxDirectoryError(error) || ['NAME_CONFLICT','RUNTIME_NOT_INSTALLED','MODEL_CONFIG_REJECTED','LAUNCH_FAILED'].includes(error.code)
+    failure = isTmuxDirectoryError(error) || ['NAME_CONFLICT','RUNTIME_NOT_INSTALLED','MODEL_CONFIG_REJECTED','CREDENTIAL_UNAVAILABLE','LAUNCH_FAILED'].includes(error.code)
       ? error : adapterError('LAUNCH_FAILED','Launch preflight failed',error.cause);
-    failure.launchTiming ??= { preflight_ms: 0, new_session_ms: 0, executor_init_ms: 0, exec_confirm_ms: 0,
-      cleanup_ms: 0, total_ms: 0, timeout_ms: LAUNCH_TIMEOUT_MS, last_phase: 'preflight' };
+    failure.launchTiming ??= preflightTiming();
     throw failure;
   } finally {
     connection?.close();

@@ -1,4 +1,5 @@
 import { readConfigStrict } from '../config-store.js';
+import { credentialOf } from '../runtime-credential.js';
 import { resolveCredentialId } from '../credentials/resolve.js';
 import { credentialUnavailable, loadCredential } from '../credentials/store.js';
 import { effectiveEffort, effortsFor, modelEntry, modelSelectionError } from '../model-catalog.js';
@@ -25,6 +26,8 @@ export function runtimeExecutable(runtime, env = process.env) {
 function validateConfigShape(runtime, config, help) {
   if (!config || config.runtime !== runtime.id || !['default','override'].includes(config.mode)) throw adapterError('MODEL_CONFIG_REJECTED');
   const keys = config.mode === 'default' ? ['runtime','mode'] : ['runtime','mode','model','effort'];
+  keys.push('credential');
+  try { credentialOf(config); } catch { throw adapterError('MODEL_CONFIG_REJECTED'); }
   if (Object.keys(config).some(k => !keys.includes(k))) throw adapterError('MODEL_CONFIG_REJECTED');
   if (config.mode === 'override') {
     const { efforts, overrideHelpFlags } = runtime.launch;
