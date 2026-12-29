@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Component sandbox approval: installing a component into the sandbox shows each permission it requests for the owner to approve, either by answering the terminal prompt or with `zylos add <component> --approve <digest>` using the preview's digest (`--decline <item>` leaves an item out). Upgrades ask only about newly requested permissions. See [Component sandbox](docs/component-sandbox.md).
+- Component sandbox approval: installing a component into the sandbox shows each permission it requests for the owner to approve, either by answering the terminal prompt or with `zylos add <component> --approve <digest>` using the preview's digest (`--decline <item>` leaves an item out). See [Component sandbox](docs/component-sandbox.md).
 - Installed Host components can be moved into the sandbox with approval (`zylos sandbox enable <component>`, then `--approve <digest>`, or from the Dashboard) and moved back with `zylos sandbox disable <component>`. After lark or feishu (new versions) switches mode, its bot identity keeps working, but a personal user login (`lark-cli auth login`) is not carried over: log in again in a mode where you have not logged in before.
 - `zylos component exec <component> -- <command>` runs a component's command in the component's current mode, from `~/zylos/workspace/share/<component>/`. `zylos component setup <component>` reruns a component's configuration and post-install hooks in its current mode.
 - Components can require a minimum Core version (`engines.zylos` in `SKILL.md`). Installing or upgrading such a component on an older Core is refused, and so is a malformed value.
@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On hosts that can run bubblewrap, a service component whose `SKILL.md` has a `sandbox` section now installs into the sandbox by default, unless it must run on the Host (see [Component sandbox](docs/component-sandbox.md) for the conditions). `zylos add` then shows the permission preview and waits for approval instead of installing directly. `--yes` accepts the permissions checked by default, and `--host` installs on the Host.
 - Automatic upgrades of Host components pause with `approval_required` when the new version requests Dashboard permissions that need the owner's approval. Upgrade the component manually to review and approve them.
 - A Core upgrade is refused with `COMPONENT_OPERATION_IN_PROGRESS` while a component mode switch or sandbox upgrade is unfinished, and mode switches are refused while Core is upgrading.
-- Values passed to `zylos component setup`, or entered during installation, now replace keys that already exist in `.env`. Keys left out keep their values.
+- When Core saves values from `zylos component setup` or installation to `.env`, they now replace keys that already exist. Keys left out keep their values.
 
 ### Fixed
 
