@@ -37,7 +37,19 @@ async function control(content, target, zylosDir) {
   return { ...reply, controlId: reply.data?.id ?? null, submission: reply.ok ? 'submitted' : reply.unknown ? 'unknown' : 'rejected', rejectionCode: reply.error?.code ?? null, targetChanged: isTargetError(reply.error?.code), currentRunId: reply.error?.runId ?? null };
 }
 
-export async function handleCoreAction(action, body, config, { run = command, runtimeFor, loadCancellationStore = loadQueueCancellationStore, readMode } = {}) {
+export function waitForDashboardRestarts(data, sessionMode, log, { modelRuntime, loadCore = loadCoreModule } = {}) {
+  if (!data?.waiting) return;
+  const groups = data.groups.filter(group => group.restart?.status === 'waiting');
+  void loadCore('config-restart.js').then(({ waitForConfigRestart, configRestartMessage }) =>
+    Promise.allSettled(groups.map(async group => {
+      try {
+        const result = await waitForConfigRestart(group, sessionMode, { modelRuntime });
+        log(`${group.sessionGroup}: ${configRestartMessage(result)}`);
+      } catch (error) { log(group.sessionGroup + ' restart check failed: ' + error.message + '. Configuration saved.'); }
+    }))).catch(error => log('Restart checks failed: ' + error.message + '. Configuration saved.'));
+}
+
+export async function handleCoreAction(action, body, config, { run = command, runtimeFor, loadCancellationStore = loadQueueCancellationStore, readMode, log = message => process.stderr.write(`[actions switch-runtime] ${message}\n`) } = {}) {
   if (action === 'upgrade-cc') {
     if (!SUPPORTED_RUNTIMES.includes(body?.runtime)) {
       return { ok: false, error: { code: 'RUNTIME_UNSUPPORTED', message: 'Choose a supported runtime for the CLI upgrade.' },
@@ -110,7 +122,7 @@ export async function handleCoreAction(action, body, config, { run = command, ru
   }
   if (action === 'switch-runtime') {
     if (!SUPPORTED_RUNTIMES.includes(body?.runtime)) return { ok: false, error: 'INVALID_RUNTIME', messageKey: 'result.invalid_runtime' };
-    const args = ['runtime', body.runtime, '--json'];
+    const args = ['runtime', body.runtime, '--json', '--no-wait'];
     if (body.confirmed === true) args.push('--yes');
     let timeout = SWITCH_TIMEOUT_MS;
     if (runtimeInstallPolicy(body.runtime) === 'whenUsed') {
@@ -120,6 +132,7 @@ export async function handleCoreAction(action, body, config, { run = command, ru
     }
     const result = await run('zylos', args, { timeout });
     const saved = result.ok && result.data?.result === 'saved';
+    if (saved) waitForDashboardRestarts(result.data, result.data.sessionMode, log);
     const unchanged = result.ok && result.data?.result === 'unchanged';
     return { ...result, messageKey: saved ? 'result.runtime_saved' : unchanged ? 'result.runtime_unchanged'
       : result.error?.code === 'CONFIRMATION_REQUIRED' ? 'wb.settings.runtimeConfirmationRequired'

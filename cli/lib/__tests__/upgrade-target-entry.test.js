@@ -279,17 +279,37 @@ test('target packing precedes installation intent and rejects unsafe npm archive
   assert.deepEqual(calls, []);
 });
 
-test('downloaded executable rejects unsupported source without target node_modules', t => {
-  const input = fixture(t, '0.9.2');
+function copyTargetModules(input) {
   const source = path.resolve('.');
   for (const relative of ['cli/lib', 'skills/activity-monitor/scripts', 'skills/comm-bridge/scripts', 'skills/dashboard/public/js/wb']) {
     fs.cpSync(path.join(source, relative), path.join(input.tempDir, relative), {recursive:true,
       filter:file => !file.split(path.sep).includes('__tests__') && !file.split(path.sep).includes('node_modules')});
   }
+}
+
+test('downloaded executable rejects unsupported source without target node_modules', t => {
+  const input = fixture(t, '0.9.2');
+  copyTargetModules(input);
   assert.equal(fs.existsSync(path.join(input.tempDir, 'node_modules')), false);
   const child = spawnSync(process.execPath, [path.join(input.tempDir, 'cli/lib/upgrade-entry.js')], {input:JSON.stringify(input), encoding:'utf8', timeout:10000});
   assert.equal(child.status, 1, child.stderr);
   const result = JSON.parse(child.stdout);
   assert.equal(result.code, 'UPGRADE_SOURCE_TOO_OLD');
   assert.equal(fs.existsSync(path.join(input.zylosDir, '.backup')), false);
+});
+
+test('downloaded profile storage loads without dependencies and refuses credential validation', t => {
+  const input = fixture(t);
+  copyTargetModules(input);
+  assert.equal(fs.existsSync(path.join(input.tempDir, 'node_modules')), false);
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import os from 'node:os';
+    import path from 'node:path';
+    import { validateMountPath } from './cli/lib/sandbox/profile-storage.js';
+
+    assert.throws(() => validateMountPath(path.join(os.homedir(), '.claude'), { root: process.argv[1] }),
+      { code: 'ERR_MODULE_NOT_FOUND', message: /dotenv/ });
+  `, input.zylosDir], { cwd: input.tempDir, encoding: 'utf8', timeout: 10_000 });
+  assert.equal(child.status, 0, child.stderr);
 });
