@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.4.0-beta.1] - 2026-12-29
 
-First beta of 1.4.0, on top of 1.3.3. Service components with a `sandbox`
-section install into the component sandbox by default once the owner approves
-the permissions they request, installed Host components can move into the
+First beta of 1.4.0, on top of 1.3.3. On hosts that can run bubblewrap,
+service components with a `sandbox` section install into the component sandbox
+by default once the owner approves the permissions they request (see Changed
+for the conditions), installed Host components can move into the
 sandbox and back, and component commands run through `zylos component exec`
 in the component's current mode. Dashboard has a new look. Short-name installs
 work for all official components when the online registry cannot be reached.
@@ -23,13 +24,15 @@ work for all official components when the online registry cannot be reached.
 - **Behaviour changes.** Read Changed before upgrading, in particular the
   sandbox default for new service component installs and command routing
   through `zylos component exec`, and the service environment entry under
-  Fixed if you rely on a proxy set only in your shell.
+  Fixed if you rely on a proxy set only in your shell. Components that are
+  already installed keep their current mode after the upgrade.
 - **Known issues in this beta.** One component with a missing or invalid
   `SKILL.md` makes every component command and every install, upgrade and
   uninstall fail until it is removed (#2423). An interactive `zylos add` that
   installs on the Host can reject packages it used to accept and prints the
   raw preview (#2424). `zylos component setup` with an empty value replaces
-  the existing `.env` value with an empty one (#2425).
+  the existing `.env` value with an empty one (#2425); to keep an existing
+  value, leave the key out instead of passing an empty value.
 - **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
   schema 4 are unchanged. npm dependencies are unchanged.
 
