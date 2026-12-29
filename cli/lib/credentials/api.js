@@ -1,10 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { ZYLOS_DIR } from '../config.js';
+import { ZYLOS_DIR, updateZylosConfigLocked } from '../config.js';
+import { observeRuntimeGroups, restartObservedGroups } from '../config-restart.js';
 import { readConfigStrict } from '../config-store.js';
 import { writePrivateFile } from '../private-file.js';
 import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime } from '../runtime/index.js';
+import { healthFileName, healthTarget } from '../runtime-credential.js';
+import { readRuntimeHealth } from '../session-state-reader.js';
 import { resolveCredentialId } from './resolve.js';
 import {
   cleanupStaleCredentials, credentialDirectory, credentialStoreRoot, newCredentialId, readCredentialMeta, withCredentialLock,
@@ -25,10 +28,14 @@ function success(data) {
   return { ok: true, data };
 }
 
-function configuredDefaults(root) {
+function readCredentialConfig(root) {
   const config = readConfigStrict(path.join(root, '.zylos', 'config.json'));
   if (config.state === 'error') throw new Error('Cannot read instance configuration');
-  return config.config?.default_credentials ?? {};
+  return config.config ?? {};
+}
+
+function configuredDefaults(root) {
+  return readCredentialConfig(root).default_credentials ?? {};
 }
 
 function validAddress(value) {
@@ -84,7 +91,7 @@ async function getDatabase() {
   return (await import('../../../skills/comm-bridge/scripts/c4-db.js')).getDb();
 }
 
-async function writeVerifiedDirectory(root, adapter, meta, secret, commit) {
+async function writeVerifiedDirectory(root, adapter, meta, secret, commit, afterVerify) {
   const dir = fs.mkdtempSync(path.join(credentialStoreRoot(root), '.tmp-' + meta.id + '-'));
   try {
     if (typeof adapter.store === 'function') {
@@ -92,10 +99,12 @@ async function writeVerifiedDirectory(root, adapter, meta, secret, commit) {
     } else {
       writePrivateFile(path.join(dir, 'secret'), secret);
     }
-    writePrivateFile(path.join(dir, 'meta.json'), JSON.stringify(meta) + '\n');
+    const writeMeta = value => writePrivateFile(path.join(dir, 'meta.json'), JSON.stringify(value) + '\n');
+    if (!afterVerify) writeMeta(meta);
     const cred = { ...meta, dir, meta, secret, builtin: false };
     const rejected = await verifyMaterial(adapter, cred);
     if (rejected) return rejected;
+    if (afterVerify) writeMeta(afterVerify(meta));
     commit(dir);
     return success({ id: meta.id });
   } finally {
@@ -142,25 +151,25 @@ export async function addCredential({ runtime, name, kind, secret, baseUrl = nul
 }
 
 export async function listCredentials({ runtime } = {}, {
-  root = ZYLOS_DIR, database = getDatabase, readHealth = () => ({ state: 'unknown' }),
+  root = ZYLOS_DIR, database = getDatabase, readHealth = (engine, id) => ({ state: readRuntimeHealth(engine, id, { root }).publicHealth ?? 'unknown' }),
 } = {}) {
   if (runtime !== undefined && !SUPPORTED_RUNTIMES.includes(runtime)) return invalid('Unsupported runtime');
   try {
     const db = await database();
-    const defaults = configuredDefaults(root);
+    const config = readCredentialConfig(root);
+    const defaults = config.default_credentials ?? {};
     const overrides = db.prepare('SELECT session_group AS sessionGroup, runtime, credential_id AS credentialId FROM group_credential_overrides').all();
     const groups = db.prepare(`SELECT session_group AS sessionGroup FROM group_heads
       UNION SELECT session_group FROM group_runtime_overrides
       UNION SELECT session_group FROM group_model_overrides
       UNION SELECT session_group FROM group_credential_overrides`).all().map(row => row.sessionGroup);
     groups.push('origin');
-    const config = readConfigStrict(path.join(root, '.zylos', 'config.json'));
     const runtimes = db.prepare('SELECT session_group AS sessionGroup, runtime FROM group_runtime_overrides').all();
     const runtimeByGroup = new Map(runtimes.map(row => [row.sessionGroup, row.runtime]));
     const saved = savedMetadata(root);
     const listed = [];
     for (const engine of runtime ? [runtime] : SUPPORTED_RUNTIMES) {
-      const runtimeGroups = new Set(groups.filter(group => (runtimeByGroup.get(group) ?? config.config?.runtime ?? DEFAULT_RUNTIME) === engine));
+      const runtimeGroups = new Set(groups.filter(group => (runtimeByGroup.get(group) ?? config.runtime ?? DEFAULT_RUNTIME) === engine));
       const items = [{ id: 'builtin', name: 'Built-in', kind: 'builtin', baseUrl: null, last4: null }, ...saved.filter(meta => meta.runtime === engine)];
       for (const { id, name, kind, baseUrl, last4 } of items) {
         let count = 0;
@@ -200,9 +209,155 @@ export async function removeCredential({ id, runtime }, { root = ZYLOS_DIR, data
         return null;
       }).immediate();
       if (result) return result;
+      const filename = healthFileName(healthTarget(meta.runtime, id));
+      for (const directory of ['runtime-health', 'message-router-probe-cache']) {
+        fs.rmSync(path.join(root, 'activity-monitor', directory, filename), { force: true });
+      }
       fs.rmSync(tomb, { recursive: true });
       return success({});
     });
+  } catch (error) {
+    return safeStoreError(error);
+  }
+}
+
+
+async function observeCredentialChange(root, observe, classify, readIdentity) {
+  const mode = readCredentialConfig(root).session_mode ?? 'single';
+  const identity = readIdentity ?? (await import('../session-state-reader.js')).readLiveIdentity;
+  const snapshots = new Map();
+  const observed = await observe(null, mode, {
+    overrides: () => [],
+    async identity(group) {
+      const live = await identity(group);
+      snapshots.set(group, live?.launchConfig);
+      return live;
+    },
+  });
+  const groups = await Promise.all(observed.groups.map(async group => {
+    if (!['restart_needed', 'starting'].includes(group.status)) return group;
+    const status = await classify(group, snapshots.get(group.sessionGroup));
+    return status ? { ...group, status } : group;
+  }));
+  return { ...observed, groups };
+}
+
+function confirmation(observed) {
+  const affected = observed.groups
+    .filter(group => group.status === 'restart_needed' || group.status === 'starting')
+    .map(({ sessionGroup, runId }) => ({ sessionGroup, ...(runId && { runId }) }));
+  if (!affected.length && observed.groupsComplete) return null;
+  return fail('CONFIRMATION_REQUIRED', 'Confirm the credential change and session restarts', { affected });
+}
+
+async function finishCredentialChange(observeChange, restart) {
+  let observed;
+  try {
+    observed = await observeChange();
+    await restartObservedGroups(observed, { restart });
+  } catch {
+    return { accepted: [], not_restarted: [], unknown: [{ reason: 'observation_failed' }] };
+  }
+  const result = { accepted: [], not_restarted: [], unknown: [] };
+  for (const group of observed.groups) {
+    const { sessionGroup, restart: outcome } = group;
+    if (outcome) result[outcome.status].push({
+      sessionGroup, ...(outcome.reason && { reason: outcome.reason }),
+    });
+  }
+  if (!observed.groupsComplete) result.unknown.push({ reason: 'observation_failed' });
+  return result;
+}
+
+export async function replaceCredential(input, {
+  root = ZYLOS_DIR, observe = observeRuntimeGroups, restart, readIdentity, log = console.warn,
+  runtimeFor = getRuntime, now = Date.now,
+} = {}) {
+  if (Object.hasOwn(input, 'baseUrl')) return invalid('Credential replacement does not accept an address');
+  const { id, runtime, secret, confirmed } = input;
+  if (typeof secret !== 'string' || !secret.trim()) return invalid('A new key is required to replace the credential');
+  if (/[\x00-\x1f\x7f]/.test(secret)) return invalid('The new key must not contain control characters');
+  if (id === 'builtin') return invalid('The builtin credential cannot be replaced');
+  try {
+    const current = readCredentialMeta(root, id);
+    if (runtime !== undefined && current.runtime !== runtime) {
+      return fail('CREDENTIAL_RUNTIME_MISMATCH', 'Credential belongs to a different runtime');
+    }
+    const { credentials } = await runtimeFor(current.runtime);
+    const observeChange = () => observeCredentialChange(root, observe, (group, launch) => {
+      if (group.liveRuntime !== current.runtime) return 'effective';
+      return launch?.credential === id ? null : 'effective';
+    }, readIdentity);
+    const before = await observeChange();
+    const needed = confirmation(before);
+    if (needed && confirmed !== true) return needed;
+    const result = await withCredentialLock(root, () => {
+      cleanupStaleCredentials(root);
+      const meta = readCredentialMeta(root, id);
+      if (meta.runtime !== current.runtime) return fail('CREDENTIAL_RUNTIME_MISMATCH', 'Credential belongs to a different runtime');
+      const next = { ...meta, last4: secret.length < 20 ? null : secret.slice(-4), rev: randomBytes(8).toString('hex') };
+      return writeVerifiedDirectory(root, credentials, next, secret, temp => {
+        const dir = credentialDirectory(root, id);
+        const backup = dir + '.bak';
+        fs.renameSync(dir, backup);
+        try {
+          fs.renameSync(temp, dir);
+        } catch (error) {
+          fs.renameSync(backup, dir);
+          throw error;
+        }
+        try {
+          fs.rmSync(backup, { recursive: true });
+        } catch {
+          log({ code: 'CREDENTIAL_UNAVAILABLE', reason: 'backup_cleanup_failed' });
+        }
+      }, verified => ({ ...verified, updatedAt: new Date(now()).toISOString() }));
+    });
+    if (!result.ok) return result;
+    return success({ id, restart: await finishCredentialChange(observeChange, restart) });
+  } catch (error) {
+    return safeStoreError(error);
+  }
+}
+
+export async function setDefaultCredential({ runtime, id, confirmed }, {
+  root = ZYLOS_DIR, observe = observeRuntimeGroups, restart, readIdentity, database = getDatabase, updateConfig = updateZylosConfigLocked,
+} = {}) {
+  if (!SUPPORTED_RUNTIMES.includes(runtime)) return invalid('Unsupported runtime');
+  function checkTarget() {
+    if (id !== 'builtin' && readCredentialMeta(root, id).runtime !== runtime) {
+      return fail('CREDENTIAL_RUNTIME_MISMATCH', 'Credential belongs to a different runtime');
+    }
+    return null;
+  }
+  try {
+    const rejected = checkTarget();
+    if (rejected) return rejected;
+    if ((configuredDefaults(root)[runtime] ?? 'builtin') === id) return success({ restart: null });
+    const db = await database();
+    const override = db.prepare('SELECT 1 FROM group_credential_overrides WHERE session_group=? AND runtime=?');
+    const observeChange = () => observeCredentialChange(root, observe, group => {
+      if (group.liveRuntime !== runtime) return 'effective';
+      return override.get(group.sessionGroup, runtime) ? 'override_kept' : null;
+    }, readIdentity);
+    const before = await observeChange();
+    const needed = confirmation(before);
+    if (needed && confirmed !== true) return needed;
+    const saved = await withCredentialLock(root, () => {
+      cleanupStaleCredentials(root);
+      const invalidTarget = checkTarget();
+      if (invalidTarget) return invalidTarget;
+      const defaults = configuredDefaults(root);
+      if ((defaults[runtime] ?? 'builtin') === id) return success({ changed: false });
+      const next = { ...defaults };
+      if (id === 'builtin') delete next[runtime];
+      else next[runtime] = id;
+      const configFile = path.join(root, '.zylos', 'config.json');
+      updateConfig({ set: { default_credentials: next } }, { configFile, lockFile: configFile + '.lock' });
+      return success({ changed: true });
+    });
+    if (!saved.ok) return saved;
+    return success({ restart: saved.data.changed ? await finishCredentialChange(observeChange, restart) : null });
   } catch (error) {
     return safeStoreError(error);
   }
