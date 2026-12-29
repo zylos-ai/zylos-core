@@ -57,7 +57,7 @@ import { createHealthAlerts } from './lib/collectors/health-alerts.js';
 import { SystemCollector } from './lib/collectors/system-collector.js';
 import { UsageTranscripts } from './lib/collectors/usage-transcripts.js';
 import { StateEngine } from './lib/state-engine.js';
-import { runMetricMaintenance } from './lib/metric-maintenance.js';
+import { createMetricMaintenance } from './lib/metric-maintenance.js';
 import { createCheckpointService } from './lib/checkpoint-service.js';
 import { EventLoopMonitor } from './lib/event-loop-monitor.js';
 import { SseHub } from './lib/sse.js';
@@ -2013,9 +2013,10 @@ if (isMain && process.argv.includes('--smoke')) {
     process.exit(1);
   });
 
-  let retentionTimer = null;
-  let retentionRun = null;
-  const retentionAbort = new AbortController();
+  const maintenance = createMetricMaintenance({
+    store, readers: workbenchReads, eventLoopMonitor, configPath: config.configPath,
+    requestCheckpoint: store.checkpointWorkerEnabled ? checkpoints.request : undefined,
+  });
   const threadpoolWake = new ThreadpoolWake({ dataDir: config.dataDir });
 
   publishHealthProcess(config.dataDir);
@@ -2042,6 +2043,7 @@ if (isMain && process.argv.includes('--smoke')) {
     setTimeout(() => {
       (async () => {
         await startupSequence({ initialCollectors: false });
+        maintenance.start();
         fleetPoller.start();
 
         // Start periodic collectors
@@ -2055,22 +2057,6 @@ if (isMain && process.argv.includes('--smoke')) {
         runInitialCollectors().catch((err) => {
           process.stderr.write(`[startup] Initial collectors failed after listen: ${err.message}\n`);
         });
-
-        // Retention cleanup timer (hourly)
-        let lastConversionDate = null;
-        retentionTimer = setInterval(() => {
-          if (retentionRun || retentionAbort.signal.aborted) return;
-          retentionRun = eventLoopMonitor.runTask('metrics.retention', () => runMetricMaintenance(store, {
-            configPath: config.configPath,
-            requestCheckpoint: store.checkpointWorkerEnabled ? checkpoints.request : undefined,
-            lastConversionDate, signal: retentionAbort.signal,
-          })).then((result) => {
-            lastConversionDate = result.lastConversionDate;
-          }).catch((err) => {
-            process.stderr.write(`[retention] Error: ${err.message}\n`);
-          }).finally(() => { retentionRun = null; });
-        }, 60 * 60 * 1000);
-        retentionTimer.unref();
       })().catch((err) => {
         process.stderr.write(`[startup] Background startup failed: ${err.message}\n`);
       });
@@ -2088,8 +2074,7 @@ if (isMain && process.argv.includes('--smoke')) {
     const shutdownDeadline = performance.now() + 10_000;
     threadpoolWake.stop();
     threadpoolWatchdog.stop();
-    if (retentionTimer) clearInterval(retentionTimer);
-    retentionAbort.abort();
+    const maintenanceShutdown = maintenance.stop();
     const checkpointShutdown = checkpoints.close();
     const pendingNaming = server.closeNaming();
     pm2Collector.stop();
@@ -2098,7 +2083,7 @@ if (isMain && process.argv.includes('--smoke')) {
     await usageTranscripts.stop();
     stateEngine.stopSnapshotTimer();
     await coreState.stop();
-    await retentionRun;
+    await maintenanceShutdown;
     fleetPoller.stop();
     sse.closeAll();
     await internalReady;

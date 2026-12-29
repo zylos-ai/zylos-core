@@ -8,7 +8,7 @@ import { Store } from '../src/lib/store.js';
 import { migrateDashboardFile } from './helpers/explicit-migration.js';
 
 import { migrateSchema13 } from './fixtures/schema13.js';
-import { runMetricMaintenance } from '../src/lib/metric-maintenance.js';
+import { createMetricMaintenance, runMetricMaintenance } from '../src/lib/metric-maintenance.js';
 
 const sunday = new Date('2026-06-07T01:00:00Z');
 const retentionAnchor = new Date('2026-06-10T14:40:03.250Z');
@@ -150,3 +150,112 @@ for (const [name, space, disk, reason] of [
     assert.equal(lines.length, 1);
   });
 }
+
+const hour = 60 * 60 * 1000;
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function schedulerFixture(t, store, { requestCheckpoint = () => {}, release = () => {} } = {}) {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: sunday });
+  const runTask = t.mock.fn((_name, task) => task());
+  const recycle = t.mock.fn();
+  const maintenance = createMetricMaintenance({
+    store, readers: { recycle }, eventLoopMonitor: { runTask }, requestCheckpoint,
+  });
+  t.after(async () => {
+    release();
+    await maintenance.stop();
+  });
+  return { maintenance, runTask, recycle };
+}
+
+test('startup and hourly maintenance share one slot and retain Sunday conversion state on refresh failure', async t => {
+  const store = fixture(t);
+  const startup = Promise.withResolvers();
+  const refresh = t.mock.method(store, 'refreshPlannerStats', () => startup.promise);
+  t.mock.method(store, 'autoVacuumMode', () => 0);
+  const convert = t.mock.method(store, 'enableIncrementalVacuum', () => ({ converted: true }));
+  const { maintenance, runTask, recycle } = schedulerFixture(t, store, { release: () => startup.resolve({ changed: false }) });
+  maintenance.start();
+  await flush();
+  t.mock.timers.tick(hour);
+  await flush();
+  assert.deepEqual(runTask.mock.calls.map(call => call.arguments[0]), ['db.stats']);
+  startup.resolve({ changed: true });
+  await flush();
+  assert.equal(recycle.mock.callCount(), 1);
+
+  refresh.mock.mockImplementationOnce(() => { throw new Error('refresh failure'); });
+  t.mock.timers.tick(hour);
+  await flush();
+  assert.equal(convert.mock.callCount(), 1);
+  assert.equal(recycle.mock.callCount(), 2);
+
+  refresh.mock.mockImplementation(() => ({ changed: false }));
+  t.mock.timers.tick(hour);
+  await flush();
+  assert.equal(convert.mock.callCount(), 1);
+  assert.equal(recycle.mock.callCount(), 2);
+  assert.equal(refresh.mock.callCount(), 3);
+
+  refresh.mock.mockImplementation(() => ({ changed: true, error: new Error('later table failed') }));
+  t.mock.timers.tick(hour);
+  await flush();
+  assert.equal(recycle.mock.callCount(), 3);
+});
+
+test('Sunday conversion recycles the readers when the stats check finds no change', async t => {
+  const store = fixture(t);
+  t.mock.method(store, 'autoVacuumMode', () => 0);
+  const convert = t.mock.method(store, 'enableIncrementalVacuum', () => ({ converted: true }));
+  t.mock.method(store, 'refreshPlannerStats', () => ({ changed: false }));
+  const { maintenance, recycle } = schedulerFixture(t, store);
+  maintenance.start();
+  await flush();
+  assert.equal(recycle.mock.callCount(), 0);
+  t.mock.timers.tick(hour);
+  await flush();
+  assert.equal(convert.mock.callCount(), 1);
+  assert.equal(recycle.mock.callCount(), 1);
+});
+
+test('stop aborts and waits for an active stats refresh', async t => {
+  const store = fixture(t);
+  const gate = Promise.withResolvers();
+  const refresh = t.mock.method(store, 'refreshPlannerStats', () => gate.promise);
+  const { maintenance } = schedulerFixture(t, store, { release: () => gate.resolve({ changed: false }) });
+  maintenance.start();
+  await flush();
+  let stopped = false;
+  const shutdown = maintenance.stop().then(() => { stopped = true; });
+  const [{ signal }] = refresh.mock.calls[0].arguments;
+  await flush();
+  assert.equal(signal.aborted, true);
+  assert.equal(stopped, false);
+  gate.resolve({ changed: false });
+  await shutdown;
+});
+
+test('stop during the final maintenance checkpoint skips the stats refresh', async t => {
+  const store = fixture(t);
+  const gate = Promise.withResolvers();
+  const refresh = t.mock.method(store, 'refreshPlannerStats', () => ({ changed: false }));
+  t.mock.method(store, 'spaceUsage', () => ({ freePages: 1 }));
+  t.mock.method(store, 'incrementalVacuum', () => 10_000);
+  const reached = Promise.withResolvers();
+  const checkpoint = t.mock.fn(() => {});
+  checkpoint.mock.mockImplementationOnce(() => {
+    reached.resolve();
+    return gate.promise;
+  }, 1);
+  const { maintenance, recycle } = schedulerFixture(t, store, { requestCheckpoint: checkpoint, release: () => gate.resolve() });
+  maintenance.start();
+  await flush();
+  t.mock.timers.tick(hour);
+  await reached.promise;
+  assert.equal(checkpoint.mock.callCount(), 2);
+  const shutdown = maintenance.stop();
+  gate.resolve();
+  await shutdown;
+  assert.equal(refresh.mock.callCount(), 1);
+  assert.equal(recycle.mock.callCount(), 0);
+});

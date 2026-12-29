@@ -85,3 +85,53 @@ export async function runMetricMaintenance(store, {
   }
   return { conversion, lastConversionDate, pagesFreed, chunks };
 }
+
+export function createMetricMaintenance({ store, readers, eventLoopMonitor, configPath, requestCheckpoint }) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer;
+  let running;
+  let lastConversionDate = null;
+
+  async function refresh(converted = false) {
+    let changed = false;
+    try {
+      if (!signal.aborted) {
+        ({ changed } = await store.refreshPlannerStats({ signal }));
+      }
+    } catch (error) {
+      process.stderr.write(`[db.stats] Refresh failed: ${error.message}\n`);
+    } finally {
+      if (changed || converted) readers.recycle();
+    }
+  }
+
+  function run(name, task) {
+    if (running || signal.aborted) return;
+    running = Promise.resolve().then(() => {
+      if (!signal.aborted) return eventLoopMonitor.runTask(name, task);
+    }).catch(error => {
+      process.stderr.write(`[${name}] Error: ${error.message}\n`);
+    }).finally(() => { running = undefined; });
+  }
+
+  return {
+    start() {
+      if (timer || signal.aborted) return;
+      run('db.stats', () => refresh());
+      timer = setInterval(() => {
+        run('metrics.retention', async () => {
+          const result = await runMetricMaintenance(store, { configPath, requestCheckpoint, lastConversionDate, signal });
+          lastConversionDate = result.lastConversionDate;
+          await refresh(result.conversion?.converted);
+        });
+      }, 60 * 60 * 1000);
+      timer.unref();
+    },
+    async stop() {
+      controller.abort();
+      clearInterval(timer);
+      await running;
+    },
+  };
+}
