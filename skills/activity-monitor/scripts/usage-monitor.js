@@ -3,6 +3,7 @@ import { loadCoreModule } from './core-modules.js';
 import { enqueueMachineControl } from './machine-control.js';
 import { durableJson } from './runtime-generation.js';
 
+const { normalizeAccountUsage } = await loadCoreModule('recorded-account-usage.js');
 const { runtimesWith } = await loadCoreModule('runtime/descriptors.js');
 // Optional usage must not load the native DB/reader graph until a sample is requested.
 const readAccountUsage = async (...args) => (await loadCoreModule('session-state-reader.js')).readAccountUsage(...args);
@@ -289,17 +290,4 @@ function formatUsageNotification(usage, tier) {
 function tierRank(tier) {
   const ranks = { ok: 0, warning: 1, high: 2, critical: 3 };
   return ranks[tier] ?? 0;
-}
-
-/** The account reader has already selected one matching live source. */
-export function normalizeAccountUsage(limits) {
-  if (!limits || typeof limits !== 'object') return null;
-  const five = limits.fiveHour ?? limits.five_hour ?? limits.primary;
-  const weekly = limits.sevenDay ?? limits.seven_day ?? limits.secondary;
-  const sonnet = limits.seven_day_sonnet ?? limits.sonnet;
-  const percent = value => { const n=value?.usedPercentage ?? value?.used_percentage ?? value?.used_percent; return Number.isFinite(n) ? n : null; };
-  const reset = value => value?.resetsAt ?? value?.resets_at ?? null;
-  if ([five,weekly,sonnet].every(value => percent(value) === null)) return null;
-  return {sessionPercent:null,sessionResets:null,fiveHourPercent:percent(five),fiveHourResets:reset(five),
-    weeklyAllPercent:percent(weekly),weeklyAllResets:reset(weekly),weeklySonnetPercent:percent(sonnet),weeklySonnetResets:reset(sonnet)};
 }

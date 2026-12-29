@@ -8,7 +8,7 @@ import { safeHealthReason } from '../../skills/activity-monitor/scripts/health-e
 
 // Public readers retain one asynchronous tmux connection per observation.
 export const { readLiveIdentity, readSessionState, readLiveIdentities, readSessionStates, readSessionTargets, resolveTargetRuntime, resolveHealthTarget,
-  readAccountUsage, readAccountUsageSnapshot } = createSessionReader();
+  readAccountUsage, readAccountUsageSnapshot, readCredentialQuotas, readLiveAccountUsage } = createSessionReader();
 
 export function readRuntimeHealth(runtime, credential = BUILTIN_CREDENTIAL, { root = zylosRoot() } = {}) {
   if (!SUPPORTED_RUNTIMES.includes(runtime)) throw new TypeError('Unknown runtime');

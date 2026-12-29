@@ -125,6 +125,25 @@ export function readCredentialMeta(root, id) {
   }
 }
 
+/** Read public version metadata without loading secrets or sampling usage. */
+export function readCredentialVersions(runtime, { root = ZYLOS_DIR } = {}) {
+  const versions = new Map();
+  let ids;
+  try { ids = fs.readdirSync(credentialStoreRoot(root)); }
+  catch { return versions; }
+  for (const id of ids) {
+    if (!ID.test(id)) continue;
+    try {
+      const meta = readCredentialMeta(root, id);
+      if (meta.runtime !== runtime) continue;
+      const updatedAt = typeof meta.updatedAt === 'string' ? Date.parse(meta.updatedAt) : meta.updatedAt;
+      if (!Number.isFinite(updatedAt) || updatedAt < 0) continue;
+      versions.set(id, { updatedAt, rev: meta.rev });
+    } catch { /* An unreadable credential cannot supply eligible quota samples. */ }
+  }
+  return versions;
+}
+
 export function loadCredential(runtime, id, { root = ZYLOS_DIR, adapter } = {}) {
   if (id === 'builtin') return Object.freeze({ id, runtime, builtin: true });
   const dir = credentialDirectory(root, id);

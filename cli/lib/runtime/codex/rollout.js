@@ -222,4 +222,3 @@ function recordedGroups(root) {
   }
   return cache.groups;
 }
-
