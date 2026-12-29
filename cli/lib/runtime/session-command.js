@@ -67,7 +67,7 @@ export function readLaunchDotenv(root) {
   } catch (e) { if (e.code !== 'ENOENT') throw e; }
   return dotenvVars;
 }
-export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, baseOnly = false } = {}) {
+export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, baseOnly = false, credential, adapter } = {}) {
   const dotenvVars = readLaunchDotenv(root);
   const {env} = baseOnly
     ? buildCleanEnv({processEnv, dotenvVars: {}, uid:process.getuid?.()})
@@ -84,6 +84,10 @@ export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, 
       if (value) env[key] = value;
       else delete env[key];
     }
+  }
+  if (credential && !credential.builtin) {
+    for (const key of adapter.credentials.envKeys) delete env[key];
+    Object.assign(env, adapter.credentials.launch(credential, { root, env }).env);
   }
   for (const key of ['ZYLOS_RUN_ID','ZYLOS_SESSION_GROUP','ZYLOS_MODEL_CONFIG','CLAUDECODE','CLAUDE_CODE_ENTRYPOINT']) delete env[key];
   const binDir = path.resolve(root, 'bin');
