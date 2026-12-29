@@ -41,7 +41,15 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   put.run(4, 'telegram:a', 'in', 'telegram', '2026-10-01 12:00:00', 'private ordinary body');
   let clock = 1800000000000;
   let engine, auth, reader, server, view = 'multi', cachedSnapshot = null;
-  const router = routerFixture(t);
+  // Core checks a start's credential against its store; this fixture has one credential per runtime and no files.
+  const credentialRuntimes = { abcdefghijkl: 'claude', mnopqrstuvwx: 'codex' };
+  const router = routerFixture(t, { storeDependencies: {
+    readCredentialMeta: id => {
+      if (!Object.hasOwn(credentialRuntimes, id)) throw Object.assign(new Error('Credential not found'), { code: 'CREDENTIAL_NOT_FOUND' });
+      return { id, runtime: credentialRuntimes[id] };
+    },
+    checkCredentialOverride: () => {},
+  } });
   const startStore = router.db;
   const lifecycle = new SupervisorLifecycle({ db: startStore,
     observeGroup: async group => router.scene.get(group) ?? { present: false } }, { now: router.now });
@@ -397,7 +405,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   // with the same status and code whether or not the start names a credential.
   await t.test('a conflicting start is refused with the same status with or without a credential', async () => {
     const before = starts.length;
-    for (const extra of [{}, { credential: 'abcdefghijkl' }]) {
+    for (const extra of [{}, { credential: 'mnopqrstuvwx' }]) {
       const response = await request('/api/groups/dashboard%3Anew/actions/start', 'admin', { runtime: 'codex', ...extra });
       const result = await response.json();
       assert.equal(response.status, 409, JSON.stringify(extra));
