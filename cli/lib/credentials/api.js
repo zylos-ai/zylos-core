@@ -6,7 +6,9 @@ import { observeRuntimeGroups, restartObservedGroups } from '../config-restart.j
 import { readConfigStrict } from '../config-store.js';
 import { writePrivateFile } from '../private-file.js';
 import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime } from '../runtime/index.js';
-import { healthFileName, healthTarget } from '../runtime-credential.js';
+import { healthFileName, healthTarget, quotaStateFiles } from '../runtime-credential.js';
+import { createSessionReader } from '../session-state-reader-async.js';
+import { UNSUPPORTED } from '../runtime/contract.js';
 import { readRuntimeHealth } from '../session-state-reader.js';
 import { assertCredentialNotOverridden } from './override.js';
 import { resolveCredentialId } from './resolve.js';
@@ -151,6 +153,7 @@ export async function addCredential({ runtime, name, kind, secret, baseUrl = nul
 
 export async function listCredentials({ runtime } = {}, {
   root = ZYLOS_DIR, database = getDatabase, readHealth = (engine, id) => readRuntimeHealth(engine, id, { root }),
+  readQuotas = createSessionReader({ env: { ...process.env, ZYLOS_DIR: root } }).readCredentialQuotas,
 } = {}) {
   if (runtime !== undefined && !SUPPORTED_RUNTIMES.includes(runtime)) return invalid('Unsupported runtime');
   try {
@@ -168,6 +171,10 @@ export async function listCredentials({ runtime } = {}, {
     const saved = savedMetadata(root);
     const listed = [];
     for (const engine of runtime ? [runtime] : SUPPORTED_RUNTIMES) {
+      let quotas;
+      try {
+        quotas = await readQuotas(engine);
+      } catch { /* Listing credentials does not require usage samples. */ }
       const runtimeGroups = new Set(groups.filter(group => (runtimeByGroup.get(group) ?? config.runtime ?? DEFAULT_RUNTIME) === engine));
       const items = [{ id: 'builtin', name: 'Built-in', kind: 'builtin', baseUrl: null, last4: null }, ...saved.filter(meta => meta.runtime === engine)];
       for (const { id, name, kind, baseUrl, last4 } of items) {
@@ -184,7 +191,7 @@ export async function listCredentials({ runtime } = {}, {
         const health = { state, ...(state === 'rate_limited' && until > Date.now() && { until: new Date(until).toISOString() }) };
         listed.push({ id, runtime: engine, name, kind, baseHost: baseUrl ? new URL(baseUrl).origin : null,
           last4, builtin: id === 'builtin', isDefault: id === (defaults[engine] ?? 'builtin'),
-          health, quota: null, users: { count } });
+          health, quota: quotas?.get(id) ?? null, users: { count } });
       }
     }
     return success(listed);
@@ -235,6 +242,16 @@ export async function removeCredential({ id, runtime }, {
         for (const directory of ['runtime-health', 'message-router-probe-cache']) {
           fs.rmSync(path.join(root, 'activity-monitor', directory, filename), { force: true });
         }
+      }
+      for (const engine of meta ? [meta.runtime] : SUPPORTED_RUNTIMES) {
+        try {
+          const { usage } = await getRuntime(engine);
+          if (!usage?.accountQuota || usage.accountQuota === UNSUPPORTED) continue;
+          for (const file of Object.values(quotaStateFiles(usage.accountQuota, id))) {
+            try { fs.rmSync(path.join(root, 'activity-monitor', file), { force: true }); }
+            catch { console.warn('Cannot remove credential quota state: ' + file); }
+          }
+        } catch { console.warn('Cannot load quota state filenames for ' + engine); }
       }
       fs.rmSync(tomb, { recursive: true });
       return success({});
