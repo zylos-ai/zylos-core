@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Component sandbox extra mounts can no longer include `~/zylos/.env`, runtime engine login directories, or a directory that contains one of them. After upgrading, components with such a mount fail to start and notify the owner. Remove the mount in Dashboard sandbox settings, save, and restart the component. If a component previously had such a mount, rotate the affected credentials.
 
+### Changed
+
+- Component commands start faster.
+
 ### Fixed
 
 - Changing the default runtime or default model now also restarts sessions that were still starting at the time, once they are ready, so they pick up the change. `zylos runtime <name>` waits for them by default.

@@ -7,7 +7,7 @@ import { ensurePrivateDirectory, readBootId, readProcStat } from './run-record.j
 import { operationIsInProgress, read as readComponentOperation } from './component-operation.js';
 
 export const UPGRADE_IN_PROGRESS = 'UPGRADE_IN_PROGRESS';
-export const UPGRADE_BLOCKED_EXIT = 75;
+export { UPGRADE_BLOCKED_EXIT } from './exit-codes.js';
 
 export function isComponentBusy(code) {
   return code === UPGRADE_IN_PROGRESS || code === 'operation_in_progress';

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runtimeProtectedPaths } from '../runtime/protected-paths.js';
-import { publicWebRouteConflict } from '../caddy.js';
+import { publicWebRouteConflict } from '../public-web-route.js';
 import { ProfileError, isNormalizedPath, validIdentifier, validateProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 function invalid(field) {

@@ -1,5 +1,5 @@
 import { notifyOwner } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
-import { migrateCommandEntries } from './bin-entries.js';
+import { migrateCommandEntries } from './migrate-command-entries.js';
 import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { sandboxGatewayNeeded, sandboxGatewayHealth, stopSandboxGatewayIfIdle } from './sandbox/gateway-lifecycle.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
