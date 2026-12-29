@@ -6,8 +6,8 @@ import { loadCoreModule } from './router/core-modules.js';
 import { SKILLS_DIR } from './c4-config.js';
 import { validateGroupName } from './c4-session-group.js';
 
-const { assertComponentAdmission, upgradeInProgress, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
-const { componentSandboxCommand } = await loadCoreModule('sandbox/component-command.js');
+const { assertTransactionAdmission, upgradeInProgress, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS } = await loadCoreModule('sandbox/admission.js');
+const { componentServiceCommand } = await loadCoreModule('sandbox/component-command.js');
 
 export { fixedAddressSessionGroup } from './c4-fixed-address.js';
 
@@ -22,7 +22,7 @@ export function queryComponentSessionGroup({ component, endpoint }, { skillsDir 
     throw queryFailure('invalid', 'could not start: invalid component');
   }
   const root = path.resolve(skillsDir, '../..');
-  assertComponentAdmission(root, component);
+  assertTransactionAdmission(root, component);
   if (endpoint === null) return { groupName: null };
   if (typeof endpoint !== 'string' || endpoint.includes('\0')) throw queryFailure(component, 'could not start: invalid endpoint');
   const componentDir = path.join(skillsDir, component);
@@ -38,9 +38,9 @@ export function queryComponentSessionGroup({ component, endpoint }, { skillsDir 
   const runner = fileURLToPath(new URL('./c4-component-session-group-process.js', import.meta.url));
   let result, sandbox;
   try {
-    sandbox = componentSandboxCommand(root, component, componentDir, script, [endpoint]);
+    sandbox = componentServiceCommand(root, component, componentDir, script, [endpoint]);
     result = spawnSync(process.execPath, [runner, script, endpoint, ...(sandbox?.args ?? [])], {
-      cwd: componentDir, env, input: '', encoding: 'utf8', maxBuffer: 32768, timeout: 6500, killSignal: 'SIGKILL',
+      cwd: componentDir, env, input: '', encoding: 'utf8', maxBuffer: 32768, timeout: sandbox ? 16500 : 6500, killSignal: 'SIGKILL',
     });
   } catch (error) {
     if (error.code === UPGRADE_IN_PROGRESS) throw error;

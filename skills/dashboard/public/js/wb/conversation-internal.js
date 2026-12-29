@@ -21,9 +21,10 @@ export function renderInternalMessage({ document, row, t = key => key, onOpenPee
   const missing = element(document, 'span', undefined, 'conversation-internal-missing');
   const bubble = element(document, 'div', undefined, 'chat-message-content');
   const content = element(document, 'div', undefined, 'chat-message-text conversation-internal-content');
-  // A long relay shows its first two lines until clicked; a new render (leaving and reopening the
-  // conversation, or leaving the page) folds it again (Howard, Dashboard 2026-11-26).
-  const foldBox = element(document, 'div', undefined, 'conversation-internal-fold');
+  // In the owner's conversations a relay shows whole inside its opened run; on the external page a long one folds like
+  // any message there, and a new render (leaving and reopening the conversation, or leaving the page) folds it again
+  // (Howard, Dashboard 2026-11-26, revised 2026-12-28).
+  const foldBox = element(document, 'div');
   const text = element(document, 'div');
   foldBox.append(text);
   const fold = createFold({ document, box: foldBox, t, expandKey: 'chat.internal.expand', collapseKey: 'chat.internal.collapse' });
@@ -42,6 +43,10 @@ export function renderInternalMessage({ document, row, t = key => key, onOpenPee
   let current, peer, navigable, badge = null;
   function update(next, { showTechnicalDetails: technical = false, external: externalTab = external } = {}) {
     current = next;
+    if (foldBox.classList.contains('conversation-message-fold') !== externalTab) {
+      foldBox.classList.toggle('conversation-message-fold', externalTab);
+      fold.update();
+    }
     article.classList.toggle('chat-in', next.direction !== 'out');
     article.classList.toggle('chat-out', next.direction === 'out');
     const scheduled = scheduledTaskText(next);

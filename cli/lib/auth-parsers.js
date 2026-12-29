@@ -18,11 +18,16 @@
  * @returns {boolean}
  */
 export function parseClaudeAuthStatus(stdout) {
+  return classifyClaudeAuthStatus(stdout) === 'signed_in';
+}
+
+export function classifyClaudeAuthStatus(stdout) {
   try {
-    return JSON.parse(stdout)?.loggedIn === true;
-  } catch {
-    return false;
-  }
+    const { loggedIn } = JSON.parse(stdout) ?? {};
+    if (loggedIn === true) return 'signed_in';
+    if (loggedIn === false) return 'signed_out';
+  } catch { /* Unrecognized CLI output. */ }
+  return 'unknown';
 }
 
 /**

@@ -5,6 +5,8 @@ import { resolveAllowedMemoryPath } from './self-write.js';
 import { globalRulesPath } from './dream-rule-review.js';
 
 export const PAGE_SOFT_LIMIT = 24 * 1024;
+const HEADER_REWRITE_THRESHOLD = PAGE_SOFT_LIMIT / 2;
+const HEADER_REWRITE_LIMIT = 4 * 1024;
 const THIRTY_DAYS = 30 * 86400_000;
 const KINDS = ['projects', 'decisions'];
 const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\s_-]+/g, ' ').trim();
@@ -36,7 +38,7 @@ function candidateIdentifiers({ matter = '', text, source }) {
 }
 
 export function candidatePages(pages) {
-  const body = pages.map(page => normalize(page.text.replace(/^[\s\S]*?\r?\n\s*\r?\n/, '')));
+  const body = pages.map(page => normalize(splitHeader(page.text).body));
   const hits = new Map();
   function counts(term) {
     if (!hits.has(term)) {
@@ -87,8 +89,17 @@ function existingRules(root) {
 }
 
 export function stageTwoInput(root, date, extracted, thinkingPath, thinkingPatterns) {
+  return stageTwoRenderer(root, date, thinkingPath, thinkingPatterns)(extracted);
+}
+
+export function stageTwoRenderer(root, date, thinkingPath, thinkingPatterns) {
   const current = indexes(root);
   const findCandidates = candidatePages(pageCatalog(root, current));
+  const rules = existingRules(root);
+  return extracted => renderStageTwo(date, extracted, thinkingPath, thinkingPatterns, current, findCandidates, rules);
+}
+
+function renderStageTwo(date, extracted, thinkingPath, thinkingPatterns, current, findCandidates, rules) {
   const groups = new Map();
   for (const entry of extracted) {
     if (!groups.has(entry.group)) groups.set(entry.group, []);
@@ -124,7 +135,6 @@ export function stageTwoInput(root, date, extracted, thinkingPath, thinkingPatte
       }
     }
   }
-  const rules = existingRules(root);
   if (rules.length) lines.push('\n## Existing rules', ...rules);
   return [...lines, ...current.map(index => index.content)].join('\n');
 }
@@ -183,8 +193,9 @@ function pairsFor(pages) {
 }
 
 function splitHeader(text) {
-  const blank = /\r?\n[ \t]*\r?\n/.exec(text);
-  return blank ? { header: text.slice(0, blank.index), body: text.slice(blank.index + blank[0].length) } : { header: text, body: '' };
+  const boundary = /\r?\n(?:[ \t]*\r?\n|(?=## ))/.exec(text);
+  if (!boundary) return { header: text, body: '' };
+  return { header: text.slice(0, boundary.index), body: text.slice(boundary.index + boundary[0].length) };
 }
 
 function largePages(root) {
@@ -220,7 +231,7 @@ function splitBody(text) {
 }
 
 function bodyCheck(limit) {
-  return text => {
+  return ({ body: text }) => {
     const bytes = Buffer.byteLength(text.trim());
     if (bytes > limit) throw new Error(`body is ${bytes} bytes; it must be at most ${limit} bytes`);
     if (!text.trim().startsWith('## ')) throw new Error('body must be Markdown itself, starting with a "## " heading');
@@ -228,7 +239,31 @@ function bodyCheck(limit) {
   };
 }
 
-/** Condense one page: the model rewrites the body from the inlined text; the script keeps the header and writes it back. */
+function checkRewrittenHeader(header, original, kind) {
+  const bytes = Buffer.byteLength(header);
+  if (bytes > HEADER_REWRITE_LIMIT) throw new Error(`header is ${bytes} bytes; it must be at most ${HEADER_REWRITE_LIMIT} bytes`);
+  if (!header.trim()) throw new Error('header must not be empty');
+  if (/[\r\n][ \t]*$/.test(header)) throw new Error('header must not end with a newline or blank line');
+  const lines = header.split(/\r?\n/);
+  if (lines[0] !== original.split(/\r?\n/, 1)[0]) throw new Error('header title line must be unchanged');
+  if (lines.some(line => !line.trim())) throw new Error('header must not contain blank lines');
+  if (lines.some(line => line.startsWith('## '))) throw new Error('header must not contain a "## " heading');
+  for (const field of ['Status', 'Updated']) {
+    const prefix = `- **${field}:**`;
+    if (lines.filter(line => line.startsWith(prefix)).length !== 1) {
+      throw new Error(`header must contain exactly one ${field} line`);
+    }
+  }
+  const { page: previous, error: originalError } = inspectReferenceHeader(original, kind);
+  if (originalError) throw new Error(`original header: ${originalError}`);
+  const { page: next, error } = inspectReferenceHeader(header, kind);
+  if (error) throw new Error(`header: ${error}`);
+  for (const field of ['Status', 'Updated']) {
+    if (next[field] !== previous[field]) throw new Error(`header ${field} must be unchanged`);
+  }
+}
+
+/** Condense one page and rewrite its header only if the header exceeds the rewrite threshold. */
 async function condensePage({ root, date, relative, condense, mutate }) {
   // Read again: a live session may have edited, moved or shortened the page while earlier pages were condensed.
   let text;
@@ -236,7 +271,9 @@ async function condensePage({ root, date, relative, condense, mutate }) {
   if (Buffer.byteLength(text) <= PAGE_SOFT_LIMIT) return false;
   const page = { relative, text };
   const { header, body } = splitHeader(text);
-  const budget = PAGE_SOFT_LIMIT - Buffer.byteLength(header) - 3;
+  const headerBytes = Buffer.byteLength(header);
+  const rewriteHeader = headerBytes > HEADER_REWRITE_THRESHOLD;
+  const budget = PAGE_SOFT_LIMIT - (rewriteHeader ? HEADER_REWRITE_LIMIT : headerBytes) - 3;
   await mutate(() => {
     const archive = pageFile(root, `archive/dreaming/${date}/${page.relative}`);
     if (!fs.existsSync(archive)) publishReferenceFile(archive, page.text, true);
@@ -244,7 +281,7 @@ async function condensePage({ root, date, relative, condense, mutate }) {
   const lead = [`Date: ${date}`, `Page: ${page.relative}`];
   const pageHeader = ['', '## Header (kept as is by the script)', header, ''];
   let content = ['## Body', body];
-  let condensed;
+  let rewritten;
   try {
     // Each part is condensed to notes, which have only a target size. Notes still too long for one call are
     // split and condensed again; the final call rewrites the body from the notes in page order.
@@ -267,17 +304,37 @@ async function condensePage({ root, date, relative, condense, mutate }) {
       source = 'Notes';
       content = [`## Notes on the body, in page order (the body was ${Buffer.byteLength(body)} bytes)`, text];
     }
-    condensed = await condense([...lead, `Body size limit: ${budget} bytes in UTF-8 (a Chinese character takes 3 bytes)`,
-      ...pageHeader, ...content].join('\n'), bodyCheck(budget));
+    const headerInput = rewriteHeader ? [
+      `The header is ${headerBytes} bytes in UTF-8, exceeding ${HEADER_REWRITE_THRESHOLD} bytes. Rewrite it to at most ${HEADER_REWRITE_LIMIT} bytes in UTF-8.`,
+      '', '## Header to rewrite', header, '',
+    ] : pageHeader;
+    const checkBody = bodyCheck(budget);
+    rewritten = await condense([...lead, `Body size limit: ${budget} bytes in UTF-8 (a Chinese character takes 3 bytes)`,
+      ...headerInput, ...content].join('\n'), result => {
+      const newBody = checkBody(result);
+      const newHeader = rewriteHeader ? result.header : header;
+      const output = `${newHeader}\n\n${newBody}\n`;
+      if (rewriteHeader) {
+        checkRewrittenHeader(newHeader, header, relative.split('/')[1]);
+        const split = splitHeader(output);
+        if (split.header !== newHeader || split.body !== `${newBody}\n`) {
+          throw new Error('rewritten page does not split into the validated header and body');
+        }
+      }
+      return output;
+    });
   } catch (error) {
-    return { zh: `无法精简 ${page.relative}：${error.message}`, en: `Unable to condense ${page.relative}: ${error.message}` };
+    const size = rewriteHeader ? ` (header: ${headerBytes} bytes)` : '';
+    const zhSize = rewriteHeader ? `（页头 ${headerBytes} 字节）` : '';
+    return { zh: `无法精简 ${page.relative}${zhSize}：${error.message}`, en: `Unable to condense ${page.relative}${size}: ${error.message}` };
   }
   let changed = false;
   await mutate(() => {
     let current = null;
     try { current = read(root, page.relative); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (current !== page.text) { changed = true; return; }
-    publishReferenceFile(pageFile(root, page.relative), `${header}\n\n${condensed}\n`);
+    publishReferenceFile(pageFile(root, page.relative), rewritten);
+    if (rewriteHeader) rebuild(root);
   });
   return changed ? {
     zh: `无法精简 ${page.relative}：页面在精简过程中发生了变化`,
@@ -353,5 +410,5 @@ export async function tidyReference({ root, date, call, condense, repair, mutate
     }
     if (outcome) warn(outcome);
   }
-  return errors;
+  return { completed: result !== undefined, warnings: errors };
 }

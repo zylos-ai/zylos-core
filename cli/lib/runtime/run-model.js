@@ -2,13 +2,15 @@ import { spawn } from 'node:child_process';
 
 // Retain only selected newline-delimited records, bounding even a single
 // discarded tool-output line. Work on bytes so chunk boundaries cannot split UTF-8.
-function filteredOutput(prefix, limit, append) {
-  const wanted = Buffer.from(prefix);
+function filteredOutput(prefixes, limit, append) {
+  const wanted = prefixes.map(value => Buffer.from(value));
+  const prefixLength = Math.max(...wanted.map(value => value.length));
   let parts = [], size = 0, discard = false, matched = false;
   function finish() {
-    if (!discard && size >= wanted.length) {
+    if (!discard && size) {
       const line = Buffer.concat(parts, size);
-      if (line.subarray(0, wanted.length).equals(wanted)) append(line.toString('utf8'));
+      const prefix = wanted.find(value => line.subarray(0, value.length).equals(value));
+      if (prefix) append(line.toString('utf8'), prefix.toString('utf8'));
     }
     parts = [];
     size = 0;
@@ -29,8 +31,9 @@ function filteredOutput(prefix, limit, append) {
           } else {
             parts.push(part);
             size += part.length;
-            if (!matched && size >= wanted.length) {
-              matched = Buffer.concat(parts, size).subarray(0, wanted.length).equals(wanted);
+            if (!matched && size >= prefixLength) {
+              const line = Buffer.concat(parts, size);
+              matched = wanted.some(value => line.subarray(0, value.length).equals(value));
               if (!matched) {
                 parts = [];
                 discard = true;
@@ -46,12 +49,19 @@ function filteredOutput(prefix, limit, append) {
   };
 }
 
-export function runModel(command, { args, env, stdin, stdoutLinePrefix }, { cwd, timeout, signal, outputLimit, label }) {
+export function runModel(command, { args, env, stdin, stdoutLinePrefix, stdoutFailureLinePrefixes }, { cwd, timeout, signal, outputLimit, label, captureFailure = false }) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const detached = process.platform !== 'win32';
-    const child = spawn(command, args, { env, cwd, detached, stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'] });
+    const child = spawn(command, args, { env, cwd, detached, stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', captureFailure ? 'pipe' : 'ignore'] });
     let text = '', bytes = 0, failure;
+    let stderr = Buffer.alloc(0);
+    const failureLines = new Map();
+    child.stderr?.on('data', chunk => {
+      const limit = 8 * 1024;
+      stderr = chunk.length >= limit ? Buffer.from(chunk.subarray(-limit))
+        : Buffer.concat([stderr.subarray(Math.max(0, stderr.length + chunk.length - limit)), chunk]);
+    });
     function abort(error) {
       failure ??= error;
       if (!child.pid) return;
@@ -67,8 +77,16 @@ export function runModel(command, { args, env, stdin, stdoutLinePrefix }, { cwd,
       if (bytes > outputLimit) abort(new Error(`${label} exceeded the output size limit`));
       else text += chunk;
     };
-    const filter = stdoutLinePrefix ? filteredOutput(stdoutLinePrefix, 64 * 1024, append) : null;
-    if (filter) child.stdout.on('data', chunk => filter.push(chunk));
+    const filter = stdoutLinePrefix ? filteredOutput([stdoutLinePrefix], 64 * 1024, append) : null;
+    const failureFilter = captureFailure && stdoutFailureLinePrefixes?.length
+      ? filteredOutput(stdoutFailureLinePrefixes, 64 * 1024, (line, prefix) => {
+        failureLines.delete(prefix);
+        failureLines.set(prefix, line.trimEnd());
+      }) : null;
+    if (filter) child.stdout.on('data', chunk => {
+      filter.push(chunk);
+      failureFilter?.push(chunk);
+    });
     else {
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', append);
@@ -79,10 +97,20 @@ export function runModel(command, { args, env, stdin, stdoutLinePrefix }, { cwd,
     child.on('close', (code, terminationSignal) => {
       clearTimeout(deadline);
       signal?.removeEventListener('abort', onAbort);
-      if (!failure && code === 0) filter?.finish();
+      if (!failure && (code === 0 || captureFailure)) filter?.finish();
       if (failure) reject(failure);
-      else if (code !== 0) reject(new Error(`${label} exited with ${terminationSignal ?? code}`));
-      else resolve(text);
+      else if (code !== 0) {
+        const error = new Error(`${label} exited with ${terminationSignal ?? code}`);
+        if (captureFailure) {
+          failureFilter?.finish();
+          Object.defineProperties(error, {
+            exitCode: { value: code },
+            stdout: { value: failureFilter ? [...failureLines.values()].join('\n') : text },
+            stderrTail: { value: stderr.toString('utf8') },
+          });
+        }
+        reject(error);
+      } else resolve(text);
     });
   });
 }

@@ -1,5 +1,6 @@
 import { assertProfileReloadAdmission, UPGRADE_IN_PROGRESS } from './admission.js';
 import { createHash } from 'node:crypto';
+import { STATUS_CODES } from 'node:http';
 import { isIP } from 'node:net';
 import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -11,10 +12,11 @@ import { publicWebSocket } from '../caddy.js';
 import { forwardPublicWeb, publicWebRequestPath } from './public-web.js';
 import { hashComponentProfile, validateSandboxName } from './profile.js';
 import { stagingProfileHash, stagingRegistry } from './staging.js';
-import { proxyResolves } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { domainRuleMatches, proxyResolves, validDomain } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { recoverSandboxRuns } from './gateway-recovery.js';
 import { dashboardRequestDecision, explicitSingleSession } from './dashboard-policy.js';
-import { STREAM_EVENT_PERMISSIONS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
+import { isSttStreamUpgrade, STREAM_EVENT_PERMISSIONS } from '../../../skills/dashboard/public/js/wb/dashboard-routes.js';
+import { forwardDashboardUpgrade } from './gateway-backends.js';
 import { guardHostRpc } from './host-rpc.js';
 import { json, listen, makeServer, readJson, rpcError, tunnel } from './gateway-http.js';
 import { DEFAULT_GATEWAY_RPC_LIMIT } from './limits.js';
@@ -33,6 +35,20 @@ const componentOf = record => record.target.slice('component:'.length);
 const respond = (socket, status) => {
   if (!socket.destroyed) socket.end('HTTP/1.1 ' + status + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
 };
+function respondDashboardUpgrade(socket, status, code) {
+  if (code === undefined) return respond(socket, status + ' ' + STATUS_CODES[status]);
+  if (socket.destroyed) return;
+  const body = JSON.stringify({ code });
+  socket.end([
+    'HTTP/1.1 ' + status + ' ' + STATUS_CODES[status],
+    'Connection: close',
+    'Content-Type: application/json',
+    'Content-Length: ' + Buffer.byteLength(body),
+    '',
+    body,
+  ].join('\r\n'));
+}
+
 function streamGrants(profile, grant) {
   if (!Array.isArray(grant?.key)) return [];
   return [...new Set([...Object.values(STREAM_EVENT_PERMISSIONS), 'instance.accounts'])].map(key => ({ source: 'dashboardApi', key }))
@@ -162,15 +178,26 @@ export async function startSandboxGateway({
     const release = acquire(run.component, 'connect', limits.rpc);
     let upstream;
     try {
-      if (run.staging && (domain !== run.staging.registry.hostname ||
-          port !== Number(run.staging.registry.port || 443))) {
-        throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
-      }
       const grant = { source: 'network', key: domain };
-      track(run, socket, grant);
       const rejection = { action: 'network.connect', target: domain, grantable: !isIP(domain) };
+      const nonPublic = (isIP(domain) && !isPublicAddress(domain)) || domain === 'localhost' || domain.endsWith('.localhost');
+      if (run.staging) {
+        const { registry, domains } = run.staging;
+        const allowed = domain === registry.hostname
+          ? port === Number(registry.port || 443)
+          : domains.some(rule => domainRuleMatches(rule, domain));
+        if (!allowed) {
+          if (!nonPublic) {
+            denied.record(run.component, { ...rejection, reasonCode: 'STAGING_NOT_ALLOWED', grantable: false });
+            try { await denied.flush(); }
+            catch { console.error('Could not persist staging sandbox denial'); }
+          }
+          throw rpcError(403, 'SANDBOX_PERMISSION_DENIED');
+        }
+      }
+      track(run, socket, grant);
       // RFC 6761 reserves .localhost for loopback; refuse it before any resolver, ours or the proxy's, sees it.
-      if ((isIP(domain) && !isPublicAddress(domain)) || domain === 'localhost' || domain.endsWith('.localhost')) {
+      if (nonPublic) {
         if (!run.staging && current(run).profile?.enabled) {
           denied.record(run.component, { ...rejection, grantable: false, reasonCode: 'NON_PUBLIC_ADDRESS' });
         }
@@ -292,6 +319,30 @@ export async function startSandboxGateway({
     await dashboardOperation(run, req, req.socket, request => dashboard({ ...request, res }), controller.signal);
   }
 
+  async function dashboardUpgrade(run, req, socket, head) {
+    const controller = new AbortController();
+    const disconnect = () => controller.abort();
+    const socketError = () => socket.destroy();
+    socket.once('close', disconnect);
+    socket.on('error', socketError);
+    try {
+      await dashboardOperation(run, req, socket, request => forwardDashboardUpgrade(root, request, head, {
+        ready() {
+          // The lifetime of this tunnel depends only on the STT grant.
+          run.operations.get(socket).streaming = true;
+          socket.off('close', disconnect);
+        },
+        refuse: status => respondDashboardUpgrade(socket, status),
+      }), controller.signal);
+    } catch (error) {
+      respondDashboardUpgrade(socket, error.status ?? 500, error.status ? error.code : 'GATEWAY_ERROR');
+    } finally {
+      socket.off('close', disconnect);
+      // A socket ending with an HTTP error may still emit an error before close.
+      socket.once('close', () => socket.off('error', socketError));
+    }
+  }
+
   function accept(component, socket) {
     const count = socketCounts.get(component) ?? 0;
     if (stopping || sockets >= limits.sockets || count >= limits.perComponent) return false;
@@ -330,10 +381,12 @@ export async function startSandboxGateway({
     const cached = profiles.get(component);
     if (record.staging) {
       const registry = stagingRegistry(root);
-      if (stagingProfileHash(root, record.staging, registry) !== record.profileHash) {
+      const domains = record.stagingDomains === undefined ? [] : record.stagingDomains;
+      if (!Array.isArray(domains) || !domains.every(validDomain) ||
+          stagingProfileHash(root, record.staging, registry, domains) !== record.profileHash) {
         throw rpcError(403, 'SANDBOX_PROFILE_CHANGED');
       }
-      staging = { registry, version: 1, profile: { enabled: true, network: { allowDomains: [registry.hostname] } } };
+      staging = { registry, domains, version: 1, profile: { enabled: true, network: { allowDomains: [registry.hostname, ...domains] } } };
     } else {
       try { profile = await loadPolicy(root, component); }
       catch (error) { if (!recovering) throw error; }
@@ -352,7 +405,13 @@ export async function startSandboxGateway({
       ['egress.sock', makeServer((req, res) => forwardHttp(run, req, res), { admit, connect: (...args) => void connect(run, ...args) })],
     ];
     if (!staging) servers.push(
-      ['dashboard.sock', makeServer((req, res) => rpc(run, req, res), { admit })],
+      ['dashboard.sock', makeServer((req, res) => rpc(run, req, res), {
+        admit,
+        upgrade(req, socket, head) {
+          if (req.headers.upgrade?.toLowerCase() !== 'websocket' || !isSttStreamUpgrade(req)) return socket.destroy();
+          void dashboardUpgrade(run, req, socket, head);
+        },
+      })],
       ['host.sock', makeServer((req, res) => host(run.component, req, res, {
         async admit(grant, action, rejection) {
           track(run, req.socket, grant);

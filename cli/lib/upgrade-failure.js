@@ -19,7 +19,18 @@ export async function notifyComponentUpgradeFailure({
 } = {}) {
   const detail = `${field(name)} (${field(current)} → ${field(latest)}, ${field(code)})`;
   const restored = field(restoredVersion);
-  const message = renderProgramNotice({
+  const switchInterrupted = code === 'SANDBOX_SWITCH_INTERRUPTED';
+  const switchRollbackFailed = code === 'SANDBOX_SWITCH_ROLLBACK_FAILED';
+  const notification = switchInterrupted || switchRollbackFailed ? 'Sandbox switch recovery' : 'Upgrade failure';
+  const switchMessage = `Switch to Sandbox was interrupted for ${field(name)}. The component is back in Host mode.`;
+  const switchFailure = `Switch to Sandbox failed for ${field(name)}, and returning to Host mode also failed. The component may no longer be running and needs attention.`;
+  const message = renderProgramNotice(switchInterrupted ? {
+    en: switchMessage,
+    zh: `组件 ${field(name)} 切换到沙箱被中断，已回到 Host 模式。`,
+  } : switchRollbackFailed ? {
+    en: switchFailure,
+    zh: `组件 ${field(name)} 切换到沙箱失败，回到 Host 模式也失败。组件可能已停止运行，需要处理。`,
+  } : {
     en: `Component upgrade failed for ${detail}.` + (rollback === 'succeeded'
       ? ` Rolled back to ${restored}.` : rollback === 'failed' ? ' Rollback failed.' : ''),
     zh: `组件 ${detail} 升级失败。` + (rollback === 'succeeded'
@@ -36,7 +47,7 @@ export async function notifyComponentUpgradeFailure({
     }
     if (!ownerCovered) {
       ownerStatus = 'Owner notification failed.';
-      log(`Upgrade failure notification to owner failed for ${field(name)}`);
+      log(`${notification} notification to owner failed for ${field(name)}`);
     }
   }
   let outcome = 'No rollback was reported.';
@@ -47,9 +58,10 @@ export async function notifyComponentUpgradeFailure({
     if (rollbackDetail === 'pending') outcome += ' Recovery is pending.';
   }
   const prompt = [
-    `Component upgrade failed for ${detail}. ${outcome}`,
+    switchInterrupted ? switchMessage : switchRollbackFailed ? switchFailure : `Component upgrade failed for ${detail}. ${outcome}`,
     ownerStatus, ownerCovered ? 'Do not repeat this notice to the owner unless asked.' : 'Tell the owner about this failure.',
-    host ? `Inspect the installed version with zylos info ${field(name)}.`
+    switchInterrupted || switchRollbackFailed ? 'Inspect sandbox state with zylos sandbox status.'
+      : host ? `Inspect the installed version with zylos info ${field(name)}.`
       : `Inspect details with zylos sandbox upgrade-status ${field(name)}.`,
   ].join('\n');
   try {
@@ -60,7 +72,7 @@ export async function notifyComponentUpgradeFailure({
   } catch {
     // Receiver errors can include command arguments and private delivery details.
   }
-  log(`Upgrade failure notification to Agent failed for ${field(name)}`);
+  log(`${notification} notification to Agent failed for ${field(name)}`);
 }
 
 export { field as formatUpgradeField };

@@ -13,7 +13,7 @@ const cli = path.resolve(import.meta.dirname, '../cli/zylos.js');
 const offline = { ZYLOS_UPSTREAM_CONFIG: 'https://offline.example.test/profile.json' };
 const originalPayload = 'top\nline 2\nline 3\nline 4\nline 5\nline 6\nbottom\n';
 
-function fixture(t) {
+function fixture(t, { stubSandboxProbe = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loc-up-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -40,7 +40,10 @@ function fixture(t) {
   }
 
   function run(args, expectedStatus = 0, extraEnv = {}) {
-    const result = spawnSync(process.execPath, [cli, ...args], {
+    const preload = stubSandboxProbe
+      ? ['--import', new URL('../cli/lib/__tests__/helpers/mock-sandbox-probe.js', import.meta.url).href]
+      : [];
+    const result = spawnSync(process.execPath, [...preload, cli, ...args], {
       cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 12000, killSignal: 'SIGKILL',
     });
     assert.equal(result.error, undefined, result.error?.message);
@@ -248,4 +251,30 @@ sandbox:
   const noHint = f.upgrade('demo');
   assert.equal(noHint.success, true);
   assert.equal(Object.hasOwn(noHint, 'inferQuotaHint'), false);
+});
+
+// Boundary: Host add publishes command entries before running post-install.
+// Run for changes to Host install PATH, entry publication or hook dispatch.
+// Skip for documentation-only changes or changes restricted to Sandbox execution.
+test('Host post-install resolves the declared command through the newly published entry', t => {
+  const f = fixture(t, { stubSandboxProbe: false });
+  const source = f.source('source', 'demo', '1.0.0');
+  fs.writeFileSync(path.join(source, 'SKILL.md'), [
+    '---', 'name: demo', 'version: 1.0.0', 'bin: {install-fixture-command: command.sh}',
+    'lifecycle:', '  hooks:', '    post-install: post-install.mjs', '---', '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(source, 'command.sh'), '#!/bin/sh\nprintf "component"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(source, 'post-install.mjs'), [
+    'import { execFileSync } from "node:child_process";',
+    'import fs from "node:fs";',
+    'const output = execFileSync("install-fixture-command", { timeout: 5000, encoding: "utf8" });',
+    'fs.writeFileSync(new URL("hook-output", import.meta.url), output);',
+  ].join('\n'));
+  const bin = path.join(path.dirname(source), 'bin');
+  fs.writeFileSync(path.join(bin, 'zylos'),
+    '#!/bin/sh\nexec "' + process.execPath + '" "' + cli + '" "$@"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'install-fixture-command'),
+    '#!/bin/sh\nprintf "downstream"\n', { mode: 0o755 });
+  f.run(['add', source, '--host', '--yes']);
+  assert.equal(fs.readFileSync(f.installed('demo', 'hook-output'), 'utf8'), 'component');
 });

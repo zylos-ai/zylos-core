@@ -6,12 +6,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { describe, it, test } from 'node:test';
 import {serviceRestartFixture} from './helpers/service-restart-fixture.js';
 import { generateManifest, saveMergeBaseline } from '../manifest.js';
 
 const { rollback, step1_stopService, step7_runPostUpgradeHook, step8_startService } = await import('../upgrade.js');
-const { step11_startCoreServices, step12_verifyServices } = await import('../self-upgrade.js');
+const { restartErroredServices, step11_startCoreServices, step12_verifyServices } = await import('../self-upgrade.js');
 
 function makeSkillDir(frontmatter) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upgrade-hook-'));
@@ -115,14 +116,24 @@ function hookUpgrade(t, {
   fs.mkdirSync(pm2Home);
   const onlineDump = JSON.stringify([{ name: 'zylos-example', status: 'online' }, ...(soleService ? [] : [{ name: 'zylos-other', status: 'online' }])]);
   fs.writeFileSync(path.join(pm2Home, 'dump.pm2'), onlineDump);
+  const fixtureEnv = {
+    ZYLOS_DIR: path.join(root, 'home'), PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    ZYLOS_TEST_PM2_LOG: log, ZYLOS_TEST_PM2_STATUS: status, ZYLOS_TEST_INSTALLED: installed,
+    ZYLOS_TEST_FAIL_NEW_RESTART: failNewStart ? '1' : '0', ZYLOS_TEST_START_CREATES_NOTHING: startCreatesNothing ? '1' : '0',
+    ZYLOS_TEST_BASELINE_COMMIT_FAIL: failCommit ? '1' : '0',
+    ZYLOS_TEST_FAIL_NEW_STOP: failNewStop ? '1' : '0', ZYLOS_TEST_FAIL_JLIST: failJlist ? '1' : '0',
+    PM2_HOME: pm2Home, ZYLOS_TEST_PM2_SAVE_FAIL: saveFails ? '1' : '0', ZYLOS_TEST_PM2_OTHER: soleService ? '0' : '1',
+  };
+  const escapedFixtureEnv = JSON.stringify({ ...fixtureEnv, DEPLOYMENT_VALUE: 'before-upgrade' }).replaceAll("'", "'\"'\"'");
   fs.writeFileSync(path.join(bin, 'pm2'), `#!/bin/sh
 if [ "$1" = start ]; then
+  printf '%s\\n' "$DEPLOYMENT_VALUE" >> "$ZYLOS_TEST_PM2_LOG.starts"
   printf 'start %s %s %s %s %s\\n' "$(basename "$2")" "$3" "$4" "$5" "$(sed -n 's/^version: //p' "$ZYLOS_TEST_INSTALLED/SKILL.md")" >> "$ZYLOS_TEST_PM2_LOG"
 else
   printf '%s\\n' "$*" >> "$ZYLOS_TEST_PM2_LOG"
 fi
 new_version() { grep -q 'version: 2.0.0' "$ZYLOS_TEST_INSTALLED/SKILL.md"; }
-entry() { if [ "$3" = jlist ]; then printf '{"name":"%s","pm2_env":{"status":"%s"}}' "$1" "$2"; else printf '{"name":"%s","status":"%s"}' "$1" "$2"; fi; }
+entry() { if [ "$3" = jlist ]; then printf '{"name":"%s","pm2_env":{"status":"%s","env":%s,%s}}' "$1" "$2" '${escapedFixtureEnv}' '${escapedFixtureEnv.slice(1, -1)}'; else printf '{"name":"%s","status":"%s"}' "$1" "$2"; fi; }
 entries() {
   sep=''
   if [ "$(cat "$ZYLOS_TEST_PM2_STATUS")" != absent ]; then entry zylos-example "$(cat "$ZYLOS_TEST_PM2_STATUS")" "$1"; sep=','; fi
@@ -160,14 +171,7 @@ printf 'npm %s\\n' "$(grep '^version:' SKILL.md)" >> "$ZYLOS_TEST_PM2_LOG"
   const before = snapshot();
   const driver = new URL('../../../test/helpers/run-upgrade-driver.mjs', import.meta.url);
   const child = spawnSync(process.execPath, [driver.pathname, 'example', nextSource, '2.0.0'], {
-    env: {
-      ...process.env, ZYLOS_DIR: path.join(root, 'home'), PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-      ZYLOS_TEST_PM2_LOG: log, ZYLOS_TEST_PM2_STATUS: status, ZYLOS_TEST_INSTALLED: installed,
-      ZYLOS_TEST_FAIL_NEW_RESTART: failNewStart ? '1' : '0', ZYLOS_TEST_START_CREATES_NOTHING: startCreatesNothing ? '1' : '0',
-      ZYLOS_TEST_BASELINE_COMMIT_FAIL: failCommit ? '1' : '0',
-      ZYLOS_TEST_FAIL_NEW_STOP: failNewStop ? '1' : '0', ZYLOS_TEST_FAIL_JLIST: failJlist ? '1' : '0',
-      PM2_HOME: pm2Home, ZYLOS_TEST_PM2_SAVE_FAIL: saveFails ? '1' : '0', ZYLOS_TEST_PM2_OTHER: soleService ? '0' : '1',
-    },
+    env: { ...process.env, ...fixtureEnv, DEPLOYMENT_VALUE: 'upgrade-caller' },
     encoding: 'utf8', timeout: 15000,
   });
   assert.equal(child.status, 0, child.stderr);
@@ -176,6 +180,7 @@ printf 'npm %s\\n' "$(grep '^version:' SKILL.md)" >> "$ZYLOS_TEST_PM2_LOG"
   return {
     result: JSON.parse(child.stdout), lines, before, after: snapshot(), status: fs.readFileSync(status, 'utf8').trim(),
     savedList: saved('dump.pm2'),
+    startEnvironments: fs.existsSync(log + '.starts') ? fs.readFileSync(log + '.starts', 'utf8').trimEnd().split('\n') : [],
   };
 }
 
@@ -289,7 +294,7 @@ describe('step8_startService', () => {
         execSync: (command) => {
           commands.push(command);
           return command.startsWith(`${pm2Command} jlist`)
-            ? JSON.stringify([{ name: 'zylos-demo', pm2_env: { status: 'errored' } }])
+            ? JSON.stringify([{ name: 'zylos-demo', pm2_env: { status: 'errored', env: {} } }])
             : '';
         },
         execFileSync: (file, args) => commands.push([file, ...args].join(' ')),
@@ -351,12 +356,13 @@ describe('component service start from ecosystem', () => {
   });
 
   it('fails step 8 and rolls back when PM2 lists no process after starting from the ecosystem', t => {
-    const { result, lines, status } = hookUpgrade(t, { ecosystem: true, startCreatesNothing: true });
+    const { result, lines, status, startEnvironments } = hookUpgrade(t, { ecosystem: true, startCreatesNothing: true });
     assert.equal(result.failedStep, 8);
     assert.match(result.error, /PM2 did not create zylos-example from ecosystem\.config\.cjs/);
     assert.deepEqual(result.rollback.steps.at(-1), { action: 'restart_service', success: true });
     assert.deepEqual(lines.slice(-3), ['start ecosystem.config.cjs --only zylos-example --update-env 1.0.0', 'jlist', 'save']);
     assert.equal(status, 'online');
+    assert.deepEqual(startEnvironments, ['before-upgrade', 'before-upgrade']);
   });
 
   it('starts and restores the service from its own ecosystem when the Core ecosystem throws', t => {
@@ -497,6 +503,96 @@ describe('component upgrade rollback', () => {
 });
 
 describe('step11_startCoreServices', () => {
+  function sandboxRestartFixture(t) {
+    const f = serviceRestartFixture(t);
+    const gateway = 'sandbox-gateway';
+    fs.writeFileSync(f.file, `module.exports = { apps: ${JSON.stringify([
+      { name: 'scheduler', script: f.scripts.scheduler },
+      { name: gateway, script: path.join(f.root, 'gateway-service.js') },
+      { name: 'sample', script: process.execPath, interpreter: 'none',
+        args: [path.join(f.root, 'cli/lib/sandbox/runner.js'),
+          JSON.stringify({ root: f.env.ZYLOS_DIR, name: 'sample', role: 'service' })] },
+    ])} };`);
+    f.j.initialIdentity.ecosystemHash = createHash('sha256').update(fs.readFileSync(f.file)).digest('hex');
+    return {
+      ctx: { journal: f.j, servicesWereRunning: ['scheduler', 'sample'] },
+      deps: {
+        zylosDir: f.env.ZYLOS_DIR,
+        ecosystemPath: f.file,
+        gatewayHealth: async () => ({ status: 200 }),
+      },
+    };
+  }
+
+  it('replaces a sandbox component PM2 record and starts the Core service normally', async t => {
+    const { ctx, deps } = sandboxRestartFixture(t);
+    const calls = [];
+    let checks = 0;
+    const result = await step11_startCoreServices(ctx, {
+      ...deps,
+      restartManagedProcess: (name, options) => calls.push([name, options.replace]),
+      gatewayHealth: async () => {
+        calls.push('health');
+        return { status: ++checks === 1 ? 503 : 200 };
+      },
+      gatewayWait: { sleep: async () => {} },
+      execSync: () => '',
+    });
+    assert.equal(result.status, 'done');
+    assert.deepEqual(calls, [['sandbox-gateway', undefined], 'health', 'health', ['scheduler', undefined], ['sample', true]]);
+  });
+
+  it('keeps all saved services stopped if the gateway does not become ready', async t => {
+    const { ctx, deps } = sandboxRestartFixture(t);
+    const starts = [];
+    let now = 0;
+    const result = await step11_startCoreServices(ctx, {
+      ...deps,
+      restartManagedProcess: name => starts.push(name),
+      gatewayHealth: async () => ({ status: 503 }),
+      gatewayWait: { now: () => now, sleep: async () => { now = 10000; } },
+    });
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /Sandbox gateway did not become ready/);
+    assert.deepEqual(starts, ['sandbox-gateway']);
+  });
+
+  it('replaces an errored sandbox service after migration and saves the successful restart', t => {
+    const { ctx, deps } = sandboxRestartFixture(t);
+    ctx.servicesWereRunning = [];
+    ctx.serviceEcosystemPath = deps.ecosystemPath;
+    ctx.journal.databaseMode = 'migrate';
+    ctx.journal.erroredServices = ['scheduler', 'sample'];
+    ctx.maintenance = { services: () => ['scheduler', 'sample'].map(name => ({ name, status: 'online', pid: 123 })) };
+    const attempts = [], commands = [];
+    const result = restartErroredServices(ctx, {
+      ...deps,
+      restartManagedProcess(name, options) { attempts.push([name, options.replace]); },
+      execSync(command) { commands.push(command); },
+    });
+    assert.equal(result.status, 'done');
+    assert.deepEqual(attempts, [['scheduler', undefined], ['sample', true]]);
+    assert.deepEqual(commands, [`${pm2Command} save 2>/dev/null`]);
+    assert.deepEqual(ctx.journal.serviceWarnings || [], []);
+  });
+
+  it('fails a sandbox component replacement without accepting an online PM2 record', async t => {
+    const { ctx, deps } = sandboxRestartFixture(t);
+    const commands = [];
+    const result = await step11_startCoreServices(ctx, {
+      ...deps,
+      restartManagedProcess(name) {
+        if (name === 'sample') throw new Error('start failed');
+      },
+      execSync(command) {
+        commands.push(command);
+        return JSON.stringify([{ name: 'sample', pm2_env: { status: 'online' } }]);
+      },
+    });
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, 'Failed to restart: sample');
+    assert.deepEqual(commands, []);
+  });
 
   it('fails before saving when activity-monitor restarts without refreshed package-root env', async t => {
     const f=serviceRestartFixture(t,{names:['activity-monitor']});

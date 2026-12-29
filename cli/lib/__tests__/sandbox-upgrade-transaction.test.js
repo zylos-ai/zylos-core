@@ -1,4 +1,8 @@
+import { selectPm2Fixture } from './helpers/pm2-path.js';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,12 +11,13 @@ import { assertComponentAdmission } from '../sandbox/admission.js';
 import { previewComponentProfile, readComponentProfile } from '../sandbox/profile.js';
 import { sandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
 import { drainComponentRuns } from '../sandbox/upgrade-drain.js';
-import { commitComponentUpgrade, recoverComponentUpgrades, waitForUpgradeProbe } from '../sandbox/upgrade-transaction.js';
+import { commitComponentUpgrade, findService, recoverComponentUpgrades, waitForUpgradeProbe } from '../sandbox/upgrade-transaction.js';
 
-function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-upgrade-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const name = 'demo';
+function fixture(t, name = 'demo', root) {
+  if (!root) {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-upgrade-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  }
   const opId = 'test-operation';
   const live = path.join(root, '.claude/skills', name);
   const staged = path.join(root, '.zylos/staging', name + '-' + opId);
@@ -29,7 +34,7 @@ function fixture(t) {
   const events = [];
   const notices = [];
   const deps = {
-    findService: async () => ({ pid: 20 }),
+    findService: async (_root, name) => ({ name, pid: 20, pm2_env: { env: {} } }),
     stopService: async () => { events.push('stop'); },
     startService: async () => { events.push('start'); },
     drain: async () => { events.push('drain'); },
@@ -231,6 +236,218 @@ test('a second recovery pass does not repeat the notice and missing versions use
   assert.deepEqual(f.notices, [{ ...recoveryNotice, current: '?', latest: '?', restoredVersion: '?' }]);
 });
 
+function captureRecoveryAlerts(f) {
+  const alerts = [];
+  f.deps.alert = message => alerts.push(message);
+  f.deps.now = () => 0;
+  return alerts;
+}
+
+const blockedAlert = (name, error) => 'Component upgrade recovery is blocked for ' + name + ': ' + error;
+
+test('recovery retries a broken transaction on every scan and reminds after 24 hours', async t => {
+  const f = fixture(t);
+  fs.mkdirSync(path.dirname(f.marker), { mode: 0o700 });
+  fs.writeFileSync(f.marker, JSON.stringify({ opId: f.options.opId }));
+  const alerts = captureRecoveryAlerts(f);
+  const alert = blockedAlert(f.name, 'Invalid component upgrade path stagingDir');
+  let now = 0;
+  let attempts = 0;
+  f.deps.now = () => now;
+  f.deps.admission = (_root, _name, run) => {
+    attempts++;
+    return run();
+  };
+
+  const dayMs = 86_400_000;
+  const polls = [
+    [0, 1],
+    [5000, 1],
+    [10_000, 1],
+    [dayMs - 1, 1],
+    [dayMs, 2],
+    [dayMs + 5000, 2],
+    [2 * dayMs - 1, 2],
+    [2 * dayMs, 3],
+  ];
+  for (const [index, [time, count]] of polls.entries()) {
+    now = time;
+    await recoverComponentUpgrades(f.root, f.deps);
+    assert.equal(attempts, index + 1, 'recovery attempts at ' + time + ' ms');
+    assert.deepEqual(alerts, Array(count).fill(alert), 'alerts at ' + time + ' ms');
+  }
+});
+
+test('a changed recovery error alerts immediately and repeats are suppressed', async t => {
+  const f = await abandonedUpgrade(t);
+  const alerts = captureRecoveryAlerts(f);
+  const first = blockedAlert(f.name, 'first failure');
+  const second = blockedAlert(f.name, 'second failure');
+  let error = 'first failure';
+  f.deps.drain = async () => { throw new Error(error); };
+
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [first]);
+  error = 'second failure';
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [first, second]);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [first, second]);
+});
+
+test('successful recovery clears the alert for a later failure with the same error', async t => {
+  const f = await abandonedUpgrade(t);
+  const alerts = captureRecoveryAlerts(f);
+  const marker = fs.readFileSync(f.marker);
+  const drain = f.deps.drain;
+  const alert = blockedAlert(f.name, 'unverifiable writer');
+  const fail = async () => { throw new Error('unverifiable writer'); };
+  f.deps.drain = fail;
+
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert]);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert]);
+  f.deps.drain = drain;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.marker), false);
+  assert.equal(fs.existsSync(f.receipt), false);
+  assert.deepEqual(alerts, [alert]);
+
+  fs.writeFileSync(f.marker, marker);
+  f.deps.drain = fail;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert, alert]);
+});
+
+test('an empty scan clears the alert after both recovery records disappear', async t => {
+  const f = fixture(t);
+  const alerts = captureRecoveryAlerts(f);
+  const broken = JSON.stringify({ opId: f.options.opId });
+  const alert = blockedAlert(f.name, 'Invalid component upgrade path stagingDir');
+  fs.mkdirSync(path.dirname(f.marker), { mode: 0o700 });
+  fs.writeFileSync(f.marker, broken);
+  fs.writeFileSync(f.receipt, broken);
+
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert]);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert]);
+  fs.unlinkSync(f.marker);
+  fs.unlinkSync(f.receipt);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert]);
+
+  fs.writeFileSync(f.marker, broken);
+  fs.writeFileSync(f.receipt, broken);
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(alerts, [alert, alert]);
+});
+
+test('two components with restart receipts each alert once for the same restart failure', async t => {
+  const first = fixture(t);
+  const second = fixture(t, 'other', first.root);
+  const alerts = captureRecoveryAlerts(first);
+  const starts = [];
+  first.deps.startService = async (_root, _service, name) => {
+    starts.push(name);
+    throw new Error('PM2 unavailable');
+  };
+  first.deps.reconcile = async () => ({ success: true, action: 'skipped' });
+  first.deps.spawnRun = () => ({});
+  first.deps.probe = async () => {};
+  for (const f of [first, second]) {
+    f.options.serviceScript = 'service.js';
+    assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, first.deps)).status, 'restart_pending');
+    assert.equal(fs.existsSync(f.marker), false);
+    assert.equal(fs.existsSync(f.receipt), true);
+  }
+  alerts.length = 0;
+  starts.length = 0;
+  const expected = [first.name, second.name].map(name => blockedAlert(name, 'PM2 unavailable')).sort();
+
+  for (let round = 0; round < 2; round++) {
+    await recoverComponentUpgrades(first.root, first.deps);
+    assert.deepEqual([...alerts].sort(), expected);
+  }
+  assert.deepEqual(starts.sort(), ['demo', 'demo', 'other', 'other']);
+});
+
+test('skipping a live transaction owner preserves the existing recovery alert', async t => {
+  const f = await abandonedUpgrade(t);
+  const alerts = captureRecoveryAlerts(f);
+  const orphan = fs.readFileSync(f.marker);
+  const { ownerPid } = JSON.parse(orphan);
+  const alert = blockedAlert(f.name, 'unverifiable writer');
+  let attempts = 0;
+  f.deps.drain = async () => {
+    attempts++;
+    throw new Error('unverifiable writer');
+  };
+
+  f.deps.ownerIsLive = () => false;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(attempts, 1);
+  assert.deepEqual(alerts, [alert]);
+
+  // The first recovery claimed the record. Restore its foreign owner so the
+  // next scan takes the live-owner branch.
+  fs.writeFileSync(f.marker, orphan);
+  f.deps.ownerIsLive = txn => txn.ownerPid === ownerPid;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(attempts, 1);
+  assert.deepEqual(fs.readFileSync(f.marker), orphan);
+  assert.deepEqual(alerts, [alert]);
+
+  f.deps.ownerIsLive = () => false;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(attempts, 2);
+  assert.deepEqual(alerts, [alert]);
+});
+
+test('skipping a live restart receipt owner preserves the existing recovery alert', async t => {
+  const f = fixture(t);
+  f.options.serviceScript = 'service.js';
+  f.deps.reconcile = async () => ({ success: true, action: 'skipped' });
+  f.deps.spawnRun = () => ({});
+  f.deps.probe = async () => {};
+  const error = 'PM2 unavailable';
+  f.deps.startService = async () => { throw new Error(error); };
+  assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, f.deps)).status, 'restart_pending');
+  assert.equal(fs.existsSync(f.marker), false);
+
+  const alerts = captureRecoveryAlerts(f);
+  const alert = blockedAlert(f.name, error);
+  let now = 0;
+  let starts = 0;
+  f.deps.now = () => now;
+  f.deps.startService = async () => {
+    starts++;
+    throw new Error(error);
+  };
+  f.deps.ownerIsLive = () => false;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(starts, 1);
+  assert.deepEqual(alerts, [alert]);
+
+  const ownerPid = process.pid + 1;
+  const txn = JSON.parse(fs.readFileSync(f.receipt, 'utf8'));
+  const receipt = JSON.stringify({ ...txn, ownerPid });
+  fs.writeFileSync(f.receipt, receipt);
+  f.deps.ownerIsLive = owner => owner.ownerPid === ownerPid;
+  now += 5_000;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(starts, 1);
+  assert.equal(fs.readFileSync(f.receipt, 'utf8'), receipt);
+  assert.deepEqual(alerts, [alert]);
+
+  f.deps.ownerIsLive = () => false;
+  now += 5_000;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(starts, 2);
+  assert.deepEqual(alerts, [alert]);
+});
+
 test('blocked rollback recovery emits only the existing alert and can notify after it succeeds', async t => {
   const f = await abandonedUpgrade(t);
   f.deps.drain = async () => { throw new Error('unverifiable writer'); };
@@ -287,7 +504,8 @@ test('an interruption after sending and before acknowledging can replay the noti
 test('successful hook and probe hold admissions until ready, then launch the permanent service', async t => {
   const f = fixture(t);
   Object.assign(f.options, { preUpgrade: 'before.js', postUpgrade: 'hook.js', serviceScript: 'service.js' });
-  f.deps.spawnRun = (root, txn, id, script) => {
+  f.deps.spawnRun = (root, txn, id, script, role) => {
+    assert.equal(role, txn.phase === 'probing' ? 'service' : undefined);
     assert.equal(txn.runId, id);
     f.events.push(txn.phase);
     assert.throws(() => assertComponentAdmission(f.root, f.name), { code: 'UPGRADE_IN_PROGRESS' });
@@ -314,6 +532,72 @@ test('successful hook and probe hold admissions until ready, then launch the per
   });
   assert.deepEqual(f.events, ['stop', 'drain', 'pre_upgrade', 'drain', 'post_upgrade', 'probing', 'drain', 'reconcile', 'start']);
   assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('recovery leaves a live owner’s restart receipt alone until the owner exits', async t => {
+  const f = fixture(t);
+  f.options.serviceScript = 'service.js';
+  f.deps.spawnRun = () => ({ closed: Promise.resolve({ code: 0 }) });
+  f.deps.probe = async () => {};
+  f.deps.reconcile = () => ({ success: true, action: 'removed' });
+  f.deps.startService = async () => { throw new Error('Fixture restart failed'); };
+  assert.deepEqual(await commitComponentUpgrade(f.root, f.name, f.options, f.deps), {
+    opId: f.options.opId, status: 'restart_pending',
+  });
+  assert.equal(fs.existsSync(f.marker), false);
+  const txn = JSON.parse(fs.readFileSync(f.receipt, 'utf8'));
+  assert.equal(read(txn.previousDir, 'version'), 'old');
+  txn.ownerPid = process.pid + 1;
+  fs.writeFileSync(f.receipt, JSON.stringify(txn));
+
+  f.events.length = 0;
+  f.deps.startService = async () => { f.events.push('start'); };
+  f.deps.ownerIsLive = owner => owner.ownerPid === txn.ownerPid;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assert.equal(read(txn.previousDir, 'version'), 'old');
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.notices, []);
+
+  f.deps.ownerIsLive = () => false;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.existsSync(f.receipt), false);
+  assert.equal(fs.existsSync(txn.previousDir), false);
+  assert.deepEqual(f.events, ['start']);
+  assert.deepEqual(f.notices, []);
+});
+
+test('upgrade runner receives the service role for the probe and helper roles for hooks', async t => {
+  const f = fixture(t);
+  Object.assign(f.options, { preUpgrade: 'before.js', postUpgrade: 'hook.js', serviceScript: 'service.js' });
+  f.deps.probe = async (_root, _txn, _id, run) => {
+    assert.deepEqual(await run.closed, { code: 0, signal: null });
+  };
+  f.deps.reconcile = () => ({ success: true, action: 'removed' });
+
+  const runnerArgs = [];
+  const spawn = t.mock.method(childProcess, 'spawn', (file, args) => {
+    assert.equal(file, process.execPath);
+    assert.equal(path.basename(args[0]), 'runner.js');
+    const options = JSON.parse(args[1]);
+    runnerArgs.push({ script: options.args[0], role: options.role });
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('exit', 0, null));
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  assert.deepEqual(runnerArgs, [
+    { script: '/zylos/component/before.js', role: 'helper' },
+    { script: '/zylos/component/hook.js', role: 'helper' },
+    { script: '/zylos/component/service.js', role: 'service' },
+  ]);
 });
 
 test('probe grace starts only after the ready-fd record transitions to running', async () => {
@@ -379,10 +663,15 @@ test('previous-boot records are removed without consulting process IDs', async t
   assert.deepEqual(released, [f.record.id]);
 });
 
-test('service restart failure retains a receipt and recovery retries the committed version', async t => {
+test('committed upgrade reports entry write failure and restart recovery rebuilds entries', async t => {
   const f = fixture(t);
   const registry = path.join(f.root, '.zylos/components.json');
   const registration = { version: '1.0.0', enabled: true, repo: 'example/demo' };
+  const other = path.join(f.root, '.claude/skills/other');
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, 'SKILL.md'), '---\nname: other\n---\n');
+  fs.writeFileSync(path.join(f.live, 'SKILL.md'), '---\nname: demo\n---\n');
+  fs.writeFileSync(path.join(f.staged, 'SKILL.md'), '---\nbin: {demo-cli: version}\n---\n');
   fs.writeFileSync(registry, JSON.stringify({ demo: registration, other: { version: '9' } }));
   Object.assign(f.options, {
     version: '1.1.0',
@@ -397,23 +686,103 @@ test('service restart failure retains a receipt and recovery retries the committ
     assert.equal(fs.existsSync(f.marker), true);
   };
   f.deps.startService = async () => { throw new Error('PM2 unavailable'); };
-  assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, f.deps)).status, 'restart_pending');
+  const entry = path.join(f.root, 'bin/demo-cli');
+  const renameSync = fs.renameSync;
+  const rename = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === entry) throw Object.assign(new Error('entry write failed'), { code: 'ENOSPC' });
+    return renameSync(from, to);
+  });
+  const committed = await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+  rename.mock.restore();
+  assert.equal(committed.status, 'restart_pending');
+  assert.equal(committed.commandEntryError?.code, 'BIN_ENTRY_UPDATE_FAILED');
+  assert.deepEqual(committed.commandEntryError.commands, ['demo-cli']);
+  assert.equal(fs.existsSync(entry), false);
   assert.equal(fs.existsSync(f.marker), false);
   const receipt = path.join(path.dirname(f.marker), 'demo.restart');
   assert.equal(fs.existsSync(receipt), true);
   f.deps.startService = async () => { f.events.push('start'); };
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(fs.existsSync(receipt), false);
+  assert.match(fs.readFileSync(entry, 'utf8'), /--declared demo -- demo-cli/);
   assert.deepEqual(f.notices, []);
   assert.equal(f.events.at(-1), 'start');
   const installed = JSON.parse(fs.readFileSync(registry, 'utf8'));
   assert.deepEqual(installed, {
     demo: {
-      ...registration, version: '1.1.0',
+      ...registration, version: '1.1.0', commandBins: { 'demo-cli': 'version' },
       source: { type: 'github-release', repo: 'example/demo', ref: 'v1.1.0', refType: 'tag', commit: 'abc123' },
     },
     other: { version: '9' },
   });
+});
+
+test('gateway recovery reuses an available service environment and falls back only when it is absent', async t => {
+  for (const state of ['old runner', 'new runner', 'absent', 'read failed']) {
+    await t.test(state, async t => {
+      const f = fixture(t);
+      Object.assign(f.options, { serviceScript: 'service.js' });
+      let captured;
+      Object.assign(f.deps, {
+        spawnRun: () => ({}), probe: async () => {},
+        findService: async (_root, name) => ({
+          name, pid: 20, pm2_env: { DEPLOYED: 'before-upgrade', env: {} },
+        }),
+        startService: async (_root, _service, _name, env) => {
+          captured = env.DEPLOYED;
+          throw new Error('Interrupted before receipt cleanup');
+        },
+      });
+      assert.equal((await commitComponentUpgrade(f.root, f.name, f.options, f.deps)).status, 'restart_pending');
+      assert.equal(captured, 'before-upgrade');
+      assert.equal(fs.readFileSync(f.receipt, 'utf8').includes('DEPLOYED'), false);
+      let started;
+      const log = [];
+      if (state === 'absent') {
+        for (const [key, value] of Object.entries({ GATEWAY_ONLY: '1', ZYLOS_SYSTEM_SEND: 'stale' })) {
+          const previous = process.env[key];
+          process.env[key] = value;
+          t.after(() => {
+            if (previous === undefined) delete process.env[key];
+            else process.env[key] = previous;
+          });
+        }
+      }
+      const runnerRow = { name: 'zylos-' + f.name, pm2_env: {
+        args: ['/fixture/cli/lib/sandbox/runner.js', JSON.stringify({ name: f.name, root: f.root, role: 'service' })],
+        DEPLOYED: 'new runner', ZYLOS_COMPONENT: 'stale',
+      } };
+      await recoverComponentUpgrades(f.root, {
+        ...f.deps,
+        findService: async (root, name, component, _run, options) => {
+          if (state === 'read failed') throw Error('Could not read PM2 process list');
+          if (state === 'absent') return;
+          if (state === 'new runner') {
+            return findService(root, name, component, async (_root, command) => {
+              assert.equal(command, 'jlist');
+              return { stdout: JSON.stringify([runnerRow]) };
+            }, options);
+          }
+          const env = { DEPLOYED: state, ZYLOS_COMPONENT: 'stale' };
+          return { name, pm2_env: { ...env, env } };
+        },
+        startService: async (_root, _service, _name, env) => { started = env; },
+        log: line => log.push(line),
+      });
+      assert.equal(fs.existsSync(f.receipt), state === 'read failed');
+      if (state === 'read failed') {
+        assert.equal(started, undefined);
+        assert.match(f.events.at(-1), /Could not read PM2 process list/);
+      } else if (state === 'absent') {
+        assert.equal(started.GATEWAY_ONLY, '1');
+        assert.equal(started.ZYLOS_SYSTEM_SEND, undefined);
+      } else {
+        assert.equal(started.DEPLOYED, state);
+        assert.equal(started.ZYLOS_COMPONENT, undefined);
+      }
+      assert.equal(log.some(line => line.includes('PM2 service record is missing')), state === 'absent');
+    });
+  }
 });
 
 test('a committed restart receipt takes precedence over a leftover admission marker', async t => {
@@ -432,4 +801,179 @@ test('a committed restart receipt takes precedence over a leftover admission mar
   assert.equal(fs.existsSync(f.marker), false);
   assert.equal(fs.existsSync(f.receipt), false);
   assert.deepEqual(f.notices, []);
+});
+
+function switchWithHostCommands(t) {
+  const f = fixture(t);
+  const bin = path.join(f.root, 'bin');
+  fs.mkdirSync(bin);
+  const owned = path.join(bin, 'owned-command');
+  const foreign = path.join(bin, 'foreign-command');
+  const declaration = '---\nbin:\n  owned-command: version\n---\n';
+  fs.writeFileSync(path.join(f.live, 'SKILL.md'), declaration);
+  fs.writeFileSync(path.join(f.staged, 'SKILL.md'), declaration);
+  fs.symlinkSync(path.join(f.live, 'version'), owned);
+  fs.symlinkSync(path.join(f.root, '.claude/skills/another/version'), foreign);
+  const registry = path.join(f.root, '.zylos/components.json');
+  const original = { demo: { version: '1.0.0', bin: { 'owned-command': owned, 'foreign-command': foreign } } };
+  fs.writeFileSync(registry, JSON.stringify(original));
+  Object.assign(f.options, { kind: 'switch', previousServiceName: null });
+  return { ...f, owned, foreign, registry, original };
+}
+
+test('switching to Sandbox converts legacy owned links and preserves unrelated links', async t => {
+  const f = switchWithHostCommands(t);
+  await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+  assert.match(fs.readFileSync(f.owned, 'utf8'), /exec zylos component exec --declared demo -- owned-command/);
+  assert.equal(fs.lstatSync(f.foreign).isSymbolicLink(), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
+});
+
+test('Host-to-Sandbox switch and its rollback retain the environment captured before deleting Host', async t => {
+  for (const rollback of [false, true]) {
+    await t.test(rollback ? 'rollback to Host' : 'start sandbox runner', async t => {
+      const f = switchWithHostCommands(t);
+      const service = 'zylos-demo';
+      Object.assign(f.options, { previousServiceName: service, serviceName: service, serviceScript: 'service.js' });
+      f.options.targetProfile = { ...f.profile, autoUpgrade: false };
+      const inputEnv = { DEPLOYED: 'host', ZYLOS_COMPONENT: 'old', OPENAI_TEST: 'synthetic' };
+      const oldCallerValue = process.env.UPGRADE_CALLER_ONLY;
+      process.env.UPGRADE_CALLER_ONLY = 'synthetic';
+      t.after(() => {
+        if (oldCallerValue === undefined) delete process.env.UPGRADE_CALLER_ONLY;
+        else process.env.UPGRADE_CALLER_ONLY = oldCallerValue;
+      });
+      const pm2 = path.join(f.root, 'pm2-fixture');
+      const startedFile = path.join(f.root, 'start.json');
+      const deletedFile = path.join(f.root, 'deleted');
+      const hostRow = {
+        name: service, pid: 20,
+        pm2_env: { status: 'online', ZYLOS_COMPONENT: f.name },
+      };
+      const originalRow = { ...hostRow, pm2_env: {
+        ...hostRow.pm2_env, ...inputEnv, pm_exec_path: path.join(f.live, 'service.js'),
+      } };
+      // Stop at the sandbox launch boundary so this fixture needs no live runner.
+      fs.writeFileSync(pm2, `#!${process.execPath}
+const fs = require('node:fs');
+const started = ${JSON.stringify(startedFile)};
+const deleted = ${JSON.stringify(deletedFile)};
+const args = process.argv.slice(2);
+if (args[0] === 'jlist') {
+  const original = ${JSON.stringify([originalRow])};
+  const replacement = ${JSON.stringify([hostRow])};
+  console.log(JSON.stringify(fs.existsSync(started) ? replacement : fs.existsSync(deleted) ? [] : original));
+} else if (args[0] === 'delete') {
+  fs.writeFileSync(deleted, '', { flag: 'wx' });
+} else if (args[0] === 'start') {
+  if (!fs.existsSync(deleted)) throw Error('Host registration was not deleted');
+  const { DEPLOYED, ZYLOS_COMPONENT, OPENAI_TEST, UPGRADE_CALLER_ONLY } = process.env;
+  fs.writeFileSync(started, JSON.stringify({ args, DEPLOYED, ZYLOS_COMPONENT, OPENAI_TEST, UPGRADE_CALLER_ONLY }), { flag: 'wx' });
+  if (!${rollback}) process.exitCode = 1;
+} else if (args[0] === 'save' && args[1] === '--force' && ${rollback}) {
+  console.error('Interrupted after deleting the Host record');
+  process.exitCode = 1;
+} else if (args[0] !== 'save' && args[0] !== 'stop') {
+  process.exitCode = 2;
+}
+`, { mode: 0o700 });
+      selectPm2Fixture(pm2);
+      t.after(() => selectPm2Fixture(path.join(f.root, 'missing-pm2')));
+      f.deps.spawnRun = () => ({});
+      f.deps.probe = async () => {};
+      delete f.deps.findService;
+      delete f.deps.stopService;
+      delete f.deps.startService;
+
+      const result = commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+      if (rollback) await assert.rejects(result, /Interrupted after deleting the Host record/);
+      else assert.equal((await result).status, 'restart_pending');
+      const started = JSON.parse(fs.readFileSync(startedFile, 'utf8'));
+      assert.deepEqual(started.args, ['start', path.join(f.root, 'pm2/ecosystem.config.cjs'), '--only', service, '--update-env']);
+      assert.equal(started.DEPLOYED, 'host');
+      assert.equal(started.ZYLOS_COMPONENT, undefined);
+      assert.equal(started.OPENAI_TEST, rollback ? undefined : 'synthetic');
+      assert.equal(started.UPGRADE_CALLER_ONLY, undefined);
+    });
+  }
+});
+
+test('a failure during registry publication rolls the switch back and rebuilds the Host entry', async t => {
+  const f = switchWithHostCommands(t);
+  let injected = false;
+  f.deps.admission = (_root, _name, operation) => {
+    const publishing = fs.existsSync(f.marker) && JSON.parse(fs.readFileSync(f.marker)).phase === 'publishing';
+    const result = operation();
+    if (!injected && publishing) {
+      injected = true;
+      throw new Error('publishing failed');
+    }
+    return result;
+  };
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /publishing failed/);
+  assert.match(fs.readFileSync(f.owned, 'utf8'), /exec zylos component exec --declared demo -- owned-command/);
+  assert.equal(read(f.live, 'version'), 'old');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test('gateway recovery leaves a Host rollback pending when PM2 holds a sandbox runner', async t => {
+  const f = switchWithHostCommands(t);
+  const service = 'zylos-demo';
+  Object.assign(f.options, {
+    previousServiceName: service, serviceName: service, serviceScript: 'service.js',
+    targetProfile: { ...f.profile, autoUpgrade: false },
+  });
+  Object.assign(f.deps, {
+    findService: async () => ({ name: service, pid: 20, pm2_env: { status: 'online', DEPLOYED: 'host' } }),
+    spawnRun: () => ({}), probe: async () => {},
+    deleteHostService: async () => { throw Error('Interrupted after deleting Host'); },
+    startHostService: async () => { throw Error('Interrupted before restarting Host'); },
+  });
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /recovery is pending/);
+  const receipt = fs.readFileSync(f.receipt, 'utf8');
+  const row = { name: service, pm2_env: {
+    args: ['/fixture/cli/lib/sandbox/runner.js', JSON.stringify({ name: f.name, root: f.root, role: 'service' })],
+  } };
+  const calls = [];
+  await recoverComponentUpgrades(f.root, {
+    ...f.deps,
+    findService: (root, serviceName, component, _run, options) =>
+      findService(root, serviceName, component, async (_root, command) => {
+        calls.push(command);
+        return { stdout: JSON.stringify([row]) };
+      }, options),
+    startHostService: async () => { calls.push('start Host'); },
+    startService: async () => { calls.push('start sandbox'); },
+  });
+  assert.deepEqual(calls, ['jlist']);
+  assert.match(f.events.at(-1), /PM2 service name belongs to another process/);
+  assert.equal(fs.readFileSync(f.receipt, 'utf8'), receipt);
+});
+
+test('interrupted publishing rebuilds Host entries and restores registration during recovery', async t => {
+  const f = switchWithHostCommands(t);
+  const baselineAdmission = f.deps.admission ?? ((_root, _name, operation) => operation());
+  let interrupted;
+  f.deps.admission = (root, name, operation) => baselineAdmission(root, name, () => {
+    if (interrupted) throw new Error('coordinator interrupted');
+    const publishing = fs.existsSync(f.marker) && JSON.parse(fs.readFileSync(f.marker)).phase === 'publishing';
+    const result = operation();
+    if (publishing) {
+      interrupted = JSON.parse(fs.readFileSync(f.marker));
+      assert.equal(interrupted.phase, 'publishing');
+      throw new Error('coordinator interrupted');
+    }
+    return result;
+  });
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /recovery is pending/);
+  assert.equal(fs.lstatSync(f.owned).isSymbolicLink(), true);
+  assert.equal(read(f.live, 'version'), 'new');
+  f.deps.admission = baselineAdmission;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.match(fs.readFileSync(f.owned, 'utf8'), /exec zylos component exec --declared demo -- owned-command/);
+  assert.equal(read(f.live, 'version'), 'old');
+  assert.equal(fs.lstatSync(f.foreign).isSymbolicLink(), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
+  assert.equal(fs.existsSync(f.marker), false);
 });

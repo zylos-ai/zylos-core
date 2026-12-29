@@ -54,3 +54,19 @@ test('Doctor recognizes helper overrides outside PATH', t => {
   assert.equal(groups.system.checks.tmux.ok, true);
   assert.equal(groups.system.checks.pm2.ok, true);
 });
+
+test('Doctor JSON reports missing component command entries', t => {
+  const { issues } = diagnose(t, root => {
+    const skill = path.join(root, '.claude/skills/example');
+    fs.mkdirSync(skill, { recursive: true });
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nbin: {example-cli: command}\n---\n');
+    fs.writeFileSync(path.join(skill, 'command'), '');
+    fs.writeFileSync(path.join(root, '.zylos/components.json'), '{"example":{"commandBins":{"example-cli":"command"}},"MyTool":{}}');
+  });
+  assert.deepEqual(issues.find(issue => issue.label === 'Missing component command entry: example-cli'), {
+    id: 'component_command_entry', label: 'Missing component command entry: example-cli',
+    hint: 'The next component operation will rebuild entries.',
+  });
+  assert.equal(issues.find(issue => issue.label.startsWith('Unsupported component name "MyTool"'))?.hint,
+    'Reinstall the component under a supported lowercase name.');
+});

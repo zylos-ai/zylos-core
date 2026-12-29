@@ -21,7 +21,6 @@ for (const dir of [...dirs, path.dirname(config)]) fs.mkdirSync(dir, { recursive
 for (const dir of dirs) fs.writeFileSync(path.join(dir, 'pm2'), '', { mode: 0o755 });
 process.env.PATH = dirs.join(path.delimiter);
 const { toolPath, validateToolPath } = await import('../../../skills/comm-bridge/scripts/tool-paths.js');
-const { linkBins, binWarnings, unlinkBins } = await import('../bin.js');
 assert.equal((await import('../config.js')).BIN_DIR, bin);
 const file = path.join(system, 'pm2');
 test.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -76,21 +75,6 @@ test('explicit setting takes precedence and errors stay visible', async () => {
   assert.equal(good.toolPath('git'), file);
 });
 
-test('bin names, local files and existing records', () => {
-  for (const name of ['../x', 'A', '.hidden', 'pm2', 'tmux', 'git', 'npm', 'ps', 'node', 'zylos', 'bwrap']) {
-    assert.equal(linkBins(skill, { [name]: 'pm2' }), null);
-  }
-  assert.equal(fs.existsSync(path.join(root, 'x')), false);
-  fs.symlinkSync(file, path.join(skill, 'alias'));
-  assert.equal(linkBins(skill, { outside: 'alias' }), null);
-  assert.equal(linkBins(skill, { outside: path.relative(skill, file) }), null);
-  assert.equal(fs.existsSync(path.join(bin, 'outside')), false);
-  const links = linkBins(skill, { 'sample-1': 'pm2' });
-  assert.equal(fs.realpathSync(links['sample-1']), path.join(skill, 'pm2'));
-  assert.deepEqual(binWarnings({ sample: { bin: links } }), []);
-  assert.equal(binWarnings({ sample: { bin: { pm2: path.join(bin, 'pm2') } } }).length, 1);
-});
-
 test('checks directory and file aliases independently and preserves launcher paths', async () => {
   fs.writeFileSync(config, '{}');
   const alias = path.join(home, 'alias');
@@ -105,23 +89,6 @@ test('checks directory and file aliases independently and preserves launcher pat
   assert.equal(tools.toolPath('ps'), path.join(system, 'ps'));
   assert.equal(tools.toolPath('pm2'), file);
   assert.equal(validateToolPath('tool_path_ps', path.join(system, 'ps')), path.join(system, 'ps'));
-});
-
-test('unlink accepts legacy names only inside bin and leaves regular files alone', () => {
-  const old = path.join(bin, 'Old');
-  const outside = path.join(home, 'Old');
-  const nested = path.join(bin, 'nested');
-  fs.mkdirSync(nested);
-  for (const name of [old, outside, path.join(nested, 'Old')]) fs.symlinkSync(file, name);
-  for (const link of [outside, path.join(nested, 'Old')]) {
-    unlinkBins({ Old: link });
-    assert.ok(fs.lstatSync(link).isSymbolicLink());
-  }
-  unlinkBins({ wrong: old, pm2: path.join(bin, 'pm2') });
-  assert.ok(fs.lstatSync(old).isSymbolicLink());
-  assert.ok(fs.lstatSync(path.join(bin, 'pm2')).isFile());
-  unlinkBins({ Old: old });
-  assert.equal(fs.existsSync(old), false);
 });
 
 test('configuration CLI validates, sets and restores automatic selection', async () => {

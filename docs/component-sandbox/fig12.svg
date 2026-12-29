@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 290" role="img" aria-label="Where commands run: commands only enter the running service sandbox; while restarting they wait, when stopped they error, and there is no limit on concurrent commands; dependency installs and hooks use a temporary sandbox" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs><marker id="g9k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker></defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">Where a command runs</text>
+<text x="20" y="52" font-size="13" fill="#57606A">Commands enter the component's long-running service sandbox, not a new one; dependency installs and hooks use temporary sandboxes</text>
+<g font-size="12">
+<rect x="20" y="96" width="180" height="56" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="36" y="120" font-size="13" font-weight="700">agent command / send.js</text><text x="36" y="140" fill="#57606A">Sandbox-mode component</text>
+<rect x="380" y="96" width="180" height="56" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="396" y="120" font-size="14" font-weight="700">Service status</text><text x="396" y="140" fill="#57606A">PM2 record</text>
+<rect x="740" y="80" width="200" height="40" rx="6" fill="#DAFBE1" stroke="#1A7F37"/><text x="756" y="97"><tspan font-weight="700">Running</tspan><tspan x="756" dy="15">enters the service sandbox</tspan></text>
+<rect x="740" y="128" width="200" height="40" rx="6" fill="#fff" stroke="#8C959F"/><text x="756" y="145"><tspan font-weight="700">Restarting</tspan><tspan x="756" dy="15">waits ≤10 s until ready</tspan></text>
+<rect x="740" y="176" width="200" height="40" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="756" y="193"><tspan font-weight="700">Stopped</tspan><tspan x="756" dy="15">error</tspan></text>
+<rect x="260" y="208" width="180" height="56" rx="6" fill="#F5F8FF" stroke="#2F6FEB" stroke-width="1.4" stroke-dasharray="7 4"/>
+<text x="276" y="232" font-size="14" font-weight="700">Temporary sandbox</text><text x="276" y="252" fill="#57606A">Destroyed after use</text>
+<rect x="20" y="208" width="180" height="56" rx="6" fill="#fff" stroke="#8C959F"/>
+<text x="36" y="232" font-size="14" font-weight="700">Install deps / hook</text><text x="36" y="252" fill="#57606A">Started by Core</text>
+</g>
+<g stroke="#1F2328" stroke-width="1.5" fill="none">
+<path d="M200,124 L378,124" marker-end="url(#g9k)"/>
+<path d="M200,236 L258,236" marker-end="url(#g9k)"/>
+<path d="M560,124 L710,124 L710,100 L738,100" marker-end="url(#g9k)"/>
+<path d="M710,124 L710,148 L738,148" marker-end="url(#g9k)"/>
+<path d="M710,148 L710,196 L738,196" marker-end="url(#g9k)"/>
+</g>
+<g font-size="12"><text x="232" y="116">via exec bridge</text></g>
+<text x="740" y="236" font-size="12" fill="#57606A">Never creates a new sandbox;</text><text x="740" y="252" font-size="12" fill="#57606A">there is no --fresh</text><text x="740" y="270" font-size="12" fill="#57606A">No limit on concurrent commands</text>
+</svg>

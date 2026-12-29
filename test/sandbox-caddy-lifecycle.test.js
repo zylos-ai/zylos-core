@@ -39,7 +39,7 @@ test('installing a sandbox component does not publish a route without a grant', 
   const original = site();
   fs.writeFileSync(caddyfile, original);
   const cli = new URL('../cli/zylos.js', import.meta.url);
-  const result = spawnSync(process.execPath, [cli.pathname, 'add', source, '--yes', '--json'], {
+  const result = spawnSync(process.execPath, ['--import', new URL('../cli/lib/__tests__/helpers/mock-sandbox-probe.js', import.meta.url).href, cli.pathname, 'add', source, '--yes', '--json'], {
     env, encoding: 'utf8', timeout: 10000,
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -63,17 +63,23 @@ function reconcileExistingRoute({ name, caddyfile, source, env }) {
 }
 
 for (const invalidProfile of [false, true]) {
-  test(invalidProfile ? 'upgrade removes managed routes when the sandbox profile is unreadable' :
-    'upgrade route reconciliation removes a sandbox route without a grant', t => {
+  test(invalidProfile ? 'upgrade keeps a Host port record without publishing routes when the sandbox profile is unreadable' :
+    'upgrade keeps a Host port record without publishing sandbox routes without a grant', t => {
     const fixture = sandboxCaddyFixture(t);
     if (invalidProfile) fs.writeFileSync(fixture.profileFile, '{');
-    assert.equal(reconcileExistingRoute(fixture).caddy.action, 'removed');
-    assert.equal(inspectCaddyRouteMarkers(fs.readFileSync(fixture.caddyfile, 'utf8'), fixture.name).blocks.length, 0);
+    assert.equal(reconcileExistingRoute(fixture).caddy.action, 'updated');
+    const content = fs.readFileSync(fixture.caddyfile, 'utf8');
+    const { blocks } = inspectCaddyRouteMarkers(content, fixture.name);
+    assert.equal(blocks.length, 1);
+    const lines = blocks[0].lines.join('\n');
+    const record = /^\s*# zylos-host-ports (.+)$/m.exec(lines);
+    assert.ok(record, 'expected a Host port record');
+    assert.deepEqual(JSON.parse(record[1]), { '/example/*': 18081 });
+    assert.doesNotMatch(lines, /^\s*(?:handle|redir|reverse_proxy)\b/m);
   });
 }
 
-test('uninstall closes the authorized public web listener', { timeout: 15000 }, async t => {
-  const { root, name, caddyfile, source, env, profileFile, profile } = sandboxCaddyFixture(t);
+function installPublicWebComponent({ root, name, caddyfile, source, profileFile, profile }) {
   const skillDir = path.join(root, '.claude/skills', name);
   fs.mkdirSync(path.dirname(skillDir), { recursive: true });
   fs.renameSync(source, skillDir);
@@ -83,6 +89,13 @@ test('uninstall closes the authorized public web listener', { timeout: 15000 }, 
   fs.writeFileSync(caddyfile, site(generateManualRouteSnippet(name, [
     { path: '/example/*', type: 'reverse_proxy', target: 'unix/' + listener },
   ])));
+  return listener;
+}
+
+test('uninstall closes the authorized public web listener', { timeout: 15000 }, async t => {
+  const fixture = sandboxCaddyFixture(t);
+  const { root, name, caddyfile, env, profileFile } = fixture;
+  const listener = installPublicWebComponent(fixture);
   const gateway = await startSandboxGateway({ root });
   try {
     assert.equal(fs.lstatSync(listener).isSocket(), true);
@@ -99,4 +112,28 @@ test('uninstall closes the authorized public web listener', { timeout: 15000 }, 
   } finally {
     await gateway.close();
   }
+});
+
+// The idle gateway is deleted from PM2 (the fixture's PM2 lists nothing) and its socket is absent.
+test('uninstall with an idle sandbox gateway records no web route reload failure', { timeout: 15000 }, async t => {
+  const fixture = sandboxCaddyFixture(t);
+  installPublicWebComponent(fixture);
+  const cli = new URL('../cli/zylos.js', import.meta.url);
+  const { stdout } = await promisify(execFile)(process.execPath, [cli.pathname, 'uninstall', fixture.name, '--yes', '--json'], {
+    env: fixture.env, encoding: 'utf8', timeout: 10000,
+  });
+  const output = JSON.parse(stdout);
+  assert.equal(output.success, true);
+  assert.deepEqual(output.steps.filter(step => /reload/i.test(step.action)), []);
+});
+
+test('uninstall with an idle sandbox gateway prints no web route reload warning', { timeout: 15000 }, async t => {
+  const fixture = sandboxCaddyFixture(t);
+  installPublicWebComponent(fixture);
+  const cli = new URL('../cli/zylos.js', import.meta.url);
+  const { stdout, stderr } = await promisify(execFile)(process.execPath, [cli.pathname, 'uninstall', fixture.name, '--yes'], {
+    env: fixture.env, encoding: 'utf8', timeout: 10000,
+  });
+  assert.match(stdout, /uninstalled/);
+  assert.doesNotMatch(stdout + stderr, /Could not reload sandbox web routes/);
 });

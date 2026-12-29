@@ -304,6 +304,24 @@ export function launchProjection(profile) {
   return Object.fromEntries(BOUNDARY_FIELDS.map(field => [field, profile[field]]));
 }
 
+const SYSTEM_PACKAGES_FIELD = 'system_packages';
+
+export function declaredInstallation(frontmatter) {
+  const declaredService = frontmatter?.lifecycle?.service;
+  const service = isPlain(declaredService) && typeof declaredService.entry === 'string' &&
+    declaredService.entry.trim().length > 0 && (declaredService.type === undefined || declaredService.type === 'pm2');
+  const sandboxSection = Object.hasOwn(frontmatter ?? {}, 'sandbox');
+  const sandbox = frontmatter?.sandbox;
+  const packagesDeclared = isPlain(sandbox) && Object.hasOwn(sandbox, SYSTEM_PACKAGES_FIELD);
+  const packages = packagesDeclared ? sandbox[SYSTEM_PACKAGES_FIELD] : null;
+  const packageNames = manager => Array.isArray(packages?.[manager])
+    ? packages[manager].filter(isText)
+    : [];
+  const systemPackages = packagesDeclared ? { apt: packageNames('apt'), pip: packageNames('pip') } : null;
+  const persistentHome = isPlain(sandbox) && sandbox.persistent_home === true;
+  return { service, sandboxSection, systemPackages, persistentHome };
+}
+
 /**
  * The grants a component asks for in its SKILL.md `sandbox:` block (env, domains, dashboard_api, public_web.routes).
  * Only known tier-2 Dashboard API actions are kept; "own_channel" means the component's own channel, its name. Public
@@ -383,4 +401,35 @@ export function deniedGrant(entry, name) {
     return validIdentifier(name) ? { field: 'dashboardApi', value: { action, scope: { channel: name } }, sensitive: known.sensitive } : null;
   }
   return null;
+}
+
+export function lookupDeniedGrant(entries, id, registry) {
+  const entry = entries.find(item => item?.id === id);
+  if (!entry) return { error: 'denied_entry_not_found', status: 404, message: 'This denied request is no longer listed.' };
+  if (entry.grantable !== true) {
+    return { error: 'not_grantable', status: 403, message: 'This request crosses a fixed sandbox boundary and cannot be granted.' };
+  }
+  const name = typeof entry.source === 'string' && entry.source.startsWith('component:') ? entry.source.slice(10) : null;
+  if (!validIdentifier(name) || !Object.hasOwn(registry, name)) {
+    return { error: 'unknown_component', status: 404, message: 'This component is not installed.' };
+  }
+  const grant = deniedGrant(entry, name);
+  if (!grant) return { error: 'grant_unsupported', status: 400, message: 'This kind of request cannot be granted from here.' };
+  return { entry, name, grant };
+}
+
+export function withGrant(profile, grant) {
+  const next = structuredClone(profile);
+  if (grant.field === 'autoUpgrade') {
+    next.autoUpgrade = grant.value;
+    return next;
+  }
+  if (grant.field === 'dashboardApi') {
+    if (!next.dashboardApi.some(item => grantKey(item) === grantKey(grant.value))) next.dashboardApi.push(grant.value);
+    return next;
+  }
+  const [group, key] = grant.field.split('.');
+  const values = next[group][key] ?? [];
+  if (!values.includes(grant.value)) next[group][key] = [...values, grant.value];
+  return next;
 }

@@ -31,25 +31,22 @@ export async function dreamCommand(args) {
   const day = new Date(`${date}T00:00:00Z`);
   day.setUTCDate(day.getUTCDate() - 1);
   const directory = path.join(dreamRunDirectory(ZYLOS_DIR), day.toISOString().slice(0, 10));
-  const lease = dreamLock(ZYLOS_DIR);
-  if (lease.isActive()) {
+  const script = path.join(SKILLS_DIR, 'zylos-memory', 'scripts', 'dream.js');
+  let status;
+  const idle = await dreamLock(ZYLOS_DIR).whileIdle(() => {
+    status = readRunStatus(directory);
+    if (status === 'failed' || status === 'started') {
+      fs.accessSync(script, fs.constants.R_OK);
+      fs.renameSync(directory, `${directory}.retry-${randomUUID()}`);
+    }
+  });
+  if (!idle) {
     console.log('Dream skipped: already running');
     return;
   }
-  const status = readRunStatus(directory);
   if (status === 'ok') {
     console.log('Dream skipped: already succeeded today');
     return;
-  }
-  const script = path.join(SKILLS_DIR, 'zylos-memory', 'scripts', 'dream.js');
-  if (status === 'failed' || status === 'started') {
-    fs.accessSync(script, fs.constants.R_OK);
-    const archive = `${directory}.retry-${randomUUID()}`;
-    if (lease.isActive()) {
-      console.log('Dream skipped: already running');
-      return;
-    }
-    fs.renameSync(directory, archive);
   }
 
   const child = spawn(process.execPath, [script, date], {

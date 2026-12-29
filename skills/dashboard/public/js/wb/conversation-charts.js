@@ -2,11 +2,18 @@ import { element } from './plain-text.js';
 import { formatZoned, instanceZone, zonedInputValue } from './instance-zone.js';
 import { formatDuration } from './duration-format.js';
 import { createChartSeriesStore } from './chart-series-store.js';
+import { spreadLabels } from './chart-end-labels.js';
 
 const seriesStore = createChartSeriesStore();
 
 const colors = ['#35a998', '#e1a33d', '#4f8cf7', '#e06b83', '#aa79e8', '#73859f'];
 const halfDay = 12 * 60 * 60 * 1000;
+// Line end labels: 12px text starts endLabelOffset px right of the last point, whose drawn radius with its ring is
+// endPointRadius; centres of neighbouring labels stay endLabelGap px apart.
+const endLabelOffset = 9, endPointRadius = 4.5, endLabelGap = 15;
+// Room the end labels need right of the plot. With a right-hand y axis it sits between the plot and that axis (as an
+// unseen tick mark of the innermost right axis), not outside the axis where Chart.js would put layout padding.
+const endLabelRoom = new WeakMap();
 
 const dayFormats = new Map();
 
@@ -133,7 +140,9 @@ const valueMarks = {
       else right = Math.max(right, width);
     }
     ctx.restore();
-    chart.options.layout.padding.right = Math.ceil(right);
+    const room = kind === 'line' && chart.options.scales?.y1?.position === 'right' ? Math.ceil(right) : 0;
+    endLabelRoom.set(chart, room);
+    chart.options.layout.padding.right = room ? 0 : Math.ceil(right);
     chart.options.layout.padding.left = Math.ceil(left);
   },
   afterDatasetsDraw(chart, args, presentation) {
@@ -149,13 +158,26 @@ const valueMarks = {
         ctx.strokeStyle = crosshair; ctx.lineWidth = 1;
         ctx.beginPath(); ctx.moveTo(x, chartArea.top); ctx.lineTo(x, chartArea.bottom); ctx.stroke();
       }
-      ctx.font = `600 12px ${font}`; ctx.textAlign = 'left'; ctx.fillStyle = strong;
+      ctx.font = `600 12px ${font}`; ctx.textAlign = 'left'; ctx.fillStyle = strong; ctx.lineWidth = 1;
+      const labels = [];
       chart.data.datasets.forEach((dataset, datasetIndex) => {
         if (!chart.isDatasetVisible(datasetIndex)) return;
         const index = lastPoint(dataset), point = chart.getDatasetMeta(datasetIndex).data[index];
         if (!point || point.skip || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
-        ctx.fillText(format(dataset.data[index].y, dataset.unit), point.x + 9, point.y);
+        labels.push({ text: format(dataset.data[index].y, dataset.unit), x: point.x, y: point.y, color: dataset.borderColor });
       });
+      // Lines that end close together would stack their labels; spread them apart and lead each moved label back.
+      // Leaders go down first so no leader is drawn over another series' label when the lines end at different x.
+      const ys = spreadLabels(labels.map(label => label.y), { gap: endLabelGap, top: chartArea.top, bottom: chartArea.bottom });
+      labels.forEach((label, index) => {
+        const y = ys[index], rise = y - label.y;
+        if (Math.abs(rise) <= 1) return;
+        const run = endLabelOffset - 2, length = Math.hypot(run, rise);
+        ctx.strokeStyle = label.color; ctx.beginPath();
+        ctx.moveTo(label.x + run * endPointRadius / length, label.y + rise * endPointRadius / length);
+        ctx.lineTo(label.x + run, y); ctx.stroke();
+      });
+      labels.forEach((label, index) => ctx.fillText(label.text, label.x + endLabelOffset, ys[index]));
     } else if (kind === 'category') {
       const dataset = chart.data.datasets[0];
       ctx.font = `500 12px ${font}`; ctx.fillStyle = text;
@@ -248,9 +270,18 @@ export function conversationChartConfig(block, { text = '#526170', muted = '#647
     for (const [index, series] of data.series.entries()) {
       const unit = series.unit ?? data.yUnit ?? '', unitIndex = units.indexOf(unit), yAxisID = unitIndex ? 'y' + unitIndex : 'y';
       if (!scales[yAxisID]) {
-        scales[yAxisID] = { ...axis(units.length > 1 ? [data.yLabel, unit].filter(Boolean).join(' · ') : data.yLabel, unit),
-          position: unitIndex % 2 ? 'right' : 'left', stacked, beginAtZero: true };
+        // With several units each tick already names its unit, so a title that would only repeat it is left out;
+        // duration ticks carry no unit and keep it.
+        const title = units.length > 1 ? data.yLabel ? [data.yLabel, unit].filter(Boolean).join(' · ')
+          : data.format?.style === 'duration' ? unit : '' : data.yLabel;
+        scales[yAxisID] = { ...axis(title, unit), position: unitIndex % 2 ? 'right' : 'left', stacked, beginAtZero: true };
         if (unitIndex) scales[yAxisID].grid.drawOnChartArea = false;
+        if (unitIndex === 1 && !category) {
+          // The end labels' room is an unseen tick mark, so the ticks are drawn right of it. Chart.js caps each y axis
+          // at a share of half the width; the room is added to that cap so it never squeezes this axis's ticks.
+          Object.assign(scales.y1.grid, { drawTicks: true, tickColor: 'transparent', tickLength: ({ chart }) => endLabelRoom.get(chart) ?? 0 });
+          scales.y1.beforeFit = scale => { scale.maxWidth += endLabelRoom.get(scale.chart) ?? 0; };
+        }
       }
       const values = new Map(points[index].map(point => [point.categoryKey, point.y]));
       const color = colors[index % colors.length];

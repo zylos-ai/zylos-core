@@ -1,10 +1,53 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { createPm2Control } from '../core-bridge.js';
+import { createCoreSandbox, createPm2Control } from '../core-bridge.js';
 import { createGatewayClient } from '../gateway.js';
+import { upgradeRestartState } from '../../../../../../test/helpers/upgrade-restart-state.js';
+
+test('admission blocks an upgrade that starts before the component lock is acquired', async t => {
+  const zylosDir = await mkdtemp(path.join(os.tmpdir(), 'dashboard-core-bridge-'));
+  t.after(() => rm(zylosDir, { recursive: true, force: true }));
+  const marker = path.join(zylosDir, '.zylos/upgrade/active.json');
+  await mkdir(path.dirname(marker), { recursive: true });
+
+  const core = new URL('../../../../../../cli/lib/', import.meta.url);
+  const admissionModule = new URL('sandbox/admission.js', core);
+  const { assertComponentAdmission } = await import(admissionModule.href);
+  const acquireLock = t.mock.fn((root, name, operation) => {
+    assert.equal(root, zylosDir);
+    assert.equal(name, 'pages');
+    writeFileSync(marker, '{}');
+    return operation();
+  });
+  t.mock.module(admissionModule, {
+    namedExports: { assertComponentAdmission, withComponentAdmission: acquireLock },
+  });
+
+  const sandbox = createCoreSandbox({ zylosDir, coreDirectory: () => core.pathname });
+  await assert.rejects(sandbox.withAdmission('pages', () => assert.fail('Operation began during a Core upgrade')), {
+    code: 'UPGRADE_IN_PROGRESS', phase: 'install',
+  });
+  assert.equal(acquireLock.mock.callCount(), 1);
+});
+
+test('the unassignment subprocess preserves restart details', async t => {
+  const zylosDir = await mkdtemp(path.join(os.tmpdir(), 'dashboard-core-bridge-'));
+  t.after(() => rm(zylosDir, { recursive: true, force: true }));
+  const core = new URL('../../../../../../cli/lib/', import.meta.url);
+  upgradeRestartState(zylosDir);
+  const sandbox = createCoreSandbox({
+    zylosDir, coreDirectory: () => core.pathname, execute: promisify(execFile),
+  });
+  await assert.rejects(sandbox.updateSandboxProfile('pages', { enabled: false }), {
+    code: 'UPGRADE_IN_PROGRESS', phase: 'restart', waiting: 2,
+  });
+});
 
 test('gateway restart delegates startup and readiness to Core', async t => {
   const zylosDir = await mkdtemp(path.join(os.tmpdir(), 'dashboard-core-bridge-'));

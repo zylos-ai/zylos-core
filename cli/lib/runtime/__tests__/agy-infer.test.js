@@ -33,3 +33,15 @@ test('inference rejects a successful terminal event without a string response', 
     usage: { input_tokens: 12, output_tokens: 4 } } };
   assert.throws(() => prepared.decode(JSON.stringify(terminal)), /Invalid inference output/);
 });
+
+test('local inference sign-in uses an API key or the credential files inference copies', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-infer-auth-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { HOME: home };
+  assert.equal(await infer.localSignIn({ env }), 'signed_out');
+  assert.equal(await infer.localSignIn({ env: { ...env, GEMINI_API_KEY: 'synthetic' } }), 'signed_in');
+  const file = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'synthetic');
+  assert.equal(await infer.localSignIn({ env }), 'signed_in');
+});

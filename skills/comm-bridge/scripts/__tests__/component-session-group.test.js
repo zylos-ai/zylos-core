@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { previewComponentProfile } from '../../../../cli/lib/sandbox/profile.js';
 import { queryComponentSessionGroup } from '../c4-component-session-group.js';
 
 function fixture(t, source) {
   for (const key of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR']) assert.ok(process.env[key], `isolated ${key} is required`);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-query-'));
-  const component = path.join(root, 'demo');
+  const skillsDir = path.join(root, '.claude', 'skills');
+  const component = path.join(skillsDir, 'demo');
   const script = path.join(component, 'scripts', 'session-group.js');
   const pidFile = path.join(root, 'child.pid');
   fs.mkdirSync(path.dirname(script), { recursive: true });
@@ -23,8 +25,8 @@ function fixture(t, source) {
     }
     fs.rmSync(root, { recursive: true, force: true });
   });
-  return { root, component, script, pidFile, env,
-    query: endpoint => queryComponentSessionGroup({ component: 'demo', endpoint }, { skillsDir: root, env }).groupName };
+  return { root, skillsDir, component, script, pidFile, env,
+    query: endpoint => queryComponentSessionGroup({ component: 'demo', endpoint }, { skillsDir, env }).groupName };
 }
 
 function failed(reason) {
@@ -72,13 +74,31 @@ test('query times out after five seconds and reaps the child before rejecting', 
 test('query accepts path-safe legacy component names and refuses traversal', t => {
   const f = fixture(t);
   for (const component of ['Demo', 'a'.repeat(33)]) {
-    assert.deepEqual(queryComponentSessionGroup({ component, endpoint: 'address' }, { skillsDir: f.root, env: f.env }), { groupName: null });
-    const directory = path.join(f.root, component, 'scripts');
+    assert.deepEqual(queryComponentSessionGroup({ component, endpoint: 'address' }, { skillsDir: f.skillsDir, env: f.env }), { groupName: null });
+    const directory = path.join(f.skillsDir, component, 'scripts');
     fs.mkdirSync(directory, { recursive: true });
     fs.writeFileSync(path.join(directory, 'session-group.js'), "process.stdout.write('room');");
-    assert.deepEqual(queryComponentSessionGroup({ component, endpoint: 'address' }, { skillsDir: f.root, env: f.env }), { groupName: 'room' });
+    assert.deepEqual(queryComponentSessionGroup({ component, endpoint: 'address' }, { skillsDir: f.skillsDir, env: f.env }), { groupName: 'room' });
   }
   for (const component of ['', '..', '../demo', 'a/b', 'a\\b', 'a\0b']) {
-    assert.throws(() => queryComponentSessionGroup({ component, endpoint: 'address' }, { skillsDir: f.root, env: f.env }), failed(/invalid component/));
+    assert.throws(() => queryComponentSessionGroup({ component, endpoint: 'address' }, { skillsDir: f.skillsDir, env: f.env }), failed(/invalid component/));
   }
+});
+
+test('query refuses a stopped sandbox service without running the script on the host', { timeout: 5000 }, t => {
+  const f = fixture(t);
+  const marker = path.join(f.root, 'ran');
+  fs.writeFileSync(f.script, `import fs from 'node:fs';
+    fs.writeFileSync(${JSON.stringify(marker)}, '');
+    process.stdout.write('room');`);
+  const profiles = path.join(f.root, 'sandbox/profiles/components');
+  fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
+  const { profile } = previewComponentProfile(f.root, 'demo', f.component);
+  fs.writeFileSync(path.join(profiles, 'demo.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
+  const tools = path.join(f.root, 'test-tools');
+  fs.mkdirSync(tools);
+  fs.writeFileSync(path.join(tools, 'pm2'), "#!/bin/sh\nprintf '%s\\n' '[]'\n", { mode: 0o700 });
+  f.env.PATH = tools;
+  assert.throws(() => f.query('address'), failed(/service is not running/i));
+  assert.equal(fs.existsSync(marker), false);
 });

@@ -323,8 +323,11 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
       const changes = detail.changes;
       const changeText = changes && (changes.modified || changes.added || changes.deleted)
         ? t('wb.cs.changes.detail', { modified: changes.modified, added: changes.added, deleted: changes.deleted }) : t('wb.cs.changes.none');
-      const uptime = detail.service?.status === 'online' && Number.isFinite(Number(detail.service.uptimeSince))
-        ? formatDuration(now() - Number(detail.service.uptimeSince), t) : null;
+      // uptimeSince is the ISO start time of an online service (docs/api.md); only a string is parsed, so null or a
+      // number never turns into a date.
+      const since = detail.service?.status === 'online' && typeof detail.service.uptimeSince === 'string'
+        ? Date.parse(detail.service.uptimeSince) : NaN;
+      const uptime = Number.isFinite(since) ? formatDuration(now() - since, t) : null;
       body.append(
         section('wb.cs.detail.install', [['wb.cs.detail.installedAt', dateTime(detail.installedAt)], ['wb.cs.detail.upgradedAt', dateTime(detail.upgradedAt)]]),
         section('wb.cs.detail.deps', [['wb.cs.detail.dependencies', detail.dependencies?.length ? detail.dependencies.join(', ') : null],
@@ -403,7 +406,8 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     cancel.focus();
     return dialog;
   }
-  function closeDialog() { const open = dialog; dialog = null; open?.close(); }
+  // With a dialog handle, closes it only while it is still the open one.
+  function closeDialog(only) { if (only && only !== dialog) return; const open = dialog; dialog = null; open?.close(); }
   const h4 = key => node('h4', t(key));
   // After the hand-over the dialog only reports that the agent has it; nothing waits for the result.
   function handedOver({ ok, cancel, result, content }, answer) {
