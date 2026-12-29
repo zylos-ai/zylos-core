@@ -150,29 +150,32 @@ test('sandbox add stages only approved domains and reports new dependency denial
   assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
 });
 
-test('sandbox add persists HOME for an approved manifest with sandbox support', t => {
-  const { run, zylos, home, installedDependencies } = runComponentAdd(t, 'sandbox:\n');
-  const result = run();
-  assert.equal(result.status, 0, result.stderr);
-  const preview = JSON.parse(result.stdout);
-  assert.equal(preview.approvalRequired, true);
-  assert.deepEqual(preview.install, { sandboxAllowed: true, reason: null });
-  assert.equal(preview.profile.enabled, true);
-  assert.equal(preview.profile.autoUpgrade, false);
-  assert.equal(preview.profile.mount.persistentHome, true);
-  assert.match(preview.approvalDigest, /^[a-f0-9]{64}$/);
-  assert.equal(installedDependencies(), false);
-  assert.equal(fs.existsSync(path.join(zylos, '.claude')), false);
-  assert.equal(fs.existsSync(path.join(home, '.npm')), false);
-  assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
+for (const persistentHome of [true, false]) {
+  test(`sandbox add sets persistent HOME to ${persistentHome} in the preview and saved profile`, t => {
+    const sandbox = persistentHome ? 'sandbox:\n  persistent_home: true\n' : 'sandbox:\n';
+    const { run, zylos, home, installedDependencies } = runComponentAdd(t, sandbox);
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    const preview = JSON.parse(result.stdout);
+    assert.equal(preview.approvalRequired, true);
+    assert.deepEqual(preview.install, { sandboxAllowed: true, reason: null });
+    assert.equal(preview.profile.enabled, true);
+    assert.equal(preview.profile.autoUpgrade, false);
+    assert.equal(preview.profile.mount.persistentHome, persistentHome);
+    assert.match(preview.approvalDigest, /^[a-f0-9]{64}$/);
+    assert.equal(installedDependencies(), false);
+    assert.equal(fs.existsSync(path.join(zylos, '.claude')), false);
+    assert.equal(fs.existsSync(path.join(home, '.npm')), false);
+    assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
 
-  const install = run('--approve-sandbox', preview.approvalDigest);
-  assert.equal(install.status, 0, install.stderr + install.stdout);
-  assert.equal(JSON.parse(install.stdout).success, true);
-  assert.equal(installedDependencies(), true);
-  const profile = JSON.parse(fs.readFileSync(path.join(zylos, 'sandbox/profiles/components/preview-test.json')));
-  assert.equal(profile.mount.persistentHome, true);
-});
+    const install = run('--approve-sandbox', preview.approvalDigest);
+    assert.equal(install.status, 0, install.stderr + install.stdout);
+    assert.equal(JSON.parse(install.stdout).success, true);
+    assert.equal(installedDependencies(), true);
+    const profile = JSON.parse(fs.readFileSync(path.join(zylos, 'sandbox/profiles/components/preview-test.json')));
+    assert.equal(profile.mount.persistentHome, persistentHome);
+  });
+}
 
 const sandboxDeclaration = 'sandbox:\n';
 test('staged Sandbox JSON installation runs and reports both hooks without required configuration', t => {
@@ -455,12 +458,13 @@ for (const [mode, host, decline] of [
   ['sandbox', false, []],
 ]) {
   test(`staged reinstall replaces the retained uninstall profile in ${mode} mode`, t => {
-    const { run, zylos } = runComponentAdd(t, permissionDeclaration, undefined, { host });
+    const { run, zylos } = runComponentAdd(t, permissionDeclaration + (host ? '  persistent_home: true\n' : ''), undefined, { host });
     const file = path.join(zylos, profilePath);
     for (const directory of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
       fs.mkdirSync(path.join(zylos, directory), { mode: 0o700 });
     }
     const leftover = { ...defaultProfile('preview-test'), enabled: true, autoUpgrade: true };
+    leftover.mount.persistentHome = true;
     fs.writeFileSync(file, JSON.stringify(leftover), { mode: 0o600 });
     const preview = output(run('--check', ...decline));
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), leftover);
@@ -468,6 +472,7 @@ for (const [mode, host, decline] of [
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), preview.profile);
     assert.equal(preview.profile.enabled, !host);
     assert.equal(preview.profile.autoUpgrade, false);
+    assert.equal(preview.profile.mount.persistentHome, false);
     if (host) {
       const grants = output(run('--inspect-host-grants')).dashboardApi;
       assert.deepEqual(grants, decline.length
@@ -483,6 +488,7 @@ test('failed staged host npm install restores the retained profile byte for byte
     fs.mkdirSync(path.join(zylos, directory), { mode: 0o700 });
   }
   const leftover = { ...defaultProfile('preview-test'), enabled: true, autoUpgrade: true };
+  leftover.mount.persistentHome = true;
   const original = Buffer.from(JSON.stringify(leftover, null, '\t') + '\r\n');
   fs.writeFileSync(file, original, { mode: 0o600 });
   const registry = path.join(zylos, '.zylos/components.json');

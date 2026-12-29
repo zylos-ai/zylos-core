@@ -65,7 +65,7 @@ export function previewSandboxSwitch(root, name, {
 
   const { targetProfile } = applyPermissions(root, name, current, selected);
   targetProfile.enabled = true;
-  targetProfile.mount.persistentHome = true;
+  targetProfile.mount.persistentHome ||= preview.manifest.persistentHome;
   const sourceTreeSha256 = hashComponentSourceTree(directory);
   const targetProfileHash = hashUpgradeProfile(targetProfile);
   const currentProfileHash = stored ? hashUpgradeProfile(stored) : null;

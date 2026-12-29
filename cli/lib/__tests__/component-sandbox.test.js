@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse as parseDotenv } from 'dotenv';
-import { isSensitiveMount } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { declaredInstallation, isSensitiveMount } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { componentShareDirectory } from '../sandbox/share.js';
 import { componentMountArgs } from '../sandbox/mounts.js';
 import { probeSandboxSupport } from '../sandbox/probe.js';
@@ -22,6 +22,14 @@ import { startSandboxGateway } from '../sandbox/host-gateway.js';
 import { gatewayRequest } from '../sandbox/gateway-client.js';
 import { listen } from '../sandbox/gateway-http.js';
 import { findService } from '../sandbox/upgrade-transaction.js';
+
+test('persistent HOME requires a boolean opt-in in the sandbox manifest', () => {
+  for (const sandbox of [{ persistent_home: true }, { persistent_home: 'true' },
+    { persistent_home: 1 }, {}, undefined, 'true', true, [true]]) {
+    assert.equal(declaredInstallation({ sandbox }).persistentHome, sandbox?.persistent_home === true);
+  }
+  assert.equal(declaredInstallation({}).persistentHome, false);
+});
 
 function fixture(t) {
   // Sandbox instance roots cannot live under the sandbox's /dev mount.
@@ -134,7 +142,8 @@ test('component claims are previewed without granting requested Dashboard or con
 });
 
 test('profile preview and host grants do not probe sandbox support', t => {
-  const root = fixture(t);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-preview-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'SKILL.md'), '---\nname: sample\nlifecycle:\n  service:\n    entry: service.js\nsandbox:\n---\n');
   const probeModule = new URL('../sandbox/probe.js', import.meta.url).href;
   const profileModule = new URL('../sandbox/profile.js', import.meta.url).href;
@@ -150,7 +159,7 @@ test('profile preview and host grants do not probe sandbox support', t => {
     const { hostComponentGrants } = await import(${JSON.stringify(hostModule)});
     const root = process.env.ZYLOS_DIR;
     const preview = previewComponentProfile(root, 'sample', root);
-    assert.deepEqual(preview.manifest, { service: true, sandboxSection: true, systemPackages: null });
+    assert.deepEqual(preview.manifest, { service: true, sandboxSection: true, systemPackages: null, persistentHome: false });
     assert.equal(preview.profile.enabled, false);
     assert.deepEqual(hostComponentGrants({ name: 'sample', skillDir: root, profile: null }, { root }),
       { dashboardApi: [{ action: 'instance.read' }], autoUpgrade: false });

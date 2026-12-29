@@ -84,7 +84,7 @@ Skill-type components' scripts are run directly by the agent, so they fall into 
 | ③ Enforcement points are outside the sandbox | The runner, gateway, and exec bridge all run on the host; nothing inside the sandbox can read or write the profile | The party being checked cannot change the rules it is checked against |
 | ④ Permissions follow the component | When the agent calls a Sandbox component through `zylos component exec`, the command enters that component's sandbox and uses its profile | The agent itself has broad permissions; component code must not run under the agent's identity. What the agent can do through a Sandbox component's exec = what the user granted the component; running its files directly on the host is not covered (7.2) |
 | ⑤ Network by domain, decided on the host | The sandbox has no routes and no DNS; requests go through the proxy to the gateway; the gateway checks the domain, resolves it on the host, and connects only to public addresses | Authors and users only know domain names; resolving on the host prevents an allowed domain from pointing into the internal network |
-| ⑥ Processes are ephemeral, state is persistent | A sandbox can be destroyed and rebuilt at any time; code, dependencies, data, and HOME all live in host directories | Restarts, upgrades, and deleting temporary sandboxes after use never lose logins or data |
+| ⑥ Processes are ephemeral, state is persistent | A sandbox can be destroyed and rebuilt at any time; code, dependencies, and data live in host directories, and so does HOME for components that declare `persistent_home` | Restarts, upgrades, and deleting temporary sandboxes after use never lose data, or logins kept in a persistent HOME |
 | ⑦ Keep the complexity in Core | The agent has only two rules (see the top); commands are written the same way in both modes, except that a Sandbox component's script run by path uses the in-sandbox path (7.2); mounting, path translation, and validation are all done by Core | The agent may be Claude Code or Codex, and fewer rules mean fewer mistakes; commands listed under `bin` in component docs do not need to change (a script run by path needs the in-sandbox path, 7.2) |
 
 ![](component-sandbox/fig05.svg)
@@ -129,6 +129,7 @@ Each sandbox is a bwrap process tree: separate user, PID, network, IPC, and UTS 
 bin:
   lark-cli: node_modules/@larksuite/cli/scripts/run.js   # installed with the component, not via npm -g
 sandbox:                         # service-type components with this section (even empty) install into the sandbox by default
+  persistent_home: true          # lark-cli keeps its user login in HOME
   env: [LARK_APP_ID, LARK_APP_SECRET]
   domains:
     - open.larksuite.com
@@ -141,7 +142,8 @@ sandbox:                         # service-type components with this section (ev
 |---|---|---|---|
 | env | `.env` variables passed into the sandbox; all others are invisible | Runner | Not restricted |
 | domains | Outbound domains; `*.example.com` is supported; a bare `*` is highlighted on the card | Gateway | Not restricted |
-| dashboard_api | Dashboard APIs that may be called; per-channel APIs are limited to this component's channel. Sensitive and highly sensitive items need a second confirmation; `terminal.control` is never granted | Gateway | Enforced |
+| dashboard_api | Dashboard APIs that may be called; per-channel APIs are limited to this component's channel. The Dashboard card asks for a second confirmation of sensitive and highly sensitive items; the CLI preview marks them `sensitive` and selects them by default, and `--yes` or `--approve` grants every item not removed with `--decline`; `terminal.control` is never granted | Gateway | Applied by the component's self-reported name; not a security boundary |
+| persistent_home | `true` asks for a HOME (`/home/component`) kept across runs, stored in the component's data directory; by default HOME is memory-backed and lost when the sandbox exits (when it is turned on or off: below). Not a permission item, so it is not on the confirmation card | Runner | No effect |
 | public_web.routes | Inbound paths, such as `/lark/webhook`; only registered paths are forwarded | Gateway + Caddy | Same as today |
 
 When a component switches to sandbox mode, its managed Caddy route block includes a `# zylos-host-ports` comment with its Host ports. Keep this comment so Core can restore the ports on return to Host mode. With public web access disabled, the block may contain only this comment. For components switched to sandbox mode before this fix, switching back uses the manifest defaults. If an old public web socket block remains, Core prompts you to set custom ports again. If public web was disabled and the block was removed, Core uses the defaults silently.
@@ -150,8 +152,8 @@ In sandbox mode, public web requests use the port in this comment, or the manife
 
 The lark-cli npm package downloads native binaries from `github.com`, `objects.githubusercontent.com`, and `registry.npmmirror.com` in its postinstall; the temporary sandbox that installs dependencies allows only the npm registry Core provides and the domains approved in the profile (`host-gateway.js`). One of two approaches will be chosen in the lark component PR: declare these download domains in the manifest and allow them at install time; or bundle the binaries into the release package when the component is published.
 
-- **Default install mode**: no declaration field. If all three conditions hold, the component installs into the sandbox by default; if any one is missing, it installs on the host: the environment supports the sandbox; the component is service-type (SKILL.md has `lifecycle.service`); SKILL.md has a `sandbox` section, even an empty one. Components that declare system software also install on the host. Components that declare `provides` (providers) also install on the host. `zylos add` with no flags uses the default mode; `--host` forces host, `--sandbox` forces sandbox (with an error if the component is not eligible), and the two cannot be given together; when the default is sandbox, `--yes` means accepting the permissions checked by default. The Dashboard host-to-sandbox switch uses the same check.
-- **No field for HOME**: a sandboxed component's HOME is persistent by default (like Flatpak's `~/.var/app/<id>`); the user can turn this off in the Dashboard (4.2).
+- **Default install mode**: no declaration field. If all three conditions hold, the component installs into the sandbox by default; if any one is missing, it installs on the host: the environment supports the sandbox; the component is service-type (SKILL.md has `lifecycle.service`); SKILL.md has a `sandbox` section, even an empty one. Components that declare system software (`sandbox.system_packages`, even an empty one) also install on the host. Components that declare `provides` (providers) also install on the host. `zylos add` with no flags uses the default mode; `--host` forces host, `--sandbox` forces sandbox (with an error if the component is not eligible), and the two cannot be given together; when the default is sandbox, `--yes` means accepting the permissions checked by default. The Dashboard host-to-sandbox switch uses the same check.
+- **HOME is temporary by default**: declare `persistent_home: true` when the component, or a CLI it runs, keeps login state or config in HOME. Installing into the sandbox and switching to the sandbox turn it on when the manifest declares it (a switch also keeps it on if the owner already turned it on); an upgrade whose new version declares it turns it on, and an upgrade never turns it off. The owner can turn it on or off per component in the Dashboard (4.2).
 - **Only the user can set**: extra mounted directories (4.6), cross-channel messaging, auto-upgrade. These are set in the Dashboard, not on the card.
 - **What authors need to change**: put the CLI in `package.json` dependencies instead of `npm -g`; make install scripts non-interactive. Commands listed under `bin` in component docs do not change; a script the docs run by path is passed to exec as `/zylos/component/<path>` in Sandbox mode (7.2).
 
@@ -226,7 +228,7 @@ zylos component exec lark -- lark-cli drive +download --file-token <token> --out
 | Several commands at once | Service sandbox | No limit, no queue; for resource limits see #2077 |
 
 - **Not done**: paths in arguments are not recognized, nothing is copied in or out, commands are not rewritten.
-- **Output**: the command's output and exit code are returned as-is and treated as data, not as instructions. Core's own messages are written to stderr on a separate line prefixed with `zylos-exec:`. In Sandbox mode, when a command exits with a non-zero code, one fixed hint line is appended: `zylos-exec: Put input files in <shared directory> and pass only their filenames.` The hint is not added for exit codes 69 and 75, which exec uses when it refuses or cannot start a command (a command that itself exits with 69 or 75 gets no hint either), or when the host-side service bridge child process (`service-exec.js`) that exec starts is itself ended by a signal. A command killed by a signal inside the sandbox reports 128 + the signal number and does get the hint. Host commands that exit nonzero also get a hint on stderr to put files in the shared directory and pass only their filenames. Core does not parse command output or judge why it failed.
+- **Output**: the command's output and exit code are returned as-is and treated as data, not as instructions. Core's own messages are written to stderr on a separate line prefixed with `zylos-exec:`. In Sandbox mode, when a command exits with a non-zero code, one fixed hint line is appended: `zylos-exec: Put input files in <shared directory> and pass only their filenames.` The hint is not added for exit codes 69 and 75, which exec uses when it refuses or cannot start a command (a command that itself exits with 69 or 75 gets no hint either), or when the host-side service bridge child process (`service-exec.js`) that exec starts is itself ended by a signal. A command killed by a signal inside the sandbox reports 128 + the signal number and does get the hint. In Host mode, a command that exits nonzero, is ended by a signal, or cannot be started also gets a hint on stderr to put files in the shared directory and pass only their filenames. Core does not parse command output or judge why it failed.
 - **Component commands in Sandbox mode**: if the command name is listed under `bin` in SKILL.md, exec maps it to that file inside the sandbox (`/zylos/component/<path>`) and runs it directly through its first line (shebang); exec makes the file executable first if needed. Other command names are looked up on the sandbox `PATH`.
 - **Direct component commands**: Core generates an entry in its bin directory for valid commands declared by installed components in either mode. The entry checks the committed declarations before dispatch. If several components declare the name, the entry refuses to run and prints an explicit exec template for each provider without copying the arguments. Use `zylos component exec <name> -- <command>` to select a provider.
 - **Bridge**: the service sandbox listens on its own `exec.sock` (0600, no cross-component access; from #2043). Commands from `zylos component exec` run in the shared directory; C4 sends (`send.js`) use the same socket and run in the component directory, `/zylos/component`.
@@ -257,27 +259,27 @@ The sandbox is a filesystem built up from nothing: apart from the directories th
 | `/zylos/entry.mjs` (hook sandboxes also get `/zylos/hook-entry.mjs`) | Core's entry script | Read-only | Starts the service and commands inside the sandbox | — |
 | `/zylos/component` | `~/zylos/.claude/skills/<component>/` | Read-only | Component code and dependencies. A symlink `/zylos/.claude/skills/<component>` also points to it | Only the installer (outside the sandbox) |
 | `/zylos/data` | `~/zylos/components/<component>/` | Writable | The component's config, databases, logs, `media/`. A symlink `/zylos/components/<component>` also points to it | Component |
-| `/home/component` | `~/zylos/components/<component>/sandbox-home/` | Writable | CLI login tokens, config, cache. Persistent by default; if the user turns that off, it becomes a memory-backed disk that is lost when the sandbox exits | Component |
+| `/home/component` | `~/zylos/components/<component>/sandbox-home/` | Writable | CLI login tokens, config, cache. Persistent when persistent HOME is on for the component (3.3); otherwise a memory-backed disk that is lost when the sandbox exits | Component |
 | `~/zylos/workspace/share/<component>/` (original host path) | Same path | Writable | File exchange between the agent and the component (4.3); exec's working directory | Agent and component |
 | `/tmp` | Memory-backed disk | Writable | Private temporary files, lost when the sandbox exits; a service sandbox's /tmp has the same lifetime as the service | Component |
 | `/zylos/.claude/skills/comm-bridge/scripts/*` | Core's built-in C4 client | Read-only | Commands such as `c4-send` are replaced by the client inside the sandbox, sending and receiving through the gateway, only as this component | — |
 | `/zylos/sock` | This sandbox's socket directory | Read-only | Unix sockets for reaching the gateway and the exec bridge (`exec.sock`) | Core |
 | `/zylos/.env`, `/zylos/environment.json` | Generated by the runner from the profile | Read-only | Contains only approved variables; not the host's `.env` | Core |
 
-Environment variables: the variables listed in `env`, the proxy variables, `PATH`, `HOME=/home/component`, `ZYLOS_DIR=/zylos`, `ZYLOS_COMPONENT`, `ZYLOS_SKILL_DIR`, `ZYLOS_DATA_DIR`. Which approved `.env` variables a sandbox gets depends on what runs in it:
+Environment variables: the variables listed in `env`; the proxy variables `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` (and their lowercase forms), all pointing at the gateway, plus `NO_PROXY`/`no_proxy` (`localhost,127.0.0.1`) and `NODE_USE_ENV_PROXY=1`; `PATH`, `HOME=/home/component`, `ZYLOS_DIR=/zylos`, `ZYLOS_COMPONENT`, `ZYLOS_SKILL_DIR`, `ZYLOS_DATA_DIR`. Which approved `.env` variables a sandbox gets depends on what runs in it:
 
 | What runs | Approved variables |
 |---|---|
 | Installing dependencies (npm install in the staging directory) | None |
 | C4 hooks (hook scripts a component declares and the user approves, such as `session_start` and `before_send`; Core runs them) | None |
 | The service, and commands run through exec | The approved variables as of when the service started |
-| Lifecycle scripts (configure, post-install, pre-upgrade, post-upgrade) | The approved variables as of when the script starts |
+| Lifecycle scripts (configure, post-install, pre-upgrade, post-upgrade, rollback, pre-uninstall) | The approved variables as of when the script starts |
 
 When a sandbox starts, the runner takes each approved value from the host's `.env`, and falls back to the environment the runner itself inherited. A value missing from both is absent, for example one the user has not yet approved or filled in during a first install; scripts must handle a missing value. Commands run through exec share the service's values; a changed value takes effect after the service restarts.
 
 **Why the layout matches the host**: component code commonly builds paths as `$ZYLOS_DIR/components/<component>/…` and `$ZYLOS_DIR/.claude/skills/<component>/…`. Inside the sandbox `ZYLOS_DIR` is set to `/zylos`, and two symlinks point these two paths at the code and data directories, so components do not need to change paths for the sandbox.
 
-**HOME lives under the data directory**: this way login state travels with the component and is cleaned up together on uninstall; the cost is one extra `sandbox-home/` in the data directory, which the component can also see at `/zylos/data/sandbox-home` (same data, no extra permission). Current code defaults to a memory-backed disk and needs `persistentHome` to persist; the implementation will change the default to persistent.
+**HOME lives under the data directory**: this way login state travels with the component and is cleaned up together on uninstall; the cost is one extra `sandbox-home/` in the data directory, which the component can also see at `/zylos/data/sandbox-home` (same data, no extra permission). HOME is kept only when persistent HOME is on for the component (`persistentHome` in the profile; 3.3 says when it is turned on); otherwise it is a memory-backed disk that is lost when the sandbox exits, and no `sandbox-home/` is created.
 
 ### 4.3 Shared directory: file exchange between the agent and a component
 
@@ -330,7 +332,7 @@ The host's `.env` (only approved variables are passed), memory, the C4 database,
 ### 4.6 Other mount cases
 
 - **Installing dependencies**: the temporary sandbox mounts only the staging directory (`~/zylos/.zylos/staging/…`, writable, used as the working directory); HOME and the npm cache live in /tmp; npm connects only to the registry Core provides and the domains approved in the profile; the data directory, HOME, and shared directory are not mounted, and no `.env` variables are given. After install the whole directory is renamed to become the code directory.
-- **Lifecycle scripts** (configure, post-install, pre-upgrade, post-upgrade): temporary sandbox, same mounts as the service sandbox, and the approved variables as of when the script starts (4.2).
+- **Lifecycle scripts** (configure, post-install, pre-upgrade, post-upgrade, rollback, pre-uninstall): temporary sandbox, same mounts as the service sandbox, and the approved variables as of when the script starts (4.2).
 - **C4 hooks**: temporary sandbox, same mounts as the service sandbox, no `.env` variables.
 - **Extra directories added by the user** (Dashboard; components cannot request them): mounted at the original host path; only canonical paths are accepted; writable mounts cannot overlap the component's code, Core's package directory, or `ZYLOS_DIR`; Core's control directories (comms, scheduler, Dashboard, sandbox, sockets, etc.), `~/.pm2`, `docker.sock`, and `/run/user/<uid>` can never be mounted.
 
@@ -365,14 +367,14 @@ The install card defaults to sandbox with every item checked by default; uncheck
 >
 > ☑ Access open.larksuite.com, \*.larksuite.com<br>
 > ☑ Read environment variables LARK_APP_ID, LARK_APP_SECRET<br>
-> ☑ Read session groups of its own channel through the Dashboard (sensitive, requires a second confirmation)<br>
+> ☑ Read session groups of its own channel through the Dashboard (sensitive; the Dashboard card asks for a second confirmation)<br>
 > ☑ Receive external requests: &lt;our domain&gt;/lark/webhook
 >
 > Once approved, the agent can also use these permissions through lark.
 
 | Scenario | User side | System side |
 |---|---|---|
-| Login | Receives an authorization link, authorizes in the browser, then replies | The login command returns the link and exits; after authorization it runs once more to complete login; the token is stored in the persistent HOME |
+| Login | Receives an authorization link, authorizes in the browser, then replies | The login command returns the link and exits; after authorization it runs once more to complete login; the token is stored in HOME, which lark keeps by declaring `persistent_home: true` |
 | Day-to-day use | Just asks, e.g. "today's schedule" | The agent calls lark-cli via exec |
 | Blocked at runtime | "lark is requesting access to open.feishu.cn. Allow?" | The gateway refuses and logs it; after consent it is written to the profile |
 | Upgrade | Confirms only new permissions | The old version keeps running until confirmed; approved items are not revoked |
@@ -409,7 +411,7 @@ No code, so the sandbox does not apply.
 
 **Core**:
 
-1. Manifest: default install mode decided by "environment supports it + service type + has a `sandbox` section", with no declaration field; reserve a field for system software; HOME persistent by default
+1. Manifest: default install mode decided by "environment supports it + service type + has a `sandbox` section", with no declaration field; reserve a field for system software; HOME temporary by default, and the manifest can declare `persistent_home`
 2. Install: confirm each item, write the checked subset to the profile; a bare `*` gets a separate warning
 3. Network: allow manifest domains when installing dependencies; a command to allow blocked domains
 4. Upgrade: ask only about new items, never revoke approved ones; also list new permissions for Host mode components
@@ -440,7 +442,7 @@ No code, so the sandbox does not apply.
 **Not covered**:
 
 - Abuse of approved permissions, such as sending data out through an allowed domain (7.7)
-- Host mode components (only Dashboard authorization is enforced, noted on the card), Skill-type components (7.3)
+- Host mode components (Dashboard authorization is applied by the component's self-reported name and is not a security boundary, noted on the card), Skill-type components (7.3)
 - The agent running component code directly without exec, including when the component's own docs lead it to; Dashboard running telegram's `scripts/topics.js` on the host (7.2)
 - A component placing symlinks in a writable directory, which the agent follows and reads or writes host files through (7.1)
 - Kernel or bwrap vulnerabilities (isolation level same as Flatpak); creating new namespaces inside the sandbox (7.6)
@@ -605,7 +607,7 @@ Sources: [Flatpak](https://docs.flatpak.org/en/latest/sandbox-permissions.html) 
 | File exchange | One `share/<component>/` per component, same path, used by exec as the working directory; arguments are not inspected, nothing is copied; no cleanup in v1 | 4.3 |
 | Host mode working directory | Switches to `share/<component>/` like Sandbox mode, files go in the shared directory; no "do not switch directory" field | 7.10 |
 | Inbound attachments | Fixed in v1: the gateway translates the path, accepting only regular files under this component's `media/` | 4.4 |
-| HOME | Persistent by default; no `persistent_home` field | 4.2 |
+| HOME | Temporary by default; `persistent_home: true` in the manifest keeps it; upgrades only turn it on | 3.3, 4.2 |
 | Permission manifest | One per component; each item confirmed at install, only new items asked on upgrade, everything approved (including items the user added) always kept; a bare `*` is highlighted | 3.4 |
 | Supported scope | Only service-type components can be sandboxed, determined by Core from `lifecycle.service`; Skill type has Host mode only; hosted containers to be addressed later | 3.3, 5.4 |
 | Release gate | Service-type components that already have a `sandbox` section (telegram, lark, feishu, openmax) must all run in the sandbox before release, with no exceptions | 5.4 |

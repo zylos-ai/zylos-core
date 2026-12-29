@@ -157,6 +157,33 @@ for (const [automatic, phase, expected, commandEntryError] of [
   });
 }
 
+for (const automatic of [false, true]) {
+  for (const declared of [true, false]) {
+    test(`sandbox upgrade keeps persistent HOME ${declared ? "on" : "off"} without approval (automatic = ${automatic})`, async t => {
+      const approvals = [];
+      const { jobs, status, effects } = fixture(t, {
+        after: declared ? 'sandbox:\n  persistent_home: true\n' : '',
+        notify: approval => approvals.push(approval),
+      });
+      jobs.request(name, { automatic });
+      const upgraded = await status('upgraded');
+      assert.deepEqual(approvals, []);
+      assert.equal(effects.targetProfile.mount.persistentHome, declared);
+      assert.equal(upgraded.binding.targetProfileHash, hashUpgradeProfile(effects.targetProfile));
+    });
+  }
+}
+
+test('persistent HOME stays enabled when a sandbox upgrade removes the declaration', async t => {
+  const { jobs, status, effects, saveProfile } = fixture(t, {
+    before: 'sandbox:\n  persistent_home: true\n', after: '',
+  });
+  saveProfile({ mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: true } });
+  jobs.request(name);
+  await status('upgraded');
+  assert.equal(effects.targetProfile.mount.persistentHome, true);
+});
+
 test('upgrade plan uses lifecycle entries from the staged manifest', async t => {
   const before = hook + '    pre-upgrade: upgrade.js\n';
   const after = hook + '    pre-upgrade: before.js\n    rollback: upgrade.js\n';
@@ -322,25 +349,28 @@ test('partial approval accepts groups.counts after rejecting a decline for retir
   assert.deepEqual(effects.targetProfile.dashboardApi, [{ action: 'groups.counts' }]);
 });
 
-test('partial approval commits only accepted Dashboard grants and binds the resulting profile', async t => {
-  const { jobs, status, effects } = fixture(t, { after: twoDashboardGrants });
-  const admin = componentUpgradeAdmin(jobs);
-  jobs.request(name);
-  const pending = await status('awaiting_approval');
-  assert.deepEqual(pending.approval.items, [
-    { id: declineSchedule[0], kind: 'dashboard', value: { action: 'schedules.read', scope: { channel: name } } },
-    { id: 'dashboard:groups.counts', kind: 'dashboard', value: { action: 'groups.counts' } },
-  ]);
-  assert.equal(pending.approval.declined, undefined);
-  assert.equal(admin(approveRoute, { name, opId: pending.opId, decline: declineSchedule }).status, 202);
-  const upgraded = await status('upgraded');
-  assert.deepEqual(effects.targetProfile.dashboardApi, [{ action: 'groups.counts' }]);
-  assert.deepEqual(upgraded.approval.grants.dashboardApi, effects.targetProfile.dashboardApi);
-  assert.deepEqual(upgraded.approval.items, pending.approval.items);
-  assert.deepEqual(upgraded.approval.declined, declineSchedule);
-  assert.equal(upgraded.binding.targetProfileHash, hashUpgradeProfile(effects.targetProfile));
-  assert.notEqual(upgraded.binding.targetProfileHash, pending.binding.targetProfileHash);
-});
+for (const declared of [true, false]) {
+  test(`partial approval commits only accepted Dashboard grants and binds persistent HOME ${declared ? "on" : "off"}`, async t => {
+    const { jobs, status, effects } = fixture(t, { after: twoDashboardGrants + (declared ? '  persistent_home: true\n' : '') });
+    const admin = componentUpgradeAdmin(jobs);
+    jobs.request(name);
+    const pending = await status('awaiting_approval');
+    assert.deepEqual(pending.approval.items, [
+      { id: declineSchedule[0], kind: 'dashboard', value: { action: 'schedules.read', scope: { channel: name } } },
+      { id: 'dashboard:groups.counts', kind: 'dashboard', value: { action: 'groups.counts' } },
+    ]);
+    assert.equal(pending.approval.declined, undefined);
+    assert.equal(admin(approveRoute, { name, opId: pending.opId, decline: declineSchedule }).status, 202);
+    const upgraded = await status('upgraded');
+    assert.deepEqual(effects.targetProfile.dashboardApi, [{ action: 'groups.counts' }]);
+    assert.equal(effects.targetProfile.mount.persistentHome, declared);
+    assert.deepEqual(upgraded.approval.grants.dashboardApi, effects.targetProfile.dashboardApi);
+    assert.deepEqual(upgraded.approval.items, pending.approval.items);
+    assert.deepEqual(upgraded.approval.declined, declineSchedule);
+    assert.equal(upgraded.binding.targetProfileHash, hashUpgradeProfile(effects.targetProfile));
+    assert.notEqual(upgraded.binding.targetProfileHash, pending.binding.targetProfileHash);
+  });
+}
 
 test('invalid decline input leaves the staged upgrade awaiting approval', async t => {
   const { jobs, status, effects } = fixture(t, { after: twoDashboardGrants });
