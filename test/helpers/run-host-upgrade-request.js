@@ -4,11 +4,12 @@ import { upgradeComponent } from '../../cli/commands/component.js';
 import { registerSourceResolver } from '../../cli/lib/download.js';
 import { notifyHostUpgradeApproval, runHostUpgradeWorker } from '../../cli/lib/sandbox/host-upgrade-worker.js';
 import { notifyComponentUpgradeFailure } from '../../cli/lib/upgrade-failure.js';
+import { OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { notifyComponentUpgradeSuccess } from '../../cli/lib/upgrade-success.js';
 
 const args = process.argv.slice(2);
 if (args[0] === '--worker-fixture') {
-  const { revokeDuringDownload, upgrade, failSuccessNotice, failApprovalPrompt } = JSON.parse(args[1]);
+  const { revokeDuringDownload, upgrade, failSuccessNotice, unknownSuccessNotice, failApprovalPrompt } = JSON.parse(args[1]);
   if (revokeDuringDownload) {
     registerSourceResolver('local-dir', {
       async acquire(source, destination) {
@@ -34,6 +35,7 @@ if (args[0] === '--worker-fixture') {
     notifySuccess: data => notifyComponentUpgradeSuccess(data, {
       owner: async message => {
         notices.push(['success owner', message]);
+        if (unknownSuccessNotice) throw Object.assign(new Error('owner delivery unknown'), { code: OWNER_NOTICE_SEND_UNKNOWN });
         if (failSuccessNotice) throw new Error('owner delivery failed');
         return true;
       },
