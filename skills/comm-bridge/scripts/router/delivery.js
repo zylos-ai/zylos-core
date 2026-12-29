@@ -440,7 +440,11 @@ export function createDelivery(deps, configuration = {}) {
       else if (!pasteStarted) {
         const requeued = deps.db.requeueConversation(row.id);
         return { delivered: false, blocked: true, state: state.state,
-          ...(requeued && code !== 'CREDENTIAL_INVALID' ? { retryBeforePaste: { runtime: target?.runtime, credential: credentialOf(target?.launchConfig), code: error.code ?? 'unknown' } } : {}) };
+          ...(requeued ? { retryBeforePaste: {
+            runtime: target?.runtime,
+            credential: code === 'CREDENTIAL_INVALID' ? null : credentialOf(target?.launchConfig),
+            code: error.code ?? 'unknown',
+          } } : {}) };
       } else {
         const reason = code === 'ENTER_UNVERIFIED' ? 'delivery_unverified' : 'delivery_failed';
         const transition = deps.db.failDelivery(row.id, { maxRetries: MAX_RETRIES, reason });

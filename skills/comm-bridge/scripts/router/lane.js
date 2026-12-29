@@ -94,7 +94,9 @@ export function createLane(context, group) {
     if (result?.delivered) context.deliveryBackoff.delivered(group);
     else if (result?.retryBeforePaste) {
       const { runtime, credential, code } = result.retryBeforePaste;
-      context.deliveryBackoff.failed(group, runtime ? healthTarget(runtime, credential) : sceneTarget(live), 'could_not_receive', { code });
+      let target = null;
+      if (credential !== null) target = runtime ? healthTarget(runtime, credential) : sceneTarget(live);
+      context.deliveryBackoff.failed(group, target, 'could_not_receive', { code });
     }
     return result?.delivered === true;
   }

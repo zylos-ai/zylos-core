@@ -341,6 +341,41 @@ for (const mode of ['single', 'multi']) {
   });
 }
 
+test('invalid credentials requeue before paste and back off until the next retry', async t => {
+  const router = routerFixture(t);
+  const group = 'a';
+  router.put('origin');
+  const launchConfig = { runtime: 'codex', mode: 'default', credential: null };
+  router.put(group, { runtime: 'codex', launchConfig });
+  const f = setup(t, {}, { db: router.sqlite, store: router.store });
+  f.target.launchConfig = launchConfig;
+  const row = router.add(group);
+  const delivery = f.create();
+  t.after(() => delivery.stop());
+  router.deps.deliverConversation = delivery.deliverConversation;
+  router.deps.readRuntimeHealth = () => assert.fail('invalid credentials must not select a health record');
+  await router.create().initialize();
+
+  const attempts = () => f.calls.filter(([kind]) => kind === 'resolve').length;
+  await router.rounds(2);
+  assert.equal(attempts(), 1);
+  assert.equal(router.row(row.id).status, 'pending');
+
+  // A lane's next poll must respect mayAttempt even though the row is pending.
+  router.advance(59000);
+  await router.rounds(2);
+  assert.equal(attempts(), 1, 'the lane must back off before trying the pending row again');
+
+  router.advance(1000);
+  await router.rounds(2);
+  assert.equal(attempts(), 2);
+  assert.equal(router.row(row.id).status, 'pending');
+  assert.ok(!f.calls.some(([kind]) => kind === 'paste'));
+  const alerts = router.calls.filter(([kind, event]) => kind === 'alert' && event === 'delivery_backoff');
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0][2].reason.code, 'CREDENTIAL_INVALID');
+});
+
 test('lost markDelivered stays final without a second paste', async t => {
   const f = setup(t), row = f.message(); f.adapter.sendText = async args => { f.calls.push(['paste', args]); f.db.markDelivered(row.id, { sessionId: 'other' }); };
   await f.create().deliverConversation(row); assert.equal(f.row(row.id).session_id, 'other'); assert.equal(f.calls.filter(c => c[0] === 'paste').length, 1);

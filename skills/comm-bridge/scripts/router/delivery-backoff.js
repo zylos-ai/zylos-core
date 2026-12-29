@@ -13,6 +13,7 @@ export function createDeliveryBackoff({ deps, now, diagnostic }) {
   function refreshHealth() {
     const healthByTarget = new Map();
     for (const [group, entry] of entries) {
+      if (!entry.target) continue;
       const key = healthKey(entry.target);
       if (!healthByTarget.has(key)) {
         try { healthByTarget.set(key, deps.readRuntimeHealth(entry.target.runtime, entry.target.credential)); }
