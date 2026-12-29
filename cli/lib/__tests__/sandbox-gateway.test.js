@@ -2025,6 +2025,17 @@ test('sandbox disable without a profile recovers an online sandbox service', asy
   assert.equal(result.alreadyInMode, undefined);
 });
 
+test('sandbox disable without a profile restarts a service with ambiguous PM2 ownership', async t => {
+  const { root, profilePath, calls, update } = await profileToggleFixture(t);
+  await rm(profilePath);
+  await assert.rejects(lstat(profilePath), { code: 'ENOENT' });
+  const result = await update({ enabled: false }, [sandboxServiceRow(root), hostServiceRow('stopped')]);
+  assert.equal(result.status, 200);
+  assert.equal(result.alreadyInMode, undefined);
+  assert.equal(JSON.parse(await readFile(profilePath, 'utf8')).enabled, false);
+  assert.deepEqual(calls, ['reload', 'caddy', 'delete/start', 'stop']);
+});
+
 test('sandbox auto-upgrade still creates a missing profile', async t => {
   const { profilePath, calls, update } = await profileToggleFixture(t);
   for (const autoUpgrade of [true, false]) {
