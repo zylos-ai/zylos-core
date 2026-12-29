@@ -485,11 +485,12 @@ column, including long component names. The scope badge stays in its own column 
 The AI settings show one card, 「<engine> 的凭证」 with the key icon, under the
 engine card; it follows the engine chosen there. It uses the settings card, the
 API-key table, button and input families: the name with a 「默认」 badge and,
-on one muted line under it, the type, address (host name only) and the key's
+in muted details under it, the type, address (host name only) and the key's
 last four characters after ••••; then state, the number of session groups using
-it, and actions. Quota gets its own column when quota is available. Only the
-name cell wraps; a table wider than the card scrolls sideways with the fade
-hint. On phones each credential stacks: name and details, then state and use on
+it, and actions. Quota gets its own column when quota is available. The name
+cell takes the width the other cells leave: a long name ends in an ellipsis and
+the details wrap; the other cells stay on one line, and a table wider than the
+card scrolls sideways with the fade hint. On phones each credential stacks: name and details, then state and use on
 one line, then the actions. The local login has no Replace or Delete and a note says it is
 managed with zylos auth. The first load shows placeholder bars of the table's
 height; a failed first load says the list could not be loaded, with Retry, and a failed refresh
