@@ -56,6 +56,7 @@ function dialogDocument() {
 const t = (key, params) => params ? `${key}${JSON.stringify(params)}` : key;
 const texts = root => allNodes(root).map(node => node.textContent);
 const byId = (root, id) => allNodes(root).find(node => node.id === id);
+const formOf = root => { const forms = allNodes(root).filter(node => node.tagName === 'FORM'); assert.equal(forms.length, 1, 'the dialog has one form'); return forms[0]; };
 const buttons = (root, text) => allNodes(root).filter(node => node.tagName === 'BUTTON' && node.textContent === text);
 const rowOf = (root, id) => allNodes(root).find(node => node.tagName === 'TR' && node.dataset.credential === id);
 const cells = row => row.children.map(cell => cell.textContent);
@@ -216,7 +217,7 @@ test('adding: the types and address follow the engine, the key leaves with the d
     type(baseUrl, 'https://left.example');
     kind.value = 'api-key'; kind.dispatch('change');
     // A refusal keeps what was typed in the field, so it can be corrected.
-    box.children[1].dispatch('submit', { preventDefault() {} });
+    formOf(box).dispatch('submit', { preventDefault() {} });
     await tick();
     assert.deepEqual(writes().at(-1), { method: 'POST', path: BASE,
       body: { runtime: 'claude', name: 'Taken', kind: 'api-key', secret: SUBMIT, baseUrl: 'https://left.example' } });
@@ -226,7 +227,7 @@ test('adding: the types and address follow the engine, the key leaves with the d
     // A type without an address sends none, even when one was typed before.
     type(name, 'Mine');
     kind.value = 'setup-token'; kind.dispatch('change');
-    box.children[1].dispatch('submit', { preventDefault() {} });
+    formOf(box).dispatch('submit', { preventDefault() {} });
     await tick();
     assert.deepEqual(writes().at(-1).body, { runtime: 'claude', name: 'Mine', kind: 'setup-token', secret: SUBMIT });
     assert.equal(dialog(), null, 'success closes the dialog');
@@ -275,11 +276,11 @@ test('replacing takes only the new key: no address input, no empty submit, never
   assert.equal(save.disabled, true);
   inputs[0].value = '   '; inputs[0].dispatch('input');
   assert.equal(save.disabled, true);
-  box.children[1].dispatch('submit', { preventDefault() {} });
+  formOf(box).dispatch('submit', { preventDefault() {} });
   await tick();
   assert.equal(writes().length, 0);
   inputs[0].value = SUBMIT; inputs[0].dispatch('input');
-  box.children[1].dispatch('submit', { preventDefault() {} });
+  formOf(box).dispatch('submit', { preventDefault() {} });
   await tick();
   assert.deepEqual(writes(), [
     { method: 'PUT', path: BASE + '/abcdefabcdef', body: { secret: SUBMIT } },
