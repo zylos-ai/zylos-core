@@ -175,6 +175,12 @@ test('replacement confirms and restarts only the run using the selected credenti
 
 test('replacement holds the credential lock through verification and commit', async t => {
   const f = credentialFixture(t);
+  let entered = false;
+  const probe = withCredentialLock(f.root, () => { entered = true; });
+  const enteredSynchronously = entered;
+  await probe;
+  assert.equal(enteredSynchronously, true, 'uncontended lock no longer enters synchronously; rework this test');
+
   let competingWrite;
   let acquiredDuringVerification;
   const result = await replaceCredential({ runtime: f.runtime, id: f.id, secret: 'new fixture value' }, {

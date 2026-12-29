@@ -41,6 +41,7 @@ function fixture(t) {
 }
 
 test('missing credential stops launch before runtime prepare or tmux access', async t => {
+  probes.length = 0;
   const root = fixture(t);
   await assert.rejects(launchSession({
     runtime: 'claude', sessionGroup: 'origin', runId: 'fixture', sessionMode: 'multi',
