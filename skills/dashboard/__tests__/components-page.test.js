@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { createDocument, tick } from './fixtures/workbench-dom.js';
+import { allNodes, createDocument, deferred, tick } from './fixtures/workbench-dom.js';
+import { defaultProfile } from '../public/js/wb/sandbox-profile.js';
 
 // The page's runtime descriptors are generated at install time; the source module stands in for them.
 const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
@@ -17,7 +18,7 @@ registerHooks({
 const { createComponentsPage } = await import('../public/js/wb/components-page.js');
 
 const NOW = Date.parse('2026-12-24T12:02:30.000Z');
-const LABELS = { 'chat.activity.hours': '{h}h {m}m' };
+const LABELS = { 'chat.activity.hours': '{h}h {m}m', 'chat.activity.seconds': '{s}s', 'chat.activity.minutes': '{m}m {s}s' };
 const t = key => LABELS[key] ?? key;
 
 // The fixture DOM plus the few document and element methods the whole page calls.
@@ -75,4 +76,172 @@ async function runningFor(service) {
 test('an online service shows how long it has run from the API uptimeSince', async () => {
   assert.equal(await runningFor({ name: 'zylos-telegram', status: 'online', uptimeSince: '2026-12-24T11:00:00.000Z' }), '1h 2m');
   assert.equal(await runningFor({ name: 'zylos-telegram', status: 'online', uptimeSince: null }), 'wb.cs.none');
+});
+
+// ─── Refreshing after a sandbox action ───
+const failure = status => ({ ok: false, status, json: async () => ({ ok: false, error: { code: 'component_info_failed' } }) });
+const componentItem = (name, status) => ({ name, summary: '', version: '1.0.0', latestVersion: null, updateAvailable: false,
+  source: { kind: 'github', repo: `zylos-ai/zylos-${name}` }, service: { name: `zylos-${name}`, status }, localChanges: 0 });
+const componentDetail = (name, uptimeSince) => ({ name, version: '1.0.0', description: '', source: null, installedAt: null,
+  upgradedAt: null, dependencies: [], dependents: [], skillDir: `/skills/${name}`, dataDir: `/data/${name}`,
+  service: { name: `zylos-${name}`, status: 'online', uptimeSince }, changes: null, update: null });
+// A sandboxed component waiting for a restart, so the drawer offers 「重启」.
+const sandboxDetail = name => ({ name, profile: { ...defaultProfile(name), enabled: true }, preview: { profile: defaultProfile(name),
+  requested: { env: [], domains: [], publicWeb: [], dashboardApi: [] } }, isolation: { state: 'pending_restart', lastError: null, run: null },
+  hostDefaults: null, paths: { root: '/home/owner/zylos', home: '/home/owner' }, switch: null, operation: null });
+const SANDBOX_READS = {
+  '/api/skills': { items: [], nextCursor: null, counts: {} },
+  '/api/sandbox/support': { status: 'supported', executable: 'bwrap' },
+  '/api/sandbox/components': { items: [] },
+  '/api/sandbox/denied': { items: [] },
+  '/api/sandbox/network-errors': { items: [], nextCursor: null },
+  '/api/sandbox/components/telegram': sandboxDetail('telegram'),
+  '/api/sandbox/components/openmax': sandboxDetail('openmax'),
+};
+
+// The page with the sandbox controls on. `route(method, path)` answers a request (a Response-like value, a body or a
+// promise of either); unrouted reads fall back to SANDBOX_READS. `requests` lists every request as 'METHOD path'.
+function sandboxPage(route, { mode = 'local' } = {}) {
+  const document = pageDocument();
+  const root = document.createElement('div');
+  const requests = [];
+  const page = createComponentsPage({ root, t, document, now: () => NOW, sandbox: () => mode,
+    request: async (path, init = {}) => {
+      const method = init.method ?? 'GET';
+      requests.push(`${method} ${path}`);
+      const answer = await (route(method, path) ?? SANDBOX_READS[path]);
+      return typeof answer?.json === 'function' ? answer : json(answer);
+    } });
+  const nodes = () => allNodes(root);
+  const button = key => nodes().find(node => node.tagName === 'BUTTON' && node.textContent === key);
+  const row = name => nodes().find(node => node.classList?.contains('cs-row') && node.dataset.component === name);
+  const pill = name => allNodes(row(name)).find(node => node.classList.contains('wb-pill'))?.className ?? null;
+  const count = request => requests.filter(entry => entry === request).length;
+  const refreshFailed = () => nodes().filter(node => node.classList?.contains('cs-refresh-failed')).length;
+  function runningFor() {
+    const rows = root.querySelectorAll('.cs-kv').flatMap(list => list.children);
+    const label = rows.findIndex(node => node.tagName === 'DT' && node.textContent === 'wb.cs.detail.uptime');
+    return label >= 0 ? rows[label + 1].textContent : null;
+  }
+  return { page, root, requests, nodes, button, row, pill, count, refreshFailed, runningFor };
+}
+
+// Queues answers per request: each call takes the next one, the last one repeats.
+function answers(table) {
+  const used = new Map();
+  return (method, path) => {
+    const list = table[`${method} ${path}`];
+    if (!list) return undefined;
+    const index = used.get(path + method) ?? 0;
+    used.set(path + method, index + 1);
+    return list[Math.min(index, list.length - 1)];
+  };
+}
+
+test('a restart, answered or failed, reads the list and the open detail again in the background', async () => {
+  const restartFailed = { ok: false, status: 502, json: async () => ({ ok: false, error: { code: 'restart_failed', message: 'pm2 start failed' } }) };
+  for (const restart of [json({ ok: true, isolation: { state: 'sandboxed' } }), restartFailed]) {
+    const f = sandboxPage(answers({
+      'GET /api/components': [{ items: [componentItem('telegram', 'online')], unowned: { services: [], directories: [] }, updates: null },
+        { items: [componentItem('telegram', 'stopped')], unowned: { services: [], directories: [] }, updates: null }],
+      'GET /api/components/telegram': [componentDetail('telegram', '2026-12-24T11:00:00.000Z'), componentDetail('telegram', '2026-12-24T12:02:00.000Z')],
+      'POST /api/sandbox/components/telegram/restart': [restart],
+    }));
+    f.page.open();
+    await tick();
+    f.row('telegram').dispatch('click');
+    await tick();
+    assert.equal(f.runningFor(), '1h 2m');
+    f.button('wb.cs.sbx.action.restart').dispatch('click');
+    await tick();
+    assert.equal(f.count('GET /api/components/telegram'), 2, `restart ${restart.status}: the detail is read again`);
+    assert.equal(f.runningFor(), '30s', `restart ${restart.status}: Running for comes from the new process`);
+    assert.equal(f.count('GET /api/components'), 2, `restart ${restart.status}: the list is read again`);
+    assert.match(f.pill('telegram'), /wb-stopped/);
+    const section = f.nodes().find(node => node.classList?.contains('cs-sbx-section'));
+    const sectionError = allNodes(section).some(node => node.classList.contains('cs-error'));
+    assert.equal(sectionError, restart.status === 502, `restart ${restart.status}: the restart error stays shown`);
+    f.page.destroy();
+  }
+});
+
+test('a restart answered after the owner opened another component refreshes the list but not the other detail', async () => {
+  const held = deferred();
+  const f = sandboxPage(answers({
+    'GET /api/components': [{ items: [componentItem('telegram', 'online'), componentItem('openmax', 'online')], unowned: { services: [], directories: [] }, updates: null },
+      { items: [componentItem('telegram', 'stopped'), componentItem('openmax', 'online')], unowned: { services: [], directories: [] }, updates: null }],
+    'GET /api/components/telegram': [componentDetail('telegram', '2026-12-24T11:00:00.000Z')],
+    'GET /api/components/openmax': [componentDetail('openmax', '2026-12-24T12:00:00.000Z')],
+    'POST /api/sandbox/components/telegram/restart': [held.promise],
+  }));
+  f.page.open();
+  await tick();
+  f.row('telegram').dispatch('click');
+  await tick();
+  f.button('wb.cs.sbx.action.restart').dispatch('click');
+  f.row('openmax').dispatch('click');
+  await tick();
+  assert.equal(f.runningFor(), '2m 30s', 'the openmax detail is shown');
+  held.resolve(json({ ok: true }));
+  await tick();
+  assert.equal(f.count('GET /api/components'), 2, 'the list is read again');
+  assert.match(f.pill('telegram'), /wb-stopped/);
+  assert.equal(f.count('GET /api/components/telegram'), 1, 'the closed detail is not read again');
+  assert.equal(f.count('GET /api/components/openmax'), 1);
+  assert.equal(f.runningFor(), '2m 30s', 'the open detail is untouched');
+  f.page.destroy();
+});
+
+test('a failed background read keeps the list and detail shown, says so, and clears that line on the next success', async () => {
+  const list = status => ({ items: [componentItem('telegram', status)], unowned: { services: [], directories: [] }, updates: null });
+  const f = sandboxPage(answers({
+    'GET /api/components': [list('online'), failure(502), list('stopped')],
+    'GET /api/components/telegram': [componentDetail('telegram', '2026-12-24T11:00:00.000Z'), failure(502), componentDetail('telegram', '2026-12-24T12:02:00.000Z')],
+    'POST /api/sandbox/components/telegram/restart': [json({ ok: true })],
+  }));
+  f.page.open();
+  await tick();
+  f.row('telegram').dispatch('click');
+  await tick();
+  f.button('wb.cs.sbx.action.restart').dispatch('click');
+  await tick();
+  assert.ok(f.row('telegram'), 'the list rows stay');
+  assert.match(f.pill('telegram'), /wb-online/);
+  assert.equal(f.runningFor(), '1h 2m', 'the detail stays');
+  assert.ok(f.button('wb.cs.sbx.action.restart'), 'the sandbox section stays');
+  assert.equal(f.refreshFailed(), 2, 'one line above the list and one in the service section');
+  assert.equal(f.nodes().filter(node => node.className?.includes?.('cs-error') && node.textContent === 'wb.cs.err.info').length, 0);
+
+  f.button('wb.cs.sbx.action.restart').dispatch('click');
+  await tick();
+  assert.equal(f.refreshFailed(), 0, 'a later success clears both lines');
+  assert.match(f.pill('telegram'), /wb-stopped/);
+  assert.equal(f.runningFor(), '30s');
+  f.page.destroy();
+
+  // Without a list yet, a failure is shown as before: the whole section is the error.
+  const first = sandboxPage(answers({ 'GET /api/components': [failure(502)] }));
+  first.page.open();
+  await tick();
+  assert.ok(first.nodes().some(node => node.className?.includes?.('cs-error') && node.textContent === 'wb.cs.err.info'));
+  assert.equal(first.refreshFailed(), 0);
+  first.page.destroy();
+});
+
+test('a list read during a pending sandbox probe on another machine does not drop the probe', async () => {
+  const probe = deferred();
+  const f = sandboxPage(answers({
+    'GET /api/components': [{ items: [componentItem('telegram', 'online')], unowned: { services: [], directories: [] }, updates: { checkedAt: null, failed: [] } }],
+    'GET /api/sandbox/components': [probe.promise],
+    'POST /api/components/updates/check': [json({ ok: true })],
+  }), { mode: 'remote' });
+  f.page.open();
+  await tick();
+  f.button('wb.cs.check').dispatch('click');
+  await tick();
+  assert.equal(f.count('GET /api/components'), 2, 'the update check read the list again');
+  probe.resolve(json({ items: [{ name: 'telegram', state: 'sandboxed' }] }));
+  await tick();
+  assert.ok(f.nodes().some(node => node.dataset?.isolation === 'sandboxed'), 'the sandbox column appears');
+  f.page.destroy();
 });

@@ -63,7 +63,10 @@ const FAILED_RESULTS = new Set(['failed', 'failedStuck', 'interrupted']);
 
 const componentOf = source => (typeof source === 'string' && source.startsWith('component:') ? source.slice(10) : source ?? '');
 
-export function createSandboxUi({ document, t, call, post, put, modal, closeDialog, rerender, renderSide, unavailable = () => {} }) {
+// `processChanged(name)` tells the page that the component's PM2 process may have been replaced (a restart answered, or a
+// watched switch ended), so it can read the service status again.
+export function createSandboxUi({ document, t, call, post, put, modal, closeDialog, rerender, renderSide, unavailable = () => {},
+  processChanged = () => {} }) {
   const node = (tag, text, cls) => element(document, tag, text, cls);
   const button = (text, cls = 'wb-btn') => { const el = node('button', text, cls); el.type = 'button'; return el; };
   const status = (text, cls = 'cs-status') => { const el = node('p', text, cls); el.setAttribute('role', 'status'); return el; };
@@ -502,8 +505,10 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     if (at !== epoch || token !== watchToken || current?.name !== name) return;
     if (answer.ok) {
       current.detail = answer.body; current.reread = false;
-      if (!switchActive()) { current.draft = structuredClone(savedOrDefault()); loadStates(); }
+      const ended = !switchActive();
+      if (ended) { current.draft = structuredClone(savedOrDefault()); loadStates(); }
       renderSide();
+      if (ended) processChanged(name);
     }
     watchSwitch();
   }
@@ -617,7 +622,10 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const name = current.name, at = epoch;
     current.busy = true; renderSide();
     const answer = await post(`/api/sandbox/components/${encoded(name)}/restart`, {});
-    if (at !== epoch || current?.name !== name) return answer;
+    if (at !== epoch) return answer;
+    // Even a failed restart may have deleted the old process, and the owner may have opened another component meanwhile.
+    processChanged(name);
+    if (current?.name !== name) return answer;
     current.busy = false;
     if (answer.ok) { current.detail = { ...current.detail, isolation: answer.body.isolation ?? current.detail.isolation }; current.notice = 'restarted'; }
     else current.notice = { error: errorText(answer.body) };
