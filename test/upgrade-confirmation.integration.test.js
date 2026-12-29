@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { generateManifest, saveManifest } from '../cli/lib/manifest.js';
 
 async function runChild(command, args, options) {
   const child = spawn(command, args, { ...options, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -80,6 +81,76 @@ test('Host check omits approval metadata when the update cannot be downloaded', 
   assert.equal(output.hasUpdate, true);
   for (const key of ['items', 'approvalRequired', 'approvalDigest']) assert.equal(Object.hasOwn(output, key), false);
 });
+
+// These two names come from the package containing the CLI under test.
+const sharedSkill = 'activity-monitor';
+const installedOnly = 'comm-bridge';
+const targetOnly = 'fixture-new-core-skill';
+const expectedCoreSkills = [sharedSkill, installedOnly, targetOnly];
+
+function selfPreviewFixture(t, { targetSkills = true } = {}) {
+  const f = fixture(t);
+  for (const name of [...expectedCoreSkills, 'fixture-retired-skill', 'sample']) {
+    const dir = path.join(f.env.ZYLOS_DIR, '.claude', 'skills', name);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'local.md');
+    fs.writeFileSync(file, 'original\n');
+    saveManifest(dir, generateManifest(dir));
+    fs.writeFileSync(file, 'edited\n');
+  }
+  if (targetSkills) {
+    for (const name of [sharedSkill, targetOnly]) {
+      fs.mkdirSync(path.join(f.env.UPGRADE_CONFIRMATION_ROOT, 'target', 'skills', name), { recursive: true });
+    }
+  }
+  return f;
+}
+
+function modificationLines(text) {
+  return text.split(/\r?\n/).map(line => line.trim()).filter(line => /^[MA] /.test(line)).sort();
+}
+
+function assertSelfCheck(result, skills) {
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const { localChanges, reply } = JSON.parse(result.stdout);
+  assert.deepEqual(
+    localChanges?.slice().sort((a, b) => a.skill.localeCompare(b.skill)),
+    skills.map(skill => ({ skill, modified: ['local.md'], added: [] })),
+    'JSON localChanges must list each expected Core skill once',
+  );
+  assert.match(reply, /Local skill modifications:/);
+  assert.deepEqual(modificationLines(reply), skills.map(skill => `M ${skill}/local.md`), 'C4 reply modification lines');
+}
+
+test('Core check lists only declared Core skill changes in JSON and the C4 reply', async t => {
+  const f = selfPreviewFixture(t);
+  assertSelfCheck(await f.run(['--self', '--check', '--json']), expectedCoreSkills);
+});
+
+test('interactive Core upgrade lists declared Core skill changes before confirmation', async t => {
+  const f = selfPreviewFixture(t);
+  const result = await f.run(['--self'], { tty: true });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /Local modifications:/);
+  assert.deepEqual(
+    modificationLines(result.stdout),
+    expectedCoreSkills.map(skill => `M ${skill}/local.md`),
+    'terminal modification lines',
+  );
+  assert.match(result.stdout, /Proceed with zylos-core upgrade\?/);
+  assert.match(result.stdout, /Upgrade cancelled\./);
+  assert.equal(f.calls(), 'download\ncleanup\n');
+});
+
+for (const downloadFails of [true, false]) {
+  const scenario = downloadFails ? 'download fails' : 'download has no skills directory';
+  test(`Core check lists installed Core skill changes when the ${scenario}`, async t => {
+    const f = selfPreviewFixture(t, { targetSkills: downloadFails });
+    const result = await f.run(['--self', '--check', '--json'], { downloadFails });
+    assertSelfCheck(result, [sharedSkill, installedOnly]);
+    assert.match(f.calls(), /^download\n/);
+  });
+}
 
 for (const target of ['--self', 'sample', '--all']) {
   for (const json of [false, true]) {

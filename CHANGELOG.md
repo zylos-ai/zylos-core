@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `zylos upgrade --self` and `zylos upgrade --self --check` no longer list files in component skills as Core local modifications.
 - Custom web route ports are preserved when a component switches back from sandbox to Host mode. Components already in sandbox mode before this fix still use the default ports when switched back and need to be configured again (see [Component sandbox](docs/component-sandbox.md)).
 - Sandboxed components can receive public web requests on a custom port; see [Component sandbox](docs/component-sandbox.md) for when this applies.
 - Blocked sandbox component upgrades no longer send the owner the same alert on every retry.

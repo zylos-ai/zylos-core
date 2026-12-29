@@ -5,6 +5,7 @@ import { mock } from 'node:test';
 import * as upgrade from '../../cli/lib/upgrade.js';
 import * as self from '../../cli/lib/self-upgrade.js';
 import * as discovery from '../../cli/lib/upgrade-discovery.js';
+import * as github from '../../cli/lib/github.js';
 
 const root = process.env.UPGRADE_CONFIRMATION_ROOT;
 for (const name of ['HOME', 'ZYLOS_DIR', 'PM2_HOME', 'TMPDIR', 'TMUX_TMPDIR']) {
@@ -35,6 +36,7 @@ mock.module('../../cli/lib/self-upgrade.js', { namedExports: {
   cleanupTemp: () => record('cleanup'),
 } });
 mock.module('../../cli/lib/upgrade-discovery.js', { namedExports: { ...discovery, recoverBeforeUpgrade() {} } });
+mock.module('../../cli/lib/github.js', { namedExports: { ...github, fetchRawFile: () => '' } });
 
 const { upgradeComponent } = await import('../../cli/commands/component.js');
 await upgradeComponent(process.argv.slice(2));

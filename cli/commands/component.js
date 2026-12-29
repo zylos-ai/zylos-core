@@ -50,6 +50,7 @@ import { shellQuote } from '../lib/runtime/session-command.js';
 import { evaluateUpgrade } from '../lib/claude-eval.js';
 import { resumeFinalize } from '../lib/upgrade-resume.js';
 import { recoverBeforeUpgrade, runningUpgradeNotice } from '../lib/upgrade-discovery.js';
+import { declared } from '../lib/upgrade-protection.js';
 import { upgradeFailureCode, upgradeFailureMessage } from '../lib/upgrade-admission.js';
 import { inspectDashboardRegistrationCleanup, cleanupDashboardRegistration } from '../lib/dashboard-registration-cleanup.js';
 
@@ -1266,12 +1267,13 @@ async function upgradeAllComponents({ checkOnly, jsonOutput, skipConfirm, skipEv
  * Detect local modifications across all core skills.
  * Returns array of { skill, changes } for skills with modifications.
  */
-function detectCoreSkillChanges() {
+function detectCoreSkillChanges(packageDirs) {
   const results = [];
   if (!fs.existsSync(SKILLS_DIR)) return results;
 
+  const coreSkills = new Set(packageDirs.flatMap(dir => declared(dir, { allowMissing: true })));
   for (const entry of fs.readdirSync(SKILLS_DIR, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() || !coreSkills.has(entry.name)) continue;
     const skillDir = path.join(SKILLS_DIR, entry.name);
     const changes = detectChanges(skillDir);
     if (changes && (changes.modified.length > 0 || changes.added.length > 0)) {
@@ -1312,11 +1314,12 @@ function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
 
   // No newer version: the upgrade still runs when a present database is older
   // than the installed code. A deployment without its directory has none.
+  const installedRoot = path.resolve(import.meta.dirname, '../..');
   let migrations = null;
   if (!check.hasUpdate && !branch) {
     try {
       migrations = fs.existsSync(ZYLOS_DIR)
-        ? pendingDatabaseMigrations({ zylosDir: ZYLOS_DIR, installedRoot: path.resolve(import.meta.dirname, '../..') })
+        ? pendingDatabaseMigrations({ zylosDir: ZYLOS_DIR, installedRoot })
         : [];
     } catch (error) {
       const failure = { success: false, code: upgradeFailureCode(error), error: upgradeFailureMessage(error) };
@@ -1376,7 +1379,9 @@ function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
   }
 
   // Detect local modifications to core skills
-  const allLocalChanges = (check.hasUpdate || branch) ? detectCoreSkillChanges() : [];
+  const allLocalChanges = (check.hasUpdate || branch)
+    ? detectCoreSkillChanges(tempDir ? [installedRoot, tempDir] : [installedRoot])
+    : [];
 
   if (jsonOutput) {
     const output = { action: 'check', target: 'zylos-core', ...check };
@@ -1561,7 +1566,7 @@ export async function upgradeSelfCore({ branch, beta = false, version, mode = 'm
     } else if (!jsonOutput) {
       const fullChangelog = (deps.readCoreChangelog ?? readCoreChangelog)(tempDir);
       const changelog = (deps.filterChangelog ?? filterChangelog)(fullChangelog, check.current);
-      const localChanges = (deps.detectCoreSkillChanges ?? detectCoreSkillChanges)();
+      const localChanges = (deps.detectCoreSkillChanges ?? detectCoreSkillChanges)([installedRoot, tempDir]);
 
       output.log(`${bold('zylos-core')}: ${dim(check.current)} → ${bold(check.latest)}`);
       if (localChanges.length > 0) {
