@@ -11,6 +11,14 @@ export function hasModelMismatch(presence, launchConfig, desired, modelMatches) 
     modelMatches === false;
 }
 
+// The credential takes effect at the next start, like the engine. Compared only when the expected credential is known
+// (null when unreadable or gone); a run without a credential field ran on the engine's own login.
+function credentialChanged(row) {
+  const expected = row.desired?.credential, launchConfig = row.launchConfig;
+  if (expected == null || row.presence !== 'running' || !launchConfig) return false;
+  return (Object.hasOwn(launchConfig, 'credential') ? launchConfig.credential : 'builtin') !== expected;
+}
+
 export function groupRestartState(row, modelMatches, modelChanged, otherRestartReasons, launchDefaultChanged) {
   const modelMismatch = launchDefaultChanged === undefined
     ? hasModelMismatch(row.presence, row.launchConfig, row.desired, modelMatches)
@@ -48,5 +56,5 @@ export function groupRuntimeInfo(row, { zylosDir, runtimeVersionRecord }) {
     ...(modelMatches !== undefined && { modelMatches }),
     ...groupRestartState(row, modelMatches, modelChanged,
       (runningVersion && versions.installed && isNewerVersion(versions.installed, runningVersion)) ||
-      (row.desired?.runtime && runtime !== row.desired.runtime), launchDefaultChanged) };
+      (row.desired?.runtime && runtime !== row.desired.runtime) || credentialChanged(row), launchDefaultChanged) };
 }

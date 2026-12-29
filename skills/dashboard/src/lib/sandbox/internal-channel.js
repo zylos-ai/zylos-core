@@ -100,8 +100,8 @@ export function sandboxInstanceView(payload, accounts = false) {
  */
 export const CREDENTIAL_PATHS = Object.freeze([
   ['config', 'credential'], ['config', 'credentialError'], ['launchConfig', 'credential'], ['target', 'credential'],
-  ['live', 'credential'], ['desired', 'credential'], ['desired', 'credentialName'], ['wait', 'credential'],
-  ['flags', 'blocked', 'credential'],
+  ['live', 'credential'], ['desired', 'credential'], ['desired', 'credentialName'], ['desired', 'credentialSource'], ['wait', 'credential'],
+  ['wait', 'credentialName'], ['flags', 'blocked', 'credential'], ['flags', 'blocked', 'credentialName'],
 ].map(Object.freeze));
 
 /**

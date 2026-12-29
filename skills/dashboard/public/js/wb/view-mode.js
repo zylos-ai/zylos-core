@@ -108,7 +108,10 @@ export function waitText(wait, level = 'plain', t, now = Date.now()) {
     const credential = key === 'start_failed' && wait.reasonCode === 'CREDENTIAL_UNAVAILABLE';
     const label = 'wb.wait.' + key + (key === 'rate_wait' && !until ? '_unknown' : '') + (credential ? '_credential' : '');
     const values = { time: until, count: wait.pendingCount ?? '—' };
-    return key === 'rate_wait' ? countLabel(t, label, values.count, values) : t(label, values);
+    const text = key === 'rate_wait' ? countLabel(t, label, values.count, values) : t(label, values);
+    // A wait on a saved credential (not the engine's own login) names it, since other sessions may be fine.
+    const named = ['rate_wait', 'auth_wait'].includes(key) && typeof wait.credentialName === 'string' && wait.credentialName;
+    return named ? text + t('wb.wait.credentialSuffix', { name: wait.credentialName }) : text;
   }
   return reason === 'rate_wait'
     ? `额度已用完，${until ? until + ' 恢复' : '恢复时间未知'}。消息会自动处理，不需要操作。`

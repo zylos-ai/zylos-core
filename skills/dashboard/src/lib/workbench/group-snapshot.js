@@ -9,6 +9,7 @@ import { describeSessionModel } from '../runtime/index.js';
 import { mergeGroups, previewTaskIds, safePreview, safeRaw } from './group-merge.js';
 import { readTaskNames as defaultReadTaskNames } from './schedule-read.js';
 import { waitingReason } from './waiting-reason.js';
+import { BUILTIN_CREDENTIAL, credentialNames, resolvedCredential, sessionHealthTarget, healthKey, healthRecord } from './session-credential.js';
 import { classify, durationOf, sortRows, countRows } from './group-state.js';
 import { createChannelRestartCounter, installedChannels } from './attention.js';
 import { activityBuckets } from './activity-buckets.js';
@@ -83,6 +84,10 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
   readChannels = () => installedChannels(zylosDir, loadCoreModule),
   readPm2 = () => null, readSystem = () => null, readTaskNames = ids => defaultReadTaskNames(zylosDir, ids),
   sessionObservations = createSessionObservations({ zylosDir, loadCoreModule, now }),
+  readCredentialMeta = async () => {
+    const { readCredentialMeta: read } = await loadCoreModule('credentials/store.js');
+    return id => read(zylosDir, id);
+  },
   readEvents = options => readSnapshotEvents(store, options) } = {}) {
   let cache = null, inflight = null, accountsCache = null;
   const activities = new Map();
@@ -132,14 +137,14 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       if (!batch) throw new Error('Sessions have not been observed');
       mode = batch.mode;
       const { collectStatus } = await loadCoreModule('status-view.js');
-      const { BUILTIN_CREDENTIAL } = await loadCoreModule('runtime-credential.js');
       // Status gets the raw mode (null without the key). In native single it reads Origin, which the
       // shared batch and the single-view row both keep under the null key.
       const sessionMode = batch.sessionMode === undefined ? batch.mode : batch.sessionMode;
       status = await collectStatus({ mode: () => ({ mode: sessionMode }),
         list: () => [...batch.observations].filter(([, item]) => item.identity.present)
           .map(([sessionGroup]) => ({ sessionGroup })),
-        health: runtime => reader.readRuntimeHealth(runtime, BUILTIN_CREDENTIAL),
+        // Core passes each engine's default credential; without one the engine's health is its built-in login's.
+        health: (runtime, credential) => reader.readRuntimeHealth(runtime, credential ?? BUILTIN_CREDENTIAL),
         session: async requested => {
           const group = sessionMode === 'single' && requested === 'origin' ? null : requested;
           const observation = batch.observations.get(group);
@@ -189,6 +194,23 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
           reason: listKnown ? null : statusError ?? 'group_list_failed' });
       }
     }
+    // The credential each group is expected to start with: Core's rule (group setting, then the engine's default, then
+    // the built-in login) over the overrides read above. Null means unknown: the credential part of the overrides could
+    // not be read, or the id names a saved credential that is gone (Core refuses to start with it).
+    const credentialOverrides = ov.ok ? ov.data.credential : null;
+    const credentialDefaults = ov.ok ? ov.data.defaultCredentials : null;
+    const resolvedCredentials = new Map(), expectedCredentials = new Map();
+    for (const row of rows) {
+      const selectedRuntime = ov.ok ? runtimeOverrides.get(row.sessionGroup) ?? ov.data.baseline.runtime : null;
+      resolvedCredentials.set(row.sessionGroup, selectedRuntime == null ? null : resolvedCredential({ overrides: credentialOverrides,
+        defaults: credentialDefaults, runtime: selectedRuntime, group: row.sessionGroup ?? 'origin' }));
+    }
+    const launched = [...captured.values()].flatMap(observation => [observation?.identity?.launchConfig, observation?.target?.launchConfig]);
+    const needsMeta = [...resolvedCredentials.values()].some(expected => expected != null && expected.id !== BUILTIN_CREDENTIAL) ||
+      launched.some(config => config && typeof config === 'object' && Object.hasOwn(config, 'credential') && config.credential !== BUILTIN_CREDENTIAL);
+    let metaReader = null;
+    if (needsMeta) { try { metaReader = await readCredentialMeta(); } catch { metaReader = null; } }
+    const credentialName = credentialNames(metaReader);
     const messageTimes = new Map();
     let messageOrderKnown = true;
     if (c4Reader?.getGroupSortMessages && c4.ok) {
@@ -227,7 +249,6 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       accountsCache = { at: now(), accounts, sources: accountSources };
     }
     sources.accounts = accountsCache.sources;
-    const runtimeHealth = status?.runtimeHealth ?? {};
     const thresholdPolicy = await readThresholdPolicy(zylosDir);
     hotTtlMs = resolveSessionHotTtl(thresholdPolicy.config).seconds * 1000;
     const currentLaunchDefaults = new Map();
@@ -283,9 +304,14 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
         : row.launchConfig?.mode === 'override' ? row.launchConfig.model ?? null : null;
       row.effort = facts ? facts.effort ?? null : row.launchConfig?.effort ?? null;
       row.modelObserved = Boolean(typeof facts?.model === 'string' && facts.model.trim());
+      const resolved = resolvedCredentials.get(row.sessionGroup);
+      const expected = resolved != null && credentialName.exists(selectedRuntime, resolved.id) ? resolved.id : null;
+      expectedCredentials.set(row.sessionGroup, expected);
+      const desiredCredential = { credential: expected, credentialSource: expected == null ? null : resolved.source,
+        credentialName: expected == null ? null : credentialName.name(selectedRuntime, expected) };
       row.desired = status?.view === 'single' || !ov.ok ? null : selectedModel
-        ? { runtime: selectedRuntime, mode: 'override', model: selectedModel.model, effort: selectedModel.effort }
-        : { runtime: selectedRuntime, mode: 'default' };
+        ? { runtime: selectedRuntime, mode: 'override', model: selectedModel.model, effort: selectedModel.effort, ...desiredCredential }
+        : { runtime: selectedRuntime, mode: 'default', ...desiredCredential };
       const running = ['running', 'starting'].includes(row.presence);
       row.rotationThreshold = observation?.status?.reason === 'identity_changed' ? null : sessionThreshold(thresholdPolicy, { runtime: row.target.runtime,
         usage: usage?.valid ? usage.value : null, launchConfig: row.launchConfig,
@@ -295,11 +321,26 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       }
     }
     launchDefaults = currentLaunchDefaults;
+    // One health target per session (the credential it runs, starts or is expected to start with), read once per
+    // (engine, credential); the waiting reason and the list flags both use it. Both stay internal evidence: the
+    // public results carry the conclusion (wait, flags.blocked) with the credential it was read for.
+    const healthTargets = new Map(), credentialHealth = {};
+    if (!reader) reader = sessionObservations.reader;
+    for (const row of rows) {
+      const target = sessionHealthTarget(row, captured.get(row.sessionGroup), expectedCredentials.get(row.sessionGroup));
+      if (target.runtime !== undefined) target.credentialName = credentialName.name(target.runtime, target.credential);
+      healthTargets.set(row.sessionGroup, target);
+      const key = target.runtime === undefined ? null : healthKey(target);
+      if (key === null || Object.hasOwn(credentialHealth, key)) continue;
+      let record;
+      try { record = await reader.readRuntimeHealth(target.runtime, target.credential); } catch { record = null; }
+      credentialHealth[key] = healthRecord(record);
+    }
     const positions = poolPositions(rows, occupancy);
     const owners = new Set((occupancy ?? []).map(slot => slot.sessionGroup));
     const requests = [];
     for (const row of rows) {
-      row.wait = waitingReason(row, { runtimeHealth, activations, now: at, pool,
+      row.wait = waitingReason(row, { healthTarget: healthTargets.get(row.sessionGroup), credentialHealth, activations, now: at, pool,
         position: positions.get(row.sessionGroup), ownsSlot: owners.has(row.sessionGroup) });
       row.state = classify(row, { statusError, now: at });
       const runId = row.live?.runId;
@@ -337,7 +378,8 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       listKnown, baselineRuntime,
       instance: { runtimeHealth: status?.runtimeHealth ?? null, supervisorPaused: status?.supervisorPaused ?? null, accounts: accountsCache.accounts,
         pool, services, system, sessionModeStatus, autoRestarts: { count: restarts } },
-      overrides: ov.ok ? ov.data : null, sources };
+      // The credential rows stay internal: the public overrides keep their engine and model shape.
+      overrides: ov.ok ? { baseline: ov.data.baseline, runtime: ov.data.runtime, model: ov.data.model } : null, sources };
     // Projection evidence is shared with the object APIs, but is not an extra
     // public copy of the event catalog or slot owners.
     // Exact names establish membership even when single-mode lists show only Origin.
@@ -359,7 +401,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
       }
       return undefined;
     }
-    Object.defineProperty(value, 'groupEvidence', { value: { activations, positions, owners, rawGroups, catalog, messageTimes, messageOrderKnown, runtimeOverrides, modelsByGroup, observeConfig } });
+    Object.defineProperty(value, 'groupEvidence', { value: { activations, positions, owners, rawGroups, catalog, messageTimes, messageOrderKnown, runtimeOverrides, modelsByGroup, observeConfig, healthTargets, credentialHealth } });
     if (services) {
       let channels = [];
       try { channels = await readChannels(); } catch { /* skill discovery unavailable */ }

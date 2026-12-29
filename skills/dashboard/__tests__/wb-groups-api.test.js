@@ -50,7 +50,8 @@ test('custom launched models have a readable description when native observation
 });
 
 function fixture(t, { count = 1, statusError = false, modeError = false, overrideError = false,
-  c4Error = false, queueError = false, groupListError = false, noSample = false, readPm2 = () => null, readSystem = () => null, groupKeys, displayNames, hotTtlSeconds } = {}) {
+  c4Error = false, queueError = false, groupListError = false, noSample = false, readPm2 = () => null, readSystem = () => null, groupKeys, displayNames, hotTtlSeconds,
+  readCredentialMeta } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-snapshot-'));
   if (hotTtlSeconds !== undefined) {
     fs.mkdirSync(path.join(root, '.zylos'));
@@ -106,6 +107,7 @@ function fixture(t, { count = 1, statusError = false, modeError = false, overrid
     peek() { return lastBatch ?? null; },
   };
   const service = createGroupSnapshot({ zylosDir: root, store, core, now: () => clock, readPm2, readSystem, displayNames, sessionObservations,
+    ...(readCredentialMeta && { readCredentialMeta }),
     readChannels: () => [{ channel: 'telegram', service: 'zylos-telegram' }],
     c4Reader, readConfigRuntime: () => { if (configFailure) throw new Error('config'); return configRuntime; }, loadCoreModule: async name => {
       if (name === 'config.js') return { readSessionMode: () => { if (modeError) throw new Error('config'); return { mode }; } };
@@ -531,4 +533,126 @@ test('group detail projects default model state into the header and configuratio
     const list = await api.list();
     assert.equal(Object.hasOwn(list.items.find(item => item.id === id), 'launchDefault'), false);
   });
+});
+
+// Integration: per-session engine credentials through the real snapshot into the waiting reason, the list flags and
+// the pending restart. Run for credential health or expected-credential changes. Injected Core reads, private
+// runner root; no DB, processes or sockets.
+test('each session waits on its own credential and pending restarts compare the expected credential', async t => {
+  const B = 'bbbbbbbbbbbb', X = 'xxxxxxxxxxxx', Y = 'yyyyyyyyyyyy', Z = 'zzzzzzzzzzzz', GONE = 'gggggggggggg';
+  const meta = { [B]: { runtime: 'claude', name: 'Team B' }, [X]: { runtime: 'claude', name: 'Group X' },
+    [Y]: { runtime: 'claude', name: 'Default Y' }, [Z]: { runtime: 'codex', name: 'Codex Z' } };
+  let metaFails = false;
+  const keys = ['telegram:run-b', 'telegram:run-old', 'telegram:start-b', 'telegram:off-x', 'telegram:off-y',
+    'telegram:off-gone', 'telegram:run-unread'];
+  const f = fixture(t, { groupKeys: keys, readCredentialMeta: async () => {
+    if (metaFails) throw new Error('store unreadable');
+    return id => { if (!meta[id]) throw Object.assign(new Error('gone'), { code: 'CREDENTIAL_NOT_FOUND' }); return meta[id]; };
+  } });
+  const claude = credential => ({ runtime: 'claude', mode: 'default', ...(credential && { credential }) });
+  const running = launchConfig => ({ identity: { present: true, ready: true, runtime: 'claude', runId: 'run-' + Math.random(),
+    createdAt: f.now() / 1000 - 10, launchConfig }, status: { valid: true, sampledAt: f.now(), value: { state: 'busy' } }, usage: { valid: false } });
+  f.live.set('telegram:run-b', running(claude(B)));
+  f.live.set('telegram:run-old', running(claude()));
+  f.live.set('telegram:start-b', { identity: { present: true, ready: false, runtime: 'claude', runId: 'run-start', createdAt: f.now() / 1000 - 1 },
+    target: { present: true, ready: false, runtime: 'claude', launchConfig: claude(B) }, status: { valid: false, reason: 'not_ready' }, usage: { valid: false } });
+  for (const key of ['telegram:off-x', 'telegram:off-y', 'telegram:off-gone']) f.live.delete(key);
+  const unread = running(claude());
+  delete unread.identity.launchConfig;
+  f.live.set('telegram:run-unread', unread);
+  let overrides = { baseline: { runtime: 'claude' }, runtime: [], model: [],
+    credential: [{ sessionGroup: 'telegram:off-x', runtime: 'claude', credentialId: X }, { sessionGroup: 'telegram:off-x', runtime: 'codex', credentialId: Z },
+      { sessionGroup: 'telegram:run-old', runtime: 'claude', credentialId: B }, { sessionGroup: 'telegram:off-gone', runtime: 'claude', credentialId: GONE }],
+    defaultCredentials: { claude: Y, codex: Z } };
+  f.core.readOverrides = async () => ({ ok: true, readAt: f.now(), data: overrides });
+  f.core.groupQueues = async () => ({ ok: true, readAt: f.now(), data: { globalFence: null, groups: keys.map(sessionGroup => ({ sessionGroup,
+    pending: { count: 1, oldestAt: f.now() / 1000 - 5, head: null }, running: { count: 0 }, fence: null })) } });
+  let health = {};
+  const healthReads = [];
+  f.reader.readRuntimeHealth = async (runtime, credential) => {
+    healthReads.push(runtime + '.' + credential);
+    const value = health[runtime + '.' + credential];
+    return value ? { health: value, cooldownUntil: value === 'rate_limited' ? Math.floor(f.now() / 1000) + 600 : 0 } : { missing: true };
+  };
+  const read = async () => {
+    f.advance(60000);
+    const api = createGroupsApi({ workbench: f.service });
+    const list = (await api.list()).items.concat((await api.list(new URLSearchParams('side=offline'))).items);
+    const out = {};
+    for (const key of keys) {
+      const detail = await api.detail(key);
+      const flags = list.find(item => item.id === key)?.flags;
+      out[key] = { wait: detail.wait, blocked: flags?.blocked ?? null, desired: detail.desired, detail };
+    }
+    return out;
+  };
+  const verdict = ({ wait, blocked }) => {
+    // The waiting reason and the list flag read the same target, so they agree on the cause and the credential.
+    const waits = { auth_wait: 'auth_failed', rate_wait: 'rate_limited' };
+    assert.equal(blocked?.reason ?? null, waits[wait?.kind] ?? null);
+    if (blocked) assert.deepEqual([blocked.runtime, blocked.credential, blocked.credentialName], [wait.runtime, wait.credential, wait.credentialName]);
+    return wait?.kind === 'unknown' ? 'unknown:' + wait.reason : waits[wait?.kind] ? wait.kind + ':' + wait.credential : 'other';
+  };
+
+  health = { 'claude.builtin': 'auth_failed', ['claude.' + B]: 'ok', ['claude.' + X]: 'ok', ['claude.' + Y]: 'ok' };
+  let rows = await read();
+  assert.deepEqual(Object.fromEntries(keys.map(key => [key, verdict(rows[key])])), {
+    'telegram:run-b': 'other', 'telegram:run-old': 'auth_wait:builtin', 'telegram:start-b': 'other', 'telegram:off-x': 'other',
+    'telegram:off-y': 'other', 'telegram:off-gone': 'unknown:credential_target_unknown', 'telegram:run-unread': 'unknown:launch_config_unreadable' });
+  assert.equal(rows['telegram:run-old'].wait.credentialName, null);
+  assert.equal(healthReads.some(key => key.endsWith('.' + GONE)), false);
+
+  health = { 'claude.builtin': 'ok', ['claude.' + B]: 'auth_failed', ['claude.' + X]: 'rate_limited', ['claude.' + Y]: 'auth_failed' };
+  rows = await read();
+  assert.deepEqual(Object.fromEntries(keys.map(key => [key, verdict(rows[key])])), {
+    'telegram:run-b': 'auth_wait:' + B, 'telegram:run-old': 'other', 'telegram:start-b': 'auth_wait:' + B, 'telegram:off-x': 'rate_wait:' + X,
+    'telegram:off-y': 'auth_wait:' + Y, 'telegram:off-gone': 'unknown:credential_target_unknown', 'telegram:run-unread': 'unknown:launch_config_unreadable' });
+  assert.equal(rows['telegram:off-x'].wait.credentialName, 'Group X');
+  assert.equal(rows['telegram:off-x'].blocked.recoveryAt, new Date((Math.floor(f.now() / 1000) + 600) * 1000).toISOString());
+
+  // Expected credential: the group setting before the engine default before the built-in login, per engine; a gone
+  // reference is unknown, not built-in or the default.
+  const desired = key => [rows[key].desired.credential, rows[key].desired.credentialSource, rows[key].desired.credentialName];
+  assert.deepEqual(desired('telegram:off-x'), [X, 'group', 'Group X']);
+  assert.deepEqual(desired('telegram:off-y'), [Y, 'default', 'Default Y']);
+  assert.deepEqual(desired('telegram:off-gone'), [null, null, null]);
+  assert.deepEqual(desired('telegram:run-b'), [Y, 'default', 'Default Y']);
+  // A run without a credential field ran on the built-in login: run-old expects B, so a restart is pending, and the
+  // text names the credential only (the model is unchanged). run-b runs B but expects Y from the default.
+  const { pendingModel, pendingText } = await import('../public/js/wb/board.js');
+  const translate = (key, values) => key === 'wb.pending.credential' ? 'Credential → ' + values.name
+    : key === 'wb.pending.credentialDefault' ? 'Credential → default (' + values.name + ')' : key;
+  assert.equal(pendingModel(rows['telegram:run-old'].detail), true);
+  assert.equal(pendingText(rows['telegram:run-old'].detail, translate), 'Credential → Team B');
+  assert.equal(pendingText(rows['telegram:run-b'].detail, translate), 'Credential → default (Default Y)');
+  const info = row => groupRuntimeInfo(row, { zylosDir: f.root, runtimeVersionRecord: () => ({ installed: null, update: null }) });
+  assert.equal(info(rows['telegram:run-old'].detail).pendingRestart, true);
+
+  // The default moves to the credential run-b already runs on, and run-old's setting points at a gone credential: no
+  // credential restart is pending for either.
+  overrides = { ...overrides, credential: overrides.credential.map(row => row.sessionGroup === 'telegram:run-old' ? { ...row, credentialId: GONE } : row),
+    defaultCredentials: { claude: B, codex: Z } };
+  rows = await read();
+  for (const key of ['telegram:run-b', 'telegram:run-old']) {
+    assert.equal(pendingModel(rows[key].detail), false, key);
+    assert.equal(info(rows[key].detail).pendingRestart, false, key);
+  }
+  assert.equal(rows['telegram:run-old'].desired.credential, null);
+
+  // An unknown expected credential still shows a model difference.
+  overrides = { ...overrides, model: [{ sessionGroup: 'telegram:run-old', runtime: 'claude', model: 'claude-opus-x', effort: 'high' }] };
+  rows = await read();
+  assert.equal(pendingText(rows['telegram:run-old'].detail, translate), 'claude-opus-x · high');
+
+  // Unreadable credential settings or store: every expected credential is unknown, and nothing waits on a guess.
+  metaFails = true;
+  rows = await read();
+  assert.deepEqual(keys.filter(key => key.includes('off-')).map(key => rows[key].desired.credential), [null, null, null]);
+  assert.deepEqual(verdict(rows['telegram:off-x']), 'unknown:credential_target_unknown');
+  assert.equal(rows['telegram:run-b'].wait.credential, B);
+  metaFails = false;
+  overrides = { ...overrides, credential: null, defaultCredentials: null };
+  rows = await read();
+  assert.deepEqual(keys.map(key => rows[key].desired.credential), keys.map(() => null));
+  assert.equal(pendingModel(rows['telegram:run-b'].detail), false);
 });

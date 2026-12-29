@@ -6,8 +6,26 @@ import { toolLabel } from './view-mode.js';
 import { activityStrip } from './activity-strip.js';
 import { createFetchGuard } from './fetch-guard.js';
 import { visibleEffort } from '../runtime-ui.js';
-const same = (a, b) => a.runtime === b.runtime && a.mode === b.mode &&
+const sameModel = (a, b) => a.runtime === b.runtime && a.mode === b.mode &&
   (a.mode === 'default' || (a.model === b.model && a.effort === b.effort));
+// A run without a credential field ran on the engine's own login. The expected credential is null when the server
+// could not tell it (unreadable settings, or a saved credential that is gone): then only engine and model count.
+const runCredential = launchConfig => Object.hasOwn(launchConfig, 'credential') ? launchConfig.credential : 'builtin';
+const credentialDiffers = (launch, desired) => desired.credential != null && runCredential(launch) !== desired.credential;
+const same = (a, b) => sameModel(a, b) && !credentialDiffers(a, b);
+/** What a pending restart changes: the model part as before, then "Credential → name" when the credential differs. */
+export function pendingText(row, t) {
+  const desired = row.desired;
+  const parts = [];
+  if (!sameModel(row.launchConfig, desired)) {
+    parts.push(desired.mode === 'override' ? [desired.model, visibleEffort(desired.effort)].filter(Boolean).join(' · ') : t('wb.term.inherit'));
+  }
+  if (credentialDiffers(row.launchConfig, desired)) {
+    const name = desired.credential === 'builtin' ? t('wb.cred.builtin') : desired.credentialName || desired.credential;
+    parts.push(t(desired.credentialSource === 'group' ? 'wb.pending.credential' : 'wb.pending.credentialDefault', { name }));
+  }
+  return parts.filter(Boolean).join(' · ');
+}
 export function customModelText(runtime, custom, t) {
   return [runtimeName(runtime), t(custom.label), ...custom.labels].filter(Boolean).join(' · ');
 }
@@ -190,8 +208,7 @@ export function renderRow(row, { document, level = 'plain', activity, single = f
     queue.title = t('wb.board.queueHint');
     const model = element(document, 'span', modelCell(row, t), 'wb-model');
     if (!single && pendingModel(row)) {
-      const desired = row.desired;
-      const value = desired?.mode === 'override' ? [desired.model, visibleEffort(desired.effort)].filter(Boolean).join(' · ') : desired ? t('wb.term.inherit') : '';
+      const value = pendingText(row, t);
       model.append(element(document, 'small', t('wb.pending') + (value ? '：' + value : ''), 'wb-pend'));
     }
     const context = contextBar(document, row.contextPct);
