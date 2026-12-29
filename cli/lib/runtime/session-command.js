@@ -1,3 +1,6 @@
+import { readConfigStrict } from '../config-store.js';
+import { resolveCredentialId } from '../credentials/resolve.js';
+import { credentialUnavailable, loadCredential } from '../credentials/store.js';
 import { effectiveEffort, effortsFor, modelEntry, modelSelectionError } from '../model-catalog.js';
 import { UNSUPPORTED } from './contract.js';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
@@ -97,6 +100,23 @@ export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, 
   return env;
 }
 /** Shell exec works on the minimum Node release too: no resident Node parent. */
+export function backgroundCredential(root, runtime) {
+  const config = readConfigStrict(path.join(root, '.zylos', 'config.json'));
+  if (config.state === 'error') throw credentialUnavailable('configuration unreadable');
+  const { id } = resolveCredentialId({ defaults: config.config?.default_credentials, runtime: runtime.id });
+  return loadCredential(runtime.id, id, { root, adapter: runtime.credentials });
+}
+
+export function applyBackgroundCredential(prepared, credential, runtime, root) {
+  if (!credential || credential.builtin) return prepared;
+  const env = { ...prepared.env };
+  for (const key of runtime.credentials.envKeys) delete env[key];
+  const background = typeof runtime.credentials.background === 'function'
+    ? runtime.credentials.background : runtime.credentials.launch;
+  const credentials = background(credential, { root, env });
+  return { ...prepared, env: { ...env, ...credentials.env }, args: [...credentials.args, ...prepared.args] };
+}
+
 export function writeSessionLaunchScript({command,args,env,root,multi}) {
   const temporaryRoot = fs.realpathSync(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(temporaryRoot, 'zylos-session-'));

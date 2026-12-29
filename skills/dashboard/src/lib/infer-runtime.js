@@ -33,12 +33,12 @@ export function createRuntimeInfer({
   const signInCache = new Map();
 
   async function sources() {
-    const [runtimes, { launchEnvironment }, catalog] = await Promise.all([
+    const [runtimes, { launchEnvironment, backgroundCredential, applyBackgroundCredential }, catalog] = await Promise.all([
       loadCore('runtime/index.js'), loadCore('runtime/session-command.js'), loadCore('model-catalog.js'),
     ]);
     const current = catalog.currentCatalog({ zylosDir: root });
     const versions = installedVersions();
-    return { ...runtimes, launchEnvironment, catalog, current, versions };
+    return { ...runtimes, launchEnvironment, backgroundCredential, applyBackgroundCredential, catalog, current, versions };
   }
 
   function selectableModels(id, { catalog, current, versions }) {
@@ -56,12 +56,12 @@ export function createRuntimeInfer({
     };
   }
 
-  async function localSignIn(runtime, executable, env) {
+  async function localSignIn(runtime, executable, env, credential) {
     // Fingerprint the effective environment without retaining plaintext credentials in the key.
     const envFingerprint = createHash('sha256')
       .update(JSON.stringify(Object.entries(env).sort(([a], [b]) => a.localeCompare(b))))
       .digest('hex');
-    const key = JSON.stringify([executable, envFingerprint]);
+    const key = JSON.stringify([executable, envFingerprint, credential?.id, credential?.meta?.rev]);
     const cached = signInCache.get(runtime.id);
     if (cached?.key === key && cached.expiresAt > now()) return cached.promise;
     const record = { key, expiresAt: Infinity };
@@ -73,14 +73,17 @@ export function createRuntimeInfer({
     return record.promise;
   }
 
-  async function prepareRuntime(id, { getRuntime, launchEnvironment }) {
+  async function prepareRuntime(id, { getRuntime, launchEnvironment, backgroundCredential, applyBackgroundCredential }) {
     const runtime = await getRuntime(id);
     if (typeof runtime.infer?.prepare !== 'function') return { reason: 'runtime_unavailable' };
-    const env = launchEnvironment(root, processEnv, { runtimeEnv: runtime.launch.env, baseOnly: true });
+    const credential = runtime.credentials ? backgroundCredential(root, runtime) : undefined;
+    const env = launchEnvironment(root, processEnv, {
+      runtimeEnv: runtime.launch.env, baseOnly: true, ...(credential && { credential, adapter: runtime }),
+    });
     const executable = runtime.identity.findExecutable(env);
     if (!executable) return { reason: 'runtime_unavailable' };
-    if (await localSignIn(runtime, executable, env) === 'signed_out') return { reason: 'not_signed_in' };
-    return { plan: { runtime, executable, env, vision: runtime.infer.vision } };
+    if (await localSignIn(runtime, executable, env, credential) === 'signed_out') return { reason: 'not_signed_in' };
+    return { plan: { runtime, executable, env, credential, applyBackgroundCredential, vision: runtime.infer.vision } };
   }
 
   return {
@@ -168,7 +171,8 @@ export function createRuntimeInfer({
         const prepared = await plan.runtime.infer.prepare({
           system, messages, cwd, env: plan.env, model, effort, signal: budget,
         });
-        const stdout = await runModel(plan.executable, prepared, {
+        const invocation = plan.credential ? plan.applyBackgroundCredential(prepared, plan.credential, plan.runtime, root) : prepared;
+        const stdout = await runModel(plan.executable, invocation, {
           cwd, timeout: remaining(), signal: budget, outputLimit: 4 * 1024 * 1024, label: 'Runtime inference',
         });
         const { text, usage, entries } = prepared.decode(stdout, { cwd });

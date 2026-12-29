@@ -39,13 +39,14 @@ function describeFailure(runtime, error, stdout, stderr, code, env) {
 
 export async function createDreamModel(root, config) {
   const { DEFAULT_RUNTIME, getRuntime } = await loadCoreModule('runtime/index.js');
-  const { launchEnvironment } = await loadCoreModule('runtime/session-command.js');
+  const { launchEnvironment, backgroundCredential, applyBackgroundCredential } = await loadCoreModule('runtime/session-command.js');
   const { dreamSettings } = await loadCoreModule('dream-settings.js');
   const { runModel } = await loadCoreModule('runtime/run-model.js');
   const { recordCallUsage } = await loadCoreModule('model-call-usage.js');
   const runtime = await getRuntime(config.runtime ?? DEFAULT_RUNTIME);
   const { model, effort } = dreamSettings(config, runtime);
-  const env = launchEnvironment(root, process.env, { runtimeEnv: runtime.launch.env });
+  const credential = backgroundCredential(root, runtime);
+  const env = launchEnvironment(root, process.env, { runtimeEnv: runtime.launch.env, credential, adapter: runtime });
   const command = runtime.identity.findExecutable(env);
   if (!command) throw new Error('Configured runtime executable is unavailable');
 
@@ -55,7 +56,7 @@ export async function createDreamModel(root, config) {
     const cwd = fs.mkdtempSync(path.join(temporaryRoot, 'zylos-dream-'));
     const toolStats = tools && path.join(cwd, 'tool-result-bytes');
     try {
-      const prepared = await runtime.dream.prepare({
+      const prepared = applyBackgroundCredential(await runtime.dream.prepare({
         instructions, input, tools, cwd, schema, root, env, model, effort, signal,
         server: fileURLToPath(new URL('./memory-mcp-server.js', import.meta.url)),
         serverEnv: {
@@ -64,7 +65,7 @@ export async function createDreamModel(root, config) {
           ...(page ? { ZYLOS_MEMORY_DREAM_PAGE: page } : {}),
           ...(toolStats ? { ZYLOS_MEMORY_DREAM_TOOL_STATS: toolStats } : {}),
         },
-      });
+      }), credential, runtime, root);
       const diagnosticEnv = { ...prepared.env, ZYLOS_MEMORY_DREAM_TOKEN: token };
       let stdout;
       try {

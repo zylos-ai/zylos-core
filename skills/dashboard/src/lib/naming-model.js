@@ -22,12 +22,15 @@ export function modelTitle(value, sanitizer) {
 
 export function createNamingModel({ root, sanitizer, loadCore = loadCoreModule }) {
   async function invoke(runtimeId, instructions, data, { deadline, signal }) {
-    const [{ getRuntime }, { launchEnvironment }, { runModel }, { recordCallUsage }] = await Promise.all([
+    const [{ getRuntime }, { launchEnvironment, backgroundCredential, applyBackgroundCredential }, { runModel }, { recordCallUsage }] = await Promise.all([
       loadCore('runtime/index.js'), loadCore('runtime/session-command.js'),
       loadCore('runtime/run-model.js'), loadCore('model-call-usage.js'),
     ]);
     const runtime = await getRuntime(runtimeId);
-    const env = launchEnvironment(root, process.env, { runtimeEnv: runtime.launch.env });
+    const credential = runtime.credentials ? backgroundCredential(root, runtime) : undefined;
+    const env = launchEnvironment(root, process.env, {
+      runtimeEnv: runtime.launch.env, ...(credential && { credential, adapter: runtime }),
+    });
     const command = runtime.identity.findExecutable(env);
     if (!command) throw new Error('Configured runtime executable is unavailable');
     const input = JSON.stringify(data);
@@ -42,9 +45,10 @@ export function createNamingModel({ root, sanitizer, loadCore = loadCoreModule }
       const expiration = AbortSignal.timeout(timeLeft);
       const callSignal = signal ? AbortSignal.any([signal, expiration]) : expiration;
       const prepared = await runtime.dream.prepare({ instructions, input, tools: false, cwd, root, env, model, effort, signal: callSignal });
+      const invocation = credential ? applyBackgroundCredential(prepared, credential, runtime, root) : prepared;
       const timeout = deadline - Date.now();
       if (timeout <= 0) return null;
-      const stdout = await runModel(command, prepared, {
+      const stdout = await runModel(command, invocation, {
         cwd, timeout, signal: callSignal, outputLimit: 4 * 1024 * 1024, label: 'Naming model',
       });
       recordCallUsage({ runtime, stdout, caller: 'naming', model, env });
