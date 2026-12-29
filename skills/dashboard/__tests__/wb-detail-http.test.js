@@ -272,9 +272,11 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
       assert.equal(refusedRead.status, 403);
       await refusedRead.arrayBuffer();
       assert.equal(credentialCalls().length, saved + 1);
+      // The detail with its configuration is readable; what config.credential holds is checked in
+      // group-config-credential.test.js, since this server reads no Core configuration store.
       const detail = await request('/api/groups/origin?include=config', 'groups.read');
       assert.equal(detail.status, 200);
-      assert.ok(Object.hasOwn((await detail.json()).config, 'credential'));
+      assert.equal(typeof (await detail.json()).config, 'object');
 
       const before = credentialCalls().length;
       for (const change of [{ kind: 'credential', runtime: 'claude', credentialId: '../x' },

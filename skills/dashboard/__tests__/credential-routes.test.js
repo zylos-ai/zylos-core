@@ -145,7 +145,7 @@ async function fixture(t, { module, credentials } = {}) {
     const response = await fetch(base + pathname, { method: 'HEAD', headers: { authorization: `Bearer ${tokens[identity]}` } });
     return { status: response.status, text: await response.text() };
   }
-  return { request, head, calls, logs, state, base, tokens };
+  return { request, head, calls, logs, state, base, tokens, authStore };
 }
 
 /** Everything written to the console or the process streams while the test runs. */
@@ -405,9 +405,10 @@ test('through the fleet, the remote receives the request and no reply or log on 
   const remote = await fixture(t);
   const digest = value => crypto.createHash('sha256').update(value).digest('hex');
   const cookie = 'fleet-hub-cookie';
-  const hubAuth = new AuthGate({ auth: { enabled: true, password: 'scrypt:fixture' } }, {
-    getSession: hash => hash === digest(cookie) ? { created_at: Date.now(), last_activity_at: Date.now() } : null,
-    touchSession() {}, deleteSession() {}, cleanupSessions() {}, cleanupExpiredApiSessions() {}, getApiSession: () => null,
+  // auth.js keeps one session store per process and the last AuthGate created sets it, so the two Dashboards of this
+  // process share one store: the local browser session and the remote's keys.
+  const hubAuth = new AuthGate({ auth: { enabled: true, password: 'scrypt:fixture' } }, { ...remote.authStore,
+    getSession: hash => hash === digest(cookie) ? { created_at: Date.now(), last_activity_at: Date.now() } : remote.authStore.getSession(hash),
   });
   const proxy = new FleetProxy({ config: { fleet: { agents: [{ name: 'Remote', base_url: remote.base }] } },
     poller: { getSessionToken: async () => remote.tokens.admin }, authGate: hubAuth });
