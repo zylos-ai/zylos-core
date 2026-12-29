@@ -90,7 +90,8 @@ describe('zylos add next-steps', () => {
 // Uses a temporary ZYLOS_DIR and starts no services. Add can write to
 // $HOME/.codex/config.toml while syncing runtime hooks. Run this file through
 // scripts/run-node-tests.js, which gives each test file its own HOME.
-// Covers the JSON and exit status when entry publication fails after commit.
+// Covers the JSON and exit status when entry publication fails after commit,
+// and entry publication when an installed component is missing its SKILL.md.
 // Run for changes to add, registry publication or entry rebuilding. Skip otherwise.
 describe('zylos add command entry publication', () => {
   it('exits nonzero and keeps the installation when command entries cannot be written', () => {
@@ -107,5 +108,26 @@ describe('zylos add command entry publication', () => {
     const registry = JSON.parse(fs.readFileSync(path.join(fixture.zylosDir, '.zylos/components.json'), 'utf8'));
     assert.deepEqual(registry['entry-failure'].commandBins, { 'fixture-cli': 'command.sh' });
     assert.ok(fs.existsSync(path.join(output.skillDir, 'command.sh')));
+  });
+
+  it('publishes a new component command when an installed skill is missing', () => {
+    const fixture = makeFixture('broken-skill', 'bin: {broken-cli: command.sh}\n');
+    fs.writeFileSync(path.join(fixture.root, fixture.target, 'command.sh'), '#!/bin/sh\nexit 0\n');
+    const installed = runAddJson(fixture);
+    assert.equal(installed.success, true);
+    assert.equal(fs.lstatSync(path.join(fixture.zylosDir, 'bin/broken-cli')).isFile(), true);
+    fs.unlinkSync(path.join(installed.skillDir, 'SKILL.md'));
+
+    const next = { ...fixture, target: './healthy-skill' };
+    const source = path.join(next.root, next.target);
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, 'SKILL.md'),
+      '---\nname: healthy-skill\nversion: 1.0.0\ndescription: regression fixture\nbin: {healthy-cli: command.sh}\n---\n');
+    fs.writeFileSync(path.join(source, 'command.sh'), '#!/bin/sh\nexit 0\n');
+
+    const output = runAddJson(next);
+    assert.equal(output.success, true);
+    const entry = path.join(next.zylosDir, 'bin/healthy-cli');
+    assert.match(fs.readFileSync(entry, 'utf8'), /--declared healthy-skill -- healthy-cli/);
   });
 });
