@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createPage, rebuild, movePage, moveOld } from '../reference-index.js';
+import { createPage, rebuild, movePage, moveOld, readReferenceIndex } from '../reference-index.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reference-'));
@@ -78,7 +78,7 @@ test('the CLI moves a legacy page with its original name and rejects creating it
   const content = page('decisions', 'Legacy', 'archived', '2026-11-11');
   const run = (command, file) => spawnSync(process.execPath,
     [fileURLToPath(new URL('../reference-index.js', import.meta.url)), command, '--path', file],
-    { env: { ...process.env, ZYLOS_DIR: f.root }, input: content, encoding: 'utf8' });
+    { env: { ...process.env, ZYLOS_DIR: f.root }, input: content, encoding: 'utf8', timeout: 10000 });
   const create = run('create', source);
   assert.notEqual(create.status, 0);
   assert.match(create.stderr + create.stdout, /PATH_NOT_ALLOWED/);
@@ -107,10 +107,12 @@ test('the index and move operation exclude non-pages and preserve files on colli
   fs.mkdirSync(f.target(base + 'folder.md'));
   fs.symlinkSync('item-1.2.md', f.target(base + 'alias.md'));
   rebuild(f.root);
-  const index = f.read(base + 'INDEX.md');
-  assert.match(index, /\| item-1\.2\.md \|/);
+  const { pages, malformed } = readReferenceIndex(f.root, 'projects');
+  const files = pages.map(page => page.file);
+  assert.ok(files.includes('item-1.2.md'));
   for (const name of ['.hidden.md', 'folder.md', 'alias.md', 'INDEX.md']) {
-    assert.ok(!index.includes(`| ${name} |`));
+    assert.ok(!files.includes(name), name);
+    assert.ok(!malformed.includes(name), name);
     assert.throws(() => movePage(f.root, base + name), code('PATH_NOT_ALLOWED'));
   }
   assert.throws(() => movePage(f.root, source), code('EXISTS'));

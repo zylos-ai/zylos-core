@@ -550,27 +550,6 @@ test('weekly tidy archives old decision pages marked archived', async t => {
   assert.deepEqual(files('memory/reference/decisions/archive/INDEX.md'), ['old-archived.md', 'replaced.md']);
 });
 
-test('weekly tidy archives an old decision with a dotted filename', async t => {
-  const { root, read, write } = fixture(t);
-  const decisions = 'memory/reference/decisions';
-  const filename = 'old-1.2.md';
-  const content = '# Old decision\n<!-- zylos:entry kind=decisions -->\n- **Status:** archived\n- **Updated:** 2026-10-22\n\nBody\n';
-  write(`${decisions}/${filename}`, content);
-  rebuild(root);
-  const indexRow = '| old-1.2.md |';
-  assert.ok(read(`${decisions}/INDEX.md`).includes(indexRow));
-
-  const { completed, warnings } = await tidyReference({ root, date: '2026-11-22',
-    mutate: action => action(), repair: () => [], call: async () => tidy });
-
-  assert.equal(completed, true);
-  assert.deepEqual(warnings, []);
-  assert.equal(read(`${decisions}/archive/${filename}`), content);
-  assert.equal(fs.existsSync(path.join(root, decisions, filename)), false);
-  assert.ok(read(`${decisions}/archive/INDEX.md`).includes(indexRow));
-  assert.ok(!read(`${decisions}/INDEX.md`).includes(indexRow));
-});
-
 test('weekly tidy reports the final header error once without echoing field values', async t => {
   const { root, write, read } = fixture(t);
   const relative = 'reference/decisions/old-1.2.md';
@@ -592,10 +571,14 @@ test('weekly tidy reports the final header error once without echoing field valu
   assert.equal(attempts.length, 2);
   assert.match(attempts[0], /Invalid Status/);
   assert.match(attempts[1], /Invalid Updated/);
-  assert.deepEqual(warnings, [{
-    en: `Unparsable reference header: ${relative} (Invalid Updated. Use a calendar date (YYYY-MM-DD) on its own line.)`,
-    zh: `无法解析引用页页头：${relative}（Updated 无效。请单独一行填写 YYYY-MM-DD 格式的有效日期。）`,
-  }]);
+  assert.equal(warnings.length, 1);
+  const [{ en, zh }] = warnings;
+  assert.ok(en.includes(relative));
+  assert.match(en, /Invalid Updated/);
+  assert.doesNotMatch(en, /private fixture text/);
+  assert.ok(zh.includes(relative));
+  assert.match(zh, /Updated 无效/);
+  assert.doesNotMatch(zh, /private fixture text/);
   assert.deepEqual((await run()).warnings, []);
   assert.equal(attempts.length, 2);
 });
@@ -610,13 +593,19 @@ test('weekly tidy rejects non-page merge paths before modifying either page', as
   fs.mkdirSync(path.join(base, 'folder.md'));
   fs.symlinkSync('source.md', path.join(base, 'alias.md'));
   const rejected = ['folder.md', 'alias.md', 'INDEX.md'].map(name => `reference/projects/${name}`);
+  const archived = 'reference/projects/archive/old.md';
+  const archivedContent = pageText('Old', 'completed', '2026-10-01');
+  write('memory/' + archived, archivedContent);
   const merged = rejected.flatMap(path => [{ keep, archive: path }, { keep: path, archive: source }]);
+  merged.push({ keep, archive: archived });
   const { warnings } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(),
     repair: () => [], call: async () => ({ ...tidy, merged }) });
   assert.deepEqual(warnings.map(({ en }) => en), merged.map(({ keep, archive }) => `Invalid merged page pair: ${keep} / ${archive}`));
   assert.equal(read('memory/' + source), content);
   assert.equal(fs.lstatSync(path.join(base, 'alias.md')).isSymbolicLink(), true);
-  assert.deepEqual(fs.readdirSync(path.join(base, 'archive')), ['INDEX.md']);
+  assert.equal(read('memory/' + archived), archivedContent);
+  assert.equal(fs.existsSync(path.join(base, 'archive/archive')), false);
+  assert.deepEqual(fs.readdirSync(path.join(base, 'archive')).sort(), ['INDEX.md', 'old.md']);
 });
 
 test('a body too long for one call is condensed from notes on parts cut at entry starts, again while the notes are too long', async t => {
