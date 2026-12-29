@@ -3,8 +3,10 @@
 // Run when changing router activation or scheduling, C4 run records, group
 // config writes or observations, launcher identity, or Supervisor run endings
 // or deletion admission. Skip for unrelated presentation and documentation changes.
-// Run only in an isolated Runner with private HOME, ZYLOS_DIR, PM2_HOME, a short
-// TMPDIR, and a test database. The fixtures use an in-memory session scene.
+// Run only as a dedicated test system user separate from the live instance's
+// user, with private HOME, ZYLOS_DIR, PM2_HOME, a short TMPDIR, a test database,
+// and TZ=Asia/Singapore. Use test resources exclusively. The fixtures use an
+// in-memory session scene and never start tmux.
 // Test teardown stops the Router and reaps the child processes.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
