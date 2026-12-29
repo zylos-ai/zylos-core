@@ -36,14 +36,17 @@ test('an identity read exception never becomes evidence that a running slot is a
 test('ten-minute launch reservations expire when tmux confirms the session is absent', async t => {
   const f = await runEndingFixture(t);
   f.context.scenes = [];
-  t.mock.method(launcherProcess, 'status', record => record.sessionGroup === 'origin' ? 'unknown' : 'alive');
+  const status = launcherProcess.status;
+  t.mock.method(launcherProcess, 'status', record => record.sessionGroup === 'test:a' ? 'alive' : status(record));
   const launcher = { bootId: 'test-boot', pid: 42, startedAt: '100' };
   const options = { launcher, launchConfig: { runtime: 'claude', mode: 'default' } };
   assert.equal(f.store.takeSlot('test:a', { ...options, runId: 'group-launch', k: 1 }).taken, true);
-  assert.equal(f.store.claimOriginRun({ ...options, runId: 'origin-launch' }).taken, true);
+  assert.equal(f.store.claimOriginRun({ launchConfig: options.launchConfig, runId: 'origin-launch' }).taken, true);
   const runs = () => f.store.listSessionRuns().map(row => row.runId).sort();
   const expectedRuns = ['group-launch', 'origin-launch'];
   assert.deepEqual(runs(), expectedRuns);
+  const emptyIdentity = f.store.listSessionRuns().find(row => row.sessionGroup === 'origin');
+  assert.deepEqual([emptyIdentity.bootId, emptyIdentity.pid, emptyIdentity.startedAt], [null, null, null]);
 
   await f.step(599_000);
   assert.deepEqual(runs(), expectedRuns);

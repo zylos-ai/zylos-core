@@ -275,7 +275,7 @@ export function controlFunctions({ read, write, get, all, run, seconds, baseline
       for (const { sessionGroup, runId, phase, bootId, pid, startedAt } of orphans) {
         const launch = phase === 'launching';
         const phaseGuard = launch
-          ? "phase='launching' AND launcher_boot_id=? AND launcher_pid=? AND launcher_started_at=?"
+          ? "phase='launching' AND launcher_boot_id IS ? AND launcher_pid IS ? AND launcher_started_at IS ?"
           : "(phase IS NULL OR phase='settled')";
         if (run(c, `DELETE FROM ${runTable(sessionGroup)} WHERE session_group=? AND run_id=?
           ${running(sessionGroup)} AND created_at<=? AND ${phaseGuard}`, sessionGroup, runId,
