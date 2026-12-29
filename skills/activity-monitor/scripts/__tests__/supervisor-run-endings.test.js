@@ -66,12 +66,13 @@ test('ten-minute launch reservations expire when tmux confirms the session is ab
   await f.step();
   assert.equal(f.alerts.length, 2);
 
-  assert.equal(f.store.takeSlot('test:a', { ...options, runId: 'racing-launch', k: 1 }).taken, true);
+  assert.equal(f.store.takeSlot('test:b', { ...options, runId: 'racing-launch', k: 1 }).taken, true);
   const [racingRun] = f.store.listSessionRuns();
   const replacementPid = launcher.pid + 1;
+  // Use a group with no prior alert so throttling cannot mask a premature notification.
   // Change the launcher after pruning snapshots the row, keeping its run ID and age.
   f.service.readIdentity = group => {
-    if (group === 'test:a') {
+    if (group === 'test:b') {
       f.db.prepare('UPDATE slot_occupancy SET launcher_pid=? WHERE session_group=?')
         .run(replacementPid, group);
     }
