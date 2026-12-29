@@ -82,6 +82,7 @@ test('handler awaits validation loading before model set reads', async t => {
       setSessionModelConfig: store.setSessionModelConfig,
       setSessionRuntimeConfig: store.setSessionRuntimeConfig,
       resolveSessionLaunchConfig: store.resolveSessionLaunchConfig,
+      listSessionRuns: store.listSessionRuns,
     },
     validateComponent: () => true,
     readSessionMode: () => 'multi',

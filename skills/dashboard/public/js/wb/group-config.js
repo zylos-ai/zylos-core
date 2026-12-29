@@ -196,7 +196,13 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
             return;
           }
           if (result.ok !== true) {
-            state.error = t('wb.config.saveFailed', { setting, reason: responseError(result) });
+            if (result.error?.code === 'SESSION_STARTING') {
+              const reason = result.error.reason === 'starting' ? 'sessionStarting'
+                : result.error.stateUnverified ? 'sessionUnverified' : 'sessionChanged';
+              state.error = t('wb.config.' + reason, { setting, group: result.error.sessionGroup ?? key });
+            } else {
+              state.error = t('wb.config.saveFailed', { setting, reason: responseError(result) });
+            }
             return;
           }
 

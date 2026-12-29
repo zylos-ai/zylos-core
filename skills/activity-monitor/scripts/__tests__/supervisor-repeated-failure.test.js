@@ -33,7 +33,7 @@ async function fixture(t, statusNotices) {
   const db = {
     getModeTransition: () => null, listDrainFences: () => [], getDrainFence: () => null,
     getLastActivity: () => 0, getUnsummarizedRange: () => ({ count: 0, firstAt: null }),
-    listSlotOccupancy: () => [...slots.values()], pruneSlots: () => ({ deletedHeld: [], deletedOrphans: [] }),
+    listSessionRuns: () => [], listSlotOccupancy: () => [...slots.values()], pruneSlots: () => ({ deletedHeld: [], deletedOrphans: [] }),
     listPendingSessionGroups: () => [], listPendingContinuations: () => [],
     listRunEndings: groups => [...rows.values()].filter(row => groups.includes(row.sessionGroup)), getLastCompletedModeTransition: () => null,
     getControlById: () => null, resolveSessionLaunchConfig: () => ({ runtime: 'claude', mode: 'default' }),
