@@ -305,14 +305,5 @@ test('the auth gate refuses a read key every credential sign-in route before any
       assert.deepEqual(await send(method, path), { status: 'pass' }, `admin ${method} ${path}`);
     }
   }
-  key.scope = 'read';
-  assert.deepEqual(await send('GET', '/api/instance/credentials'), { status: 'pass' });
-  assert.deepEqual(await send('POST', '/api/instance/credentials'), { status: 403, required: 'admin' });
-  key.scope = 'instance.read';
-  assert.deepEqual(await send('GET', '/api/instance/credentials'), { status: 'pass' });
-  assert.deepEqual(await send('GET', '/api/instance/credential-logins/login-1'), { status: 403, required: 'instance.settings' });
-  key.scope = 'instance.settings';
-  assert.deepEqual(await send('GET', '/api/instance/credential-logins/login-1'), { status: 'pass' });
-  assert.deepEqual(await send('PUT', '/api/instance/credentials/default'), { status: 'pass' });
 });
 

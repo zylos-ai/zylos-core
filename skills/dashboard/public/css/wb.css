@@ -1941,7 +1941,9 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   .wb-cred-table thead { display: none; }
   .wb-cred-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--wb-line); }
   .wb-cred-table tr:last-child { border-bottom: 0; }
-  .wb-ktable.wb-cred-table td { display: block; max-width: none; padding: 0; border: 0; }
+  .wb-ktable.wb-cred-table td { display: block; padding: 0; border: 0; }
+  /* As specific as the desktop name rule, so the stacked name gets the row's full width back. */
+  .wb-ktable.wb-cred-table td:first-child { width: auto; max-width: none; }
   .wb-ktable.wb-cred-table td:first-child, .wb-cred-table td.wb-cred-acts { grid-column: 1 / -1; }
   .wb-ktable.wb-cred-table td:first-child b { max-width: calc(100% - 5em); }
   .wb-cred-table td.wb-cred-users { color: var(--text-muted); text-align: right; }
