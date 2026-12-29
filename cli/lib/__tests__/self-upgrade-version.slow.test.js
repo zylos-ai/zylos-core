@@ -1,4 +1,4 @@
-// covers: skills/comm-bridge/scripts/sqlite-driver.js skills/comm-bridge/scripts/sqlite-schema.js skills/comm-bridge/scripts/c4-schema.js skills/scheduler/scripts/schema.js cli/zylos.js cli/lib/self-upgrade.js cli/lib/github.js skills/comm-bridge/scripts/__tests__/fixtures/migration-history/c4-v0.9.0-v1.sql skills/comm-bridge/scripts/__tests__/fixtures/migration-history/scheduler-v0.9.0-v1.sql
+// covers: skills/comm-bridge/scripts/sqlite-driver.js skills/comm-bridge/scripts/sqlite-schema.js skills/comm-bridge/scripts/c4-schema.js skills/scheduler/scripts/schema.js cli/zylos.js cli/commands/component.js cli/lib/self-upgrade.js cli/lib/download.js cli/lib/github.js skills/comm-bridge/scripts/__tests__/fixtures/migration-history/c4-v0.9.0-v1.sql skills/comm-bridge/scripts/__tests__/fixtures/migration-history/scheduler-v0.9.0-v1.sql
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +19,7 @@ const CURRENT = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf
 const CURRENT_CORE = CURRENT.split(/[-+]/)[0];
 const MAJOR = Number(CURRENT_CORE.split('.')[0]);
 const NEXT = `${MAJOR + 1}.0.0`;
+const BRANCH = 'topic/test';
 const DATABASE_CONTENT = 'isolated version-selection database sentinel\n';
 const HISTORY = path.join(ROOT, 'skills/comm-bridge/scripts/__tests__/fixtures/migration-history');
 const sha256 = file => fs.existsSync(file) ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') : null;
@@ -26,7 +27,7 @@ const sha256 = file => fs.existsSync(file) ? crypto.createHash('sha256').update(
 // These tests exercise the real CLI across its version selector, GitHub client,
 // archive downloader and target handoff. Only external commands and downloaded
 // target/recovery materials are fixtures; installed product sources stay intact.
-function fixture(t, { pages = [[]], target = NEXT, downloadFails = false, c4 = 'current', deployment = true } = {}) {
+function fixture(t, { pages = [[]], target = NEXT, downloadFails = false, c4 = 'current', deployment = true, rawBranchVersion } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'suv-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -80,9 +81,24 @@ function fixture(t, { pages = [[]], target = NEXT, downloadFails = false, c4 = '
     process.stdout.write('isolated target entry\\n');
   `);
   const archive = path.join(root, 'target.tar.gz');
-  execFileSync('/usr/bin/tar', ['czf', archive, '-C', path.dirname(source), 'package']);
+  let commit;
+  if (rawBranchVersion !== undefined) {
+    const git = (...args) => execFileSync('git', args, {
+      cwd: source, encoding: 'utf8', timeout: 5000,
+      env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
+        GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test' },
+    }).trim();
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'Branch archive fixture');
+    commit = git('rev-parse', 'HEAD');
+    git('archive', '--format=tar.gz', '--prefix=package/', '-o', archive, commit);
+  } else {
+    execFileSync('/usr/bin/tar', ['czf', archive, '-C', path.dirname(source), 'package']);
+  }
   const routes = path.join(root, 'routes.json');
-  fs.writeFileSync(routes, JSON.stringify({ pages, target, archive, downloadFails }));
+  fs.writeFileSync(routes, JSON.stringify({ pages, target, archive, downloadFails, rawBranchVersion, branch: BRANCH }));
   fs.writeFileSync(path.join(bin, 'curl'), `#!${process.execPath}
 import fs from 'node:fs';
 const args = process.argv.slice(2), url = args.at(-1);
@@ -92,7 +108,10 @@ const parsed = new URL(url);
 if (parsed.origin === 'https://api.github.com' && parsed.pathname === '/repos/zylos-ai/zylos-core/tags') {
   const page = Number(parsed.searchParams.get('page') || 1);
   process.stdout.write(JSON.stringify(routes.pages[page-1] || []));
-} else if (url === 'https://github.com/zylos-ai/zylos-core/archive/refs/tags/v'+routes.target+'.tar.gz') {
+} else if (routes.rawBranchVersion !== undefined && url === 'https://raw.githubusercontent.com/zylos-ai/zylos-core/'+routes.branch+'/package.json') {
+  process.stdout.write(JSON.stringify({version: routes.rawBranchVersion}));
+} else if (url === 'https://github.com/zylos-ai/zylos-core/archive/refs/tags/v'+routes.target+'.tar.gz'
+  || (routes.rawBranchVersion !== undefined && url === 'https://github.com/zylos-ai/zylos-core/archive/refs/heads/'+routes.branch+'.tar.gz')) {
   if (routes.downloadFails) { console.error('curl: (22) The requested URL returned error: 404'); process.exit(22); }
   const index = args.indexOf('-o');
   if (index < 0) process.exit(97);
@@ -147,7 +166,7 @@ process.exit(99);
   // An uninitialized machine: no deployment directory at all.
   if (!deployment) { fs.rmSync(zylos, { recursive: true }); databaseHashes = databases.map(sha256); }
   return {
-    run, calls, handoffFile, zylosDir: zylos,
+    run, calls, commit, handoffFile, zylosDir: zylos,
     recoveryCalls: () => fs.existsSync(recoveryFile) ? fs.readFileSync(recoveryFile, 'utf8') : '',
   };
 }
@@ -172,12 +191,62 @@ for (const beta of [false, true]) {
     const output = parsed(f.run(['upgrade', '--self', '--check', '--json', ...(beta ? ['--beta'] : [])]));
     assert.equal(output.latest, target);
     assert.equal(output.hasUpdate, true);
+    if (beta) {
+      assert.match(output.reply, /upgrade zylos beta confirm/);
+      const text = f.run(['upgrade', '--self', '--check', '--beta']);
+      assert.equal(text.status, 0, text.stderr);
+      assert.match(text.stdout, /zylos upgrade --self --beta --yes/);
+    }
     assert.ok(f.calls().some(call => call.command === 'curl' && call.args.at(-1).endsWith('&page=2')));
     assert.doesNotMatch(output.reply, new RegExp(`${MAJOR + 1}\\.0\\.`));
     assert.equal(f.recoveryCalls(), '');
     assert.equal(fs.existsSync(f.handoffFile), false);
   });
 }
+
+test('self branch check previews the archive commit and keeps the branch in confirmation', t => {
+  const f = fixture(t, { target: CURRENT, rawBranchVersion: CURRENT });
+  const args = ['upgrade', '--self', '--check', '--branch', BRANCH];
+  const output = parsed(f.run([...args, '--json']));
+  assert.ok(f.calls().some(call => call.args.at(-1).includes('/archive/refs/heads/')));
+  assert.equal(output.current, CURRENT);
+  assert.equal(output.latest, CURRENT);
+  assert.equal(output.latestCommit, f.commit);
+  assert.equal(output.hasUpdate, true);
+  assert.match(output.reply, /Cannot confirm the installed commit/);
+  assert.match(output.reply, new RegExp(f.commit.slice(0, 7)));
+  assert.ok(output.reply.includes(`upgrade zylos --branch '${BRANCH}' confirm`));
+
+  const text = f.run(args);
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /Cannot confirm the installed commit/);
+  assert.ok(text.stdout.includes(`zylos upgrade --self --branch '${BRANCH}' --yes`));
+});
+
+test('self branch check reports the older archive version even when the raw version differs', t => {
+  const older = '0.0.1';
+  const f = fixture(t, { target: older, rawBranchVersion: CURRENT });
+  const args = ['upgrade', '--self', '--check', '--branch', BRANCH];
+  const output = parsed(f.run([...args, '--json']));
+  assert.equal(output.current, CURRENT);
+  assert.equal(output.latest, older);
+  assert.equal(output.latestCommit, f.commit);
+  assert.equal(output.hasUpdate, true);
+  assert.ok(output.reply.includes(`${CURRENT} -> ${older}`));
+});
+
+test('self branch check fails when only the raw version is reachable', t => {
+  const f = fixture(t, { target: CURRENT, rawBranchVersion: CURRENT, downloadFails: true });
+  const result = f.run(['upgrade', '--self', '--check', '--branch', BRANCH, '--json']);
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.success, false);
+  assert.equal(output.error, 'download_failed');
+  assert.match(output.reply, /Cannot download branch topic\/test: .*404/);
+  assert.equal(Object.hasOwn(output, 'hasUpdate'), false);
+  assert.ok(f.calls().some(call => call.args.at(-1).includes('/archive/refs/heads/')));
+  assert.ok(f.calls().every(call => !call.args.at(-1).endsWith('/CHANGELOG.md')));
+});
 
 // Boundary: exact release archive and existing target-owned JSON handoff.
 // Run when explicit selection/download/handoff wiring changes; skip for real

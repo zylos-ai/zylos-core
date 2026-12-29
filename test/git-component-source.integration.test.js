@@ -126,3 +126,23 @@ test('preserves relative symbolic links when installing a Git component', t => {
   assert.equal(fs.readlinkSync(installedLink), '../payload.txt');
   assert.equal(fs.readFileSync(installedLink, 'utf8'), payload);
 });
+
+test('checks Git branch commits without requiring a version change', t => {
+  const f = fixture(t);
+  const current = f.publish('1.0.0', payload, false);
+  assert.equal(f.run(['add', url, '--branch', 'main', '--yes', '--json']).success, true);
+  const latest = f.publish('1.0.0', 'new branch payload\n', false);
+
+  const args = ['upgrade', name, '--check', '--skip-eval', '--json', '--branch'];
+  const preview = f.run([...args, 'main']);
+  assert.equal(preview.current, '1.0.0');
+  assert.equal(preview.latest, '1.0.0');
+  assert.equal(preview.hasUpdate, true);
+  assert.equal(preview.currentCommit, current);
+  assert.equal(preview.latestCommit, latest);
+
+  const missing = f.run([...args, 'missing'], 1);
+  assert.equal(missing.success, false);
+  assert.equal(missing.error, 'download_failed');
+  assert.match(missing.reply, /missing/);
+});
