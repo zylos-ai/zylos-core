@@ -13,7 +13,7 @@ import { rejectLegacySchemaProbe } from './upgrade-admission.js';
 
 rejectLegacySchemaProbe();
 
-export const SUPPORTED_SCHEMA_VERSION = 10;
+export const SUPPORTED_SCHEMA_VERSION = 11;
 export const supportsNewDatabase = true;
 
 export const COLUMN_DEFINITIONS = {
@@ -153,6 +153,11 @@ export const COLUMN_DEFINITIONS = {
     evict_exempt: { type: 'INTEGER', pk: false },
     ttl_exempt: { type: 'INTEGER', pk: false }
   },
+  group_credential_overrides: {
+    session_group: { type: 'TEXT', pk: true },
+    runtime: { type: 'TEXT', pk: true },
+    credential_id: { type: 'TEXT', pk: false },
+  },
   group_model_overrides: {
     session_group: { type: 'TEXT', pk: true },
     runtime: { type: 'TEXT', pk: true },
@@ -184,7 +189,19 @@ export const TABLES = Object.fromEntries(
   Object.entries(COLUMN_DEFINITIONS).map(([table, columns]) => [table, Object.keys(columns)]),
 );
 
+function migrateToV11(db) {
+  db.exec(`CREATE TABLE group_credential_overrides (
+    session_group TEXT NOT NULL,
+    runtime TEXT NOT NULL,
+    credential_id TEXT NOT NULL,
+    PRIMARY KEY (session_group, runtime)
+  )`);
+}
+
 export const MIGRATIONS = Object.freeze({
+  10: Object.freeze({ to: 11, migrate: migrateToV11, changes: {
+    addTables: { group_credential_overrides: COLUMN_DEFINITIONS.group_credential_overrides },
+  } }),
   9: Object.freeze({ to: 10, migrate: migrateToV10, changes: {
     addColumns: { slot_occupancy: RUN_COLUMNS },
     addTables: { origin_run: COLUMN_DEFINITIONS.origin_run },

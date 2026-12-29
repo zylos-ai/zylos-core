@@ -85,6 +85,21 @@ for (const [label, selected, save, saveEnv] of modes) {
 }
 
 
+test('credential verification clears cloud provider selectors from the Claude subprocess', async t => {
+  const credential = { kind: 'api-key', secret: 'fixture key' };
+  const execFile = t.mock.fn(async () => ({ stdout: 'pong' }));
+  assert.deepEqual(await claude.credentials.verify(credential, {
+    root: zylos,
+    env: { ...process.env, CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1' },
+    execFile,
+  }), { ok: true });
+  assert.equal(execFile.mock.callCount(), 1);
+  const { env } = execFile.mock.calls[0].arguments[2];
+  assert.equal(env.CLAUDE_CODE_USE_BEDROCK, undefined);
+  assert.equal(env.CLAUDE_CODE_USE_VERTEX, undefined);
+  assert.equal(env.ANTHROPIC_API_KEY, credential.secret);
+});
+
 const officialUrl = 'https://api.anthropic.com', relayUrl = 'https://relay.example.test';
 
 test('pairing rule: relay or API credential on; setup token or no credential on the official API off', () => {

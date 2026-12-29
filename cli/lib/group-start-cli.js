@@ -17,8 +17,8 @@ export function parseGroupStartArgs(args) {
     if (flag === '--evict-exempt') { options.evictExempt = true; continue; }
     if (flag === '--ttl-exempt') { options.ttlExempt = true; continue; }
     const value = args[i + 1];
-    if (!['--group', '--timeout', '--runtime', '--model', '--effort'].includes(flag) || value === undefined || value.startsWith('--')) {
-      throw new Error('Usage: zylos group start --group <group> [--runtime <runtime>] [--model <model> --effort <effort>] [--evict-exempt] [--ttl-exempt] [--timeout <seconds>]');
+    if (!['--group', '--timeout', '--runtime', '--model', '--effort', '--credential'].includes(flag) || value === undefined || value.startsWith('--')) {
+      throw new Error('Usage: zylos group start --group <group> [--runtime <runtime>] [--model <model> --effort <effort>] [--credential <id>] [--evict-exempt] [--ttl-exempt] [--timeout <seconds>]');
     }
     i++;
     if (flag === '--group') options.sessionGroup = value;

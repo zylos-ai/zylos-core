@@ -8,7 +8,13 @@ import { guardDatabase } from '../../../skills/comm-bridge/scripts/sqlite-schema
 import * as schema from '../../../skills/comm-bridge/scripts/c4-schema.js';
 import { createStore } from '../../../skills/comm-bridge/scripts/c4-v2-store.js';
 import { openReadStore } from '../c4-read-store.js';
-import { readOriginFacts, describeOrigin } from '../origin-presence.js';
+import { collectStatus } from '../status-view.js';
+import { showStatus } from '../../commands/service.js';
+import { collectDiagnostics } from '../../commands/doctor.js';
+import { HealthStore } from '../../../skills/activity-monitor/scripts/health-store.js';
+import { healthTarget } from '../runtime-credential.js';
+import { UNSUPPORTED } from '../runtime/contract.js';
+import { readOriginFacts, readOriginHealth, describeOrigin } from '../origin-presence.js';
 
 const base = { view: 'multi', origin: { presence: 'not_running' },
   originNeed: { inbound: 1, controls: 0, oldestAt: 600 }, runtimeHealth: {}, targetRuntime: 'codex', nowSec: 1000 };
@@ -56,3 +62,64 @@ test('shared reader opens only the supplied C4 read-only, preserving bytes and r
   assert.equal(missing.originNeed.error.code, 'READ_FAILED');
   assert.equal(fs.existsSync(path.join(root, 'missing')), false);
 });
+
+for (const sessionMode of ['single', 'multi']) {
+  test(`status and doctor use the next Origin credential in ${sessionMode} mode`, async t => {
+    const root = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'origin-health-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const saved = new HealthStore({ zylosDir: root, target: healthTarget('codex', 'fixture00001') });
+    const builtin = new HealthStore({ zylosDir: root, target: healthTarget('codex') });
+    const readCalls = [];
+    let throwResolution = false;
+    const open = async () => ({
+      store: { resolveSessionLaunchConfig(request) {
+        readCalls.push(request);
+        if (throwResolution) throw new Error('fixture resolution failed');
+        return { runtime: 'codex', mode: 'default', credential: 'fixture00001' };
+      } },
+      close() {},
+    });
+    const collect = () => collectStatus({
+      mode: () => ({ mode: sessionMode }), list: () => [],
+      session: () => ({ identity: { present: false }, status: { valid: false } }),
+      facts: () => ({ originNeed: { inbound: 1, controls: 0, oldestAt: 1000 } }),
+      originHealth: input => readOriginHealth({ ...input, zylosDir: root, open }),
+      configIssue: () => null, config: () => ({}), requests: () => [], runtimes: [],
+      now: () => 1_060_000,
+    });
+    const output = [];
+    t.mock.method(console, 'log', text => output.push(text));
+    const authCalls = [];
+    const diagnostics = () => collectDiagnostics(new Map(), {
+      collect, resolve: () => ({
+        runtime: 'codex', sessionGroup: 'origin', runtimeImpl: {
+          install: { probeVersion: () => ({ installed: true, version: 'fixture' }) },
+          auth: { checkAuth: (...args) => { authCalls.push(args); return { status: 'success' }; } },
+          launch: { checkAutonomous: UNSUPPORTED },
+        },
+      }),
+      tmuxCheck: () => ({ installed: false }), pm2Check: () => ({ installed: false }),
+      psCheck: () => ({ installed: true }), modeStatus: () => ({}), sandboxCheck: () => ({}),
+    });
+    const healthy = async expected => {
+      output.length = 0;
+      await showStatus([], { collect, host: () => ({ services: [] }), alertNotice: () => ({ kind: 'ready' }) });
+      assert.equal(output.some(line => /waiting for codex \/ fixture00001 authentication.*zylos credential add codex --replace fixture00001/.test(line)), expected);
+      const result = await diagnostics();
+      assert.equal(result.origin.state === 'auth_wait', expected);
+      assert.equal(result.ai.authStatus, 'success');
+    };
+    builtin.write({ ...builtin.read(), health: 'ok' });
+    saved.write({ ...saved.read(), health: 'auth_failed' });
+    await healthy(true);
+    builtin.write({ ...builtin.read(), health: 'auth_failed' });
+    saved.write({ ...saved.read(), health: 'ok' });
+    await healthy(false);
+    fs.unlinkSync(saved.file);
+    await healthy(false);
+    throwResolution = true;
+    await healthy(false);
+    assert.deepEqual(authCalls, [[], [], [], []]);
+    assert.deepEqual(readCalls, Array.from({ length: 8 }, () => ({ sessionGroup: 'origin', sessionMode })));
+  });
+}

@@ -53,10 +53,10 @@ export const infer = Object.freeze({
     }
     return 'unknown';
   },
-  async prepare({ system, messages, cwd, env, model, effort, signal }) {
+  async prepare({ system, messages, cwd, env, model, effort, signal, credential }) {
     const { args, env: childEnv, stdin, answer } = await dream.prepare({
       instructions: system ?? '', input: renderInferenceMessages(messages), tools: false,
-      cwd, env, model, effort, signal,
+      cwd, env, model, effort, signal, credential,
     });
     const images = [];
     for (const { parts } of messages) {

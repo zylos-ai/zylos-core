@@ -18,7 +18,7 @@ const covers = (parent, child) => child === parent || child.startsWith(parent ==
 export const overlaps = (a, b) => covers(a, b) || covers(b, a);
 
 const CONTROL_DIRECTORIES = [
-  'activity-monitor', 'comm-bridge', 'components/dashboard', 'sandbox', 'scheduler', 'sock', 'web-console',
+  '.zylos/credentials', 'activity-monitor', 'comm-bridge', 'components/dashboard', 'sandbox', 'scheduler', 'sock', 'web-console',
 ];
 const PACKAGE_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 

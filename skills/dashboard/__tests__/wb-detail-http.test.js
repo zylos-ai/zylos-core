@@ -283,7 +283,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     });
     assert.equal(inherited.status, 200);
     assert.equal((await inherited.json()).result, 'accepted');
-    assert.deepEqual(startStore.listOverridesForGroups(['dashboard:inherit']), { runtime: [], model: [] });
+    assert.deepEqual(startStore.listOverridesForGroups(['dashboard:inherit']), { runtime: [], model: [], credential: [], defaultCredentials: {} });
   });
 
   // Run for the existing-run exemption path through HTTP and Supervisor admission.

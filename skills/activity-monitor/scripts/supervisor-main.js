@@ -33,6 +33,7 @@ const { zylosRoot, LEGACY_TMUX_NAMES } = await loadCoreModule('session-group-pat
 const { loadRuntimeContexts, readDefaultModels, readModelWindows } = await loadCoreModule('model-rotation-thresholds.js');
 const { resolveSessionHotTtl } = await loadCoreModule('session-hot-ttl.js');
 const { BUILTIN_CREDENTIAL, healthTarget, sceneTarget } = await loadCoreModule('runtime-credential.js');
+const { credentialStoreRoot, loadCredential, readCredentialMeta } = await loadCoreModule('credentials/store.js');
 const { createSessionReader } = await loadCoreModule('session-state-reader-async.js');
 const unavailable = name => Object.assign(new Error(`${name} is unavailable on this code baseline`),{code:'DEPENDENCY_UNAVAILABLE',dependency:name});
 
@@ -109,6 +110,15 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
   });
   const targetReader=createSessionReader({env,connectionOptions:baseScenes.connectionOptions ?? {},resolveConfig:input=>db.resolveSessionLaunchConfig(input)});
   const resolveHealthTarget=async group=>targetReader.resolveHealthTarget(group==='origin' && (await readMode()).legacy?null:group);
+  const credentialLabel = ({ runtime, credential }) => {
+    const engine = runtimeDisplayName(runtime);
+    if (!credential || credential === BUILTIN_CREDENTIAL) return engine;
+    try {
+      const { name } = readCredentialMeta(root, credential);
+      return engine + ' / ' + (typeof name === 'string' ? name.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 100) : credential);
+    }
+    catch { return engine + ' / ' + credential; }
+  };
   const alert=event=>{
     const statusNotices = configuration?.statusNotices ?? {};
     let message;
@@ -124,7 +134,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
       message = messageForStatus({
         context: 'repeated_failure',
         noticeCode: event.health === 'auth_failed' ? 'runtime_backlog_auth_failed' : 'runtime_backlog',
-        runtime: runtimeDisplayName(event.runtime),
+        runtime: credentialLabel(event),
         oldestAt: event.oldestAt,
       }, statusNotices);
     } else if (event.event === 'group_fence_backlog') {
@@ -208,10 +218,38 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
       finally {await connection?.close();}
     },
     resolveHealthTarget,
-    listHealthTargets:()=>SUPPORTED_RUNTIMES.map(runtime=>healthTarget(runtime)),
-    checkAuth:async ({runtime,credential})=>{
-      if(credential!==BUILTIN_CREDENTIAL)throw new Error('Authentication checks require the builtin credential');
-      return (await getRuntime(runtime)).auth.checkAuth();
+    listHealthTargets: () => {
+      const targets = SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime));
+      let ids;
+      try { ids = fs.readdirSync(credentialStoreRoot(root)); }
+      catch (error) {
+        if (error.code !== 'ENOENT') log('Cannot list saved credentials for health checks');
+        return targets;
+      }
+      for (const id of ids) {
+        if (!/^[a-z0-9]{12}$/.test(id)) continue;
+        try {
+          const { runtime } = readCredentialMeta(root, id);
+          if (runtimes.has(runtime)) targets.push(healthTarget(runtime, id));
+        } catch { log('Cannot read credential metadata for health checks: ' + id); }
+      }
+      return targets;
+    },
+    checkAuth: async ({ runtime, credential }) => {
+      const implementation = runtimes.get(runtime);
+      if (credential === BUILTIN_CREDENTIAL) return implementation.auth.checkAuth();
+      const adapter = implementation.credentials;
+      let loaded;
+      try { loaded = loadCredential(runtime, credential, { root, adapter }); }
+      catch (error) {
+        const replacing = ['replace in progress', 'changed', 'lock unavailable'].includes(error.reason);
+        return { status: replacing ? 'uncertain' : 'failure', reason: 'credential_unavailable' };
+      }
+      try {
+        const result = await adapter.verify(loaded);
+        return { status: result.ok ? 'success' : result.uncertain ? 'uncertain' : 'failure',
+          reason: result.ok ? 'credential_verified' : 'credential_verification_failed' };
+      } catch { return { status: 'uncertain', reason: 'credential_verification_failed' }; }
     },
     matchScreen:(runtime,screen)=>{
       const source=healthOf(runtime)?.screen;
@@ -241,9 +279,11 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         readNativeActivity:()=>supervisor.readActivity(scene),
         expireControl:async id=>{try{await db.expireControlById(id);}catch(error){if(error.code!=='CONTROL_NOT_ACTIVE')throw error;}},
         scope:configuration.legacy?null:scene.sessionGroup}));
-      const pending=drainFirstFailureNotices({store:coordinator.store(sceneTarget(scene)),sessionGroup:scene.sessionGroup ?? 'origin',
+      const target = sceneTarget(scene);
+      const pending=drainFirstFailureNotices({store:coordinator.store(target),
+        credentialLabel: target.credential === BUILTIN_CREDENTIAL ? undefined : credentialLabel(target),sessionGroup:scene.sessionGroup ?? 'origin',
         identity:async()=>{const current=await scenes.readIdentity(scene.sessionGroup);return current.present && current.ready && current.runId===scene.runId && current.sessionId===scene.sessionId && current.runtime===scene.runtime?identity:null;},
-        quota:current=>readScopedHealthQuota({runDir:scene.runDir,runId:scene.runId,identity:current,read:healthQuotaReader(current.runtime)}),mutate:fn=>coordinator.serial(sceneTarget(scene),fn),database:db.getDb(),zylosDir:root});
+        quota:current=>readScopedHealthQuota({runDir:scene.runDir,runId:scene.runId,identity:current,read:healthQuotaReader(current.runtime)}),mutate:fn=>coordinator.serial(sceneTarget(scene),fn),database:db.getDb(),zylosDir:root,send:overrides.sendFirstFailureNotice});
       pendingNotices.add(pending);pending.finally(()=>pendingNotices.delete(pending)).catch(log);
       return awaitingAuth;
     },alert,log,notifyRateLimited,...overrides,readMode,scenes,updateCapacity,afterRound:async({context})=>{await scenes.advance?.();try{await legacy.tick();}catch(error){log({error:error.code ?? error.message,phase:'legacy-status'});}await machineTasks.tick(context);await overrides.afterRound?.();},

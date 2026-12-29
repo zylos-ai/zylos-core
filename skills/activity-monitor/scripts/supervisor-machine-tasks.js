@@ -135,7 +135,7 @@ export class SupervisorMachineTasks {
       }
     }
     for(const {runtime,monitor,sample,alert} of usageDue) {
-      const account=await this.readHealth(healthTarget(runtime));if(account.unreadable||(!account.missing&&account.health!=='ok'))continue;
+      const account=await this.readHealth(healthTarget(runtime, config.default_credentials?.[runtime]));if(account.unreadable||(!account.missing&&account.health!=='ok'))continue;
       if(!monitor.canRunTask())continue;
       if(sample) {
         this.schedule(`usage:${runtime}`,()=>monitor.runMonitor({currentTime:seconds}));

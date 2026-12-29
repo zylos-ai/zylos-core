@@ -253,3 +253,47 @@ also checks actual process identity; launch metadata alone is insufficient.
 Model overrides query the real runtime executable's help and validate the pair
 before writing. This verifies the local adapter's argument contract, not that a
 remote model is available to the account.
+
+## Engine credentials
+
+Add a credential with `zylos credential add <runtime> --name <name> --kind <kind>`.
+Enter the key or token at the hidden prompt, or provide it on stdin. Add
+`--base-url <url>` when the credential kind accepts a custom address.
+Use `zylos credential list [<runtime>]` to find the credential ID.
+
+Set the default with `zylos credential default <runtime> <id|builtin>`.
+Set a group override with
+`zylos group credential set --group <group> --runtime <runtime> --credential <id|builtin>`.
+The corresponding `get` and `reset` commands take the group and runtime.
+To select a credential when starting a group, pass `--credential <id|builtin>`
+to `zylos group start`.
+
+Replace a key or token with `zylos credential add <runtime> --replace <id>`
+and provide the new value on stdin. Replacement uses the saved address.
+If a change requires session restarts, repeat it with `--yes` to confirm.
+Use `zylos credential remove <runtime> <id>` after removing all references to it.
+Removal also fails if a running or starting session uses the credential. With
+`--json`, the error's `references` field lists the affected session groups.
+Sessions whose launch records cannot be read are skipped. If the list of
+running sessions cannot be read, removal fails. Try again.
+
+If engine settings override a credential, adding it, replacing it, setting it
+as the default, or selecting it for a session group fails. Remove the settings
+named in the error first. For Claude, these are entries in the `env` block of
+`~/.claude/settings.json`.
+
+To change an address, add a credential with the new address, switch any group
+overrides and the default to it, then remove the old credential. The
+`builtin` credential uses the engine's own sign-in or setup command.
+
+A session that is starting while a default changes or a key is replaced may
+start with the previous credential or key. Restart that session to apply the
+change. A Codex launch or health check that reaches the credential directory
+during replacement may have to retry once the directory becomes available.
+A Codex session that is starting while its key is replaced may start with
+either key. Both keys use the same saved address.
+
+Codex links the credential directory's configuration and sessions to the shared
+Codex home. A regular file or directory occupying either link path blocks launch
+until the path is repaired. The complete credential address appears in Codex's
+process arguments and can be seen locally with `ps`.

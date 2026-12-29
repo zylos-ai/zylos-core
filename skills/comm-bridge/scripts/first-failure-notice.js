@@ -91,7 +91,7 @@ export function sendNoticeWorker(claim, message, route, { zylosDir = runtimeRoot
 
 export async function processFirstFailureNotices({ store, database = getDb(), identity,
   reserve = reserveStatusNotice, send = sendNoticeWorker, now = Date.now,
-  quota = () => null, quotaWaitMs = 0, zylosDir = runtimeRoot(), sessionGroup = 'origin', mutate = operation => operation() } = {}) {
+  quota = () => null, quotaWaitMs = 0, credentialLabel, zylosDir = runtimeRoot(), sessionGroup = 'origin', mutate = operation => operation() } = {}) {
   const intent = store.read(sessionGroup).pending_notice;
   if (!intent || intent.status !== 'pending') return 0;
   const finish = status => mutate(() => store.updatePending(intent.event_id, {status, updated_at:now()},sessionGroup));
@@ -113,7 +113,8 @@ export async function processFirstFailureNotices({ store, database = getDb(), id
     health:intent.health, reason:intent.notice?.quotaPools?.length ? notice?.reason ?? intent.reason : intent.reason,
     context:'failure',noticeKind:'first-failure',noticeCode:notice?.noticeCode,resetAt:notice?.resetAt,
     quotaPools:notice?.quotaPools};
-  const message = messageForStatus(route);
+  const body = messageForStatus(route);
+  const message = credentialLabel ? credentialLabel + ' — ' + body : body;
   // A restart after this point must never resend this same pending intent.
   const markSending = () => mutate(() => store.updatePending(intent.event_id,{status:'sending',updated_at:now()},sessionGroup));
   const clearClaim = claim => clearStatusNoticeCooldownReservation(claim.key,claim.reservedAt,database);

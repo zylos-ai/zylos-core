@@ -3,29 +3,35 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { loadCoreModule } from './router/core-modules.js';
 
-import { runAffected } from './c4-store-config.js';
+import { credentialAffected, runAffected } from './c4-store-config.js';
 import { observeRestartTarget } from './c4-runtime-observer.js';
+
+const { credentialOf } = await loadCoreModule('runtime-credential.js');
 
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 function validateRequest(kind, request) {
-  if (!['runtime', 'model'].includes(kind) || !request || typeof request !== 'object' || Array.isArray(request)) throw dataError('INVALID_ARGS', 'Invalid configuration request');
+  if (!['runtime', 'model', 'credential'].includes(kind) || !request || typeof request !== 'object' || Array.isArray(request)) throw dataError('INVALID_ARGS', 'Invalid configuration request');
   const { action } = request;
   if (!['get', 'set', 'reset'].includes(action)) throw dataError('INVALID_ARGS', 'Expected get, set, or reset');
   const allowed = ['action', 'sessionGroup', 'componentName', 'groupName'];
   if (action !== 'get') allowed.push('yes');
   if (own(request, 'yes') && request.yes !== true) throw dataError('INVALID_ARGS', 'Invalid confirmation');
-  if (kind === 'model' || action === 'set') allowed.push('runtime');
+  if (kind !== 'runtime' || action === 'set') allowed.push('runtime');
   if (kind === 'model' && action === 'set') allowed.push('model', 'effort');
+  if (kind === 'credential' && action === 'set') {
+    allowed.push('credential');
+    if (typeof request.credential !== 'string' || !request.credential) throw dataError('INVALID_ARGS', 'credential is required');
+  }
   if (Object.keys(request).some(key => !allowed.includes(key))) throw dataError('INVALID_ARGS', 'Unexpected configuration argument');
   if (own(request, 'sessionGroup') === own(request, 'componentName') || (own(request, 'groupName') && !own(request, 'componentName'))) throw dataError('INVALID_ARGS', 'Provide exactly one group or component selector');
-  if ((kind === 'model' || action === 'set') && (typeof request.runtime !== 'string' || !request.runtime)) throw dataError('INVALID_ARGS', 'runtime is required');
+  if ((kind !== 'runtime' || action === 'set') && (typeof request.runtime !== 'string' || !request.runtime)) throw dataError('INVALID_ARGS', 'runtime is required');
 }
 
 // Pure argv parsing: never opens a DB, reads environment, or resolves a component.
 export function parseConfigArgs(kind, argv) {
   const request = { action: argv[0] };
   let json = false;
-  const flags = { '--group': 'sessionGroup', '--channel': 'componentName', '--session-group': 'groupName', '--runtime': 'runtime', '--model': 'model', '--effort': 'effort' };
+  const flags = { '--group': 'sessionGroup', '--channel': 'componentName', '--session-group': 'groupName', '--runtime': 'runtime', '--model': 'model', '--effort': 'effort', '--credential': 'credential' };
   for (let index = 1; index < argv.length; index++) {
     const flag = argv[index];
     if (flag === '--json') {
@@ -50,7 +56,7 @@ function validLaunch(value) {
     (value.mode === 'default' || (value.mode === 'override' && typeof value.model === 'string' && !!value.model.trim() && typeof value.effort === 'string' && !!value.effort.trim()));
 }
 function sameLaunch(left, right) {
-  return left.runtime === right.runtime && left.mode === right.mode &&
+  return left.runtime === right.runtime && left.mode === right.mode && credentialOf(left) === credentialOf(right) &&
     (left.mode === 'default' || (left.model === right.model && left.effort === right.effort));
 }
 
@@ -80,7 +86,7 @@ export function createConfigHandler({ store, validateComponent, readSessionMode,
     validateRequest(kind, request);
     const upgrade = request.action === 'get' ? null : await loadCoreModule('upgrade-block.js');
     if (upgrade) (guard ?? upgrade.assertNoUpgrade)();
-    if (kind === 'model' && request.action === 'set') await store.loadModelValidation?.();
+    if (kind !== 'runtime' && request.action === 'set') await store.loadModelValidation?.();
     let sessionGroup;
     if (own(request, 'sessionGroup')) {
       sessionGroup = request.sessionGroup;
@@ -103,9 +109,9 @@ export function createConfigHandler({ store, validateComponent, readSessionMode,
       if (own(request, 'groupName') && typeof request.groupName !== 'string') throw dataError('SESSION_GROUP_INVALID', 'Invalid local group name');
       sessionGroup = composeSessionGroup(binding.namespace, request.groupName);
     }
-    const suffix = kind === 'model' ? 'Model' : 'Runtime';
+    const suffix = { model: 'Model', runtime: 'Runtime', credential: 'Credential' }[kind];
     const args = { sessionGroup };
-    for (const key of ['runtime', 'model', 'effort']) if (own(request, key)) args[key] = request[key];
+    for (const key of ['runtime', 'model', 'effort', 'credential']) if (own(request, key)) args[key] = request[key];
     let target;
     if (restart && request.action !== 'get') {
       let active = true, observed = {}, observationError;
@@ -121,8 +127,11 @@ export function createConfigHandler({ store, validateComponent, readSessionMode,
         const original = observed.record;
         const { observation, runId } = observed;
         const error = observationError ?? observed.error;
-        const affected = record && runAffected(record, launchConfig);
-        const plannedRestart = runId && (original ? runAffected(original, launchConfig) : affectsRunning);
+        const isAffected = kind === 'credential'
+          ? item => credentialAffected(item, launchConfig.credential)
+          : item => runAffected(item, launchConfig);
+        const affected = record && isAffected(record);
+        const plannedRestart = runId && (original ? isAffected(original) : affectsRunning);
         if (affected && (record.phase === 'launching' || !plannedRestart || record.runId !== runId)) {
           const reason = record.phase === 'launching' ? 'starting' : 'scope_changed';
           const stateUnverified = Boolean(error || observation?.identityVerified === false ||
@@ -145,6 +154,28 @@ export function createConfigHandler({ store, validateComponent, readSessionMode,
     // Store owns group existence recheck and writes atomically; no wrapper retry.
     if (upgrade) (guard ?? upgrade.assertNoUpgrade)();
     const saved = store[`${request.action}Session${suffix}Config`](args);
+    if (kind === 'credential') {
+      let running = 'unknown';
+      try {
+        const sessionMode = readSessionMode();
+        if (sessionMode !== 'multi' && !(sessionMode === 'single' && sessionGroup === 'origin')) running = null;
+        else {
+          const observation = await observeRunning({ sessionGroup, sessionMode });
+          if (observation?.hasProcess === false) running = null;
+          else if (observation?.identityVerified && validLaunch(observation.launchConfig)) {
+            running = observation.launchConfig.runtime === request.runtime ? credentialOf(observation.launchConfig) : null;
+          }
+        }
+      } catch { /* Unverified running credentials remain unknown. */ }
+      const data = { ...saved, running };
+      if (target) data.restart = target.error && !target.runId
+        ? { status: 'not_restarted', reason: target.error.code ?? target.error.message }
+        : await restart(target);
+      if (data.restart?.reason === 'restart_all_pending') {
+        throw Object.assign(new Error(upgrade.SAVED_DURING_UPGRADE), { code: 'UPGRADE_IN_PROGRESS', persisted: [kind] });
+      }
+      return { ok: true, data };
+    }
     const data = { sessionGroup, sessionMode: null, resolved: null, ...(kind === 'model' ? { runtime: request.runtime } : {}),
       ...(request.action === 'get' ? { desired: saved } : saved) };
     if (target) data.restart = target.error && !target.runId

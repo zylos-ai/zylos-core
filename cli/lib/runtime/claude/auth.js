@@ -38,6 +38,11 @@ export async function checkAuth(options = {}) {
   // variables (CLAUDE_BUILTIN_ENV_KEYS) exactly as a new session gets them.
   const injectedEnv = childRuntimeEnv(claudeProbeEnvironment(options.root || ZYLOS_DIR, options.env || process.env));
 
+  if (options.credentialEnv) {
+    for (const key of options.credentialEnvKeys) delete injectedEnv[key];
+    Object.assign(injectedEnv, options.credentialEnv);
+  }
+
   // Strip vars that would make Claude refuse to start ("already running" guard).
   for (const v of ENV_VARS_TO_STRIP) delete injectedEnv[v];
 

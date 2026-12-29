@@ -32,6 +32,15 @@ export const RUNTIME_CONTRACT = Object.freeze({
     initPersist: 'optional',
     cliHelp: 'required',
   }) }),
+  credentials: Object.freeze({ required: false, members: Object.freeze({
+    kinds: 'required',
+    envKeys: 'required',
+    store: 'optional',
+    verify: 'required',
+    launch: 'required',
+    background: 'optional',
+    overrideWarnings: 'required',
+  }) }),
   launch: Object.freeze({ required: true, members: Object.freeze({
     prepare: 'required',
     buildArgs: 'required',

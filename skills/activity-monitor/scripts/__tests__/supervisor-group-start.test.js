@@ -10,7 +10,9 @@ import { SupervisorLifecycle } from '../supervisor-lifecycle.js';
 // HOME/ZYLOS_DIR/PM2_HOME/short TMPDIR/TMUX_TMPDIR; memory SQLite and injected scene/stop
 // I/O create no tmux/socket/process/network resources. Teardown is bound to the fixture.
 async function fixture(t, { capacity = 2, groups = [] } = {}) {
-  const f = routerFixture(t, { poolSize: () => capacity });
+  const f = routerFixture(t, { poolSize: () => capacity, storeDependencies: {
+    checkCredentialOverride() {}, readCredentialMeta: () => ({ runtime: 'claude' }),
+  } });
   f.put('origin');
   for (const [group, age] of groups) {
     f.put(group, { createdAt: Math.floor((f.now() - age) / 1000),
@@ -56,7 +58,7 @@ test('a full pool with only exempt groups answers no_capacity and leaves no star
   const f = await fixture(t, { groups: [['test:exempt', 900000], ['test:other', 900000]] });
   for (const row of f.db.listSlotOccupancy()) f.db.markSlotEvictExempt(row.sessionGroup, { runId: row.runId });
   assert.deepEqual(await f.start('test:new', 'full-pool', { runtime: 'codex' }), { ok: true, result: 'no_capacity' });
-  assert.deepEqual(f.db.listOverridesForGroups(['test:new']), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listOverridesForGroups(['test:new']), { runtime: [], model: [], credential: [], defaultCredentials: {} });
   assert.deepEqual(f.db.listRunEndings(['test:new']), []);
   assert.deepEqual(f.db.listPendingContinuations(), []);
   await f.lifecycle.checkEviction(f.context().scenes, f.context());
@@ -112,7 +114,7 @@ test('start requests are rejected outside multi mode, during a transition and un
   assert.deepEqual(await f.lifecycle.requestStart({ ...request('test:new'), runtime: 'codex' }, {
     ...f.context(), configuration: { mode: 'single', capacity: 2 },
   }), { ok: false, result: 'rejected', reason: 'not_multi' });
-  assert.deepEqual(f.db.listOverridesForGroups(['test:new']), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listOverridesForGroups(['test:new']), { runtime: [], model: [], credential: [], defaultCredentials: {} });
   const runId = f.db.listSlotOccupancy()[0].runId;
   f.db.setDrainFence('test:fenced', { reason: 'release', runId });
   f.scene.delete('test:fenced');
@@ -156,7 +158,7 @@ test('start admission rejects invalid configuration and unavailable channels bef
   ]) {
     assert.deepEqual(await f.start(group, 'invalid-start', config), { ok: false, result: 'rejected', reason });
   }
-  assert.deepEqual(f.db.listOverridesForGroups(['test:new', 'missing:new']), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listOverridesForGroups(['test:new', 'missing:new']), { runtime: [], model: [], credential: [], defaultCredentials: {} });
   assert.deepEqual(f.db.listPendingContinuations(), []);
 });
 
@@ -195,7 +197,7 @@ test('a failed start marker rolls back both launch overrides', async t => {
     runtime: 'codex', model: 'example-model', effort: 'high',
   });
   assert.deepEqual(result, { ok: false, result: 'rejected', reason: 'DB_WRITE_FAILED' });
-  assert.deepEqual(f.db.listOverridesForGroups([group]), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listOverridesForGroups([group]), { runtime: [], model: [], credential: [], defaultCredentials: {} });
   assert.deepEqual(f.db.listRunEndings([group]), []);
 });
 
@@ -222,4 +224,51 @@ test('requested start awaits model validation before checking session mode only 
       { ok: false, result: 'rejected', reason: 'not_multi' });
     assert.deepEqual(calls, expected);
   }
+});
+
+test('a credential-only request matches both the credential and runtime of the running snapshot', async t => {
+  const group = 'test:running';
+  const f = await fixture(t, { groups: [[group, 600000]] });
+  const running = f.scene.get(group);
+  running.launchConfig = { runtime: 'claude', mode: 'default', credential: 'fixture00001' };
+  assert.equal((await f.start(group)).result, 'already_running');
+  assert.equal((await f.start(group, 'other-credential', { credential: 'fixture00002' })).reason, 'start_config_conflict');
+  assert.equal((await f.start(group, 'same-credential', { credential: 'fixture00001' })).result, 'already_running');
+  running.launchConfig = { runtime: 'claude', mode: 'default' };
+  f.add('test', { groupName: 'running' });
+  f.db.setSessionRuntimeConfig({ sessionGroup: group, runtime: 'codex' });
+  assert.equal((await f.start(group, 'other-engine', { credential: 'builtin' })).reason, 'start_config_conflict');
+});
+
+test('credential-only start refuses a different queued credential or a removed credential', async t => {
+  const f = await fixture(t);
+  const group = 'test:start-credential';
+  assert.equal((await f.start(group, 'initial-credential', { credential: 'fixture00001' })).result, 'accepted');
+  assert.equal((await f.start(group, 'different-credential', { credential: 'fixture00002' })).reason, 'start_config_conflict');
+  assert.equal(f.db.listOverridesForGroups([group]).credential[0].credentialId, 'fixture00001');
+
+  const request = 'removed-during-start';
+  // The fixture clears the material at the mark boundary, after prepare returns.
+  const mark = f.db.markGroupStart;
+  f.db.markGroupStart = (name, options) => {
+    const dependencies = f.dependencies;
+    const readMeta = dependencies.readCredentialMeta;
+    dependencies.readCredentialMeta = () => { throw Object.assign(new Error('Removed fixture'), { code: 'CREDENTIAL_NOT_FOUND' }); };
+    try { return mark(name, options); }
+    finally { dependencies.readCredentialMeta = readMeta; }
+  };
+  const result = await f.start('test:removed', request, { credential: 'fixture00001' });
+  assert.equal(result.reason, 'CREDENTIAL_NOT_FOUND');
+  assert.deepEqual(f.db.listOverridesForGroups(['test:removed']).credential, []);
+});
+
+test('credential-only start propagates unavailable credential material without saving a start', async t => {
+  const f = await fixture(t);
+  const group = 'test:unavailable';
+  f.dependencies.checkCredentialOverride = () => {
+    throw Object.assign(new Error('Fixture credential replacement in progress'), { code: 'CREDENTIAL_UNAVAILABLE' });
+  };
+  assert.equal((await f.start(group, 'unavailable-credential', { credential: 'fixture00001' })).reason, 'CREDENTIAL_UNAVAILABLE');
+  assert.deepEqual(f.db.listRunEndings([group]), []);
+  assert.deepEqual(f.db.listOverridesForGroups([group]).credential, []);
 });

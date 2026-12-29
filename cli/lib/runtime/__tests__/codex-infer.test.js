@@ -94,3 +94,58 @@ test('local inference sign-in reads the effective Codex home and checks CLI stat
   assert.equal(await status('Not logged in', { code: 1 }), 'signed_out');
   assert.equal(await status('Not logged in', { code: null, signal: 'SIGKILL' }), 'unknown');
 });
+
+test('Codex background execution uses the same explicit credential provider as launch', async t => {
+  const { credentials } = await import('../codex/credentials.js');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-credential-args-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const executable = path.join(cwd, 'fake-cli');
+  fs.writeFileSync(executable, '#!' + process.execPath + '\nconsole.log("[]");\n', { mode: 0o700 });
+  const options = {
+    cwd, env: { ...process.env, CODEX_BIN: executable }, model: 'test',
+    instructions: '', input: '', messages: [], tools: false,
+  };
+  for (const adapter of [dream, infer]) {
+    const defaults = await adapter.prepare(options);
+    const builtin = await adapter.prepare({ ...options, credential: { builtin: true } });
+    assert.deepEqual(builtin.args, defaults.args);
+    for (const [baseUrl, provider, address] of [
+      [undefined, 'model_provider="openai"', 'openai_base_url="https://api.openai.com/v1"'],
+      ['https://fixture.invalid/v1', 'model_provider="zcred"', 'model_providers.zcred.base_url="https://fixture.invalid/v1"'],
+    ]) {
+      const credential = { dir: cwd, baseUrl };
+      const launchArgs = credentials.launch(credential).args;
+      const { args } = await adapter.prepare({ ...options, credential });
+      assert.ok(launchArgs.includes(provider));
+      assert.ok(launchArgs.includes(address));
+      assert.equal(args.filter(arg => arg.startsWith('model_provider=')).length, 1);
+      const start = args.indexOf(provider) - 1;
+      assert.deepEqual(args.slice(start, start + launchArgs.length), launchArgs);
+      assert.deepEqual([...args.slice(0, start), ...args.slice(start + launchArgs.length)], builtin.args);
+    }
+  }
+});
+
+test('Codex probes the saved address instead of the shared config address', async t => {
+  const { credentials } = await import('../codex/credentials.js');
+  const home = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'codex-credential-address-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const shared = path.join(home, '.codex');
+  const dir = path.join(home, 'credential');
+  fs.mkdirSync(shared);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(shared, 'config.toml'), 'openai_base_url="https://shared.invalid/v1"\n');
+  credentials.store(dir, { secret: 'fixture key' }, { env: { HOME: home } });
+  assert.equal(fs.realpathSync(path.join(dir, 'config.toml')), path.join(shared, 'config.toml'));
+  assert.equal(fs.statSync(path.join(dir, 'auth.json')).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['auth.json', 'config.toml', 'sessions']);
+  const urls = [];
+  const fetch = async (url, options) => {
+    urls.push(url);
+    assert.equal(options.headers.Authorization, 'Bearer fixture key');
+    return { status: 200 };
+  };
+  assert.deepEqual(await credentials.verify({ dir, baseUrl: 'https://selected.invalid/v1' }, { fetch }), { ok: true });
+  assert.deepEqual(await credentials.verify({ dir, baseUrl: null }, { fetch }), { ok: true });
+  assert.deepEqual(urls, ['https://selected.invalid/v1/models', 'https://api.openai.com/v1/models']);
+});
