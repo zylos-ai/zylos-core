@@ -237,7 +237,7 @@ test('Dashboard runtime action preserves the CLI upgrade block envelope', async 
     runtimeFor: () => ({ identity: { findExecutable: () => '/fixture/codex' } }),
     run(file, args) {
       assert.equal(file, 'zylos');
-      assert.deepEqual(args, ['runtime', 'codex', '--json']);
+      assert.deepEqual(args, ['runtime', 'codex', '--json', '--no-wait']);
       return executeRuntimeSwitch('codex', ['--json'], { guard: () => assertNoUpgrade({ zylosDir }) });
     },
   });

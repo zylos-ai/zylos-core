@@ -199,12 +199,6 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   t.mock.module('../skills/dashboard/src/lib/installed-versions.js', { namedExports: { createInstalledVersionReader: () => async () => ({ zylos: installedCore, claude: '1.0.0', codex: '1.0.0' }) } });
   const { VersionChecker } = await import('../skills/dashboard/src/lib/version-checker.js');
   t.mock.method(VersionChecker.prototype, 'start', function () { checker = this; });
-  const actions = await import('../skills/dashboard/src/lib/actions.js');
-  t.mock.module('../skills/dashboard/src/lib/actions.js', { namedExports: { ...actions,
-    handleAction: async (action, body, config) => {
-      actionCalls.push({ action, body });
-      return action === 'upgrade-cc' || action === 'switch-runtime' && body.runtime ? actions.handleAction(action, body, config) : { ok: true, action };
-    } } });
   t.mock.module('../skills/dashboard/src/lib/workbench/core-cli.js', { namedExports: { createCoreCli: () => cli } });
   const names = await import('../skills/dashboard/src/lib/workbench/display-names.js');
   t.mock.module('../skills/dashboard/src/lib/workbench/display-names.js', { namedExports: { ...names,
@@ -263,6 +257,12 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     return originalLoadCoreModule(name);
   };
   t.mock.module('../skills/dashboard/src/lib/core-modules.js', { namedExports: { loadCoreModule: core, resolveCoreDirectory } });
+  const actions = await import('../skills/dashboard/src/lib/actions.js');
+  t.mock.module('../skills/dashboard/src/lib/actions.js', { namedExports: { ...actions,
+    handleAction: async (action, body, config) => {
+      actionCalls.push({ action, body });
+      return action === 'upgrade-cc' || action === 'switch-runtime' && body.runtime ? actions.handleAction(action, body, config) : { ok: true, action };
+    } } });
   // The real shared provider was imported before the module mock above. Inject
   // its Core loader explicitly so the batch and HTTP routes share this fixture.
   t.mock.module('../skills/dashboard/src/lib/session-observations.js', { namedExports: {
@@ -1020,7 +1020,10 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       const firstResult = await first;
       assert.equal(firstResult.data.result, 'saved');
       assert.equal(firstResult.data.waiting, 1);
-      const [group, observedMode] = await started;
+      const [group, observedMode] = await Promise.race([started, new Promise((_, reject) => {
+        controller.signal.throwIfAborted();
+        controller.signal.addEventListener('abort', () => reject(new Error('Background check did not start')), { once: true });
+      })]);
       assert.equal(group.restart.status, 'waiting');
       assert.equal(observedMode, mode);
       assert.equal(checkFinished, false);
