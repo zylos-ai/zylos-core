@@ -92,11 +92,21 @@ export function cleanupStaleCredentials(root) {
   }
 }
 
+export function isCredentialAddress(value) {
+  if (typeof value !== 'string' || /[\x00-\x20\x7f]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
 function parseMeta(raw, id) {
   const meta = JSON.parse(raw);
   if (meta?.v !== 1 || meta.id !== id || typeof meta.runtime !== 'string' ||
       typeof meta.kind !== 'string' || typeof meta.rev !== 'string' || !/^[a-f0-9]{16}$/.test(meta.rev) ||
-      !(meta.baseUrl === null || typeof meta.baseUrl === 'string')) {
+      !(meta.baseUrl === null || isCredentialAddress(meta.baseUrl))) {
     throw credentialUnavailable('corrupt');
   }
   return Object.freeze(meta);

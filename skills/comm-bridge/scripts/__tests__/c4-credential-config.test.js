@@ -44,6 +44,15 @@ test('session launch applies a credential override, default, or builtin in that 
   assert.deepEqual(launch('single'), { runtime: 'claude', mode: 'default' });
 });
 
+test('legacy single-session launch uses the runtime default credential', t => {
+  const config = { runtime: 'claude', default_credentials: { claude: 'x' } };
+  const { store } = fixture(t, { readConfig: () => ({ state: 'ok', config }) });
+  assert.deepEqual(store.readSessionLaunchConfig({ sessionGroup: null, sessionMode: 'single' }), {
+    launchConfig: { runtime: 'claude', mode: 'default', credential: 'x' },
+    runtimeSource: 'default',
+  });
+});
+
 test('finalizing group deletion removes its credential override', t => {
   const { db, store } = fixture(t);
   store.insertConversation('in', 'telegram', 'room', 'old message');

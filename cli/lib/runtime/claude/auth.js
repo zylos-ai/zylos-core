@@ -39,7 +39,7 @@ export async function checkAuth(options = {}) {
   const injectedEnv = childRuntimeEnv(claudeProbeEnvironment(options.root || ZYLOS_DIR, options.env || process.env));
 
   if (options.credentialEnv) {
-    for (const key of CLAUDE_BUILTIN_ENV_KEYS) delete injectedEnv[key];
+    for (const key of options.credentialEnvKeys) delete injectedEnv[key];
     Object.assign(injectedEnv, options.credentialEnv);
   }
 

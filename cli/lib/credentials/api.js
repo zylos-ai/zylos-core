@@ -10,7 +10,7 @@ import { healthFileName, healthTarget } from '../runtime-credential.js';
 import { readRuntimeHealth } from '../session-state-reader.js';
 import { resolveCredentialId } from './resolve.js';
 import {
-  cleanupStaleCredentials, credentialDirectory, credentialStoreRoot, newCredentialId, readCredentialMeta, withCredentialLock,
+  cleanupStaleCredentials, credentialDirectory, credentialStoreRoot, isCredentialAddress, newCredentialId, readCredentialMeta, withCredentialLock,
 } from './store.js';
 
 const VERIFY_REASONS = new Set(['unauthorized', 'forbidden', 'rate_limited', 'server_error', 'network', 'timeout', 'bad_response', 'unavailable']);
@@ -36,16 +36,6 @@ function readCredentialConfig(root) {
 
 function configuredDefaults(root) {
   return readCredentialConfig(root).default_credentials ?? {};
-}
-
-function validAddress(value) {
-  if (typeof value !== 'string' || /[\x00-\x20\x7f]/.test(value)) return false;
-  try {
-    const url = new URL(value);
-    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.hash;
-  } catch {
-    return false;
-  }
 }
 
 function savedMetadata(root) {
@@ -137,7 +127,7 @@ export async function addCredential({ runtime, name, kind, secret, baseUrl = nul
     const { credentials } = await getRuntime(runtime);
     const type = Object.hasOwn(credentials.kinds, kind) ? credentials.kinds[kind] : null;
     if (!type || type.input !== 'secret') return invalid('Unsupported credential kind');
-    if (baseUrl === null ? type.baseUrl === 'required' : type.baseUrl === 'none' || !validAddress(baseUrl)) {
+    if (baseUrl === null ? type.baseUrl === 'required' : type.baseUrl === 'none' || !isCredentialAddress(baseUrl)) {
       return invalid('Invalid address for this credential kind');
     }
     return await withCredentialLock(root, () => {

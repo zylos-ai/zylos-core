@@ -2,6 +2,8 @@ import { UNSUPPORTED } from '../contract.js';
 import { CLAUDE_BUILTIN_ENV_KEYS } from '../../config.js';
 import { checkAuth, claudeSettingsOverrideNotice, computeRelayTraffic } from './auth.js';
 
+const credentialEnvKeys = Object.freeze([...CLAUDE_BUILTIN_ENV_KEYS, 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX']);
+
 const keys = {
   'api-key': ['ANTHROPIC_API_KEY', 'apiKey'],
   'setup-token': ['CLAUDE_CODE_OAUTH_TOKEN', 'setupToken'],
@@ -28,13 +30,13 @@ export const credentials = Object.freeze({
     'setup-token': { kind: 'setup-token', baseUrl: 'none', input: 'secret' },
     'auth-token': { kind: 'auth-token', baseUrl: 'required', input: 'secret' },
   }),
-  envKeys: Object.freeze([...CLAUDE_BUILTIN_ENV_KEYS, 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX']),
+  envKeys: credentialEnvKeys,
   launch,
   store: UNSUPPORTED,
   background: UNSUPPORTED,
   overrideWarnings,
   async verify(credential, ctx = {}) {
-    const result = await checkAuth({ ...ctx, credentialEnv: launch(credential).env });
+    const result = await checkAuth({ ...ctx, credentialEnv: launch(credential).env, credentialEnvKeys });
     if (result.status === 'success') return { ok: true };
     if (result.status === 'failure') return { ok: false, reason: 'unauthorized' };
     return { ok: false, reason: 'bad_response', uncertain: true };

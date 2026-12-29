@@ -297,6 +297,23 @@ test('bad credential metadata is skipped and deletion checks references across r
   assert.equal(fs.existsSync(f.dir), false);
 });
 
+test('list skips a credential with an invalid saved address', async t => {
+  const f = credentialFixture(t);
+  const badId = 'fixture00002';
+  const badDir = credentialDirectory(f.root, badId);
+  fs.mkdirSync(badDir);
+  fs.writeFileSync(path.join(badDir, 'meta.json'),
+    JSON.stringify({ ...f.meta, id: badId, baseUrl: 'invalid saved address' }));
+  const warning = t.mock.method(console, 'warn', () => {});
+
+  const result = await listCredentials({ runtime: f.runtime }, f);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data.map(({ id }) => id), ['builtin', f.id]);
+  assert.deepEqual(warning.mock.calls.map(call => call.arguments), [
+    [{ credential: badId, reason: 'corrupt' }],
+  ]);
+});
+
 test('list maps unavailable health to unknown and includes a known rate-limit recovery time', async t => {
   const f = credentialFixture(t);
   const future = Math.floor(Date.now() / 1000) + 3600;

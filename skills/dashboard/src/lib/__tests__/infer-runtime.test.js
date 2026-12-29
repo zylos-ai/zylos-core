@@ -362,7 +362,11 @@ test('inference prepares with the loaded credential and rechecks sign-in after r
         if (!credential) throw new Error('Credential unavailable');
         return credential;
       },
-      launchEnvironment: () => env,
+      launchEnvironment(_root, _processEnv, options) {
+        assert.equal(options.credential, credential);
+        assert.equal(options.adapter, adapter);
+        return env;
+      },
     },
     'model-catalog.js': { currentCatalog: () => ({}), modelsFor: () => [{ id: 'model' }], modelSelectionError: () => null },
     'runtime/run-model.js': { async runModel(_command, invocation) {
