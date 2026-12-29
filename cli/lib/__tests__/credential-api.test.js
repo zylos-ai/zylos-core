@@ -9,6 +9,10 @@ import { credentialCommand } from '../../commands/credential.js';
 import { addCredential, listCredentials, removeCredential, replaceCredential, setDefaultCredential } from '../credentials/api.js';
 import { cleanupStaleCredentials, credentialDirectory, loadCredential, readCredentialMeta, withCredentialLock } from '../credentials/store.js';
 
+import { assertIsolatedTestHome } from '../test-home-guard.js';
+
+assertIsolatedTestHome();
+
 test('replacement timestamps the credential after verification with the saved address', async t => {
   const root = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'credential-api-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
