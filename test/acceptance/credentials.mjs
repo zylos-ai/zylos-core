@@ -352,6 +352,7 @@ async function a5(f, servers, evidence) {
   fs.writeFileSync(sharedConfig, [
     'openai_base_url = ' + JSON.stringify(server1.address + '/v1'),
     'model = "gpt-5.4"',
+    'model_provider = "decoy"',
     '[model_providers.decoy]',
     'name = "Decoy"',
     'base_url = ' + JSON.stringify(server1.address + '/v1'),
@@ -401,10 +402,6 @@ async function a5(f, servers, evidence) {
   assert.equal(writeCodexConfig(f.root, { bypassPermissions: false }), true);
   const loaded = loadCredential('codex', saved.data.id, { root: f.root, adapter: credentials });
   const link = path.join(loaded.dir, 'config.toml');
-  // Codex 0.180 uses a separate user profile file relative to CODEX_HOME.
-  const profileFile = path.join(shared, 'server1.config.toml');
-  fs.writeFileSync(profileFile, 'model_provider = "decoy"\n');
-  fs.symlinkSync(profileFile, path.join(loaded.dir, path.basename(profileFile)));
   const originalConfig = fs.readFileSync(sharedConfig, 'utf8');
   const proxy = { HTTP_PROXY: server1.address, HTTPS_PROXY: server1.address, ALL_PROXY: server1.address,
     NO_PROXY: '127.0.0.1,localhost' };
@@ -430,17 +427,25 @@ async function a5(f, servers, evidence) {
   const args = buildArgs({ runtime: 'codex', mode: 'default' }, { credential: loaded, bypassPermissions: false });
   args.pop(); // exec supplies a short acceptance prompt in place of the interactive kick prompt.
   const execArgs = ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', 'Reply briefly.'];
-  for (const profile of [[], ['--profile', 'server1']]) {
+  const checkProvider = async (scope, profileArgs) => {
     const start = server2.requests.length;
-    const code = await childExit(executable, [...args, ...profile, ...execArgs], { cwd: f.root, env: sessionEnv });
+    const code = await childExit(executable, [...args, ...profileArgs, ...execArgs], { cwd: f.root, env: sessionEnv });
     const requests = server2.requests.slice(start);
+    evidence[scope] = { requests, exit: code };
     assertTraffic(server1, null, 0);
     assert.ok(requests.some(request => request.method === 'POST' && request.path === '/v1/responses'),
       'real Codex did not send a Responses request (exit ' + code + ')');
     assert.ok(requests.every(request => request.suffix === '5555'));
     assert.equal(code, 0, 'real Codex exec did not complete the fixture response');
-  }
-  evidence.visitedWithProfileOverride = true;
+  };
+  await checkProvider('sharedConfigProviderOverride', []);
+
+  // The optional profile case uses a fixture-created link. The ordinary
+  // credential launch above only has the links created by Core.
+  const profileFile = path.join(shared, 'server1.config.toml');
+  fs.writeFileSync(profileFile, 'model_provider = "decoy"\n');
+  fs.symlinkSync(profileFile, path.join(loaded.dir, path.basename(profileFile)));
+  await checkProvider('fixtureLinkedProfileOverride', ['--profile', 'server1']);
 
   const missing = path.join(path.dirname(loaded.dir), 'missing-codex-home');
   const before = snapshot(shared);
