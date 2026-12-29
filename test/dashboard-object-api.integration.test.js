@@ -49,6 +49,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   const upgradeCalls = from => cliCalls.slice(from).filter(call => call.includes('upgrade'));
   let checker, installedCore = '1.4.0', tags = ['v1.5.2', 'v2.0.0', 'v1.6.0-beta.1'];
   let runtimeHold = null; // while set, the next `zylos runtime` answers only when this promise settles
+  let backgroundCheck;
   const savedRoot = process.env.ZYLOS_DIR;
   const savedCodexBin = process.env.CODEX_BIN;
   const savedAgyBin = process.env.AGY_BIN;
@@ -179,6 +180,11 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       const current = JSON.parse(fs.readFileSync(configFile, 'utf8'));
       if (current.runtime !== requested) fs.writeFileSync(configFile, JSON.stringify({ ...current, runtime: requested }));
       data = { result: current.runtime === requested ? 'unchanged' : 'saved', baseline: requested };
+      if (backgroundCheck && data.result === 'saved') Object.assign(data, {
+        sessionMode: mode, waiting: 1, groups: [{ sessionGroup: 'origin', restart: {
+          status: 'waiting', runId: originRun, runtime: originRuntime, reason: 'starting', deadlineAt: clock + 74000,
+        } }],
+      });
     }
     else if (file === process.execPath && args[0]?.endsWith('/c4-control.js') && args[1] === 'enqueue') data = { id: 7 };
     else if (file === process.execPath && args[0]?.endsWith('/scheduler/scripts/cli.js')) { callback(null, JSON.stringify({ ok: true, data: { id: 'fixture-task' } }), ''); return new EventEmitter(); }
@@ -193,12 +199,6 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
   t.mock.module('../skills/dashboard/src/lib/installed-versions.js', { namedExports: { createInstalledVersionReader: () => async () => ({ zylos: installedCore, claude: '1.0.0', codex: '1.0.0' }) } });
   const { VersionChecker } = await import('../skills/dashboard/src/lib/version-checker.js');
   t.mock.method(VersionChecker.prototype, 'start', function () { checker = this; });
-  const actions = await import('../skills/dashboard/src/lib/actions.js');
-  t.mock.module('../skills/dashboard/src/lib/actions.js', { namedExports: { ...actions,
-    handleAction: async (action, body, config) => {
-      actionCalls.push({ action, body });
-      return action === 'upgrade-cc' || action === 'switch-runtime' && body.runtime ? actions.handleAction(action, body, config) : { ok: true, action };
-    } } });
   t.mock.module('../skills/dashboard/src/lib/workbench/core-cli.js', { namedExports: { createCoreCli: () => cli } });
   const names = await import('../skills/dashboard/src/lib/workbench/display-names.js');
   t.mock.module('../skills/dashboard/src/lib/workbench/display-names.js', { namedExports: { ...names,
@@ -235,6 +235,9 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     return new Map(await Promise.all(keys.map(async key => [key, await reader.readSessionState(key)])));
   };
   const core = async name => {
+    if (name === 'config-restart.js' && backgroundCheck) return {
+      ...await originalLoadCoreModule(name), waitForConfigRestart: backgroundCheck,
+    };
     if (name === 'config.js') return { ...await originalLoadCoreModule(name), readSessionMode: () => {
       if (mode === 'unreadable') throw Object.assign(new Error('fixture configuration unreadable'), { code: 'CONFIG_UNREADABLE' });
       return { mode };
@@ -254,6 +257,12 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     return originalLoadCoreModule(name);
   };
   t.mock.module('../skills/dashboard/src/lib/core-modules.js', { namedExports: { loadCoreModule: core, resolveCoreDirectory } });
+  const actions = await import('../skills/dashboard/src/lib/actions.js');
+  t.mock.module('../skills/dashboard/src/lib/actions.js', { namedExports: { ...actions,
+    handleAction: async (action, body, config) => {
+      actionCalls.push({ action, body });
+      return action === 'upgrade-cc' || action === 'switch-runtime' && body.runtime ? actions.handleAction(action, body, config) : { ok: true, action };
+    } } });
   // The real shared provider was imported before the module mock above. Inject
   // its Core loader explicitly so the batch and HTTP routes share this fixture.
   t.mock.module('../skills/dashboard/src/lib/session-observations.js', { namedExports: {
@@ -920,7 +929,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       assert.equal((await detail('telegram:working')).runtimeOverridden, true, 'a pin equal to the default is still an override');
       const before = await request('/api/health');
       assert.equal((await save('codex')).data.result, 'saved');
-      assert.deepEqual(runtimeCalls.at(-1), ['runtime', 'codex', '--json', '--yes']);
+      assert.deepEqual(runtimeCalls.at(-1), ['runtime', 'codex', '--json', '--no-wait', '--yes']);
       await nextDefault('codex');
       assert.equal((await request('/api/health')).bootId, before.bootId);
       assert.equal((await request('/api/instance')).default_runtime, 'codex');
@@ -996,12 +1005,35 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
         assert.equal(refused.messageKey, 'result.operation_in_progress');
         assert.deepEqual(refused.operation, running);
       }
+      let finishCheck, startedCheck;
+      const started = new Promise(resolve => { startedCheck = resolve; });
+      const pending = new Promise(resolve => { finishCheck = resolve; });
+      let checkFinished = false;
+      backgroundCheck = async (group, sessionMode) => {
+        startedCheck([group, sessionMode]);
+        await pending;
+        checkFinished = true;
+        return { status: 'effective' };
+      };
+      t.after(finishCheck);
       release();
-      assert.equal((await first).data.result, 'saved');
+      const firstResult = await first;
+      assert.equal(firstResult.data.result, 'saved');
+      assert.equal(firstResult.data.waiting, 1);
+      const [group, observedMode] = await Promise.race([started, new Promise((_, reject) => {
+        controller.signal.throwIfAborted();
+        controller.signal.addEventListener('abort', () => reject(new Error('Background check did not start')), { once: true });
+      })]);
+      assert.equal(group.restart.status, 'waiting');
+      assert.equal(observedMode, mode);
+      assert.equal(checkFinished, false);
       assert.equal(await nextOperation(operation => operation === null), null);
       assert.equal((await request('/api/instance')).operation_in_progress, null);
       assert.equal(runtimeCalls.length, calls + 1, 'refused requests run no command');
       assert.equal(upgradeCalls().length, updates);
+      assert.equal(checkFinished, false, 'slot is free while the background check remains pending');
+      finishCheck();
+      backgroundCheck = undefined;
       assert.equal((await request(switchRoute, { method: 'POST', body: { runtime: 'claude', confirmed: true }, identity: 'admin' })).data.result, 'saved');
     } finally {
       release();
