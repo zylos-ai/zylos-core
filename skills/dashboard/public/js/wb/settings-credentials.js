@@ -51,13 +51,19 @@ export function restartText(restart, t = key => key) {
   }), ...(restart.incomplete === true ? [t('wb.cred.result.incomplete')] : [])];
 }
 
-/** The confirmation lines for the groups a change restarts: those that will, those that may, or that some may. */
+/**
+ * The confirmation lines for the groups a change affects: those that will restart, those still starting (Core does not
+ * restart a group that is still starting when the change is applied; it keeps what it started with), those that may,
+ * or that some may.
+ */
 export function confirmRestartText(affected, t = key => key) {
   const list = Array.isArray(affected) ? affected : [];
   if (!list.length) return [t('wb.cred.confirmIncomplete')];
-  const will = groupNames(list.filter(group => group?.status !== 'unknown'), t);
-  const may = groupNames(list.filter(group => group?.status === 'unknown'), t);
-  return [...(will ? [t('wb.cred.confirmRestart', { groups: will })] : []), ...(may ? [t('wb.cred.confirmMaybe', { groups: may })] : [])];
+  const lines = { restart_needed: 'wb.cred.confirmRestart', starting: 'wb.cred.confirmStarting', unknown: 'wb.cred.confirmMaybe' };
+  return Object.entries(lines).flatMap(([status, key]) => {
+    const names = groupNames(list.filter(group => (lines[group?.status] ? group.status : 'unknown') === status), t);
+    return names ? [t(key, { groups: names })] : [];
+  });
 }
 
 const windowText = window => Number.isFinite(window?.usedPercent) ? Math.round(window.usedPercent) + '%' : null;

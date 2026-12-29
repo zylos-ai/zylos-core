@@ -224,6 +224,7 @@
   "wb.cred.confirmTitle.replace": "替换密钥？",
   "wb.cred.confirmTitle.remove": "删除凭证？",
   "wb.cred.confirmRestart": "以下会话组会重启：{groups}",
+  "wb.cred.confirmStarting": "以下会话组正在启动：应用改动时若仍在启动，就不会重启，继续按启动时的配置运行：{groups}",
   "wb.cred.confirmMaybe": "以下会话组可能重启（状态读不到）：{groups}",
   "wb.cred.confirmIncomplete": "读不全运行中的会话，部分会话组可能会重启。",
   "wb.cred.confirmDefault": "把「{name}」设为默认凭证。只重启跟随默认的会话组；单独指定过凭证的会话组不受影响。",

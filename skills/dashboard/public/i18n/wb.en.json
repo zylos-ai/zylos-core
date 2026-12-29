@@ -225,6 +225,7 @@
   "wb.cred.confirmTitle.replace": "Replace the key?",
   "wb.cred.confirmTitle.remove": "Delete the credential?",
   "wb.cred.confirmRestart": "These session groups will restart: {groups}",
+  "wb.cred.confirmStarting": "These are still starting. If they are still starting when the change is applied, they do not restart and keep running on what they started with: {groups}",
   "wb.cred.confirmMaybe": "These may restart (their state could not be read): {groups}",
   "wb.cred.confirmIncomplete": "Running sessions could not all be read, so some session groups may restart.",
   "wb.cred.confirmDefault": "Make “{name}” the default credential. Only session groups that follow the default restart; groups with their own credential are not affected.",
