@@ -576,8 +576,8 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     const reads = trusted('groups.read');
     try {
       writeConfig(JSON.stringify({ session_mode: 'single' }));
-      // The fixture's pending queue is a queued flag in the instance counts; the metrics view leaves flags out.
-      assert.equal((await internalJson('/api/groups/counts', counts)).body.running.flags.queued, 1);
+      // Origin's and telegram:own's pending queues are queued flags in the instance counts; the metrics view leaves flags out.
+      assert.equal((await internalJson('/api/groups/counts', counts)).body.running.flags.queued, 2);
       // S1: the counts grant reads the metrics view, also in the form openmax sends (?include=).
       for (const route of ['/api/groups/origin', '/api/groups/origin?include=']) {
         const { status, body } = await internalJson(route, counts);
