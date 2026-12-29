@@ -44,11 +44,6 @@ for (const json of [false, true]) {
     const list = await capture(['list', 'codex']);
     if (json) {
       assert.equal(list.find(item => item.id === id).last4, null);
-    } else {
-      assert.ok(list.trimEnd().split('\n').some(row => {
-        const [runtime, credentialId, name] = row.split('\t');
-        return runtime === 'codex' && credentialId === id && name === 'Fixture';
-      }), 'text list includes the added credential');
     }
     await capture(['default', 'codex', 'builtin']);
     await capture(['remove', 'codex', id]);

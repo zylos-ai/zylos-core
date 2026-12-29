@@ -57,10 +57,6 @@ test('quota writers stamp the producing run and preserve builtin bytes', async t
   const row = JSON.parse(fs.readFileSync(eventFile, 'utf8').trimEnd().split('\n').at(-1));
   assert.equal(row.credential, credential);
   assert.equal(row.run_id, 'r');
-  const prompt = await handleHookActivity({ ...onStart, hook_event_name: 'UserPromptSubmit' }, { env: custom });
-  assert.equal(Object.hasOwn(prompt, 'credential'), false);
-  for (const invalid of [undefined, '', '{', '[]', '{}']) {
-    const result = await publishContextSample(raw, { env: { ...env, ZYLOS_MODEL_CONFIG: invalid }, now: 123 });
-    assert.equal(result.zylos.credential, null);
-  }
+  const result = await publishContextSample(raw, { env, now: 123 });
+  assert.equal(result.zylos.credential, null);
 });

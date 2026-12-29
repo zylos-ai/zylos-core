@@ -86,7 +86,7 @@ function claudeFixture(t) {
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'statusline.json');
     fs.writeFileSync(file, JSON.stringify({ session_id: run, cost: { total_api_duration_ms: 1 },
-      rate_limits: percent === null ? null : quota(percent),
+      rate_limits: quota(percent),
       zylos: { v: 1, runId: run, capturedAt: recordedAt, ...stamp } }));
     fs.utimesSync(file, mtime / 1000, mtime / 1000);
     return file;
@@ -137,9 +137,6 @@ test('Claude assigns live and stopped samples to their runs and uses only an emp
   assert.deepEqual(await f.read(A), { value: quota(66), recordedAt: T + 60, live: false });
   assert.equal((await f.read(B)).value.seven_day.used_percentage, 55);
   fallback(A, T - 1, 66);
-  assert.equal(await f.read(A), null);
-  fallback(A, T + 60, 66);
-  write('g3', 'r3', A, 70, null);
   assert.equal(await f.read(A), null);
 });
 

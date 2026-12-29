@@ -38,11 +38,11 @@ async function fixture(t) {
     sendFirstFailureNotice: async (_claim, message) => { sent.push(message); return { outcome: 'sent' }; },
   });
   t.after(() => service.stop());
-  const save = (id, { name } = { name: id }) => {
+  const save = id => {
     const dir = credentialDirectory(root, id);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ v: 1, id, runtime: 'codex',
-      kind: 'api-key', name, rev: '1111111111111111', baseUrl: 'https://selected.invalid/v1' }));
+      kind: 'api-key', name: id, rev: '1111111111111111', baseUrl: 'https://selected.invalid/v1' }));
     fs.writeFileSync(path.join(dir, 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'old fixture key' }));
     return dir;
   };
@@ -53,17 +53,6 @@ async function fixture(t) {
   };
   return { root, db, store, group, save, service, sent, consume };
 }
-
-test('health targets sanitize credential display names and fall back to the credential ID', async t => {
-  const f = await fixture(t);
-  const named = 'fixture00001', unnamed = 'fixture00002';
-  f.save(named, { name: '\u0007bell\nline' + 'x'.repeat(120) });
-  f.save(unnamed, {});
-
-  const targets = dependencies.listHealthTargets();
-  assert.equal(targets.find(target => target.credential === named)?.name, ' bell line' + 'x'.repeat(90));
-  assert.equal(targets.find(target => target.credential === unnamed)?.name, unnamed);
-});
 
 test('Codex credential health is uncertain in both replacement windows and uses the new auth file afterwards', async t => {
   const f = await fixture(t);

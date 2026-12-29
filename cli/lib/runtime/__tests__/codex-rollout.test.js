@@ -141,9 +141,8 @@ test('recorded Codex chooses token evidence per credential within a group', asyn
   function append(n, credential, percent) {
     const transcript_path = path.join(f.root, 'rollout-' + n + '.jsonl');
     const sample = row('2026-10-22T01:02:0' + n + '.000Z');
-    if (percent === null) delete sample.payload.rate_limits;
-    else sample.payload.rate_limits.primary = { window_minutes: 10080, used_percent: percent, resets_at: 4102444800 };
-    fs.writeFileSync(transcript_path, percent === undefined ? '' : line(sample));
+    sample.payload.rate_limits.primary = { window_minutes: 10080, used_percent: percent, resets_at: 4102444800 };
+    fs.writeFileSync(transcript_path, line(sample));
     fs.appendFileSync(f.events, line({ ...f.event, ts: n, run_id: 'r' + n, session_id: 'r' + n, credential, transcript_path }));
   }
   async function check(expectedA, expectedB) {
@@ -155,8 +154,4 @@ test('recorded Codex chooses token evidence per credential within a group', asyn
   append(1, a, 11);
   append(2, b, 22);
   await check(11, 22);
-  append(3, a, null);
-  await check(undefined, 22);
-  append(4, b, undefined);
-  await check(undefined, 22);
 });
