@@ -77,6 +77,11 @@ export function credentialHealthOf(target, credentialHealth) {
   return credentialHealth?.[healthKey(target)];
 }
 
+export function sessionHealth(row, snapshot) {
+  const evidence = snapshot.groupEvidence;
+  return credentialHealthOf(evidence?.healthTargets?.get(row.sessionGroup), evidence?.credentialHealth)?.health ?? null;
+}
+
 /** A record from Core's health reader in the shape the status view gives each engine. */
 export function healthRecord(record) {
   const source = record?.missing ? 'missing' : record?.unreadable || !record ? 'unreadable' : 'record';

@@ -112,7 +112,7 @@ export function projectGroup(row, snapshot) {
       || savedModel;
   return { ...row, id, channel: row.c4?.componentName ?? (id === 'origin' ? null : id.split(':')[0]),
     displayName: row.name?.displayName ?? row.name?.effectiveName ?? fallbackName(id, row.c4?.componentName),
-    runtime, model: row.model ?? (typeof row.target?.model === 'object' ? row.target.model?.model : null),
+    runtime, health: health?.health ?? null, model: row.model ?? (typeof row.target?.model === 'object' ? row.target.model?.model : null),
     state: { kind, since: iso(since), ...(stale ? { stale: true, sampledAt: status.sampledAt } : {}),
       ...(kind === 'unknown' && status?.reason === 'stale' && Number.isFinite(status.sampledAt) && ['busy', 'idle'].includes(status.lastState)
         ? { sampledAt: status.sampledAt, lastState: status.lastState } : {}) }, duration, flags, side: kind === 'offline' ? 'offline' : 'running', runtimeOverridden, modelOverridden,
@@ -130,7 +130,7 @@ export function projectCurrentAction(row) {
  * to detail, even when a caller already has the complete collected snapshot. */
 export function projectListRow(row) {
   const common = { id: row.id, displayName: row.displayName, channel: row.channel,
-    lastActivityAt: row.lastActivityAt, flags: row.flags,
+    lastActivityAt: row.lastActivityAt, flags: row.flags, health: row.health ?? null,
     runtimeOverridden: row.runtimeOverridden, modelOverridden: row.modelOverridden };
   const custom = row.modelObserved ? null : row.customModel;
   return row.side === 'offline' ? { ...common, ...(row.runtimeOverridden && { runtime: row.runtime }) } : { ...common,

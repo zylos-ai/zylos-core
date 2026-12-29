@@ -588,8 +588,8 @@ test('each session waits on its own credential and pending restarts compare the 
     const out = {};
     for (const key of keys) {
       const detail = await api.detail(key);
-      const flags = list.find(item => item.id === key)?.flags;
-      out[key] = { wait: detail.wait, blocked: flags?.blocked ?? null, desired: detail.desired, detail };
+      const item = list.find(item => item.id === key);
+      out[key] = { wait: detail.wait, blocked: item?.flags?.blocked ?? null, desired: detail.desired, detail, item };
     }
     return out;
   };
@@ -664,8 +664,26 @@ test('each session waits on its own credential and pending restarts compare the 
   assert.deepEqual(verdict(rows['telegram:off-x']), 'unknown:credential_target_unknown');
   assert.equal(rows['telegram:run-b'].wait.credential, B);
   metaFails = false;
+  const readableOverrides = overrides;
   overrides = { ...overrides, credential: null, defaultCredentials: null };
   rows = await read();
   assert.deepEqual(keys.map(key => rows[key].desired.credential), keys.map(() => null));
   assert.equal(pendingModel(rows['telegram:run-b'].detail), false);
+
+  // An idle session still reports its own credential health, even when the engine default is healthy.
+  overrides = { ...readableOverrides, defaultCredentials: { claude: Y, codex: Z } };
+  health['claude.' + Y] = 'ok';
+  f.live.get('telegram:run-b').status.value.state = 'idle';
+  f.core.groupQueues = async () => ({ ok: true, readAt: f.now(), data: { globalFence: null, groups: [] } });
+  rows = await read();
+  assert.equal((await f.service.getSnapshot()).instance.runtimeHealth.claude.health, 'ok');
+  const idle = rows['telegram:run-b'];
+  assert.equal(idle.item.state.kind, 'idle');
+  assert.equal(idle.wait, null);
+  assert.equal(idle.blocked, null);
+  assert.equal(idle.item.health, 'auth_failed');
+  assert.equal(idle.detail.health, 'auth_failed');
+  const offline = rows['telegram:off-x'];
+  assert.equal(offline.item.health, 'rate_limited');
+  assert.equal(offline.detail.health, 'rate_limited');
 });
