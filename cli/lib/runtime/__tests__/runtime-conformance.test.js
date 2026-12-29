@@ -83,7 +83,7 @@ for (const id of SUPPORTED_RUNTIMES) {
       } else {
         assert.ok(Object.isFrozen(accountQuota));
         for (const [member, type] of Object.entries({
-          readLiveSample: 'function', readRecordedSample: 'function',
+          readLiveSample: 'function', readRecordedSamples: 'function',
           stateFile: 'string', alertStateFile: 'string', sampleOnStart: 'boolean',
         })) {
           assert.ok(Object.hasOwn(accountQuota, member), `missing member usage.accountQuota.${member}`);

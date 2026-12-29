@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { UNSUPPORTED } from '../contract.js';
 import { groupRunDir, zylosRoot } from '../../session-group-paths.js';
+import { BUILTIN_CREDENTIAL, liveCredential, quotaStateFiles, recordCredential } from '../../runtime-credential.js';
 import { readJsonSample } from '../../session-usage-reader.js';
 
 /** Before Claude's first API response, missing rate_limits is not account evidence.
  * API duration also survives compaction, when current_usage can become null. */
-function claudeAccountSample(sample) {
+function claudeAccountSample(sample, credential) {
   if (sample.error) return null;
   const { value } = sample, usage = value.context_window;
   const positive = number => Number.isFinite(number) && number > 0;
@@ -14,17 +15,22 @@ function claudeAccountSample(sample) {
     positive(value.cost?.total_api_duration_ms);
   if (!value.rate_limits && !responded) return null;
   return { value: value.rate_limits ?? null,
-    recordedAt: Object.hasOwn(value.zylos ?? {}, 'capturedAt') ? value.zylos.capturedAt : sample.mtime };
+    recordedAt: credential === BUILTIN_CREDENTIAL && !Object.hasOwn(value.zylos ?? {}, 'capturedAt')
+      ? sample.mtime : value.zylos?.capturedAt };
 }
 
 const accountQuota = Object.freeze({
   readLiveSample({ sessionGroup, identity, env, fileCache }) {
     const sample = readJsonSample(path.join(groupRunDir(sessionGroup ?? 'origin', env), 'statusline.json'), 'usage', fileCache);
     if (sample.error || sample.identity.runId !== identity.runId || sample.identity.sessionId !== identity.sessionId || !sample.value.rate_limits) return null;
-    return { value: sample.value.rate_limits, mtime: sample.mtime, recordedAt: sample.sampledAt ?? sample.mtime };
+    return { value: sample.value.rate_limits, mtime: sample.mtime, recordedAt: sample.sampledAt ?? (liveCredential(identity) === BUILTIN_CREDENTIAL ? sample.mtime : null) };
   },
-  readRecordedSample({ sessionGroup, env }) {
-    return claudeAccountSample(readJsonSample(path.join(groupRunDir(sessionGroup, env), 'statusline.json'), 'usage'));
+  readRecordedSamples({ sessionGroup, env }) {
+    const source = readJsonSample(path.join(groupRunDir(sessionGroup, env), 'statusline.json'), 'usage');
+    const credential = recordCredential(source.value?.zylos);
+    if (credential === null) return [];
+    const sample = claudeAccountSample(source, credential);
+    return sample ? [{ ...sample, credential }] : [];
   },
   stateFile: 'usage.json',
   alertStateFile: 'usage-alert-state.json',
@@ -45,8 +51,8 @@ export const usage = Object.freeze({
     pathMarker: '/.claude/',
   }),
   accountQuota,
-  legacyAccountRecord({ env }) {
-    const sample = readJsonSample(path.join(zylosRoot(env), 'activity-monitor', accountQuota.stateFile), 'status');
+  legacyAccountRecord({ env, credential }) {
+    const sample = readJsonSample(path.join(zylosRoot(env), 'activity-monitor', quotaStateFiles(accountQuota, credential).stateFile), 'status');
     if (sample.error) return null;
     return { value: { seven_day: { used_percentage: sample.value.weeklyAll?.percent,
       resets_at: sample.value.weeklyAll?.resets } }, recordedAt: Date.parse(sample.value.lastCheck) };
