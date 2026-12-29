@@ -127,6 +127,11 @@ test('preserves relative symbolic links when installing a Git component', t => {
   assert.equal(fs.readFileSync(installedLink, 'utf8'), payload);
 });
 
+// Boundary: Git branch checks compare installed and downloaded commits even
+// when the version matches and fail when the requested branch is unavailable.
+// Run for changes to handleCheckOnly, branch downloads, or upgrade version discovery. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
 test('checks Git branch commits without requiring a version change', t => {
   const f = fixture(t);
   const current = f.publish('1.0.0', payload, false);

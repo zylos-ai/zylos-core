@@ -271,6 +271,11 @@ describe('components.json records where the installed code came from', () => {
 
 });
 
+// Boundary: GitHub branch checks compare installed and downloaded commits when
+// versions match and only prompt for approval when an update is available.
+// Run for changes to handleCheckOnly, branch downloads, or upgrade version discovery. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
 it('compares GitHub branch commits even when SKILL.md has the same version', () => {
   const host = makeHost();
   host.ok(['add', REPO, '--branch', 'same-version-start', '--yes', '--json']);
@@ -311,6 +316,11 @@ it('compares GitHub branch commits even when SKILL.md has the same version', () 
   assert.equal(different.hasUpdate, true);
 });
 
+// Boundary: GitHub branch checks handle unknown commits and use the downloaded
+// branch when release lookup fails.
+// Run for changes to handleCheckOnly, branch downloads, or upgrade version discovery. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
 it('explains unrecorded or unavailable commits and recovers from a failed release lookup', () => {
   const host = makeHost();
   host.ok(['add', REPO, '--branch', 'same-version', '--yes', '--json']);
@@ -340,6 +350,11 @@ it('explains unrecorded or unavailable commits and recovers from a failed releas
   assert.equal(Object.hasOwn(branchOnly, 'message'), false);
 });
 
+// Boundary: GitHub branch checks report failures without an update verdict when
+// the branch download fails or no repository is configured.
+// Run for changes to handleCheckOnly, branch downloads, or upgrade version discovery. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
 it('reports the branch download failure after a successful GitHub release lookup', () => {
   const host = makeHost();
   host.ok(['add', REPO + '@1.0.0', '--json']);
