@@ -488,8 +488,9 @@ API-key table, button and input families: the name with a 「默认」 badge and
 in muted details under it, the type, address (host name only) and the key's
 last four characters after ••••; then state, quota (five-hour and seven-day use
 as percentages, or unknown), the number of session groups using it, and actions. The name
-cell takes the width the other cells leave: a long name ends in an ellipsis and
-the details wrap; the other cells stay on one line, and a table wider than the
+cell takes the width the other cells leave, but never less than 12em: a long name ends in an ellipsis and
+the details wrap. State and use may wrap, each keeping a minimum width so a column never shrinks to one
+character per line; quota and actions stay on one line, and a table wider than the
 card scrolls sideways with the fade hint. On phones each credential stacks: name and details, then state and use on
 one line, then quota on its own line, labelled because the header is hidden, then the actions. The local login has no Replace or Delete and a note says it is
 managed with zylos auth. The first load shows placeholder bars of the table's
