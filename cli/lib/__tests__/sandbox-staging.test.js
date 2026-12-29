@@ -1017,7 +1017,7 @@ test('terminal Host add shows permissions and prints a digest when it stops for 
   assert.doesNotMatch(install.stdout, /Approval digest:/);
 });
 
-test('non-interactive Host preview shows how to approve with the same options', t => {
+test('non-interactive Host preview prints the digest and how to approve', t => {
   const { run, zylos } = runComponentAdd(t, permissionDeclaration, undefined,
     { host: true, service: '', json: false });
   const decline = ['--decline', 'dashboard:groups.read@preview-test'];
