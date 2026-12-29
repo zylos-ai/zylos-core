@@ -120,16 +120,21 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     publish();
   }
   // The instance credential list names each engine's credentials and its default; read once per editor opening.
-  // A failed read (a key without instance.read, for one) leaves the row to the detail's own options.
+  // A failed read (a key without instance.read, for one) leaves the row to the detail's own options. Each read has
+  // its own ticket, and closing the editor drops it, so a reply from an earlier opening is never taken for this one.
+  let credentialsRequest = null;
   async function loadCredentials() {
     if (state.credentials !== undefined) return state.credentials;
+    const ticket = {};
+    credentialsRequest = ticket;
     state.credentials = null;
     let list = null;
     try {
       const value = await request('/api/instance/credentials');
       list = Array.isArray(value?.credentials) ? value.credentials : null;
     } catch { list = null; }
-    if (!active() || state.credentials !== null) return state.credentials;
+    if (!active() || credentialsRequest !== ticket) return state.credentials;
+    credentialsRequest = null;
     state.credentials = list;
     if (list) publish();
     return list;
@@ -176,7 +181,8 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     // Closing the editor also forgets the saved-model check, the catalog and the credential list; field edits only
     // close the custom roles.
     closeEditor() {
-      state.custom = null; state.modelCheck = null; state.meta = {}; state.credentials = undefined; thresholdRequests = new Set();
+      state.custom = null; state.modelCheck = null; state.meta = {}; state.credentials = undefined; credentialsRequest = null;
+      thresholdRequests = new Set();
     },
     async save(changes, { confirm } = {}) {
       if (!active() || confirming || state.busy || !changes.length) return;
@@ -497,8 +503,13 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   const credentialOptions = credentialList ? credentialList.filter(item => item?.runtime === target)
     : target === resolved ? (credentialData?.options ?? []) : [];
   const nameOf = id => credentialName(id, credentialOptions, t);
+  // Without the instance list, the detail names the default only while the group follows it: its resolved credential
+  // is then the default ('default'), or the engine's own login when none is set ('builtin'). A group credential,
+  // including an explicit 'builtin', says nothing about the default.
+  const followsDefault = target === resolved && credentialData?.configured === null &&
+    ['default', 'builtin'].includes(credentialData?.resolved?.source);
   const defaultId = credentialList ? (credentialOptions.find(item => item.isDefault)?.id ?? 'builtin')
-    : target === resolved && credentialData?.resolved?.source === 'default' ? credentialData.resolved.id : null;
+    : followsDefault ? credentialData.resolved.id : null;
   // §3.8: an engine with only its own login has nothing to choose.
   const credentialChoosable = credentialOptions.some(item => item.id !== 'builtin') || Boolean(credentialBaseline && credentialBaseline !== 'builtin');
   const credentialShown = credentialKnown && credentialChoosable;

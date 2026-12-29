@@ -5,6 +5,7 @@ import test from 'node:test';
 import { AuthGate } from '../src/lib/auth.js';
 import { handleCredentialRoutes, withholdSubmitted } from '../src/lib/credential-routes.js';
 import { sendJson } from '../src/lib/http.js';
+import { CREDENTIAL_PATH_CASES } from './fixtures/credential-path-cases.js';
 
 // The real AuthGate and credential handler on a loopback server; only the Core credential module is a stub that
 // records its calls. No Core, PM2, tmux, database or network beyond 127.0.0.1.
@@ -377,4 +378,17 @@ test('T4: each credential method and path reaches the operation the table names,
   const head = await f.head(ROUTES.R1.path, 'read');
   assert.deepEqual([head.status, head.text], [200, '']);
   assert.deepEqual(f.calls.map(([op]) => op).sort(), ['describeEngines', 'listCredentials']);
+});
+
+// Piper review 1, item 3: the path edges the fleet proxy test sends too; the same requests reach the same operations.
+test('T4: credential writes at path edges reach the same operations as through the fleet', async t => {
+  const f = await fixture(t);
+  for (const route of CREDENTIAL_PATH_CASES) {
+    f.calls.length = 0;
+    const response = await f.request(route, { identity: 'admin' });
+    const label = `${route.method} ${route.path}`;
+    assert.deepEqual(f.calls.map(([op]) => op), route.op ? [route.op] : [], label);
+    if (route.op) assert.equal(response.status, 200, label);
+    else assert.ok(response.status >= 400, label);
+  }
 });

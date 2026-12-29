@@ -6,6 +6,7 @@ import test from 'node:test';
 import { AuthGate } from '../src/lib/auth.js';
 import { FleetProxy } from '../src/lib/fleet-proxy.js';
 import { workbenchWriteRoutes } from './fixtures/workbench-write-routes.js';
+import { CREDENTIAL_PATH_CASES } from './fixtures/credential-path-cases.js';
 
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 function fixture(t, remoteScope) {
@@ -165,4 +166,23 @@ test('credential writes outside the allowed method and path pairs are not forwar
     assert.equal(JSON.parse(response.body).error.code, 'not_allowed_via_fleet', `${route.method} ${route.path}`);
   }
   assert.equal(f.forwarded.length, 0);
+});
+
+// Piper review 1, item 3: the fleet matches credential writes on the path the local handler matches (repeated slashes
+// merged), so the edge cases the local handler test sends are forwarded, or refused, alike.
+test('credential writes at path edges are forwarded exactly when the local handler accepts them', { timeout: 5000 }, async t => {
+  for (const route of CREDENTIAL_PATH_CASES) {
+    const f = fixture(t, 'admin');
+    const label = `${route.method} ${route.path}`;
+    const response = await f.request({ ...route, body: route.body === undefined ? null : JSON.stringify(route.body) });
+    if (route.op) {
+      assert.equal(response.status, 200, label);
+      assert.equal(f.forwarded.length, 1, label);
+      assert.equal(f.forwarded[0].method, route.method, label);
+      assert.equal(f.forwarded[0].url, `https://remote.invalid/dashboard${route.path}?exact=1`, label);
+    } else {
+      assert.equal(response.status, 403, label);
+      assert.equal(f.forwarded.length, 0, label);
+    }
+  }
 });

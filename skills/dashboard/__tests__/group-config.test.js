@@ -754,3 +754,53 @@ test('a new conversation chooses a credential with its engine while following th
   assert.deepEqual(f.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: CRED }]]);
   assert.deepEqual(launchConfigFromChanges(null, f.saved[0]), { runtime: 'claude', credential: CRED });
 });
+
+// Piper review 1, item 1: a credential list read from an earlier editor opening never stands for the current one,
+// whichever reply arrives first.
+test('closing and reopening the editor drops the credential list of the earlier opening', async () => {
+  const stale = [{ id: OTHER, runtime: 'claude', name: 'Removed', kind: 'api-key', isDefault: true }];
+  for (const order of ['stale first', 'fresh first']) {
+    const replies = [];
+    const request = path => {
+      assert.equal(path, '/api/instance/credentials');
+      const reply = deferred();
+      replies.push(reply);
+      return reply.promise;
+    };
+    const controller = createGroupConfig({ key: 'dashboard:test', request });
+    const first = controller.loadCredentials();
+    controller.closeEditor();
+    const second = controller.loadCredentials();
+    assert.equal(replies.length, 2, order);
+    const [older, newer] = replies;
+    if (order === 'stale first') {
+      older.resolve({ credentials: stale });
+      await first;
+      assert.equal(controller.state.credentials, null, order);
+      newer.resolve({ credentials: claudeCreds });
+    } else {
+      newer.resolve({ credentials: claudeCreds });
+      await second;
+      older.resolve({ credentials: stale });
+    }
+    await Promise.all([first, second]);
+    assert.deepEqual(controller.state.credentials, claudeCreds, order);
+  }
+});
+
+// Piper review 1, item 2: without the instance list (a key without instance.read), the group detail still names the
+// default while the group follows it; an explicitly chosen engine login says nothing about the default.
+test('without the instance list, a group following the default names it from the detail', () => {
+  const options = [{ id: 'builtin', name: null }, { id: CRED, name: 'Team' }];
+  const followLabel = credential => {
+    const f = credentialFixture({ credential: { ...credential, running: null, options } });
+    const row = f.findSelect('wb.cred.setting');
+    assert.ok(row, JSON.stringify(credential));
+    return row.children[0].textContent;
+  };
+  // No default set: the engine's own login is the default.
+  assert.equal(followLabel({ configured: null, resolved: { id: 'builtin', source: 'builtin' } }), 'wb.cred.follow');
+  assert.equal(followLabel({ configured: null, resolved: { id: CRED, source: 'default' } }), 'wb.cred.follow');
+  assert.equal(followLabel({ configured: 'builtin', resolved: { id: 'builtin', source: 'group' } }), 'wb.cred.followUnknown');
+  assert.equal(followLabel({ configured: CRED, resolved: { id: CRED, source: 'group' } }), 'wb.cred.followUnknown');
+});
