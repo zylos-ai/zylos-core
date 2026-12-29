@@ -767,6 +767,12 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         ...(applied.some(change => change.action === 'set-threshold') ? [t('wb.settings.thresholdNextRotation')] : []),
       ].join(' ');
     };
+    const messages = () => [
+      report(),
+      ...(waiting ? [t('wb.settings.savedRestartWaiting', { count: waiting })] : []),
+      ...notices,
+      ...failures,
+    ];
     try {
       const modelChanges = pending.filter(change => change.action === 'switch-model');
       const current = Object.fromEntries(await Promise.all(modelChanges.map(async change =>
@@ -811,10 +817,9 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
           }
         }
       }
-      if (waiting) notices.unshift(t('wb.settings.savedRestartWaiting', { count: waiting }));
-      feedback.show([report(), ...notices, ...failures].join('\n'), applied.length === pending.length && failures.length === 0);
+      feedback.show(messages().join('\n'), applied.length === pending.length && failures.length === 0);
     } catch (error) {
-      feedback?.show([...((applied.length || failures.length) ? [report(), ...notices, ...failures] : []), error.message].join('\n'), false);
+      feedback?.show([...((applied.length || failures.length) ? messages() : []), error.message].join('\n'), false);
     } finally {
       if (applied.length) {
         metadata = Object.fromEntries(Object.entries(rows).map(([runtime, row]) => [runtime, row.meta]));

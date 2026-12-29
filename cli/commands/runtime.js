@@ -486,6 +486,7 @@ Credential input from stdin:
   Supply one value by pipe or file, up to 64 KiB including surrounding whitespace.
 
 Restart checks:
+  By default, the CLI waits for starting sessions to become ready before requesting a restart.
   --no-wait returns pending restart checks to programmatic callers such as Dashboard.
 
 Validation:
