@@ -72,3 +72,13 @@ export function createCoreObserver({ tmux = {} } = {}) {
 const observer = createCoreObserver();
 export const observeCoreTarget = options => observer.observeCoreTarget(options);
 export const observeCoreRunning = options => observer.observeCoreRunning(options);
+
+export async function observeRestartTarget({ sessionGroup, sessionMode, observeRunning, listSessionRuns }) {
+  const record = listSessionRuns().find(row => row.sessionGroup === sessionGroup);
+  let observation, error;
+  try { observation = await observeRunning({ sessionGroup, sessionMode }); }
+  catch (cause) { error = cause; }
+  const verified = observation?.identityVerified === true && observation?.ready === true;
+  const runId = verified && record?.phase !== 'launching' ? observation.runId : null;
+  return { record, observation, runId, error };
+}

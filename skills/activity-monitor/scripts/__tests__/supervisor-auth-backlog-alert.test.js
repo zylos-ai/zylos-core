@@ -17,7 +17,7 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
   t.after(async()=>{try{await service?.stop();}finally{fs.rmSync(root,{recursive:true,force:true});}});
   const db={getModeTransition:()=>null,listDrainFences:()=>[],getDrainFence:()=>null,
     listPendingSessionGroups:()=>[],listPendingContinuations:()=>[],listRunEndings:()=>[],
-    listSlotOccupancy:()=>[],pruneSlots:()=>({deletedHeld:0,deletedOrphans:[]}),
+    listSessionRuns: () => [], listSlotOccupancy:()=>[],pruneSlots:()=>({deletedHeld:0,deletedOrphans:[]}),
     getLastCompletedModeTransition:()=>null,getControlById:()=>null,
     getOriginNeed:()=>({inbound:{count:0,oldestAt:null},controls:{count:0,oldestAt:null}}),
     listOldPendingInboundGroups:cutoff=>pending && oldestAt<=cutoff?[{sessionGroup:'telegram:waiting',oldestAt}]:[],

@@ -10,7 +10,7 @@ const db = { getModeTransition: () => null, listDrainFences: () => [...fences.va
   getOriginNeed: () => ({ controls: { count: 0 }, inbound: { oldestAt: null } }),
   getDrainFence: group => fences.get(group) ?? null,
   setDrainFence: (group, value) => fences.set(group, { sessionGroup: group, ...value }),
-  listPendingSessionGroups: () => [], getControlById: () => null, listSlotOccupancy: () => [],
+  listPendingSessionGroups: () => [], getControlById: () => null, listSessionRuns: () => [], listSlotOccupancy: () => [],
   getLastActivity: () => ({ ts: now - 120_000 }), getUnsummarizedRange: () => ({ count: 0, firstAt: null }),
   insertControl: (content, options) => { const row = { id: controls.length + 1, content, ...options }; controls.push(row); return row; },
   resolveSessionLaunchConfig: () => ({ runtime: 'claude', mode: 'default' }) };
