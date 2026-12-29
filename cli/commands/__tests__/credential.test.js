@@ -33,13 +33,22 @@ for (const json of [false, true]) {
         assert.equal((stdout + stderr).includes(value), false);
       }
       assert.equal(code, 0, stderr || stdout);
-      return json ? JSON.parse(stdout).data : JSON.parse(stdout);
+      if (json) return JSON.parse(stdout).data;
+      if (args[0] === 'list') return stdout;
+      return JSON.parse(stdout);
     };
     const { id } = await capture(['add', 'codex', '--name', 'Fixture', '--kind', 'api-key', '--base-url', address], secrets[0]);
     await capture(['default', 'codex', id]);
     await capture(['add', 'codex', '--replace', id], secrets[1]);
     const list = await capture(['list', 'codex']);
-    assert.equal(list.find(item => item.id === id).last4, null);
+    if (json) {
+      assert.equal(list.find(item => item.id === id).last4, null);
+    } else {
+      assert.ok(list.trimEnd().split('\n').some(row => {
+        const [runtime, credentialId, name] = row.split('\t');
+        return runtime === 'codex' && credentialId === id && name === 'Fixture';
+      }), 'text list includes the added credential');
+    }
     await capture(['default', 'codex', 'builtin']);
     await capture(['remove', 'codex', id]);
   });
