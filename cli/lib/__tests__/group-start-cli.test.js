@@ -49,7 +49,7 @@ test('group start reports started only once the new run is ready, and marks runn
   assert.deepEqual(f.io.stdout.lines, [{ result: 'started', sessionGroup: 'test:warm', runId: slot.runId, evictExempt: true, ttlExempt: false }]);
   assert.equal(slot.evictExempt, true);
   assert.equal(f.requests[0].type, 'start_group');
-  assert.deepEqual(f.db.listOverridesForGroups(['test:warm']), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listOverridesForGroups(['test:warm']), { runtime: [], model: [], credential: [], defaultCredentials: {} });
 
   // A group already running from ordinary traffic is exempted by running the command on it.
   const live = f.put('test:live');

@@ -56,7 +56,7 @@ test('a full pool with only exempt groups answers no_capacity and leaves no star
   const f = await fixture(t, { groups: [['test:exempt', 900000], ['test:other', 900000]] });
   for (const row of f.db.listSlotOccupancy()) f.db.markSlotEvictExempt(row.sessionGroup, { runId: row.runId });
   assert.deepEqual(await f.start('test:new', 'full-pool', { runtime: 'codex' }), { ok: true, result: 'no_capacity' });
-  assert.deepEqual(f.db.listOverridesForGroups(['test:new']), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listOverridesForGroups(['test:new']), { runtime: [], model: [], credential: [], defaultCredentials: {} });
   assert.deepEqual(f.db.listRunEndings(['test:new']), []);
   assert.deepEqual(f.db.listPendingContinuations(), []);
   await f.lifecycle.checkEviction(f.context().scenes, f.context());
@@ -112,7 +112,7 @@ test('start requests are rejected outside multi mode, during a transition and un
   assert.deepEqual(await f.lifecycle.requestStart({ ...request('test:new'), runtime: 'codex' }, {
     ...f.context(), configuration: { mode: 'single', capacity: 2 },
   }), { ok: false, result: 'rejected', reason: 'not_multi' });
-  assert.deepEqual(f.db.listOverridesForGroups(['test:new']), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listOverridesForGroups(['test:new']), { runtime: [], model: [], credential: [], defaultCredentials: {} });
   const runId = f.db.listSlotOccupancy()[0].runId;
   f.db.setDrainFence('test:fenced', { reason: 'release', runId });
   f.scene.delete('test:fenced');
@@ -156,7 +156,7 @@ test('start admission rejects invalid configuration and unavailable channels bef
   ]) {
     assert.deepEqual(await f.start(group, 'invalid-start', config), { ok: false, result: 'rejected', reason });
   }
-  assert.deepEqual(f.db.listOverridesForGroups(['test:new', 'missing:new']), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listOverridesForGroups(['test:new', 'missing:new']), { runtime: [], model: [], credential: [], defaultCredentials: {} });
   assert.deepEqual(f.db.listPendingContinuations(), []);
 });
 
@@ -195,7 +195,7 @@ test('a failed start marker rolls back both launch overrides', async t => {
     runtime: 'codex', model: 'example-model', effort: 'high',
   });
   assert.deepEqual(result, { ok: false, result: 'rejected', reason: 'DB_WRITE_FAILED' });
-  assert.deepEqual(f.db.listOverridesForGroups([group]), { runtime: [], model: [] });
+  assert.deepEqual(f.db.listOverridesForGroups([group]), { runtime: [], model: [], credential: [], defaultCredentials: {} });
   assert.deepEqual(f.db.listRunEndings([group]), []);
 });
 

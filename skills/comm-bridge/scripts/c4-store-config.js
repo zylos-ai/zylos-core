@@ -3,6 +3,8 @@ import { loadCoreModule } from './router/core-modules.js';
 
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
 
+const { resolveCredentialId } = await loadCoreModule('credentials/resolve.js');
+
 const PAGE = 100;
 
 export function runAffected(record, next) {
@@ -29,12 +31,22 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
     const selected = config.runtime ?? DEFAULT_RUNTIME;
     try { runtime(selected); } catch (cause) { throw dataError('CONFIG_UNREADABLE', 'Invalid baseline runtime', { cause }); }
     if (config.session_mode !== undefined && !['single', 'multi'].includes(config.session_mode)) throw dataError('CONFIG_UNREADABLE', 'Invalid baseline session mode');
-    return { runtime: selected, sessionMode: config.session_mode ?? 'single', keyPresent: Object.hasOwn(config, 'session_mode') };
+    return { runtime: selected, sessionMode: config.session_mode ?? 'single', keyPresent: Object.hasOwn(config, 'session_mode'), defaultCredentials: config.default_credentials ?? {} };
   }
   const modelValue = (c, group, rt) => {
     const row = get(c, 'SELECT model,effort FROM group_model_overrides WHERE session_group=? AND runtime=?', group, rt);
     return row ? { runtime: rt, mode: 'override', ...row } : { runtime: rt, mode: 'default' };
   };
+  function credentialRows(c, groups) {
+    const placeholders = groups.map(() => '?').join(',');
+    return all(c, `SELECT session_group AS sessionGroup, runtime, credential_id AS credentialId
+      FROM group_credential_overrides WHERE session_group IN (${placeholders})
+      ORDER BY session_group COLLATE BINARY, runtime`, ...groups);
+  }
+  function withLaunchCredential(launch, defaults, group, overrides) {
+    const { id } = resolveCredentialId({ overrides, defaults, runtime: launch.runtime, group });
+    return id === 'builtin' ? launch : { ...launch, credential: id };
+  }
   const runtimeValue = (c, group) => {
     const row = get(c, 'SELECT runtime FROM group_runtime_overrides WHERE session_group=?', group);
     return row ? { mode: 'override', runtime: row.runtime } : { mode: 'inherit' };
@@ -179,12 +191,17 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
     readSessionLaunchConfig: ({ sessionGroup, sessionMode }) => snapshot(c => {
       const base = baseline();
       if (sessionMode === 'single' && (!base.keyPresent || sessionGroup === null)) {
-        return { launchConfig: { runtime: base.runtime, mode: 'default' }, runtimeSource: 'default' };
+        const launch = { runtime: base.runtime, mode: 'default' };
+        return { launchConfig: withLaunchCredential(launch, base.defaultCredentials, sessionGroup, []), runtimeSource: 'default' };
       }
       if (!['single', 'multi'].includes(sessionMode)) throw dataError('SESSION_GROUP_INVALID', 'Invalid session mode');
       requireGroup(sessionGroup);
       const override = runtimeValue(c, sessionGroup).runtime;
-      return { launchConfig: modelValue(c, sessionGroup, override ?? base.runtime), runtimeSource: override ? 'override' : 'default' };
+      const launch = modelValue(c, sessionGroup, override ?? base.runtime);
+      return {
+        launchConfig: withLaunchCredential(launch, base.defaultCredentials, sessionGroup, credentialRows(c, [sessionGroup])),
+        runtimeSource: override ? 'override' : 'default',
+      };
     }),
     listGroupRuntimeOverrides: () => snapshot(c => all(c, 'SELECT session_group AS sessionGroup,runtime FROM group_runtime_overrides ORDER BY session_group COLLATE BINARY')),
     listOverridesForGroups: groups => {
@@ -194,6 +211,8 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
         return {
           runtime: all(c, `SELECT session_group AS sessionGroup,runtime FROM group_runtime_overrides WHERE session_group IN (${placeholders}) ORDER BY session_group COLLATE BINARY`, ...groups),
           model: all(c, `SELECT session_group AS sessionGroup,runtime,model,effort FROM group_model_overrides WHERE session_group IN (${placeholders}) ORDER BY session_group COLLATE BINARY,runtime`, ...groups),
+          credential: credentialRows(c, groups),
+          defaultCredentials: baseline().defaultCredentials,
         };
       });
     },
