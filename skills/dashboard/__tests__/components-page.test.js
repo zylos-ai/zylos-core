@@ -159,8 +159,12 @@ test('a restart, answered or failed, reads the list and the open detail again in
     assert.equal(f.count('GET /api/components'), 2, `restart ${restart.status}: the list is read again`);
     assert.match(f.pill('telegram'), /wb-stopped/);
     const section = f.nodes().find(node => node.classList?.contains('cs-sbx-section'));
-    const sectionError = allNodes(section).some(node => node.classList.contains('cs-error'));
-    assert.equal(sectionError, restart.status === 502, `restart ${restart.status}: the restart error stays shown`);
+    // The drawer's restart notice survives the refresh: 「已重启」 on success, the error on failure.
+    const shown = allNodes(section).filter(node => node.getAttribute?.('role') === 'status' && !node.hidden);
+    const notice = shown.find(node => node.classList.contains('cs-sbx-notice') || node.classList.contains('cs-error'));
+    assert.ok(notice, `restart ${restart.status}: the restart notice stays shown`);
+    if (restart.status === 502) assert.ok(notice.classList.contains('cs-error'), 'restart 502: the notice is the error');
+    else assert.equal(notice.textContent, 'wb.cs.sbx.notice.restarted', 'restart 200: the notice says it restarted');
     f.page.destroy();
   }
 });
