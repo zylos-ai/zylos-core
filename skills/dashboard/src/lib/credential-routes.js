@@ -27,7 +27,6 @@ const ERRORS = Object.freeze({
   CREDENTIAL_VERIFY_FAILED: [422, 'The engine rejected this credential'],
   CREDENTIAL_VERIFY_UNCERTAIN: [503, 'The credential could not be checked right now; nothing was saved'],
   CREDENTIAL_RUNTIME_MISMATCH: [409, 'The credential belongs to a different engine'],
-  CREDENTIAL_SECRET_REQUIRED: [400, 'Changing the address needs the key or token entered again'],
   CONFIRMATION_REQUIRED: [409, 'Confirm the session groups that will restart'],
   IN_USE: [409, 'The credential is still in use'],
   GROUP_STARTING: [409, 'A session group using this credential is starting; try again shortly'],
@@ -217,9 +216,9 @@ async function run(route, body, { credentials, runtimes, displayName }) {
       return outcome(credentials?.addCredential, { runtime: body.runtime, name: body.name, kind: body.kind, secret: body.secret,
         ...(Object.hasOwn(body, 'baseUrl') ? { baseUrl: body.baseUrl } : {}) }, data => ({ id: id(data.id) }));
     case 'replace':
-      if (!id(route.id) || !only(body, ['secret', 'baseUrl', 'confirmed']) || !optionalString(body, 'secret') ||
-          (Object.hasOwn(body, 'secret') && !body.secret.trim()) || !optionalString(body, 'baseUrl') || !optionalBoolean(body, 'confirmed') ||
-          (!Object.hasOwn(body, 'secret') && !Object.hasOwn(body, 'baseUrl'))) return invalid();
+      // Replacing changes only the key or token: the address stays, and a new address needs a new credential.
+      if (!id(route.id) || !only(body, ['secret', 'confirmed'], ['secret']) || typeof body.secret !== 'string' ||
+          !body.secret.trim() || !optionalBoolean(body, 'confirmed')) return invalid();
       return outcome(credentials?.replaceCredential, { id: route.id, ...body },
         data => ({ id: id(data.id), restart: projectRestart(data.restart, displayName) }));
     case 'remove':

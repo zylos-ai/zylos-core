@@ -26,7 +26,6 @@ const MESSAGES = {
   CREDENTIAL_VERIFY_FAILED: 'The engine rejected this credential',
   CREDENTIAL_NOT_FOUND: 'The credential does not exist',
   CREDENTIAL_RUNTIME_MISMATCH: 'The credential belongs to a different engine',
-  CREDENTIAL_SECRET_REQUIRED: 'Changing the address needs the key or token entered again',
   CONFIRMATION_REQUIRED: 'Confirm the session groups that will restart',
   IN_USE: 'The credential is still in use',
   CREDENTIAL_ERROR: 'The credential operation failed',
@@ -231,6 +230,13 @@ test('T1: requests outside the accepted shape are refused before the module is c
     ['R4', {}],
     ['R4', { secret: SUBMIT, name: 'rename' }],
     ['R4', { baseUrl: '' }],
+    // T17 (rule B): a replacement takes no address, with or without a new key, and always needs the new key.
+    ['R4', { baseUrl: 'https://api.example.com/v1' }],
+    ['R4', { secret: SUBMIT, baseUrl: 'https://api.example.com/v1' }],
+    ['R4', { secret: SUBMIT, baseUrl: '' }],
+    ['R4', { confirmed: true }],
+    ['R4', { secret: '   ', confirmed: true }],
+    ['R4', { secret: 7 }],
   ];
   for (const [name, body] of cases) {
     const response = await f.request(ROUTES[name], { body });
@@ -252,7 +258,8 @@ test('T2a: unknown codes, module wording and thrown errors become fixed errors; 
     [{ ok: false, error: { code: `WEIRD_${SAVED}`, message: SAVED } }, 500, failure('CREDENTIAL_ERROR')],
     [{ ok: false, error: { code: 'CREDENTIAL_NAME_TAKEN', message: `name in use: ${SAVED}` } }, 409, failure('CREDENTIAL_NAME_TAKEN')],
     [{ ok: false, error: { code: 'CREDENTIAL_RUNTIME_MISMATCH', message: SAVED, stack: SAVED } }, 409, failure('CREDENTIAL_RUNTIME_MISMATCH')],
-    [{ ok: false, error: { code: 'CREDENTIAL_SECRET_REQUIRED', message: SAVED } }, 400, failure('CREDENTIAL_SECRET_REQUIRED')],
+    // Rule A's code was dropped with rule B: it is now unknown like any other.
+    [{ ok: false, error: { code: 'CREDENTIAL_SECRET_REQUIRED', message: SAVED } }, 500, failure('CREDENTIAL_ERROR')],
     [{ ok: false }, 500, failure('CREDENTIAL_ERROR')],
     [{ ok: 'true', data: { id: NEW_ID } }, 500, failure('CREDENTIAL_ERROR')],
     [null, 500, failure('CREDENTIAL_ERROR')],
@@ -359,6 +366,7 @@ test('T4: each credential method and path reaches the operation the table names,
   assert.deepEqual(await reached('PUT', '/api/instance/credentials/default', ROUTES.R3.body), [200, ['setDefaultCredential']]);
   assert.deepEqual(await reached('PUT', `/api/instance/credentials/${ID}`, ROUTES.R4.body), [200, ['replaceCredential']]);
   assert.deepEqual(await reached('PUT', '/api/instance/credentials/builtin', ROUTES.R4.body), [200, ['replaceCredential']]);
+  assert.deepEqual(await reached('PUT', `/api/instance/credentials/${ID}`, { ...ROUTES.R4.body, confirmed: true }), [200, ['replaceCredential']]);
   for (const [method, path] of [['GET', `/api/instance/credentials/${ID}`], ['PATCH', `/api/instance/credentials/${ID}`],
     ['DELETE', '/api/instance/credentials/default'], ['GET', '/api/instance/credentials/default'],
     ['PUT', '/api/instance/credentials'], ['DELETE', '/api/instance/credentials']]) {
