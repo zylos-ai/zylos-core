@@ -274,8 +274,8 @@ If a change requires session restarts, repeat it with `--yes` to confirm.
 Use `zylos credential remove <runtime> <id>` after removing all references to it.
 Removal also fails if a running or starting session uses the credential. With
 `--json`, the error's `references` field lists the affected session groups.
-Sessions zylos cannot observe, such as those with unreadable launch records,
-are skipped.
+Sessions whose launch records cannot be read are skipped. If the list of
+running sessions cannot be read, removal fails. Try again.
 
 If engine settings override a credential, adding it, replacing it, setting it
 as the default, or selecting it for a session group fails. Remove the settings

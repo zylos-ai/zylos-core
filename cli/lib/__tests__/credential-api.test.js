@@ -261,6 +261,33 @@ test('removal protects live credential users alongside saved references', async 
   assert.equal(fs.existsSync(f.dir), false);
 });
 
+test('removal requires the session list after checking saved references', async t => {
+  const f = credentialFixture(t);
+  let source = 'tmux';
+  const remove = () => removeCredential({ runtime: f.runtime, id: f.id }, {
+    ...f,
+    observe: async () => ({ groups: [], groupsComplete: false, observationErrors: [{ source, code: 'READ_FAILED' }] }),
+  });
+
+  assert.deepEqual(await remove(), { ok: false, error: {
+    code: 'CREDENTIAL_UNAVAILABLE',
+    message: 'Cannot read running sessions. The credential was not removed. Try again.',
+  } });
+  assert.equal(fs.readFileSync(path.join(f.dir, 'secret'), 'utf8'), f.old);
+
+  const group = 'chat:saved';
+  f.db.prepare('INSERT INTO group_credential_overrides VALUES (?,?,?)').run(group, f.runtime, f.id);
+  const inUse = await remove();
+  assert.equal(inUse.error?.code, 'IN_USE');
+  assert.deepEqual(inUse.error.references, [group]);
+  assert.equal(fs.existsSync(f.dir), true);
+
+  f.db.prepare('DELETE FROM group_credential_overrides WHERE session_group = ?').run(group);
+  source = 'session';
+  assert.deepEqual(await remove(), { ok: true, data: {} });
+  assert.equal(fs.existsSync(f.dir), false);
+});
+
 function claudeSettingsFixture(t) {
   const directory = path.join(process.env.HOME, '.claude');
   const file = path.join(directory, 'settings.json');

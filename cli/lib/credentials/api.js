@@ -223,6 +223,9 @@ export async function removeCredential({ id, runtime }, {
         const references = [...new Set([...savedReferences, ...liveReferences])].sort();
         const isDefault = Object.values(configuredDefaults(root)).includes(id);
         if (references.length || isDefault) return fail('IN_USE', 'Credential is in use', { references, isDefault });
+        if (observed.observationErrors?.some(error => error.source === 'tmux')) {
+          return fail('CREDENTIAL_UNAVAILABLE', 'Cannot read running sessions. The credential was not removed. Try again.');
+        }
         fs.renameSync(dir, tomb);
         return null;
       }).immediate();
