@@ -12,7 +12,7 @@ test('a downloaded Core upgrade checks live component records before installing 
   const input = { schemaVersion: 1, fromVersion: '0.9.3', installedRoot: path.join(root, 'installed'),
     tempDir: path.join(root, 'target'), zylosDir: path.join(root, 'deployment') };
   fs.mkdirSync(input.tempDir);
-  fs.writeFileSync(path.join(input.tempDir, 'package.json'), '{"type":"module"}');
+  fs.writeFileSync(path.join(input.tempDir, 'package.json'), '{"name":"zylos","type":"module"}');
   for (const relative of ['cli/lib', 'skills/activity-monitor/scripts', 'skills/comm-bridge/scripts', 'skills/dashboard/public/js/wb']) {
     fs.cpSync(path.resolve(relative), path.join(input.tempDir, relative), {
       recursive: true,
