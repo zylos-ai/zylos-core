@@ -215,3 +215,37 @@ test('Origin alerts on the fifth settled launch failure and resets on router-own
     });
   }
 });
+
+test('ordinary inbound launch failures trigger delivery backoff without a restart alert', async t => {
+  const f = routerFixture(t, { poolSize: 1 });
+  const group = 'a';
+  f.put('origin');
+  const row = f.add(group);
+  f.deps.session.launch = async input => {
+    f.calls.push(['launch', input]);
+    throw Object.assign(Error('injected launch failure'), { code: 'START_FAILED' });
+  };
+  const alerts = event => calls(f, 'alert').filter(([, name]) => name === event);
+  const runIds = new Set();
+
+  await f.create().initialize();
+  for (const [index, delay] of [0, 60000, 300000, 1500000, 3600000].entries()) {
+    f.advance(delay);
+    await f.rounds(3);
+    const launches = calls(f, 'launch');
+    assert.equal(launches.length, index + 1);
+    const [, input] = launches.at(-1);
+    assert.equal(input.sessionGroup, group);
+    assert.equal(runIds.has(input.runId), false);
+    runIds.add(input.runId);
+    assert.equal(f.row(row.id).status, 'pending');
+    assert.equal(f.router.state.activations.has(group), false);
+    assert.equal(alerts('continuation_start_failed').length, 0);
+    assert.equal(alerts('delivery_backoff').length, Number(index >= 1));
+  }
+
+  const [, , notice] = alerts('delivery_backoff')[0];
+  assert.equal(notice.sessionGroup, group);
+  assert.equal(notice.failures, 2);
+  assert.equal(notice.reason.code, 'START_FAILED');
+});
