@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createPage, rebuild, movePage, moveOld } from '../reference-index.js';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createPage, rebuild, movePage, moveOld, readReferenceIndex } from '../reference-index.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reference-'));
@@ -67,6 +69,55 @@ test('archive and unarchive preserve content and rebuild both indexes', t => {
     assert.match(f.read(`reference/${kind}/INDEX.md`), /item.md/);
     assert.equal(f.read(`reference/${kind}/archive/INDEX.md`).includes('| item.md |'), false);
   }
+});
+
+test('the CLI moves a legacy page with its original name and rejects creating it', t => {
+  const f = fixture(t);
+  const source = 'reference/decisions/item-1.2.md';
+  const archive = 'reference/decisions/archive/item-1.2.md';
+  const content = page('decisions', 'Legacy', 'archived', '2026-11-11');
+  const run = (command, file) => spawnSync(process.execPath,
+    [fileURLToPath(new URL('../reference-index.js', import.meta.url)), command, '--path', file],
+    { env: { ...process.env, ZYLOS_DIR: f.root }, input: content, encoding: 'utf8', timeout: 10000 });
+  const create = run('create', source);
+  assert.notEqual(create.status, 0);
+  assert.match(create.stderr + create.stdout, /PATH_NOT_ALLOWED/);
+  assert.equal(fs.existsSync(f.target(source)), false);
+  f.write(source, content);
+  for (const [command, from, to] of [['archive', source, archive], ['unarchive', archive, source]]) {
+    const result = run(command, from);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).path, to);
+    assert.equal(f.read(to), content);
+    assert.equal(fs.existsSync(f.target(from)), false);
+    assert.match(f.read(path.posix.join(path.posix.dirname(to), 'INDEX.md')), /\| item-1\.2\.md \|/);
+  }
+});
+
+test('the index and move operation exclude non-pages and preserve files on collision', t => {
+  const f = fixture(t);
+  const base = 'reference/projects/';
+  const source = base + 'item-1.2.md';
+  const destination = base + 'archive/item-1.2.md';
+  const content = page('projects', 'Legacy', 'completed', '2026-11-11');
+  const archived = page('projects', 'Existing archive', 'abandoned', '2026-11-10');
+  f.write(source, content);
+  f.write(destination, archived);
+  f.write(base + '.hidden.md', content);
+  fs.mkdirSync(f.target(base + 'folder.md'));
+  fs.symlinkSync('item-1.2.md', f.target(base + 'alias.md'));
+  rebuild(f.root);
+  const { pages, malformed } = readReferenceIndex(f.root, 'projects');
+  const files = pages.map(page => page.file);
+  assert.ok(files.includes('item-1.2.md'));
+  for (const name of ['.hidden.md', 'folder.md', 'alias.md', 'INDEX.md']) {
+    assert.ok(!files.includes(name), name);
+    assert.ok(!malformed.includes(name), name);
+    assert.throws(() => movePage(f.root, base + name), code('PATH_NOT_ALLOWED'));
+  }
+  assert.throws(() => movePage(f.root, source), code('EXISTS'));
+  assert.equal(f.read(source), content);
+  assert.equal(f.read(destination), archived);
 });
 
 test('move-old collision preserves all old files and the existing archive', t => {

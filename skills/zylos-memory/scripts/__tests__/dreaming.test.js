@@ -9,7 +9,7 @@ import { runDream } from '../dream.js';
 import { dreamLock, dreamRunDirectory, DREAM_LEASE_MS } from '../dream-lock.js';
 import { withMemoryLock } from '../memory-lock.js';
 import { createMemoryEditor } from '../memory-mcp-server.js';
-import { candidatePages, stageTwoInput, tidyReference, PAGE_SOFT_LIMIT } from '../dream-pages.js';
+import { candidatePages, repairPageHeaders, stageTwoInput, tidyReference, PAGE_SOFT_LIMIT } from '../dream-pages.js';
 import { createPage, rebuild } from '../reference-index.js';
 import { parseDreamResult } from '../dream-results.js';
 import { ruleReviewMaterial } from '../dream-rule-review.js';
@@ -261,7 +261,8 @@ test('a completed dream queues the rule review for Origin and publishes the diar
     message(96383, '<smart-mode>omit this</smart-mode>Owner message about fixtures'),
     message(96384, 'Another source ' + '😀'.repeat(4000)),
   ])]);
-  const relative = 'reference/projects/malformed.md';
+  const relative = 'reference/projects/malformed-1.2.md';
+  const malformed = pageText('Broken', 'done', '2026-11-21', '', '正文\r\nBody\n');
   const legacyLog = '# Work log\n\nLate entry after the previous snapshot.';
   const diary = '# Day\n' + 'd'.repeat(25 * 1024);
   const rules = [
@@ -284,7 +285,7 @@ test('a completed dream queues the rule review for Origin and publishes the diar
         assert.match(input, /^Date: 2026-11-30\n/);
         assert.match(input, /c4_ids: \[96383\]/);
         assert.match(input, /c4_ids: \[96384\]/);
-        write('memory/' + relative, pageText('Broken', 'done', '2026-11-21'));
+        write('memory/' + relative, malformed);
         write('memory/sessions/2026-11-30.md', legacyLog);
         return JSON.stringify({ ...empty, diary, rule_candidates: rules });
       }
@@ -300,6 +301,8 @@ test('a completed dream queues the rule review for Origin and publishes the diar
   });
   assert.equal(result.failed, false);
   assert.equal(repaired, 1);
+  assert.equal(read('memory/' + relative), malformed.replace('** done', '** completed'));
+  assert.match(read('memory/reference/projects/INDEX.md'), /^\| completed .* \| malformed-1\.2\.md \|/m);
   assert.equal(db.getCoverageEnd('origin'), 96384);
   assert.equal(read('memory/sessions/2026-11-30.md'), `${legacyLog}\n\n${diary}`);
   assert.equal(notices.length, 0);
@@ -465,9 +468,11 @@ for (const { label, newline, description } of [
 }
 
 test('weekly tidy reviews once, archives by refreshed status, then condenses each large page in its own call', async t => {
-  const { root, read } = fixture(t);
-  const ref = name => `reference/projects/${name}.md`;
-  const add = (name, status, date, key, text) => createPage(root, ref(name), pageText(name, status, date, key, text));
+  const { root, read, write } = fixture(t);
+  const dotted = ['keep', 'duplicate', 'finished', 'large-0'];
+  const filename = name => dotted.includes(name) ? `${name}-1.2.md` : `${name}.md`;
+  const ref = name => `reference/projects/${filename(name)}`;
+  const add = (name, status, date, key, text) => write('memory/' + ref(name), pageText(name, status, date, key, text));
   add('keep', 'active', '2026-11-01', 'unique pair', 'keep');
   add('duplicate', 'active', '2026-11-01', 'unique pair', 'x'.repeat(40 * 1024));
   add('stale', 'active', '2026-10-13');
@@ -485,7 +490,7 @@ test('weekly tidy reviews once, archives by refreshed status, then condenses eac
       assert.doesNotMatch(input, /## Large pages/);
       assert.match(input, /reference\/projects\/stale\.md \(Updated 2026-10-13\)/);
       assert.match(input, /reference\/projects\/still-active\.md \(Updated 2026-10-13\)/);
-      assert.match(input, /duplicate\.md and reference\/projects\/keep\.md/);
+      assert.ok(input.includes(`${ref('duplicate')} and ${ref('keep')}`));
       const file = path.join(root, 'memory', ref('stale'));
       fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('** active', '** completed'));
       return { ...tidy, merged: [{ keep: ref('keep'), archive: ref('duplicate'), why: 'Same matter' }] };
@@ -509,10 +514,98 @@ test('weekly tidy reviews once, archives by refreshed status, then condenses eac
     assert.equal(read(`memory/${ref(name)}`), `${pageText(name, 'active', '2026-11-20', name, '').split('\n\n')[0]}\n\n## Current\nCondensed ${ref(name)}\n`);
   }
   assert.match(read(`memory/${ref('large-1')}`), /live edit/);
-  assert.match(read('memory/reference/projects/archive/duplicate.md'), /Merged into: reference\/projects\/keep\.md/);
-  for (const file of ['stale', 'finished']) assert.match(read(`memory/reference/projects/archive/${file}.md`), /Status:\*\* completed/);
+  assert.ok(read(`memory/reference/projects/archive/${filename('duplicate')}`).endsWith(`Merged into: ${ref('keep')}\n`));
+  for (const file of ['stale', 'finished']) {
+    assert.match(read(`memory/reference/projects/archive/${filename(file)}`), /Status:\*\* completed/);
+    assert.equal(fs.existsSync(path.join(root, 'memory', ref(file))), false);
+  }
   assert.match(read('memory/reference/projects/INDEX.md'), /recent\.md/);
   assert.match(read('memory/reference/projects/still-active.md'), /Status:\*\* active/);
+});
+
+test('weekly tidy archives old decision pages marked archived', async t => {
+  const { root, read } = fixture(t);
+  const ref = name => `reference/decisions/${name}.md`;
+  const add = (name, status, date) => createPage(root, ref(name),
+    `# ${name}\n<!-- zylos:entry kind=decisions -->\n- **Status:** ${status}\n- **Updated:** ${date}\n- **Keys:** ${name}\n- **Scope:** ${name}\n\nbody\n`);
+  add('old-archived', 'archived', '2026-10-22');
+  add('replaced', 'active', '2026-10-13');
+  add('recent-archived', 'archived', '2026-10-24');
+  add('in-force', 'active', '2026-10-13');
+  rebuild(root);
+  const stats = { merged: 0, archived: 0, condensed: 0, condenseFailed: 0 };
+  const { completed, warnings: errors } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], stats,
+    call: async () => {
+      const file = path.join(root, 'memory', ref('replaced'));
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('** active', '** archived'));
+      return parseDreamResult('tidy', JSON.stringify({ ...tidy,
+        status_changes: [{ page: ref('replaced'), from: 'active', to: 'archived', why: 'Replaced' }] }));
+    },
+  });
+  assert.equal(completed, true);
+  assert.deepEqual(errors, []);
+  assert.equal(stats.archived, 2);
+  const files = index => [...read(index).matchAll(/\| ([a-z-]+\.md) \|/g)].map(match => match[1]);
+  assert.deepEqual(files('memory/reference/decisions/INDEX.md'), ['in-force.md', 'recent-archived.md']);
+  assert.deepEqual(files('memory/reference/decisions/archive/INDEX.md'), ['old-archived.md', 'replaced.md']);
+});
+
+test('weekly tidy reports the final header error once without echoing field values', async t => {
+  const { root, write, read } = fixture(t);
+  const relative = 'reference/decisions/old-1.2.md';
+  const initial = '# Older decision\n<!-- zylos:entry kind=decisions -->\n- **Status:** invalid\n- **Updated:** private fixture text\n\nBody\n';
+  write('memory/' + relative, initial);
+  const token = await dreamLock(root).acquire();
+  const editor = createMemoryEditor({ ZYLOS_MEMORY_DREAM_ROOT: root, ZYLOS_MEMORY_DREAM_PAGE: relative,
+    ZYLOS_MEMORY_DREAM_TOKEN: token });
+  const failedRepairs = new Set();
+  const mutate = action => action();
+  const attempts = [];
+  const repair = () => repairPageHeaders(root, ({ input }) => {
+    attempts.push(input);
+    return editor({ op: 'edit', path: relative, expected: '** invalid', replacement: '** active' });
+  }, mutate, failedRepairs);
+  const run = () => tidyReference({ root, date: '2026-11-22', mutate, repair, call: async () => tidy });
+  const { warnings } = await run();
+  assert.equal(read('memory/' + relative), initial.replace('** invalid', '** active'));
+  assert.equal(attempts.length, 2);
+  assert.match(attempts[0], /Invalid Status/);
+  assert.match(attempts[1], /Invalid Updated/);
+  assert.equal(warnings.length, 1);
+  const [{ en, zh }] = warnings;
+  assert.ok(en.includes(relative));
+  assert.match(en, /Invalid Updated/);
+  assert.doesNotMatch(en, /private fixture text/);
+  assert.ok(zh.includes(relative));
+  assert.match(zh, /Updated 无效/);
+  assert.doesNotMatch(zh, /private fixture text/);
+  assert.deepEqual((await run()).warnings, []);
+  assert.equal(attempts.length, 2);
+});
+
+test('weekly tidy rejects non-page merge paths before modifying either page', async t => {
+  const { root, write, read } = fixture(t);
+  const keep = 'reference/projects/keep.md', source = 'reference/projects/source.md';
+  const base = path.join(root, 'memory/reference/projects');
+  const content = pageText('Source', 'active', '2026-11-20');
+  write('memory/' + keep, pageText('Keep', 'active', '2026-11-20'));
+  write('memory/' + source, content);
+  fs.mkdirSync(path.join(base, 'folder.md'));
+  fs.symlinkSync('source.md', path.join(base, 'alias.md'));
+  const rejected = ['folder.md', 'alias.md', 'INDEX.md'].map(name => `reference/projects/${name}`);
+  const archived = 'reference/projects/archive/old.md';
+  const archivedContent = pageText('Old', 'completed', '2026-10-01');
+  write('memory/' + archived, archivedContent);
+  const merged = rejected.flatMap(path => [{ keep, archive: path }, { keep: path, archive: source }]);
+  merged.push({ keep, archive: archived });
+  const { warnings } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(),
+    repair: () => [], call: async () => ({ ...tidy, merged }) });
+  assert.deepEqual(warnings.map(({ en }) => en), merged.map(({ keep, archive }) => `Invalid merged page pair: ${keep} / ${archive}`));
+  assert.equal(read('memory/' + source), content);
+  assert.equal(fs.lstatSync(path.join(base, 'alias.md')).isSymbolicLink(), true);
+  assert.equal(read('memory/' + archived), archivedContent);
+  assert.equal(fs.existsSync(path.join(base, 'archive/archive')), false);
+  assert.deepEqual(fs.readdirSync(path.join(base, 'archive')).sort(), ['INDEX.md', 'old.md']);
 });
 
 test('a body too long for one call is condensed from notes on parts cut at entry starts, again while the notes are too long', async t => {
