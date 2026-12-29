@@ -65,6 +65,22 @@ test('the credential read is projected to configured, resolved, running and opti
   }
 });
 
+// Configured and resolved come from Core; an invalid id or source must not reach the group detail.
+test('an unset or invalid configured value and an invalid resolved id or source become null', async () => {
+  for (const [configured, resolved] of [
+    [null, { id: ID, source: 'default' }],
+    [SENTINEL, { id: ID, source: SENTINEL }],
+    [42, { id: `../${SENTINEL}`, source: 'group' }],
+    [undefined, null],
+  ]) {
+    const f = fixture({ list: { ok: true, data: [] }, credential: { ok: true, data: { configured, resolved, running: null } } });
+    const { credential } = await f.groupConfig.get('telegram:a');
+    assert.equal(credential.configured, null);
+    assert.deepEqual(credential.resolved, resolved?.source === 'default' ? { id: ID, source: 'default' } : null);
+    assert.equal(JSON.stringify(credential).includes(SENTINEL), false);
+  }
+});
+
 // A failed read keeps the engine and model and shows only a known code with fixed wording.
 test('a failed credential read shows a known code with fixed wording and keeps the engine and model', async () => {
   for (const [setup, code] of [
@@ -87,4 +103,3 @@ test('a failed credential read shows a known code with fixed wording and keeps t
     assert.equal(f.closed(), 1);
   }
 });
-

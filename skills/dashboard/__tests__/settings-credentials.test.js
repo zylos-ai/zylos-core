@@ -241,4 +241,3 @@ test('deleting asks first and sends the delete for that credential', async () =>
   assert.equal(asked[0].danger, true);
   assert.deepEqual(writes(), [{ method: 'DELETE', path: BASE + '/abcdefabcdef', body: undefined }]);
 });
-

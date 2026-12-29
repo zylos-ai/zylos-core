@@ -176,9 +176,11 @@ test('a supervisor refusal keeps its reason or entry code as the code, so the st
     assert.deepEqual([result.reason, result.error.code], [reason, reason], reason);
   }
   // The supervisor's entry refuses with a code only, before it reads the request.
-  const closed = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-7', sent: true,
-    reply: { ok: false, code: 'entry_not_open' } }) });
-  assert.equal((await closed.action('telegram:A', 'start', { credential: 'abcdefghijkl' })).error.code, 'entry_not_open');
+  for (const code of ['entry_not_open', 'invalid_request']) {
+    const closed = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-7', sent: true,
+      reply: { ok: false, code } }) });
+    assert.equal((await closed.action('telegram:A', 'start', { credential: 'abcdefghijkl' })).error.code, code);
+  }
   const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-6', sent: true,
     reply: { ok: false, result: 'rejected', reason: SENTINEL } }) });
   const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
