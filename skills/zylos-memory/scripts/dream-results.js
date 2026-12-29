@@ -36,7 +36,7 @@ export const DREAM_RESULT_SCHEMAS = {
     merged: array(object({ keep: string, archive: string, why: string })),
     uncertain: array(object({ pages: array(string), why: string })),
     read_not_merged: array(object({ pages: array(string), why: string })),
-    status_changes: array(object({ page: string, from: oneOf('active'), to: oneOf('active', 'paused', 'completed', 'abandoned'), why: string })),
+    status_changes: array(object({ page: string, from: oneOf('active'), to: oneOf('active', 'paused', 'completed', 'abandoned', 'archived'), why: string })),
   }),
   ruleCleanup: object({ cleanup_candidates: array(object({
     category: oneOf('duplicate', 'superseded', 'shorten'),

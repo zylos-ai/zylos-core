@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Host component upgrades now report a post-upgrade hook that failed or could not start: the upgrade still completes without rolling back, the step is reported as a warning, and automatic upgrades tell the owner and the agent instead of reporting a plain success. Manual upgrades show the same warning in their output and reply.
+- Weekly memory tidy now archives decision pages marked `archived` when
+  they are more than 30 days old.
 - `zylos upgrade --self` and `zylos upgrade --self --check` no longer list files in component skills as Core local modifications.
 
 ## [1.4.0-beta.1] - 2026-12-29
