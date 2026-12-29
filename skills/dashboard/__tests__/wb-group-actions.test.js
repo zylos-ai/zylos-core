@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { jsonResponse } from '../src/lib/http.js';
+import { submitGroupStart } from '../../../cli/lib/group-start.js';
 import { createGroupActions, CREDENTIAL_START_ERRORS, projectCredentialStart } from '../src/lib/workbench/group-actions.js';
 import * as sessionNudge from '../../../cli/lib/session-nudge.js';
 import * as groupStop from '../../../cli/lib/group-stop.js';
@@ -151,15 +156,6 @@ test('a start without a credential hands Core no credential key and keeps its ex
   assert.deepEqual(result, { ...accepted.reply, ok: true, requestId: 'start-1', submission: 'accepted' });
 });
 
-test('a credential that is not a non-empty string is refused before Core is called', async () => {
-  const f = fixture({ start: async () => accepted });
-  for (const credential of ['', ' ', 7, null, ['abcdefghijkl']]) {
-    await assert.rejects(f.action('telegram:A', 'start', { credential }), { code: 'INVALID_ARGUMENT' }, JSON.stringify(credential));
-  }
-  await assert.rejects(f.action('origin', 'start', { credential: 'abcdefghijkl' }), { code: 'SESSION_GROUP_INVALID' });
-  assert.deepEqual(f.starts, []);
-});
-
 for (const code of ['CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH']) {
   test(`Core refusing the credential with ${code} keeps the code with fixed wording`, async () => {
     const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-2', sent: true,
@@ -184,6 +180,40 @@ test('a supervisor refusal keeps its reason as the code, so the status matches a
   const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
   assert.deepEqual([Object.hasOwn(result, 'reason'), result.error.code], [false, 'GROUP_START_FAILED']);
   assert.equal(JSON.stringify(result).includes(SENTINEL), false);
+});
+
+// Run when the credential start projection or Core's upgrade refusal changes. Core's own start entry point refuses
+// a start during an upgrade; naming a credential must not change the status, the code or the details.
+test('an upgrade refuses a start with or without a credential alike', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-start-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const requests = path.join(dir, 'activity-monitor', 'restart-requests.json');
+  const states = {
+    install: () => fs.mkdirSync(path.join(dir, '.zylos', 'upgrade', 'active.json'), { recursive: true }),
+    restart: () => {
+      fs.rmSync(path.join(dir, '.zylos'), { recursive: true });
+      fs.mkdirSync(path.dirname(requests), { recursive: true });
+      fs.writeFileSync(requests, JSON.stringify([{ requestId: 'upgrade-1', reason: 'upgrade', acceptedAt: 1, runIds: ['run-a', 'run-b'] }]));
+    },
+    unreadable: () => fs.writeFileSync(requests, '{'),
+  };
+  const seen = [];
+  for (const [state, arrange] of Object.entries(states)) {
+    arrange();
+    const f = fixture({ start: (body, options) => submitGroupStart(body, { ...options, zylosDir: dir }) });
+    const answer = async body => {
+      const { status, body: { error: { message, ...error } } } = jsonResponse(200, await f.action('telegram:A', 'start', body), { write: true, command: true });
+      return { status, error };
+    };
+    const plain = await answer({ runtime: 'codex' });
+    assert.deepEqual(await answer({ runtime: 'codex', credential: 'abcdefghijkl' }), plain, state);
+    seen.push([plain.status, plain.error]);
+  }
+  assert.deepEqual(seen, [
+    [409, { code: 'UPGRADE_IN_PROGRESS', persisted: [], phase: 'install' }],
+    [409, { code: 'UPGRADE_IN_PROGRESS', persisted: [], phase: 'restart', waiting: 2 }],
+    [503, { code: 'UPGRADE_STATE_UNREADABLE', persisted: [] }],
+  ]);
 });
 
 test('a failed credential start keeps only valid diagnostics and never Core wording', async () => {

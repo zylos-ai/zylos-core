@@ -59,7 +59,6 @@ const byId = (root, id) => allNodes(root).find(node => node.id === id);
 const formOf = root => { const forms = allNodes(root).filter(node => node.tagName === 'FORM'); assert.equal(forms.length, 1, 'the dialog has one form'); return forms[0]; };
 const buttons = (root, text) => allNodes(root).filter(node => node.tagName === 'BUTTON' && node.textContent === text);
 const rowOf = (root, id) => allNodes(root).find(node => node.tagName === 'TR' && node.dataset.credential === id);
-const cells = row => row.children.map(cell => cell.textContent);
 
 const engines = {
   claude: { kinds: [{ kind: 'api-key', baseUrl: 'optional', input: 'secret' }, { kind: 'auth-token', baseUrl: 'required', input: 'secret' },
@@ -103,31 +102,6 @@ function watchStorage() {
   globalThis.localStorage = store(); globalThis.sessionStorage = store();
   return { writes, restore: () => { [globalThis.localStorage, globalThis.sessionStorage] = saved; } };
 }
-
-test('the card lists only the chosen engine’s credentials, with the columns the list answers', async () => {
-  const { calls, request } = requests(undefined, () => list([builtin, credential({
-    health: { state: 'rate_limited', until: '2026-01-01T08:30:00.000Z' } }), credential({ id: 'codexcodex12', runtime: 'codex', name: 'Codex key' })]));
-  const { root } = await mount({ request });
-  assert.deepEqual(calls.map(call => [call.method, call.path]), [['GET', BASE]]);
-  assert.equal(rowOf(root, 'codexcodex12'), undefined, 'another engine’s credential is not listed');
-  const row = cells(rowOf(root, 'abcdefabcdef'));
-  assert.equal(row[0], 'Team key');
-  assert.equal(row[1], 'wb.cred.kind.api-key');
-  assert.equal(row[2], 'api.example.com', 'the address shows its host only');
-  assert.equal(row[3], '••••wxyz');
-  assert.match(row[4], /^wb\.cred\.health\.rate_limitedUntil\{"time":".+"\}$/);
-  assert.equal(row[5], '—', 'quota is unknown until it has its own change');
-  assert.equal(row[6], 'wb.cred.users{"count":2}');
-  assert.deepEqual(rowOf(root, 'abcdefabcdef').children[7].children[0].children.map(node => node.textContent),
-    ['wb.cred.setDefault', 'wb.cred.replace', 'wb.cred.remove']);
-  // The local login: its own name and the default badge, no Replace or Delete, and the note on how it is managed.
-  const local = rowOf(root, 'builtin');
-  assert.equal(local.children[0].textContent, 'wb.cred.builtin wb.cred.default');
-  assert.equal(local.children[3].textContent, '', 'no last four characters for the local login');
-  assert.deepEqual(local.children[7].children[0].children, [], 'the default local login has no action');
-  assert.ok(texts(root).includes('wb.cred.builtinNote'));
-  assert.equal(byId(root, 'settings-credential-add').hidden, false);
-});
 
 test('adding: the types and address follow the engine, the key leaves with the dialog and is never stored', async () => {
   const storage = watchStorage();

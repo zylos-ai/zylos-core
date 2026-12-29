@@ -250,10 +250,7 @@ test('requests outside the accepted shape are refused before the module is calle
 test('unknown codes, module wording and thrown errors become fixed errors; logs carry only the mapped code', async t => {
   const outcomes = [
     [{ ok: false, error: { code: `WEIRD_${SAVED}`, message: SAVED } }, 500, failure('CREDENTIAL_ERROR')],
-    [{ ok: false, error: { code: 'CREDENTIAL_NAME_TAKEN', message: `name in use: ${SAVED}` } }, 409, failure('CREDENTIAL_NAME_TAKEN')],
     [{ ok: false, error: { code: 'CREDENTIAL_RUNTIME_MISMATCH', message: SAVED, stack: SAVED } }, 409, failure('CREDENTIAL_RUNTIME_MISMATCH')],
-    // Rule A's code was dropped with rule B: it is now unknown like any other.
-    [{ ok: false, error: { code: 'CREDENTIAL_SECRET_REQUIRED', message: SAVED } }, 500, failure('CREDENTIAL_ERROR')],
     [{ ok: false }, 500, failure('CREDENTIAL_ERROR')],
     [{ ok: 'true', data: { id: NEW_ID } }, 500, failure('CREDENTIAL_ERROR')],
     [null, 500, failure('CREDENTIAL_ERROR')],

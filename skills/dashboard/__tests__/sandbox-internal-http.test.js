@@ -348,7 +348,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     };
     const origin = `http://127.0.0.1:${server.address().port}`;
     const token = 'zylos_st_' + '5'.repeat(64);
-    const key = engine.store.insertApiKey({ name: 'fixture-t8', scope: 'read', keyHash: hashApiKey('zylos_ak_' + '6'.repeat(64)) });
+    const key = engine.store.insertApiKey({ name: 'fixture-read', scope: 'read', keyHash: hashApiKey('zylos_ak_' + '6'.repeat(64)) });
     engine.store.insertApiSession({ apiKeyId: Number(key.lastInsertRowid), scope: 'read',
       tokenHash: createHash('sha256').update(token).digest('hex'), createdAt: Date.now(), expiresAt: Date.now() + 60000 });
     const ordinary = async route => {

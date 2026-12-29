@@ -3,14 +3,17 @@ import { formatZoned } from './instance-zone.js';
 import { element, icon, runtimeName } from './plain-text.js';
 import { settingsCard } from './settings.js';
 
-// Error codes the credential routes answer with; anything else reads as the generic failure.
-const ERROR_CODES = new Set(['INVALID_ARGUMENT', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_NAME_TAKEN', 'CREDENTIAL_VERIFY_FAILED',
+// The codes with which the credential routes refuse a request and change nothing. Any other failure (CREDENTIAL_ERROR,
+// a relay or server error) may come after the change was made, so its result is unknown.
+const REFUSALS = new Set(['INVALID_ARGUMENT', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_NAME_TAKEN', 'CREDENTIAL_VERIFY_FAILED',
   'CREDENTIAL_VERIFY_UNCERTAIN', 'CREDENTIAL_RUNTIME_MISMATCH', 'IN_USE', 'GROUP_STARTING']);
 const BASE = '/api/instance/credentials';
+const refusalCode = answer => answer?.ok === false && REFUSALS.has(answer.data?.error?.code) ? answer.data.error.code : null;
 
-/** The page's wording for a refused credential request. */
-export function credentialErrorText(code, t = key => key) {
-  return t('wb.cred.error.' + (ERROR_CODES.has(code) ? code : 'CREDENTIAL_ERROR'));
+/** The page's wording for a failed credential request: the refusal, or that the result is unknown. */
+export function credentialErrorText(answer, t = key => key) {
+  const code = refusalCode(answer);
+  return t(code ? 'wb.cred.error.' + code : 'wb.cred.resultUnknown');
 }
 
 /** "api.example.com" from "https://api.example.com"; the scheme adds nothing in a list. */
@@ -172,7 +175,6 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     return tr;
   }
 
-
   // One write: its result goes to the card's notice, the list is read again, and the buttons stay off meanwhile.
   async function write(run) {
     busy = true; notice = null; draw();
@@ -200,7 +202,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     if (answer == null) return;
     if (answer.ok === true && answer.data?.ok === true) {
       notice = { text: [t(done), ...restartText(answer.data.restart, t)].join('\n'), ok: true };
-    } else notice = { text: credentialErrorText(answer.data?.error?.code, t), ok: false };
+    } else notice = { text: credentialErrorText(answer, t), ok: false };
   }
 
   function setDefault(item) {
@@ -349,10 +351,10 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
         return;
       }
       // A refusal keeps what was typed, so it can be corrected; an unknown result says to check first.
-      error.textContent = answer === undefined ? t('wb.cred.resultUnknown') : credentialErrorText(answer.data?.error?.code, t);
+      error.textContent = credentialErrorText(answer, t);
       error.hidden = false;
       sync();
-      if (answer === undefined) void load();
+      if (!refusalCode(answer)) void load();
     });
     dialog = { close };
     sync();

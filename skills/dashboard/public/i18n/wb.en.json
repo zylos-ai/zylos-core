@@ -246,7 +246,6 @@
   "wb.cred.error.CREDENTIAL_RUNTIME_MISMATCH": "This credential belongs to another engine.",
   "wb.cred.error.IN_USE": "The credential is still in use and cannot be deleted.",
   "wb.cred.error.GROUP_STARTING": "A session group is starting; try again once it has started.",
-  "wb.cred.error.CREDENTIAL_ERROR": "The credential change failed.",
   "wb.config.saveFailed": "Could not save {setting} ({reason}).",
   "wb.config.sessionStarting": "{setting} was not saved. Wait for {group} to finish starting, then retry.",
   "wb.config.sessionChanged": "{setting} was not saved. The state of {group} changed. Please retry.",

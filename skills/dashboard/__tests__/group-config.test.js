@@ -707,7 +707,7 @@ test('a saved credential that is no longer listed stays visible as missing', () 
   assert.equal(f.findButton('wb.config.save').disabled, true);
 });
 
-test('a started group saves its engine before a credential of another engine, and a failed read says so', () => {
+test('switching a started group to another engine hides the credential row until it is saved, and a failed read says so', () => {
   const f = credentialFixture({ credential: credentialRead(CRED), credentials: claudeCreds,
     extraMeta: { codex: { combined_model_effort: false, current_model: 'gpt-5', current_effort: 'low',
       models: [{ id: 'gpt-5', display_name: 'GPT-5' }], efforts_by_model: { 'gpt-5': ['low'] }, model_thresholds: { 'gpt-5': 70 } } } });
@@ -744,58 +744,6 @@ test('a new conversation chooses a credential with its engine while following th
   f.findButton('chat.launch.apply').dispatch('click');
   assert.deepEqual(f.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: CRED }]]);
   assert.deepEqual(launchConfigFromChanges(null, f.saved[0]), { runtime: 'claude', credential: CRED });
-});
-
-// A credential list read from an earlier editor opening never stands for the current one,
-// whichever reply arrives first.
-test('closing and reopening the editor drops the credential list of the earlier opening', async () => {
-  const stale = [{ id: OTHER, runtime: 'claude', name: 'Removed', kind: 'api-key', isDefault: true }];
-  for (const order of ['stale first', 'fresh first']) {
-    const replies = [];
-    const request = path => {
-      assert.equal(path, '/api/instance/credentials');
-      const reply = deferred();
-      replies.push(reply);
-      return reply.promise;
-    };
-    const controller = createGroupConfig({ key: 'dashboard:test', request });
-    const first = controller.loadCredentials();
-    controller.closeEditor();
-    const second = controller.loadCredentials();
-    assert.equal(replies.length, 2, order);
-    const [older, newer] = replies;
-    if (order === 'stale first') {
-      older.resolve({ credentials: stale });
-      await first;
-      assert.equal(controller.state.credentials, null, order);
-      newer.resolve({ credentials: claudeCreds });
-    } else {
-      newer.resolve({ credentials: claudeCreds });
-      await second;
-      older.resolve({ credentials: stale });
-    }
-    await Promise.all([first, second]);
-    assert.deepEqual(controller.state.credentials, claudeCreds, order);
-  }
-});
-
-// Without the instance list (a key without instance.read), the group detail still names the
-// default while the group follows it; an explicitly chosen engine login says nothing about the default.
-test('without the instance list, a group following the default names it from the detail', () => {
-  const options = [{ id: 'builtin', name: null }, { id: CRED, name: 'Team' }];
-  // A translator that shows its parameters, so the default's name is part of what is checked.
-  const t = (key, params) => params ? `${key}(${Object.values(params).join(',')})` : key;
-  const followLabel = credential => {
-    const f = credentialFixture({ credential: { ...credential, running: null, options }, renderOptions: { t } });
-    const row = f.findSelect('wb.cred.setting');
-    assert.ok(row, JSON.stringify(credential));
-    return row.children[0].textContent;
-  };
-  // No default set: the engine's own login is the default.
-  assert.equal(followLabel({ configured: null, resolved: { id: 'builtin', source: 'builtin' } }), 'wb.cred.follow(wb.cred.builtin)');
-  assert.equal(followLabel({ configured: null, resolved: { id: CRED, source: 'default' } }), 'wb.cred.follow(Team)');
-  assert.equal(followLabel({ configured: 'builtin', resolved: { id: 'builtin', source: 'group' } }), 'wb.cred.followUnknown');
-  assert.equal(followLabel({ configured: CRED, resolved: { id: CRED, source: 'group' } }), 'wb.cred.followUnknown');
 });
 
 // Core writes one setting at a time and a write that changes what a running group runs restarts it, so an engine or

@@ -48,7 +48,6 @@ function restartText(restart, t) {
   return t(key) + (restart.reason ? ' · ' + restart.reason : '');
 }
 
-
 export function validConfigChange(change) {
   if (change?.kind === 'credential') {
     return SUPPORTED_RUNTIMES.includes(change.runtime) &&
@@ -543,8 +542,8 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     }
   }
 
-  // A credential for another engine is staged before the engine switch, so that switch restarts once with it. For the
-  // engine a started group runs, see splitSave below; only a new conversation sends both, as one launch configuration.
+  // Only a new conversation sends an engine and a credential together, as one launch configuration; a started group
+  // saves them one at a time (splitSave below).
   const changes = () => {
     const edits = engineChanges();
     const edit = credentialEdit();

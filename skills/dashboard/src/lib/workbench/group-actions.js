@@ -33,6 +33,8 @@ export const CREDENTIAL_START_ERRORS = Object.freeze({
   CREDENTIAL_RUNTIME_MISMATCH: 'The selected credential belongs to a different engine',
   START_ADMISSION_CLOSED: 'Session groups cannot be started right now',
   INSTANCE_ROOT_MISMATCH: 'Core instance root does not match this Dashboard',
+  UPGRADE_IN_PROGRESS: 'A Core upgrade is in progress; try again after it finishes',
+  UPGRADE_STATE_UNREADABLE: 'The Core upgrade state could not be read',
   INVALID_ARGS: 'Core did not accept the start options',
   CONFIG_UNREADABLE: 'The configuration could not be read',
   IDENTITY_UNAVAILABLE: 'The session group could not be identified',
@@ -73,9 +75,13 @@ export function projectCredentialStart(result) {
     ? code : 'GROUP_START_FAILED';
   const error = { code: known, message: CREDENTIAL_START_ERRORS[known] ?? 'Core refused the start' };
   if (raw && typeof raw === 'object') {
-    if ([true, false, null].includes(raw.persisted)) error.persisted = raw.persisted;
+    // `persisted` is a flag or the configuration keys already saved; `waiting` a flag or the sessions an upgrade waits for.
+    if ([true, false, null].includes(raw.persisted) || (Array.isArray(raw.persisted) && raw.persisted.length <= 8 &&
+        raw.persisted.every(key => typeof key === 'string' && /^[A-Za-z][A-Za-z0-9._-]{0,63}$/.test(key)))) {
+      error.persisted = Array.isArray(raw.persisted) ? [...raw.persisted] : raw.persisted;
+    }
     if (typeof raw.phase === 'string' && /^[a-z_]{1,32}$/.test(raw.phase)) error.phase = raw.phase;
-    if (typeof raw.waiting === 'boolean') error.waiting = raw.waiting;
+    if (typeof raw.waiting === 'boolean' || (Number.isSafeInteger(raw.waiting) && raw.waiting >= 0)) error.waiting = raw.waiting;
   }
   return { ok: false, submission: SUBMISSIONS.has(result?.submission) ? result.submission : 'unknown',
     unknown: result?.unknown === true, requestId, ...outcome, ...(reason ? { reason } : {}), error };

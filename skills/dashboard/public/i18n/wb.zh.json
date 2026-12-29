@@ -245,7 +245,6 @@
   "wb.cred.error.CREDENTIAL_RUNTIME_MISMATCH": "这个凭证不属于当前引擎。",
   "wb.cred.error.IN_USE": "凭证还在使用中，不能删除。",
   "wb.cred.error.GROUP_STARTING": "有会话组正在启动，请等它启动完成后重试。",
-  "wb.cred.error.CREDENTIAL_ERROR": "凭证操作失败。",
   "wb.config.saveFailed": "{setting}保存失败（{reason}）。",
   "wb.config.sessionStarting": "{setting}未保存。请等 {group} 启动完成后重试。",
   "wb.config.sessionChanged": "{setting}未保存。{group} 的状态已变，请重试。",
