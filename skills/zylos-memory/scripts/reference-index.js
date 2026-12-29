@@ -16,6 +16,25 @@ export const pagePath = (relative, archived = false) => {
   return parts[0] === 'reference' && Object.hasOwn(statuses, parts[1]) &&
     (archived ? parts.length === 4 && parts[2] === 'archive' : parts.length === 3) && pageName(parts.at(-1));
 };
+
+export function existingPageFile(root, relative, archived = false) {
+  const parts = relative.split('/');
+  const name = parts.at(-1);
+  if (parts[0] !== 'reference' || !Object.hasOwn(statuses, parts[1]) ||
+      (archived ? parts.length !== 4 || parts[2] !== 'archive' : parts.length !== 3) ||
+      !name.endsWith('.md') || name.startsWith('.') || name === 'INDEX.md') return null;
+
+  try {
+    const { target } = resolveAllowedMemoryPath({ root, path: relative, allowed: p => p === relative });
+    // Check the directory entry itself because the resolver follows symlinks.
+    const entry = fs.lstatSync(path.join(root, 'memory', relative), { throwIfNoEntry: false });
+    return entry?.isFile() ? target : null;
+  } catch (error) {
+    if (['PATH_NOT_ALLOWED', 'ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
+    throw error;
+  }
+}
+
 const exists = target => {
   try { fs.lstatSync(target); return true; }
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
@@ -55,14 +74,29 @@ export function inspectReferenceHeader(text, kind) {
       fields[match[1]] = match[2];
     }
   }
-  if (!title) return { error: 'Missing title. The first line must be # <title>.' };
-  if (!block.includes(`<!-- zylos:entry kind=${kind} -->`)) return { error: `Missing <!-- zylos:entry kind=${kind} --> marker.` };
+  if (!title) {
+    const error = 'Missing title. The first line must be # <title>.';
+    return { error, reason: { en: error, zh: '缺少标题。首行必须使用 # <标题> 格式。' } };
+  }
+  const marker = `<!-- zylos:entry kind=${kind} -->`;
+  if (!block.includes(marker)) {
+    const error = `Missing ${marker} marker.`;
+    return { error, reason: { en: `Missing \`${marker}\` marker.`, zh: `缺少页类型标记 \`${marker}\`。` } };
+  }
   if (!statuses[kind].includes(fields.Status)) {
-    return { error: `Invalid Status ${JSON.stringify(fields.Status ?? '')}. Allowed: ${statuses[kind].join(', ')}.` };
+    const allowed = statuses[kind].join(', ');
+    return {
+      error: `Invalid Status ${JSON.stringify(fields.Status ?? '')}. Allowed: ${allowed}.`,
+      reason: { en: `Invalid Status. Allowed: ${allowed}.`, zh: `Status 不在允许范围内。允许值为 ${allowed}。` },
+    };
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fields.Updated ?? '') || !Number.isFinite(Date.parse(fields.Updated)) ||
       new Date(fields.Updated).toISOString().slice(0, 10) !== fields.Updated) {
-    return { error: `Invalid Updated ${JSON.stringify(fields.Updated ?? '')}. Use a calendar date (YYYY-MM-DD) on its own line.` };
+    const guidance = 'Use a calendar date (YYYY-MM-DD) on its own line.';
+    return {
+      error: `Invalid Updated ${JSON.stringify(fields.Updated ?? '')}. ${guidance}`,
+      reason: { en: `Invalid Updated. ${guidance}`, zh: 'Updated 无效。请单独一行填写 YYYY-MM-DD 格式的有效日期。' },
+    };
   }
   return { page: { title, ...fields } };
 }
@@ -73,10 +107,11 @@ function indexText(root, kind, archived) {
   const target = resolveAllowedMemoryPath({ root, path: `${directory}/INDEX.md`, allowed: p => p === `${directory}/INDEX.md` }).target;
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   const pages = [], malformed = [];
-  for (const entry of fs.readdirSync(path.dirname(target), { withFileTypes: true })) {
-    if (!entry.isFile() || entry.name.startsWith('.') || entry.name === 'INDEX.md' || !entry.name.endsWith('.md')) continue;
-    const { page: parsed } = inspectReferenceHeader(fs.readFileSync(path.join(path.dirname(target), entry.name), 'utf8'), kind);
-    if (parsed) pages.push({ ...parsed, file: entry.name }); else malformed.push(entry.name);
+  for (const file of fs.readdirSync(path.dirname(target))) {
+    const pageFile = existingPageFile(root, `${directory}/${file}`, archived);
+    if (!pageFile) continue;
+    const { page: parsed } = inspectReferenceHeader(fs.readFileSync(pageFile, 'utf8'), kind);
+    if (parsed) pages.push({ ...parsed, file }); else malformed.push(file);
   }
   pages.sort((a, b) => statuses[kind].indexOf(a.Status) - statuses[kind].indexOf(b.Status) ||
     b.Updated.localeCompare(a.Updated) || a.file.localeCompare(b.file));
@@ -114,10 +149,10 @@ export function createPage(root, requested, content) {
 }
 
 export function movePage(root, requested, unarchive = false, { rebuildIndex = true } = {}) {
-  if (!pagePath(requested, unarchive)) throw memoryError('PATH_NOT_ALLOWED', 'Expected a reference page path');
-  const source = resolveAllowedMemoryPath({ root, path: requested, allowed: p => pagePath(p, unarchive) }).target;
+  const source = existingPageFile(root, requested, unarchive);
+  if (!source) throw memoryError('PATH_NOT_ALLOWED', 'Expected an existing regular reference page');
   const destination = unarchive ? requested.replace('/archive/', '/') : requested.replace(/\/([^/]+)$/, '/archive/$1');
-  const target = resolveAllowedMemoryPath({ root, path: destination, allowed: p => pagePath(p, !unarchive) }).target;
+  const target = resolveAllowedMemoryPath({ root, path: destination, allowed: p => p === destination }).target;
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   moveWithoutOverwrite(source, target);
   if (rebuildIndex) rebuild(root);
