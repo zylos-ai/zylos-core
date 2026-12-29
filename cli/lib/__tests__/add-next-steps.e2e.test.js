@@ -109,3 +109,25 @@ describe('zylos add command entry publication', () => {
     assert.ok(fs.existsSync(path.join(output.skillDir, 'command.sh')));
   });
 });
+
+// Uses the real add command with two local components in one temporary ZYLOS_DIR.
+it('publishes a new component command when an installed skill is missing', () => {
+  const fixture = makeFixture('broken-skill', 'bin: {broken-cli: command.sh}\n');
+  fs.writeFileSync(path.join(fixture.root, fixture.target, 'command.sh'), '#!/bin/sh\nexit 0\n');
+  const installed = runAddJson(fixture);
+  assert.equal(installed.success, true);
+  assert.equal(fs.lstatSync(path.join(fixture.zylosDir, 'bin/broken-cli')).isFile(), true);
+  fs.unlinkSync(path.join(installed.skillDir, 'SKILL.md'));
+
+  const next = { ...fixture, target: './healthy-skill' };
+  const source = path.join(next.root, next.target);
+  fs.mkdirSync(source);
+  fs.writeFileSync(path.join(source, 'SKILL.md'),
+    '---\nname: healthy-skill\nversion: 1.0.0\ndescription: regression fixture\nbin: {healthy-cli: command.sh}\n---\n');
+  fs.writeFileSync(path.join(source, 'command.sh'), '#!/bin/sh\nexit 0\n');
+
+  const output = runAddJson(next);
+  assert.equal(output.success, true);
+  const entry = path.join(next.zylosDir, 'bin/healthy-cli');
+  assert.match(fs.readFileSync(entry, 'utf8'), /--declared healthy-skill -- healthy-cli/);
+});
