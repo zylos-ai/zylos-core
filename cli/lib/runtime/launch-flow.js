@@ -143,7 +143,7 @@ export async function launchSession({runtime,sessionGroup,runId,launchConfig,ses
       root: options.root || ZYLOS_DIR, adapter: impl.credentials,
     });
   } catch (error) {
-    const failure = error.code === 'CREDENTIAL_UNAVAILABLE' ? error : credentialUnavailable('invalid or unreadable');
+    const failure = error.code === 'CREDENTIAL_UNAVAILABLE' ? error : credentialUnavailable('corrupt');
     failure.launchTiming = preflightTiming();
     throw failure;
   }

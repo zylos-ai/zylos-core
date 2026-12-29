@@ -27,7 +27,7 @@ export function createNamingModel({ root, sanitizer, loadCore = loadCoreModule }
       loadCore('runtime/run-model.js'), loadCore('model-call-usage.js'),
     ]);
     const runtime = await getRuntime(runtimeId);
-    const credential = runtime.credentials ? backgroundCredential(root, runtime) : undefined;
+    const credential = backgroundCredential(root, runtime);
     const env = launchEnvironment(root, process.env, {
       runtimeEnv: runtime.launch.env, ...(credential && { credential, adapter: runtime }),
     });

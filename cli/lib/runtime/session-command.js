@@ -104,7 +104,7 @@ export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, 
 }
 export function backgroundCredential(root, runtime) {
   const config = readConfigStrict(path.join(root, '.zylos', 'config.json'));
-  if (config.state === 'error') throw credentialUnavailable('configuration unreadable');
+  if (config.state === 'error') throw credentialUnavailable('corrupt');
   const { id } = resolveCredentialId({ defaults: config.config?.default_credentials, runtime: runtime.id });
   return loadCredential(runtime.id, id, { root, adapter: runtime.credentials });
 }

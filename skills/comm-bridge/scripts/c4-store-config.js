@@ -7,7 +7,7 @@ const { resolveCredentialId } = await loadCoreModule('credentials/resolve.js');
 
 const PAGE = 100;
 export const CREDENTIAL_REJECTIONS = Object.freeze([
-  'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH', 'CREDENTIAL_OVERRIDDEN',
+  'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH', 'CREDENTIAL_OVERRIDDEN', 'CREDENTIAL_UNAVAILABLE',
 ]);
 
 function validRunRecord({ runtime, runtimeSource, mode, model, effort }) {
@@ -98,6 +98,7 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
     try { meta = dependencies.readCredentialMeta(credential); }
     catch (error) {
       if (error.code === 'CREDENTIAL_NOT_FOUND') throw dataError(error.code, 'Credential not found');
+      if (error.code === 'CREDENTIAL_UNAVAILABLE') throw dataError(error.code, error.message);
       throw error;
     }
     if (meta.runtime !== rt) {
@@ -106,7 +107,12 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
   }
   function validateCredential(rt, credential) {
     checkCredentialRuntime(rt, credential);
-    dependencies.checkCredentialOverride(rt, credential);
+    if (credential === 'builtin') return;
+    try { dependencies.checkCredentialOverride(rt, credential); }
+    catch (error) {
+      if (CREDENTIAL_REJECTIONS.includes(error.code)) throw dataError(error.code, error.message);
+      throw error;
+    }
   }
   const savedCredential = (c, group, rt) =>
     get(c, 'SELECT credential_id FROM group_credential_overrides WHERE session_group=? AND runtime=?', group, rt)?.credential_id;

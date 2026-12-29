@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { writePrivateFile } from '../../private-file.js';
@@ -21,14 +22,23 @@ export function ensureCredentialLinks(dir, env = process.env) {
     for (const [name, type] of [['config.toml', 'file'], ['sessions', 'dir']]) {
       const link = path.join(dir, name);
       const target = path.join(shared, name);
-      try {
-        fs.symlinkSync(target, link, type);
-      } catch (error) {
-        if (error.code !== 'EEXIST' || fs.readlinkSync(link) !== target) throw error;
+      try { fs.symlinkSync(target, link, type); }
+      catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        if (fs.readlinkSync(link) === target) continue;
+        const replacement = link + '.' + randomUUID();
+        try {
+          fs.symlinkSync(target, replacement, type);
+          // Avoid replacing material that is no longer a symbolic link.
+          fs.readlinkSync(link);
+          fs.renameSync(replacement, link);
+        } finally {
+          fs.rmSync(replacement, { force: true });
+        }
       }
     }
-  } catch {
-    throw credentialUnavailable('unavailable');
+  } catch (error) {
+    throw credentialUnavailable(error.code === 'ENOENT' ? 'missing' : 'corrupt');
   }
 }
 
@@ -48,9 +58,8 @@ function launch(credential) {
 
 export const credentials = Object.freeze({
   kinds: Object.freeze({ 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' } }),
-  envKeys: Object.freeze(['CODEX_HOME', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']),
+  envKeys: Object.freeze(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']),
   launch,
-  background: launch,
   overrideWarnings: () => [],
   store(dir, { secret }, ctx = {}) {
     writePrivateFile(path.join(dir, 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: secret }) + '\n');

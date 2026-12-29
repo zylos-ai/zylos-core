@@ -136,3 +136,70 @@ test('group config reports upgrade rejection after persisting', async t => {
     { code: 'UPGRADE_IN_PROGRESS', message: /Configuration was saved/ });
   assert.equal(store.getSessionRuntimeConfig({ sessionGroup: 'chat:A' }).runtime, 'codex');
 });
+
+for (const scenario of [
+  { name: 'settled same run', phase: 'settled', confirm: true },
+  { name: 'explicit override matching default', phase: 'settled', same: true },
+  { name: 'change back to the credential still running', phase: 'settled', reverse: true, confirm: true },
+  { name: 'launching same engine', phase: 'launching', rejection: 'starting' },
+  { name: 'launching with unchanged resolution', phase: 'launching', same: true },
+  { name: 'different engine', phase: 'launching', other: true },
+  { name: 'different engine without a run record', other: true },
+  { name: 'run replaced after observation', phase: 'settled', replaceRun: true, rejection: 'scope_changed' },
+  { name: 'unrecognized launching record', phase: 'launching', unknown: true, rejection: 'starting' },
+  { name: 'ready observed run without a record', confirm: true },
+]) {
+  test(`credential restart guard handles ${scenario.name}`, async t => {
+    const group = 'chat:A';
+    const old = 'fixture00001';
+    const next = 'fixture00002';
+    const runtime = scenario.other ? 'codex' : 'claude';
+    const { db, store } = storeFixture(t, {
+      readConfig: () => ({ state: 'ok', config: { runtime: 'claude', session_mode: 'multi', default_credentials: { claude: old } } }),
+      readCredentialMeta: () => ({ runtime }),
+      checkCredentialOverride() {},
+    });
+    store.insertConversation('in', 'chat', 'e', 'hello', { groupName: 'A' });
+    if (scenario.reverse) store.setSessionCredentialConfig({ sessionGroup: group, runtime, credential: next });
+    const setRun = runId => {
+      store.takeSlot(group, { runId, k: 1, runtimeSource: 'default', launchConfig: { runtime: 'claude', mode: 'default' } });
+      if (scenario.phase === 'settled') store.settleRun(group, runId);
+    };
+    if (scenario.phase) setRun('run-a');
+    if (scenario.unknown) db.prepare("UPDATE slot_occupancy SET launch_runtime='unknown' WHERE session_group=?").run(group);
+    const targets = [];
+    let runId = 'run-a';
+    let replaceRun = scenario.replaceRun;
+    const handler = createConfigHandler({
+      store, readSessionMode: () => 'multi',
+      observeRunning: () => {
+        const observedRun = runId;
+        if (replaceRun) {
+          db.prepare("UPDATE slot_occupancy SET run_id='run-b' WHERE session_group=?").run(group);
+          runId = 'run-b';
+          replaceRun = false;
+        }
+        return { hasProcess: true, identityVerified: true, ready: true, runId: observedRun, launchConfig: { runtime: 'claude', mode: 'default', credential: old } };
+      },
+      restart: target => {
+        targets.push([target.sessionGroup, target.runId]);
+        assert.equal(store.getSessionCredentialConfig({ sessionGroup: group, runtime }).configured, request.credential);
+        return { status: 'accepted' };
+      },
+    });
+    const request = { action: 'set', sessionGroup: group, runtime, credential: scenario.same || scenario.reverse ? old : next };
+    if (scenario.confirm) {
+      await assert.rejects(handler('credential', request), { code: 'CONFIRMATION_REQUIRED' });
+      assert.equal(store.getSessionCredentialConfig({ sessionGroup: group, runtime }).configured, scenario.reverse ? next : null);
+    }
+    if (scenario.rejection) {
+      await assert.rejects(handler('credential', { ...request, yes: true }), { code: 'SESSION_STARTING', reason: scenario.rejection });
+      assert.equal(store.getSessionCredentialConfig({ sessionGroup: group, runtime }).configured, null);
+      assert.deepEqual(targets, []);
+      if (!scenario.replaceRun) return;
+    }
+    await handler('credential', { ...request, ...(scenario.confirm || scenario.replaceRun ? { yes: true } : {}) });
+    assert.equal(store.getSessionCredentialConfig({ sessionGroup: group, runtime }).configured, request.credential);
+    assert.deepEqual(targets, scenario.confirm || scenario.replaceRun ? [[group, runId]] : []);
+  });
+}

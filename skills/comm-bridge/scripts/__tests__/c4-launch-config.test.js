@@ -235,3 +235,57 @@ test('configured first receive rejects unsupported runtime before looking up its
   assert.deepEqual(executableLookups, []);
   for (const table of tables) assert.equal(count(db, table), 0, table);
 });
+
+test('configured first receive persists the credential independently from the engine default', t => {
+  const id = 'fixture00001';
+  const config = { runtime: 'claude', session_mode: 'multi', default_credentials: { codex: 'fixture00002' } };
+  const { db, store } = fixture(t, {
+    readConfig: () => ({ state: 'ok', config }),
+    readCredentialMeta: () => ({ runtime: 'codex' }),
+    checkCredentialOverride() {},
+  });
+  assert.equal(insert(store, { runtime: 'codex', credential: id }).session_group, group);
+  assert.deepEqual(db.prepare('SELECT credential_id FROM group_credential_overrides').get(), { credential_id: id });
+  config.default_credentials.codex = 'fixture00003';
+  assert.equal(store.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: 'multi' }).credential, id);
+});
+
+for (const [reason, changeDuringWrite] of [
+  ['CREDENTIAL_RUNTIME_MISMATCH', false],
+  ['CREDENTIAL_OVERRIDDEN', false],
+  ['CREDENTIAL_NOT_FOUND', true],
+  ['CREDENTIAL_UNAVAILABLE', true],
+  ['CREDENTIAL_RUNTIME_MISMATCH', true],
+]) {
+  test(`credential first receive rolls back ${reason} ${changeDuringWrite ? 'during commit' : 'during prepare'}`, t => {
+    let reads = 0;
+    const id = 'fixture00001';
+    const { db, store } = fixture(t, {
+      readCredentialMeta() {
+        const afterPrepare = ++reads === 2;
+        if (afterPrepare && ['CREDENTIAL_NOT_FOUND', 'CREDENTIAL_UNAVAILABLE'].includes(reason)) {
+          throw Object.assign(new Error('Fixture credential removed'), { code: reason });
+        }
+        return { runtime: reason === 'CREDENTIAL_RUNTIME_MISMATCH' && (!changeDuringWrite || afterPrepare) ? 'claude' : 'codex' };
+      },
+      checkCredentialOverride() {
+        if (reason === 'CREDENTIAL_OVERRIDDEN') throw Object.assign(new Error('Fixture override'), { code: reason });
+      },
+    });
+    assert.throws(() => insert(store, { runtime: 'codex', credential: id }), { code: 'launch_config_invalid', reason });
+    assert.equal(reads, changeDuringWrite ? 2 : 1);
+    for (const table of [...tables, 'group_credential_overrides']) assert.equal(count(db, table), 0, table);
+  });
+}
+
+test('configured first receive maps unavailable credential material at validation', t => {
+  const { db, store } = fixture(t, {
+    readCredentialMeta: () => ({ runtime: 'codex' }),
+    checkCredentialOverride() {
+      throw Object.assign(new Error('Fixture credential replacement in progress'), { code: 'CREDENTIAL_UNAVAILABLE' });
+    },
+  });
+  assert.throws(() => insert(store, { runtime: 'codex', credential: 'fixture00001' }),
+    { code: 'launch_config_invalid', reason: 'CREDENTIAL_UNAVAILABLE' });
+  for (const table of [...tables, 'group_credential_overrides']) assert.equal(count(db, table), 0, table);
+});

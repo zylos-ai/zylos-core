@@ -92,16 +92,20 @@ export async function prepare(options = {}) {
   const env = options.env || process.env;
   const root = await fs.promises.realpath(options.root || ZYLOS_DIR);
   const codexBin = (options.runtimeExecutable || runtimeExecutable)('codex', env);
-  const trustEnv = launchEnvironment(root, env);
-  if (options.credential && !options.credential.builtin) {
-    ensureCredentialLinks(options.credential.dir, trustEnv);
-    trustEnv.CODEX_HOME = path.join(trustEnv.HOME || os.homedir(), '.codex');
-  }
   // Trust must succeed before launch can create a tmux session.
+  let checkingCredentialLinks = false;
   try {
+    const trustEnv = launchEnvironment(root, env);
+    if (options.credential && !options.credential.builtin) {
+      checkingCredentialLinks = true;
+      ensureCredentialLinks(options.credential.dir, trustEnv);
+      checkingCredentialLinks = false;
+      trustEnv.CODEX_HOME = path.join(trustEnv.HOME || os.homedir(), '.codex');
+    }
     await ensureLaunchHooksTrusted({ zylosDir: root, projectDir: root,
       codexBin, env: trustEnv });
   } catch (cause) {
+    if (checkingCredentialLinks && cause.code === 'CREDENTIAL_UNAVAILABLE') throw cause;
     // Trust failing stops the launch, so Codex is not running: say so, with the trust step's own report.
     let reason = cause;
     while (reason?.cause instanceof Error) reason = reason.cause;

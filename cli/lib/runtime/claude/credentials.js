@@ -28,13 +28,12 @@ export const credentials = Object.freeze({
     'setup-token': { kind: 'setup-token', baseUrl: 'none', input: 'secret' },
     'auth-token': { kind: 'auth-token', baseUrl: 'required', input: 'secret' },
   }),
-  envKeys: CLAUDE_BUILTIN_ENV_KEYS,
+  envKeys: Object.freeze([...CLAUDE_BUILTIN_ENV_KEYS, 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX']),
   launch,
   store: UNSUPPORTED,
   background: UNSUPPORTED,
   overrideWarnings,
   async verify(credential, ctx = {}) {
-    if (overrideWarnings(credential).length) return { ok: false, reason: 'bad_response' };
     const result = await checkAuth({ ...ctx, credentialEnv: launch(credential).env });
     if (result.status === 'success') return { ok: true };
     if (result.status === 'failure') return { ok: false, reason: 'unauthorized' };

@@ -108,6 +108,7 @@ export function readCredentialMeta(root, id) {
     return parseMeta(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'), id);
   } catch (error) {
     if (error.code === 'ENOENT') {
+      if (fs.existsSync(dir + '.bak')) throw credentialUnavailable('replace in progress');
       throw Object.assign(new Error('Credential not found'), { code: 'CREDENTIAL_NOT_FOUND' });
     }
     throw credentialUnavailable('corrupt');
@@ -119,26 +120,29 @@ export function loadCredential(runtime, id, { root = ZYLOS_DIR, adapter } = {}) 
   const dir = credentialDirectory(root, id);
   if (!adapter) throw credentialUnavailable('unsupported');
   if (!fs.existsSync(dir)) {
-    if (!fs.existsSync(dir + '.bak')) {
-      if (!fs.existsSync(dir)) throw credentialUnavailable('missing');
-    } else {
-      const fd = acquireCredentialLock(root, 0);
-      if (fd === null) throw credentialUnavailable('replace in progress');
-      try {
-        recoverBackup(dir);
-      } finally {
-        fs.closeSync(fd);
-      }
-    }
+    if (!fs.existsSync(dir + '.bak')) throw credentialUnavailable('missing');
+    const fd = acquireCredentialLock(root, 0);
+    if (fd === null) throw credentialUnavailable('replace in progress');
+    try { recoverBackup(dir); }
+    finally { fs.closeSync(fd); }
   }
 
   const metaFile = path.join(dir, 'meta.json');
+  let missingSecretRevision, stableMissingSecret = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     let raw;
     let secret;
     try {
       raw = fs.readFileSync(metaFile, 'utf8');
-      secret = typeof adapter.store === 'function' ? null : fs.readFileSync(path.join(dir, 'secret'), 'utf8');
+      try { secret = typeof adapter.store === 'function' ? null : fs.readFileSync(path.join(dir, 'secret'), 'utf8'); }
+      catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        if (raw === fs.readFileSync(metaFile, 'utf8')) {
+          if (missingSecretRevision === raw) { stableMissingSecret = true; break; }
+          missingSecretRevision = raw;
+        }
+        continue;
+      }
       if (raw !== fs.readFileSync(metaFile, 'utf8')) continue;
     } catch (error) {
       if (error.code === 'ENOENT') continue;
@@ -155,5 +159,5 @@ export function loadCredential(runtime, id, { root = ZYLOS_DIR, adapter } = {}) 
     }
     return Object.freeze({ id, runtime, kind: meta.kind, baseUrl: meta.baseUrl, dir, meta, secret, builtin: false });
   }
-  throw credentialUnavailable('changed');
+  throw credentialUnavailable(stableMissingSecret ? 'missing' : 'changed');
 }

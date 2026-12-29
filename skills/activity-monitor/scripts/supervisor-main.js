@@ -283,7 +283,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
       const pending=drainFirstFailureNotices({store:coordinator.store(target),
         credentialLabel: target.credential === BUILTIN_CREDENTIAL ? undefined : credentialLabel(target),sessionGroup:scene.sessionGroup ?? 'origin',
         identity:async()=>{const current=await scenes.readIdentity(scene.sessionGroup);return current.present && current.ready && current.runId===scene.runId && current.sessionId===scene.sessionId && current.runtime===scene.runtime?identity:null;},
-        quota:current=>readScopedHealthQuota({runDir:scene.runDir,runId:scene.runId,identity:current,read:healthQuotaReader(current.runtime)}),mutate:fn=>coordinator.serial(sceneTarget(scene),fn),database:db.getDb(),zylosDir:root});
+        quota:current=>readScopedHealthQuota({runDir:scene.runDir,runId:scene.runId,identity:current,read:healthQuotaReader(current.runtime)}),mutate:fn=>coordinator.serial(sceneTarget(scene),fn),database:db.getDb(),zylosDir:root,send:overrides.sendFirstFailureNotice});
       pendingNotices.add(pending);pending.finally(()=>pendingNotices.delete(pending)).catch(log);
       return awaitingAuth;
     },alert,log,notifyRateLimited,...overrides,readMode,scenes,updateCapacity,afterRound:async({context})=>{await scenes.advance?.();try{await legacy.tick();}catch(error){log({error:error.code ?? error.message,phase:'legacy-status'});}await machineTasks.tick(context);await overrides.afterRound?.();},

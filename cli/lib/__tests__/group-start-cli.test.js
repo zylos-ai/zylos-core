@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { routerFixture } from '../../../skills/comm-bridge/scripts/__tests__/helpers/router-fixture.js';
 import { SupervisorLifecycle } from '../../../skills/activity-monitor/scripts/supervisor-lifecycle.js';
+import { SupervisorAdmission } from '../../../skills/activity-monitor/scripts/supervisor-admission.js';
+import fs from 'node:fs';
+import path from 'node:path';
 import { validateReply } from '../am-sock-client.js';
 import { runGroupStartCli } from '../group-start-cli.js';
 import { runGroupTtlExemptCli } from '../group-ttl-exempt-cli.js';
@@ -11,7 +14,7 @@ import { runGroupTtlExemptCli } from '../group-ttl-exempt-cli.js';
 // socket is replaced by a direct call that still checks each reply with the client validator.
 // Memory SQLite and injected scene I/O create no tmux/socket/process/network resources.
 async function fixture(t) {
-  const f = routerFixture(t, { poolSize: () => 2 });
+  const f = routerFixture(t, { poolSize: () => 2, storeDependencies: { checkCredentialOverride() {} } });
   f.put('origin');
   await f.create().initialize(); await f.rounds(2);
   const lifecycle = new SupervisorLifecycle({ db: f.db,
@@ -117,4 +120,43 @@ test('group start with --ttl-exempt marks the started run and an already-running
   assert.equal(f.db.listSlotOccupancy().find(row => row.sessionGroup === 'test:live').ttlExempt, false);
   assert.equal(await runGroupTtlExemptCli(['clear', '--group', 'test:absent'], { io, db: f.db }), 6);
   assert.deepEqual(io.stdout.lines[1], { result: 'not_running', sessionGroup: 'test:absent' });
+});
+
+test('credential-only CLI start passes admission and pins the runtime in the same transaction', async t => {
+  const f = await fixture(t);
+  const admission = new SupervisorAdmission({
+    startGroup: async request => (await f.submit(request)).reply,
+  });
+  admission.openEntry();
+  const output = await runGroupStartCli(['--group', 'test:credential', '--credential', 'builtin'], {
+    db: f.db, io: f.io, now: f.now,
+    submit: async request => {
+      const reply = await admission.handle(request);
+      assert.equal(reply.ok, true);
+      return { kind: 'accepted', reply };
+    },
+    sleep: async () => { f.advance(5000); await f.rounds(3); },
+  });
+  assert.equal(output, 0);
+  assert.deepEqual(f.requests.map(({ credential, runtime, model }) => ({ credential, runtime, model })),
+    [{ credential: 'builtin', runtime: undefined, model: undefined }]);
+  assert.deepEqual(f.db.listOverridesForGroups(['test:credential']), {
+    runtime: [{ sessionGroup: 'test:credential', runtime: 'claude' }],
+    model: [], credential: [{ sessionGroup: 'test:credential', runtime: 'claude', credentialId: 'builtin' }],
+    defaultCredentials: {},
+  });
+});
+
+test('credential-only CLI start rejects an active upgrade before supervisor submission', async t => {
+  const marker = path.join(process.env.ZYLOS_DIR, '.zylos/upgrade/active.json');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, '{}');
+  t.after(() => fs.unlinkSync(marker));
+  const lines = [];
+  const code = await runGroupStartCli(['--group', 'test:credential', '--credential', 'builtin'], {
+    db: {}, io: { stdout: { write: text => lines.push(JSON.parse(text)) } },
+    submit: () => assert.fail('upgrade must block submission'),
+  });
+  assert.equal(code, 1);
+  assert.match(lines[0].code, /^UPGRADE_/);
 });

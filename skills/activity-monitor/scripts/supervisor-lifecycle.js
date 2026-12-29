@@ -9,7 +9,7 @@ const START_CONFIG_REJECTIONS = new Set([
   'SESSION_GROUP_INVALID', 'INVALID_ARGS', 'RUNTIME_UNSUPPORTED', 'MODEL_PAIR_REQUIRED',
   'MODEL_CONFIG_INVALID', 'CONFIG_UNREADABLE', 'start_config_conflict', 'not_multi',
   'transition_open', 'fence_conflict', 'DB_BUSY', 'DB_WRITE_FAILED',
-  'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH', 'CREDENTIAL_OVERRIDDEN',
+  'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH', 'CREDENTIAL_OVERRIDDEN', 'CREDENTIAL_UNAVAILABLE',
 ]);
 const TERMINAL_CONTROLS = new Set(['done', 'timeout', 'superseded', 'failed', 'cancelled']);
 const CAPACITY_REASONS = new Set(['ttl', 'evict', 'upgrade', 'auth']);

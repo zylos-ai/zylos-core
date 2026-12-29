@@ -30,7 +30,7 @@ import { findRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from '../lib/runt
 import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { collectStatus } from '../lib/status-view.js';
 import { resolveTargetRuntime } from '../lib/session-state-reader.js';
-import { describeOrigin, formatOriginDescription } from '../lib/origin-presence.js';
+import { describeOrigin, formatOriginDescription, originCredentialRemedy } from '../lib/origin-presence.js';
 import { TMUX_COMMAND as C } from '../lib/runtime/tmux-protocol.js';
 import { tmuxClientArgs, isTmuxDirectoryError } from '../lib/runtime/tmux-client-args.js';
 import { alertTargetNotice, formatAlertTargetNotice } from '../lib/alert-target-notice.js';
@@ -237,7 +237,7 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   },
 }),
   pm2Check = checkPm2Installed, tmuxCheck = checkTmuxInstalled, psCheck = checkPs, modeStatus = readDoctorSessionModeStatus,
-  sandboxCheck = probeSandboxSupport,
+  sandboxCheck = probeSandboxSupport, collect = collectStatus,
   sandboxGatewayCheck = () => gatewayRequest(ZYLOS_DIR, 'GET', '/admin/health', undefined, { timeoutMs: 1000 }) } = {}) {
   const selected = await resolve();
   const runtime = selected.runtime;
@@ -279,10 +279,10 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   const sessionModeStatus = await modeStatus();
   let origin = null, targetRuntime = null, originNeed = null;
   if (!session && (selected.sessionGroup === 'origin' || selected.sessionGroup == null && readSessionMode().mode === 'single')) {
-    const status = await collectStatus();
+    const status = await collect();
     originNeed = status.originNeed;
     targetRuntime = status.originHealthTarget?.runtime ?? null;
-    origin = describeOrigin({ ...status, targetRuntime, originHealth: status.originHealthTarget?.record ?? null, nowSec: Math.floor(status.readAt / 1000) });
+    origin = describeOrigin({ ...status, targetRuntime, originCredential: status.originHealthTarget?.credential, originHealth: status.originHealthTarget?.record ?? null, nowSec: Math.floor(status.readAt / 1000) });
   }
 
   const targetAuthRemedy = (await findRuntime(targetRuntime))?.auth.remedy ?? null;
@@ -384,8 +384,8 @@ export function buildDiagnosticJson(diag, coreVersion) {
         label: 'Origin has pending work but has not started for over 5 minutes',
         hint: 'Check router startup diagnostics: ~/zylos/comm-bridge/router-events.jsonl (start_always, activate_failed, wait_health)' },
       auth_wait: { id: 'origin_auth_wait',
-        label: `Origin is waiting for ${runtimeDisplayName(diag.targetRuntime)} authentication`,
-        hint: remedyHint(diag.targetAuthRemedy) },
+        label: `Origin is waiting for ${runtimeDisplayName(diag.targetRuntime)}${diag.origin.credential ? ' / ' + diag.origin.credential.name : ''} authentication`,
+        hint: diag.origin.credential ? originCredentialRemedy(diag.targetRuntime, diag.origin.credential) : remedyHint(diag.targetAuthRemedy) },
       need_unreadable: { id: 'origin_status_unavailable', label: 'Origin wake status unavailable', hint: 'Run: zylos status --json' },
     };
     if (descriptions[diag.origin.state]) issues.push(descriptions[diag.origin.state]);

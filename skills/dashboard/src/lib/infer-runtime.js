@@ -76,7 +76,7 @@ export function createRuntimeInfer({
   async function prepareRuntime(id, { getRuntime, launchEnvironment, backgroundCredential }) {
     const runtime = await getRuntime(id);
     if (typeof runtime.infer?.prepare !== 'function') return { reason: 'runtime_unavailable' };
-    const credential = runtime.credentials ? backgroundCredential(root, runtime) : undefined;
+    const credential = backgroundCredential(root, runtime);
     const env = launchEnvironment(root, processEnv, {
       runtimeEnv: runtime.launch.env, baseOnly: true, ...(credential && { credential, adapter: runtime }),
     });

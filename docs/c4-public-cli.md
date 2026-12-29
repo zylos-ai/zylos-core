@@ -281,3 +281,8 @@ A session that is starting while a default changes or a key is replaced may
 start with the previous credential or key. Restart that session to apply the
 change. A Codex launch or health check that reaches the credential directory
 during replacement may have to retry once the directory becomes available.
+
+Codex links the credential directory's configuration and sessions to the shared
+Codex home. A regular file or directory occupying either link path blocks launch
+until the path is repaired. The complete credential address appears in Codex's
+process arguments and can be seen locally with `ps`.

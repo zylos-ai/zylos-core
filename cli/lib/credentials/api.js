@@ -56,9 +56,14 @@ function savedMetadata(root) {
     if (error.code === 'ENOENT') return [];
     throw error;
   }
-  return entries
-    .filter(entry => entry.isDirectory() && /^[a-z0-9]{12}$/.test(entry.name))
-    .map(entry => readCredentialMeta(root, entry.name));
+  return entries.flatMap(entry => {
+    if (!entry.isDirectory() || !/^[a-z0-9]{12}$/.test(entry.name)) return [];
+    try { return [readCredentialMeta(root, entry.name)]; }
+    catch (error) {
+      console.warn({ credential: entry.name, reason: error.reason ?? error.code ?? 'corrupt' });
+      return [];
+    }
+  });
 }
 
 async function verifyMaterial(adapter, cred) {
@@ -108,7 +113,8 @@ async function writeVerifiedDirectory(root, adapter, meta, secret, commit, after
     commit(dir);
     return success({ id: meta.id });
   } finally {
-    fs.rmSync(dir, { force: true, recursive: true });
+    try { fs.rmSync(dir, { force: true, recursive: true }); }
+    catch { console.warn({ credential: meta.id, reason: 'temporary_cleanup_failed' }); }
   }
 }
 
@@ -151,7 +157,7 @@ export async function addCredential({ runtime, name, kind, secret, baseUrl = nul
 }
 
 export async function listCredentials({ runtime } = {}, {
-  root = ZYLOS_DIR, database = getDatabase, readHealth = (engine, id) => ({ state: readRuntimeHealth(engine, id, { root }).publicHealth ?? 'unknown' }),
+  root = ZYLOS_DIR, database = getDatabase, readHealth = (engine, id) => readRuntimeHealth(engine, id, { root }),
 } = {}) {
   if (runtime !== undefined && !SUPPORTED_RUNTIMES.includes(runtime)) return invalid('Unsupported runtime');
   try {
@@ -176,9 +182,16 @@ export async function listCredentials({ runtime } = {}, {
         for (const group of runtimeGroups) {
           if (resolveCredentialId({ overrides, defaults, runtime: engine, group }).id === id) count++;
         }
+        const record = readHealth(engine, id);
+        const rawState = record.publicHealth ?? record.state;
+        const state = ['ok', 'rate_limited', 'auth_failed'].includes(rawState) ? rawState : 'unknown';
+        const reset = Date.parse(record.rateLimitResetTime);
+        const cooldown = Number.isSafeInteger(record.cooldownUntil) ? record.cooldownUntil * 1000 : 0;
+        const until = Math.max(cooldown, Number.isFinite(reset) ? reset : 0);
+        const health = { state, ...(state === 'rate_limited' && until > Date.now() && { until: new Date(until).toISOString() }) };
         listed.push({ id, runtime: engine, name, kind, baseHost: baseUrl ? new URL(baseUrl).origin : null,
           last4, builtin: id === 'builtin', isDefault: id === (defaults[engine] ?? 'builtin'),
-          health: readHealth(engine, id), quota: null, users: { count } });
+          health, quota: null, users: { count } });
       }
     }
     return success(listed);
@@ -193,25 +206,32 @@ export async function removeCredential({ id, runtime }, { root = ZYLOS_DIR, data
   try {
     return await withCredentialLock(root, async () => {
       cleanupStaleCredentials(root);
-      const meta = readCredentialMeta(root, id);
-      if (runtime !== undefined && runtime !== meta.runtime) {
+      const dir = credentialDirectory(root, id);
+      let meta;
+      try { meta = readCredentialMeta(root, id); }
+      catch (error) {
+        if (!['CREDENTIAL_NOT_FOUND', 'CREDENTIAL_UNAVAILABLE'].includes(error.code) ||
+            !fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw error;
+      }
+      if (meta && runtime !== undefined && runtime !== meta.runtime) {
         return fail('CREDENTIAL_RUNTIME_MISMATCH', 'Credential belongs to a different runtime');
       }
       const db = await database();
-      const dir = credentialDirectory(root, id);
       const tomb = path.join(credentialStoreRoot(root), '.del-' + id + '-' + randomBytes(8).toString('hex'));
       const result = db.transaction(() => {
         const references = db.prepare('SELECT DISTINCT session_group FROM group_credential_overrides WHERE credential_id=? ORDER BY session_group')
           .pluck().all(id);
-        const isDefault = configuredDefaults(root)[meta.runtime] === id;
+        const isDefault = Object.values(configuredDefaults(root)).includes(id);
         if (references.length || isDefault) return fail('IN_USE', 'Credential is in use', { references, isDefault });
         fs.renameSync(dir, tomb);
         return null;
       }).immediate();
       if (result) return result;
-      const filename = healthFileName(healthTarget(meta.runtime, id));
-      for (const directory of ['runtime-health', 'message-router-probe-cache']) {
-        fs.rmSync(path.join(root, 'activity-monitor', directory, filename), { force: true });
+      for (const runtime of meta ? [meta.runtime] : SUPPORTED_RUNTIMES) {
+        const filename = healthFileName(healthTarget(runtime, id));
+        for (const directory of ['runtime-health', 'message-router-probe-cache']) {
+          fs.rmSync(path.join(root, 'activity-monitor', directory, filename), { force: true });
+        }
       }
       fs.rmSync(tomb, { recursive: true });
       return success({});
@@ -244,7 +264,7 @@ async function observeCredentialChange(root, observe, classify, readIdentity) {
 
 function confirmation(observed) {
   const affected = observed.groups
-    .filter(group => group.status === 'restart_needed' || group.status === 'starting')
+    .filter(group => ['restart_needed', 'starting', 'unknown'].includes(group.status))
     .map(({ sessionGroup, runId }) => ({ sessionGroup, ...(runId && { runId }) }));
   if (!affected.length && observed.groupsComplete) return null;
   return fail('CONFIRMATION_REQUIRED', 'Confirm the credential change and session restarts', { affected });

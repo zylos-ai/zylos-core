@@ -277,7 +277,7 @@ function discoveryFixture() {
         },
       },
     }) },
-    'runtime/session-command.js': { launchEnvironment: () => runtime.env },
+    'runtime/session-command.js': { launchEnvironment: () => runtime.env, backgroundCredential: () => ({ builtin: true }) },
     'model-catalog.js': {
       currentCatalog: () => ({}),
       modelsFor: id => runtime.models[id],

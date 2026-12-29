@@ -13,7 +13,7 @@ function modelFixture(output) {
       naming: { defaultModel: 'fixture' },
       dream: { prepare: request => { preparations.push(request); return {}; } },
     }) },
-    'runtime/session-command.js': { launchEnvironment: () => ({}) },
+    'runtime/session-command.js': { launchEnvironment: () => ({}), backgroundCredential: () => ({ builtin: true }) },
     'model-call-usage.js': { recordCallUsage },
     'runtime/run-model.js': { runModel: async () => output() },
   };
