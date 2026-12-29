@@ -596,6 +596,20 @@ async function confirmSwitch(f) {
   return dialog;
 }
 
+test('a restart answered after the page left (or switched machine) does not tell the page anything', async () => {
+  // The page tests cover restarts that succeed, fail, or finish after another component opened; only this drawer test
+  // closes the visit while the restart is pending.
+  const late = deferred();
+  const left = drawer(hostDetail({ profile: { ...defaultProfile('openmax'), enabled: true }, isolation: { state: 'pending_restart' } }),
+    { postAnswer: () => late.promise });
+  await left.ui.openComponent('openmax');
+  buttonNamed(left.nodes(), 'wb.cs.sbx.action.restart').dispatch('click');
+  left.ui.reset();
+  late.resolve({ ok: true, status: 200, body: {} });
+  await tick();
+  assert.deepEqual(left.changed, []);
+});
+
 test('operationView maps each recorded switch state to what the drawer shows', () => {
   const cases = [
     [operation('running', { phase: 'pending' }), true, 'preparing'],
