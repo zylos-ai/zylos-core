@@ -775,12 +775,21 @@ test('the launch configuration a new conversation sends matches the credential c
   assert.equal(f.findCheckbox().checked, false);
   assert.equal(f.findSelect('wb.cred.setting').value, CRED);
   f.findButton('chat.launch.apply').dispatch('click');
+  assert.equal(f.saved.length, 1);
   assert.deepEqual(launchConfigFromChanges(null, f.saved[0]), { runtime: 'claude', credential: CRED });
-  f.findCheckbox().checked = true;
-  f.findCheckbox().dispatch('change');
-  f.render();
-  assert.equal(f.findSelect('wb.cred.setting').value, '');
-  f.findButton('chat.launch.apply').dispatch('click');
-  assert.equal(f.saved.length, 2);
-  assert.equal(launchConfigFromChanges({ runtime: 'claude', credential: CRED }, f.saved[1]), null);
+
+  const back = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
+  back.state.credentials = claudeCreds;
+  const current = { runtime: 'claude', model: 'carbon', effort: 'xhigh', credential: CRED };
+  back.state.value = draftConfigValue(current, { defaultRuntime: 'claude', credentials: claudeCreds });
+  back.render();
+  assert.equal(back.findCheckbox().checked, false);
+  assert.equal(back.findSelect('wb.cred.setting').value, CRED);
+  back.findCheckbox().checked = true;
+  back.findCheckbox().dispatch('change');
+  back.render();
+  assert.equal(back.findSelect('wb.cred.setting').value, '');
+  back.findButton('chat.launch.apply').dispatch('click');
+  assert.equal(back.saved.length, 1);
+  assert.equal(launchConfigFromChanges(current, back.saved[0]), null);
 });
