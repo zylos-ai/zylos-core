@@ -184,7 +184,7 @@ process.exit(22);
   }
 
   const run = (args, { tags = [], missing = [], extraEnv = {} } = {}) => {
-    const result = spawnSync(process.execPath, [CLI, ...args], {
+    const result = spawnSync(process.execPath, ['--import', new URL('../cli/lib/__tests__/helpers/mock-sandbox-probe.js', import.meta.url).href, CLI, ...args], {
       cwd: root,
       env: { ...env, FAKE_TAGS: tags.join(','), FAKE_MISSING: missing.join(','), ...extraEnv },
       encoding: 'utf8',

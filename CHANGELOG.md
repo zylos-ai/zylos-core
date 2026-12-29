@@ -7,12 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Component sandbox approval: installing a component into the sandbox shows each permission it requests for the owner to approve, either by answering the terminal prompt or with `zylos add <component> --approve <digest>` using the preview's digest (`--decline <item>` leaves an item out). See [Component sandbox](docs/component-sandbox.md).
+- Installed Host components can be moved into the sandbox with approval (`zylos sandbox enable <component>`, then `--approve <digest>`, or from the Dashboard) and moved back with `zylos sandbox disable <component>`. After lark or feishu (new versions) switches mode, its bot identity keeps working, but a personal user login (`lark-cli auth login`) is not carried over: log in again in a mode where you have not logged in before.
+- `zylos component exec <component> -- <command>` runs a component's command in the component's current mode, from `~/zylos/workspace/share/<component>/`. `zylos component setup <component>` reruns a component's configuration and post-install hooks in its current mode.
+- Components can require a minimum Core version (`engines.zylos` in `SKILL.md`). Installing or upgrading such a component on an older Core is refused, and so is a malformed value.
+- A sandboxed component keeps its HOME (for example a CLI login) between runs when its `SKILL.md` declares `persistent_home: true` in the `sandbox` section; by default HOME is cleared when the sandbox exits. The owner can change this per component in the Dashboard. See [Component sandbox](docs/component-sandbox.md).
+
 ### Changed
 
+- Agent sessions route commands declared by installed components through `zylos component exec`. In Host mode, direct invocations now resolve relative paths from `~/zylos/workspace/share/<component>/`.
+- If two components provide the same command name, upgrade both together. During a mixed-version upgrade or rollback, a component without a declaration can have its direct calls routed to the other component. Once both declare the name, direct calls print the choices. Scripts and scheduled jobs whose PATH finds that entry must use `zylos component exec <component> -- <command>` to select a provider.
+- The entry applies through PATH. A full path to a component file or globally installed command can bypass it.
 - Dashboard has a new look: the top bar, colours, buttons and switches change on every page, and the Overview and Conversations pages are redesigned. The Overview adds Groups, Cost today and System cards, today's hourly cost and a line showing when it last updated; run mode and account quota moved to the Host status panel. Other pages keep their layout and control sizes for now, but their text sizes change too.
+- On hosts that can run bubblewrap, a service component whose `SKILL.md` has a `sandbox` section now installs into the sandbox by default, unless it must run on the Host (see [Component sandbox](docs/component-sandbox.md) for the conditions). `zylos add` then shows the permission preview and waits for approval instead of installing directly. `--yes` accepts the permissions checked by default, and `--host` installs on the Host.
+- Automatic upgrades of Host components pause with `approval_required` when the new version requests Dashboard permissions that need the owner's approval. Upgrade the component manually to review and approve them.
+- A Core upgrade is refused with `COMPONENT_OPERATION_IN_PROGRESS` while a component mode switch or sandbox upgrade is unfinished, and mode switches are refused while Core is upgrading.
+- When Core saves values from `zylos component setup` or installation to `.env`, they now replace keys that already exist. Keys left out keep their values.
 
 ### Fixed
 
+- Custom web route ports are preserved when a component switches back from sandbox to Host mode. Components already in sandbox mode before this fix still use the default ports when switched back and need to be configured again (see [Component sandbox](docs/component-sandbox.md)).
+- Sandboxed components can receive public web requests on a custom port; see [Component sandbox](docs/component-sandbox.md) for when this applies.
+- Blocked sandbox component upgrades no longer send the owner the same alert on every retry.
+- Component services recreated during upgrades and sandbox transitions keep their existing environment and no longer pick up variables set only in the shell running the upgrade. To keep using a proxy, configure it in `.env` for sandboxed components and Host components that read `.env`. For other Host components, use the component's own proxy settings.
+  Services keep values they already inherited. To clear unwanted values, run `pm2 kill` followed by `zylos start` from a clean shell.
 - Uninstalling a component with public web access no longer warns that sandbox web routes could not be reloaded when the sandbox gateway was idle.
 - On macOS, host components can use granted Dashboard capabilities such as inference and speech, and writing component permissions no longer fails with `ENOENT`.
 - Dashboard: on phones, a run at either end of the Scheduled tasks timeline is

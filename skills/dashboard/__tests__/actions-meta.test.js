@@ -214,11 +214,38 @@ test('default model and effort reject install and restart phases before writes',
     }
     for (const [action, body] of [['switch-model', { model: phase === 'install' ? 'gpt-5.5' : 'gpt-6.1-sol-fast' }], ['switch-effort', { effort: phase === 'install' ? 'medium' : 'low' }]]) {
       const result = await handleAction(action, body, config);
-      assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
-      assert.deepEqual(result.error.persisted, []);
+      assert.deepEqual(result, { ok: false, error: {
+        code: 'UPGRADE_IN_PROGRESS', persisted: [], phase,
+        message: phase === 'install' ? 'Core upgrade is installing. Retry after it finishes.'
+          : 'Core upgrade is waiting for 1 session(s) to restart. Retry after it finishes.',
+        ...(phase === 'restart' && { waiting: 1 }),
+      } });
     }
     assert.equal(fs.existsSync(path.join(zylosDir, '.codex/config.toml')), false);
   }
+});
+
+test('Dashboard runtime action preserves the CLI upgrade block envelope', async t => {
+  const { handleCoreAction } = await import('../src/lib/core-actions.js');
+  const { executeRuntimeSwitch } = await import('../../../cli/commands/runtime.js');
+  const { assertNoUpgrade } = await import('../../../cli/lib/upgrade-block.js');
+  const { upgradeRestartState } = await import('../../../test/helpers/upgrade-restart-state.js');
+  const zylosDir = makeZylosDir();
+  t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
+  upgradeRestartState(zylosDir);
+  const result = await handleCoreAction('switch-runtime', { runtime: 'codex' }, { zylosDir }, {
+    runtimeFor: () => ({ identity: { findExecutable: () => '/fixture/codex' } }),
+    run(file, args) {
+      assert.equal(file, 'zylos');
+      assert.deepEqual(args, ['runtime', 'codex', '--json']);
+      return executeRuntimeSwitch('codex', ['--json'], { guard: () => assertNoUpgrade({ zylosDir }) });
+    },
+  });
+  assert.deepEqual(result, { ok: false, error: {
+    code: 'UPGRADE_IN_PROGRESS',
+    message: 'Core upgrade is waiting for 2 session(s) to restart. Retry after it finishes.',
+    persisted: [], phase: 'restart', waiting: 2,
+  }, messageKey: null, messageParams: { value: 'codex' } });
 });
 
 test('default model and effort recheck before any persistence', async t => {

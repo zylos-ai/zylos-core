@@ -9,7 +9,7 @@ import { normalizeHookMessage, validateHookOutput } from './c4-content-schema.js
 
 const { readHookMetadata, readComponentHook } = await loadCoreModule('component-hook-declarations.js');
 const { authorizeComponentHook } = await loadCoreModule('component-hook-approvals.js');
-const { assertComponentAdmission, upgradeInProgress, UPGRADE_BLOCKED_EXIT } = await loadCoreModule('sandbox/admission.js');
+const { assertTransactionAdmission, upgradeInProgress, UPGRADE_BLOCKED_EXIT } = await loadCoreModule('sandbox/admission.js');
 const { zylosRoot } = await loadCoreModule('session-group-paths.js');
 
 export function readChannelHookMetadata(channel, { skillsDir } = {}) {
@@ -78,7 +78,7 @@ async function existingContext(channel, env, group) {
 export async function runBeforeSendHook(request, content, { skillsDir, env = process.env, run = runHookProcess,
   group = env.ZYLOS_SESSION_GROUP, bundledDashboard = false } = {}) {
   const root = zylosRoot(env);
-  assertComponentAdmission(root, request.channel);
+  assertTransactionAdmission(root, request.channel);
   const declaration = readBeforeSendHook(request.channel, { skillsDir });
   const approval = declaration && authorizeComponentHook(root, declaration, group);
   if (!approval && !bundledDashboard) return null;

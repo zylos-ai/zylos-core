@@ -89,6 +89,11 @@ async function main() {
     return;
   }
 
+  if (command === 'component' && args[1] === 'exec') {
+    await commands.component(args.slice(1));
+    return;
+  }
+
   if (commands[command]) {
     const commandArgs = args.slice(1);
     if (commandArgs.some(arg => arg === '--help' || arg === '-h')) {
@@ -209,6 +214,8 @@ Component Management:
                       --yes/-y  Skip confirmation prompts
   info <name>         Show component details (--json)
   provider list|default  List providers or set the default for stt or tts
+  component exec <name> -- <command> [args...]  Run a component command
+  component setup <name> [--json]  Run setup hooks for an installed component
   component access <name> show|grant|revoke  Manage Dashboard permissions (owner request only)
   upgrade <name|git-url|local-path>  Upgrade a component
   upgrade --all       Upgrade all components

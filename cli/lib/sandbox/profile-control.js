@@ -5,19 +5,21 @@ import { lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { assertComponentAdmission, withComponentAdmission } from './admission.js';
 import { detectConfigLockCapability, updateConfigWithLock } from '../config-lock.js';
+import { assertNoUpgrade } from '../upgrade-block.js';
 import { previewComponentProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { componentProfilePath, loadPolicy } from './policy.js';
 import { reloadSandboxGateway } from './gateway-client.js';
-import { componentPm2Environment, readPm2List, restartFromEcosystem } from '../pm2.js';
+import { componentPm2Environment, readPm2List, restartFromEcosystem, serviceEnvironmentSnapshot } from '../pm2.js';
 import { parseSkillMd } from '../skill.js';
+import { commandEntryError, rebuildCommandEntries } from '../bin-entries.js';
 import { componentSkillDirectory } from '../components.js';
 import { applyCaddyRoutes } from '../caddy.js';
 import { ensurePrivateDirectory as ensurePrivateDirectorySync } from './run-record.js';
 import { defaultProfile, validIdentifier } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
-export function reconcilePublicWebRoutes(root, name) {
+export function reconcilePublicWebRoutes(root, name, operationId) {
   return withComponentAdmission(root, name, () => {
-    assertComponentAdmission(root, name);
+    assertComponentAdmission(root, name, undefined, { operationId });
     let installed;
     try { installed = JSON.parse(readFileSync(path.join(root, '.zylos/components.json'), 'utf8')); }
     catch (error) {
@@ -79,12 +81,17 @@ async function restartOnlineComponent(root, name, pm2) {
   const service = parseSkillMd(dir)?.frontmatter.lifecycle?.service;
   if (!service?.entry || (service.type && service.type !== 'pm2')) return;
   const serviceName = service.name || 'zylos-' + name;
-  if (!pm2.readPm2List().some(row => row.name === serviceName && row.pm2_env?.status === 'online')) return;
+  const list = pm2.readPm2List();
+  if (!list.some(row => row.name === serviceName && row.pm2_env?.status === 'online')) return;
+  const snapshot = serviceEnvironmentSnapshot(list, serviceName);
   pm2.restartFromEcosystem([serviceName], {
     ecosystemPath: path.join(root, 'pm2/ecosystem.config.cjs'),
     replace: true,
     save: true,
     env: componentPm2Environment({ ...process.env, ZYLOS_DIR: root }),
+    overrides: { ZYLOS_DIR: root },
+    snapshots: new Map([[serviceName, snapshot]]),
+    host: true,
   });
 }
 
@@ -115,6 +122,7 @@ export async function updateSandboxProfile(root, name, changes, {
 } = {}) {
   validateSandboxName(name);
   assertComponentAdmission(root, name);
+  assertNoUpgrade({ zylosDir: root });
   const file = componentProfilePath(root, name);
   for (const dir of ['sandbox', 'sandbox/profiles', 'sandbox/profiles/components']) {
     await ensurePrivateDirectory(path.join(root, dir));
@@ -123,6 +131,7 @@ export async function updateSandboxProfile(root, name, changes, {
   if (!capability) throw new Error('Sandbox profile write lock is unavailable');
   withComponentAdmission(root, name, () => {
     assertComponentAdmission(root, name);
+    assertNoUpgrade({ zylosDir: root });
     let existing;
     let defaults;
     try { existing = readComponentProfile(root, name); }
@@ -175,5 +184,10 @@ export async function updateSandboxProfile(root, name, changes, {
     await restartOnlineComponent(root, name, pm2);
     if (!saved.enabled) await stopIfIdle(root);
   }
-  return { profile: saved, ...result, ...(caddy && { caddy }) };
+  let entryError;
+  if (Object.hasOwn(changes, 'enabled')) {
+    try { rebuildCommandEntries(root); }
+    catch (error) { entryError = commandEntryError(error); }
+  }
+  return { profile: saved, ...result, ...(caddy && { caddy }), ...(entryError && { commandEntryError: entryError }) };
 }

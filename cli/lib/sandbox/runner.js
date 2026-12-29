@@ -11,20 +11,20 @@ import { parse as parseDotenv } from 'dotenv';
 import { ZYLOS_DIR, readZylosConfigOrThrow } from '../config.js';
 import { readEnvFile } from '../env.js';
 import { parseSkillMd } from '../skill.js';
-import { selectPublicWebRoutes } from '../caddy.js';
+import { resolvePublicWebSelection } from '../caddy.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { hashComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
-import { assertComponentAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS, withComponentAdmission } from './admission.js';
+import { assertTransactionAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS, withComponentAdmission } from './admission.js';
 import { stagingProfileHash } from './staging.js';
 import { namespaceArgs, probeSandboxSupport } from './probe.js';
 import { componentMountArgs, sandboxComponentCodeDirectory } from './mounts.js';
 import { sandboxGatewayRequest } from './gateway.js';
-import { ingressBindName, ingressSocketName, prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, socketNames, writeSandboxRun } from './run-record.js';
+import { execBindName, execSocketName, ingressBindName, ingressSocketName, prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, socketNames, writeSandboxRun } from './run-record.js';
 
 const runner = fileURLToPath(import.meta.url);
 
 export function componentHookProcess(root, { component, directory, entry, legacy }) {
-  assertComponentAdmission(root, component);
+  assertTransactionAdmission(root, component);
   let profile;
   try {
     profile = readComponentProfile(root, component);
@@ -53,15 +53,19 @@ function fail(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-export async function bindIngressSocket(directory) {
-  const temporary = path.join(directory, ingressBindName);
+export function bindIngressSocket(directory) {
+  return bindRunSocket(directory, ingressBindName, ingressSocketName);
+}
+
+async function bindRunSocket(directory, bindName, socketName) {
+  const temporary = path.join(directory, bindName);
   const listener = createServer(socket => socket.destroy());
   listener.listen(temporary);
   try {
     await once(listener, 'listening');
     fs.chmodSync(temporary, 0o600);
     // libuv unlinks the original bind path when the parent closes its handle.
-    fs.renameSync(temporary, path.join(directory, ingressSocketName));
+    fs.renameSync(temporary, path.join(directory, socketName));
     return { fd: listener._handle.fd, close: () => listener.close() };
   } catch (error) {
     listener.close();
@@ -69,8 +73,8 @@ export async function bindIngressSocket(directory) {
   }
 }
 
-export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, opId, hook, command, args = [] }, { stdio = 'inherit' } = {}) {
-  const options = JSON.stringify({ root, name, id, staging, opId, hook, command, args });
+export function spawnComponentSandbox({ root = ZYLOS_DIR, name, id = randomUUID(), staging, stagingDomains, opId, hook, role, command, args = [] }, { stdio = 'inherit' } = {}) {
+  const options = JSON.stringify({ root, name, id, staging, stagingDomains, opId, hook, role, command, args });
   return spawn(process.execPath, [runner, options], { detached: true, stdio });
 }
 
@@ -185,19 +189,25 @@ export function classifySandboxExit(name, { code, signal, stopped }) {
   return { exitCode, stderr: `Component ${name} exited with status ${code ?? signal}` };
 }
 
-export async function runComponentSandbox({ root, name, id, staging, opId, hook, command, args = [] }, {
+export async function runComponentSandbox({ root, name, id, staging, stagingDomains = [], opId, hook, role = staging || hook ? 'helper' : 'service', command, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
 } = {}) {
+  if (role !== 'service' && role !== 'helper') throw new Error('Invalid sandbox run role');
   let record, child, closed;
   let admissionAttempted = false;
   let completed = false;
   let startupCancelled = false;
-  let parentWatch;
+  let parentWatch, stopTimer, stopPipe;
   const stop = new AbortController();
   const stopRunner = () => {
+    if (stop.signal.aborted) return;
     stop.abort(new Error('Sandbox runner stopped'));
-    child?.kill('SIGKILL');
+    if (stopPipe) {
+      stopPipe.end('S');
+      stopTimer = setTimeout(() => child.kill('SIGKILL'), 5000);
+      stopTimer.unref();
+    } else child?.kill('SIGKILL');
   };
   const stopped = once(stop.signal, 'abort').then(() => { throw stop.signal.reason; });
   stopped.catch(() => {});
@@ -207,7 +217,7 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
     root = path.resolve(root);
     validateSandboxName(name);
     validateSandboxName(id);
-    if (!staging) assertComponentAdmission(root, name, opId, { id });
+    if (!staging) assertTransactionAdmission(root, name, opId, { id });
     const support = probe();
     if (!support.ok) throw fail(support.code, support.stderr || 'Component sandbox support unavailable');
     if (hook) {
@@ -232,7 +242,7 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
     parentWatch.unref();
     if (runnerStat.pgid !== process.pid) throw new Error('Sandbox wrapper must be a process group leader');
     const admit = () => {
-      const upgrade = staging ? undefined : assertComponentAdmission(root, name, opId, { id });
+      const upgrade = staging ? undefined : assertTransactionAdmission(root, name, opId, { id });
       const profile = staging ? { name } : readComponentProfile(root, name);
       if (!staging && !profile.enabled) throw fail('SANDBOX_PROFILE_DISABLED', 'Component sandbox profile is disabled');
       const socketDir = prepareSandboxSocketDir(root, id);
@@ -241,16 +251,16 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
         const codeDirectory = staging ? undefined : sandboxComponentCodeDirectory(root, name, stagedCode);
         const mounts = componentMountArgs(root, profile, socketDir, { staging, hook, codeDirectory });
         const env = projectedEnvironment(root, profile, { staging, hook });
-        const routes = !staging && !hook && profile.publicWeb?.enabled
+        const routes = role === 'service' && !staging && !hook && profile.publicWeb?.enabled
           ? parseSkillMd(codeDirectory)?.frontmatter?.http_routes : undefined;
-        const { port } = selectPublicWebRoutes(name, Array.isArray(routes) ? routes : [], profile);
+        const { port } = resolvePublicWebSelection(root, name, Array.isArray(routes) ? routes : [], profile);
         const admitted = {
-          id, state: 'admitted', kind: 'component', target: 'component:' + name,
+          id, state: 'admitted', kind: 'component', target: 'component:' + name, role,
           bootId: readBootId(), pgid: process.pid, runnerPid: process.pid, runnerPidStartTime: runnerStat.startTime,
           childPid: null, childPidStartTime: null, innerPid: null, innerPidStartTime: null,
-          socketDir, profileHash: staging ? stagingProfileHash(root, staging) : hashComponentProfile(profile),
+          socketDir, profileHash: staging ? stagingProfileHash(root, staging, undefined, stagingDomains) : hashComponentProfile(profile),
           startedAt: new Date().toISOString(), lastError: null,
-          ...(opId ? { opId } : {}), ...(staging ? { staging } : {}),
+          ...(opId ? { opId } : {}), ...(staging ? { staging, stagingDomains } : {}),
           ...(port && { publicWebRoutes: profile.publicWeb.routes }),
         };
         writeSandboxRun(root, admitted, { create: true });
@@ -271,9 +281,12 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
     }
 
     const ready = await readyPipe(socketDir);
-    let ingress;
+    let ingress, listener;
     try {
       if (port) ingress = await bindIngressSocket(socketDir);
+      if (role === 'service' && opId === undefined && !staging && !hook) {
+        listener = await bindRunSocket(socketDir, execBindName, execSocketName);
+      }
       stop.signal.throwIfAborted();
       child = spawn(support.executable, [
         ...namespaceArgs, ...mounts, '--info-fd', '3',
@@ -283,13 +296,15 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
         '--remount-ro', '/',
         '--', '/zylos/runtime/bin/node', '/zylos/entry.mjs', command, ...args,
       ], { env: { LC_ALL: 'C' }, stdio: ['inherit', 'inherit', 'inherit', 'pipe', ready.writer, 'pipe', 'pipe', 'pipe',
-        ...(ingress ? [ingress.fd] : [])] });
+        ...(listener ? [ingress?.fd ?? 'ignore', listener.fd, 'pipe'] : ingress ? [ingress.fd] : [])] });
       closed = waitForSandboxChild(child);
+      child.stdio[10]?.on('error', () => {});
     } catch (error) {
       ready.stream.destroy();
       throw error;
     } finally {
       ingress?.close();
+      listener?.close();
       fs.closeSync(ready.writer);
     }
     const timeout = AbortSignal.timeout(startupTimeout);
@@ -327,6 +342,7 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
       record.state = 'running';
       writeSandboxRun(root, record);
       await feed(child.stdio[6], 'A');
+      stopPipe = child.stdio[10];
     } finally {
       ready.stream.destroy();
     }
@@ -359,6 +375,7 @@ export async function runComponentSandbox({ root, name, id, staging, opId, hook,
       catch (error) { console.error('Could not release sandbox gateway admission:', error.message); }
     }
     clearInterval(parentWatch);
+    clearTimeout(stopTimer);
     process.off('SIGTERM', stopRunner);
     process.off('SIGINT', stopRunner);
   }

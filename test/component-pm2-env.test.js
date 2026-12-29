@@ -133,3 +133,43 @@ test('Core gives every host component app its component identity and Core servic
     generated: 'generated', custom: 'custom', 'custom-worker': 'custom', 'custom-shell': 'custom',
   });
 });
+
+test('Core classifies only component services from the deployed ecosystem template', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'component-pm2-classify-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const components = {};
+  for (const name of ['host', 'sandboxed']) {
+    const skillDir = path.join(root, name);
+    fs.mkdirSync(skillDir);
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'),
+      `---\nlifecycle:\n  service:\n    name: ${name}-service\n    entry: service.js\n---\n`);
+    components[name] = { skillDir };
+  }
+  for (const directory of ['.zylos', 'bin', 'http', 'sandbox/profiles/components']) {
+    fs.mkdirSync(path.join(root, directory), { recursive: true });
+  }
+  fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify(components));
+  fs.writeFileSync(path.join(root, 'bin/caddy'), '');
+  fs.writeFileSync(path.join(root, 'http/Caddyfile'), '');
+  // An unreadable profile selects the sandbox runner without starting a sandbox.
+  fs.writeFileSync(path.join(root, 'sandbox/profiles/components/sandboxed.json'), '{invalid');
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { createRequire } from 'node:module';
+    import { componentServiceNames } from './cli/lib/pm2.js';
+    const require = createRequire(import.meta.url);
+    const template = require.resolve('./templates/pm2/ecosystem.config.cjs');
+    const names = componentServiceNames(template);
+    const apps = require(template).apps.map(app => app.name);
+    process.stdout.write(JSON.stringify({ names, apps }));
+  `], {
+    cwd: new URL('../', import.meta.url),
+    env: { ...process.env, ZYLOS_DIR: root, ZYLOS_SANDBOX_GATEWAY: '1' },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  const { names, apps } = JSON.parse(output);
+  assert.deepEqual(names.sort(), ['host-service', 'sandboxed-service']);
+  assert.deepEqual(apps.filter(name => !names.includes(name)).sort(), [
+    'activity-monitor', 'c4-dispatcher', 'caddy', 'sandbox-gateway', 'scheduler', 'zylos-dashboard',
+  ]);
+});

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { readUpgradeBlock, assertNoUpgrade } from '../upgrade-block.js';
+import { upgradeRestartState } from '../../../test/helpers/upgrade-restart-state.js';
 import { submitGroupStart } from '../group-start.js';
 import { RestartRequestStore } from '../../../skills/activity-monitor/scripts/restart-request-store.js';
 
@@ -74,8 +75,12 @@ test('global runtime and binary updates are rejected before adapter work', async
     }
     for (const execute of [executeRuntimeSwitch, executeRuntimeUpgrade]) {
       const result = await execute('codex', ['--yes'], deps);
-      assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
-      assert.deepEqual(result.error.persisted, []);
+      assert.deepEqual(result, { ok: false, error: {
+        code: 'UPGRADE_IN_PROGRESS', persisted: [], phase,
+        message: phase === 'install' ? 'Core upgrade is installing. Retry after it finishes.'
+          : 'Core upgrade is waiting for 1 session(s) to restart. Retry after it finishes.',
+        ...(phase === 'restart' && { waiting: 1 }),
+      } });
     }
   }
 });
@@ -119,8 +124,27 @@ test('group runtime set checks before looking up or installing the runtime', asy
     io: { stdout: { write: text => { result = JSON.parse(text); } } },
   });
   assert.equal(code, 1);
-  assert.equal(result.error.phase, 'install');
-  assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
+  assert.deepEqual(result, { ok: false, error: {
+    code: 'UPGRADE_IN_PROGRESS', message: 'Core upgrade is installing. Retry after it finishes.',
+    persisted: [], phase: 'install',
+  } });
+});
+
+test('group model CLI reports the full JSON when Core restarts are pending', async t => {
+  const { groupCommand } = await import('../../commands/group.js');
+  const clear = upgradeRestartState(process.env.ZYLOS_DIR);
+  const previousExitCode = process.exitCode;
+  t.after(() => { clear(); process.exitCode = previousExitCode; });
+  let result;
+  await groupCommand(['model', 'set', '--group', 'chat:a', '--runtime', 'codex', '--model', 'gpt-5.5', '--json'], {
+    io: { stdout: { write: text => { result = JSON.parse(text); } } },
+  });
+  assert.equal(process.exitCode, 1);
+  assert.deepEqual(result, { ok: false, error: {
+    code: 'UPGRADE_IN_PROGRESS',
+    message: 'Core upgrade is waiting for 2 session(s) to restart. Retry after it finishes.',
+    persisted: [], phase: 'restart', waiting: 2,
+  } });
 });
 
 test('group config checks again after observation and before the store write', async () => {
