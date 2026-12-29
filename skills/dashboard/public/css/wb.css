@@ -1650,14 +1650,14 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .wb-cred-table { min-width: 520px; }
 /* Name, then type · address · key under it; the name cell takes only the width the other cells leave (max-width: 0 keeps a long
    name from widening the table), a long name ends in an ellipsis, the facts line wraps, the other cells stay on one line. */
-.wb-ktable.wb-cred-table td:first-child { width: 100%; min-width: 12em; max-width: 0; white-space: normal; }
+.wb-ktable.wb-cred-table td:first-child { width: 100%; min-width: 10em; max-width: 0; white-space: normal; }
 .wb-ktable.wb-cred-table td:first-child b { max-width: 100%; white-space: nowrap; }
 .wb-cred-table td:first-child .wb-default-badge { min-height: 20px; margin-left: 6px; vertical-align: middle; }
 .wb-cred-facts { margin-top: 2px; color: var(--text-muted); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 .wb-cred-key { font-family: "JetBrains Mono", ui-monospace, monospace; }
 .wb-ktable.wb-cred-table td.wb-cred-quota, .wb-ktable.wb-cred-table td.wb-cred-acts { white-space: nowrap; }
-.wb-ktable.wb-cred-table td.wb-cred-state { min-width: 6em; white-space: normal; }
-.wb-ktable.wb-cred-table td.wb-cred-users { min-width: 8em; white-space: normal; }
+.wb-ktable.wb-cred-table td.wb-cred-state { min-width: 9em; white-space: normal; }
+.wb-ktable.wb-cred-table td.wb-cred-users { min-width: 9em; white-space: normal; }
 .wb-modal.wb-cred-dialog { width: min(480px, 100%); max-height: min(86dvh, 720px); overflow-y: auto; }
 .wb-cred-form { display: flex; flex-direction: column; gap: 12px; }
 .wb-cred-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
