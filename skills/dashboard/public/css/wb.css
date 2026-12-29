@@ -1947,6 +1947,8 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   .wb-ktable.wb-cred-table td:first-child, .wb-cred-table td.wb-cred-acts { grid-column: 1 / -1; }
   .wb-ktable.wb-cred-table td:first-child b { max-width: calc(100% - 5em); }
   .wb-cred-table td.wb-cred-users { color: var(--text-muted); text-align: right; }
+  /* State and use share a line; a long state wraps in its own column instead of running into the use count. */
+  .wb-ktable.wb-cred-table td.wb-cred-state { white-space: normal; overflow-wrap: anywhere; }
   .wb-cred-table td.wb-cred-acts:not(:has(button)) { display: none; }
   .wb-page-h.agent-fleet-head { align-items: flex-start; }
 }
