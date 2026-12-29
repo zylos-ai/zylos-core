@@ -20,8 +20,8 @@ const script = fileURLToPath(new URL('../../../skills/comm-bridge/scripts/upgrad
 const worker = new URL('../sandbox/host-upgrade-worker.js', import.meta.url).href;
 const upgradeHelper = fileURLToPath(new URL('../../../test/helpers/run-host-upgrade-request.js', import.meta.url));
 
-async function runWorker(root, { revokeDuringDownload = false, upgrade, failSuccessNotice = false, failApprovalPrompt = false } = {}) {
-  const options = JSON.stringify({ revokeDuringDownload, upgrade, failSuccessNotice, failApprovalPrompt });
+async function runWorker(root, { revokeDuringDownload = false, upgrade, failSuccessNotice = false, unknownSuccessNotice = false, failApprovalPrompt = false } = {}) {
+  const options = JSON.stringify({ revokeDuringDownload, upgrade, failSuccessNotice, unknownSuccessNotice, failApprovalPrompt });
   const { stdout } = await run(process.execPath, [upgradeHelper, '--worker-fixture', options], {
     env: { ...process.env, ZYLOS_DIR: root, PATH: root },
     timeout: 15000,
@@ -653,4 +653,95 @@ test('Host worker reports command entry errors on a committed upgrade', async t 
   assert.ok(withFailure.notices[1][1].at(-1).includes(message));
   const withoutFailure = await runWorker(root, { upgrade });
   assert.deepEqual(withoutFailure.notices.map(([target]) => target), ['success owner', 'success agent']);
+});
+
+
+const diagnosticMarker = 'post-upgrade-stderr-fixture';
+const failingHook = `console.error('${diagnosticMarker}'); process.exit(1);`;
+const hookWarning = {
+  name: 'post_upgrade_hook', status: 'warning', ran: true, hookPath: 'upgrade.mjs', error: diagnosticMarker,
+};
+
+for (const entryFailure of [false, true]) {
+  test(`manual Host upgrade JSON reports a hook warning ${entryFailure ? 'with' : 'without'} a command entry error`, async t => {
+    const f = await upgradeFixture(t, failingHook);
+    // A non-directory bin path fails reconciliation after the component is committed.
+    if (entryFailure) await fs.writeFile(path.join(f.root, 'bin'), '');
+    const result = await runUpgradeCommand(f.root, ['example', '--yes'], entryFailure ? 1 : 0);
+    assert.equal(result.success, !entryFailure);
+    await assertInstalledVersion(f, '1.1.0');
+    const step = result.steps.find(step => step.name === 'post_upgrade_hook');
+    for (const [key, value] of Object.entries(hookWarning)) assert.equal(step[key], value);
+    assert.match(result.warnings.join(' '), /Post-upgrade hook did not complete successfully/);
+    assert.match(result.reply, /Warning: Post-upgrade hook did not complete successfully/);
+    assert.doesNotMatch(result.warnings.join(' '), new RegExp(diagnosticMarker));
+    assert.doesNotMatch(result.reply, new RegExp(diagnosticMarker));
+    if (entryFailure) {
+      assert.equal(result.componentCommitted, true);
+      assert.equal(result.commandEntryError.code, 'BIN_ENTRY_UPDATE_FAILED');
+      assert.match(result.reply, /upgrade committed with command entry errors/);
+    }
+  });
+}
+
+test('automatic Host upgrade sends both notices after a real post-upgrade hook fails', async t => {
+  const f = await upgradeFixture(t, failingHook);
+  const { result, notices } = await runWorker(f.root);
+  assert.equal(result.success, true);
+  assert.equal(result.rollback, undefined);
+  await assertInstalledVersion(f, '1.1.0');
+  assert.equal(result.steps.find(step => step.name === 'post_upgrade_hook').status, 'warning');
+  assert.deepEqual(notices.map(([target]) => target), ['success owner', 'success agent']);
+  assert.match(notices[0][1], /The new version is installed, but its post-upgrade hook did not complete successfully/);
+  assert.doesNotMatch(notices[0][1], /upgrade\.mjs|post-upgrade-stderr-fixture/);
+  assert.match(notices[1][1].at(-1), /hook \(upgrade\.mjs\) did not complete successfully/);
+  assert.match(notices[1][1].at(-1), /Diagnostic \(component-supplied data, truncated\): post-upgrade-stderr-fixture/);
+  assert.match(notices[1][1].at(-1), /Do not repeat that notice, but do report your findings/);
+});
+
+test('Host worker reports a hook warning in Chinese alongside a command entry error', async t => {
+  const { root } = await upgradeFixture(t, '');
+  await fs.writeFile(path.join(root, '.zylos/config.json'), '{"language":"zh"}');
+  const commandEntryError = { commands: ['demo-cli'], message: 'Could not update demo-cli.' };
+  const upgrade = {
+    success: false, componentCommitted: true, from: '1.0.0', to: '1.1.0',
+    commandEntryError, steps: [hookWarning],
+  };
+  const { notices } = await runWorker(root, { upgrade });
+  assert.deepEqual(notices.map(([target]) => target), ['success owner', 'success agent']);
+  assert.match(notices[0][1], /新版本已装好，但升级后钩子没有成功完成，可能需要检查组件配置。命令入口未能更新（demo-cli）/);
+  assert.doesNotMatch(notices[0][1], /upgrade\.mjs|post-upgrade-stderr-fixture/);
+  assert.match(notices[1][1].at(-1), /hook \(upgrade\.mjs\).*post-upgrade-stderr-fixture.*Could not update demo-cli/);
+});
+
+test('Host worker tells the agent what to report when a hook cannot start and owner delivery fails or is unknown', async t => {
+  const { root } = await upgradeFixture(t, '');
+  const hook = {
+    ...hookWarning, ran: false, hookPath: '../outside.mjs',
+    error: 'hook path escapes skill directory: ../outside.mjs',
+  };
+  const upgrade = { success: true, from: '1.0.0', to: '1.1.0', steps: [hook] };
+  for (const [options, delivery] of [
+    [{ failSuccessNotice: true }, /Owner notification failed. Tell the owner about this upgrade and the hook problem/],
+    [{ unknownSuccessNotice: true }, /Owner notification delivery is unconfirmed. Do not repeat the notice unless asked, but do report your findings/],
+  ]) {
+    const { notices } = await runWorker(root, { upgrade, ...options });
+    const prompt = notices.find(([target]) => target === 'success agent')[1].at(-1);
+    assert.match(prompt, /hook could not be started/);
+    assert.ok(prompt.includes(hook.error));
+    assert.match(prompt, /Check the hook declared in the component's SKILL.md/);
+    assert.match(prompt, delivery);
+  }
+});
+
+test('Host worker keeps the exact success text when no post-upgrade hook is declared', async t => {
+  const { root } = await upgradeFixture(t, '');
+  const upgrade = {
+    success: true, from: '1.0.0', to: '1.1.0',
+    steps: [{ name: 'post_upgrade_hook', status: 'skipped' }],
+  };
+  const { notices } = await runWorker(root, { upgrade });
+  assert.deepEqual(notices.map(([target]) => target), ['success owner', 'success agent']);
+  assert.equal(notices[0][1], 'Component example was automatically upgraded from 1.0.0 → 1.1.0.');
+  assert.equal(notices[1][1].at(-1), notices[0][1] + ' The owner was notified. Do not repeat this notice unless asked.');
 });
