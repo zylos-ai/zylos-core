@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { stripVTControlCharacters } from 'node:util';
 import { generateManifest, saveManifest } from '../cli/lib/manifest.js';
 
 async function runChild(command, args, options) {
@@ -107,7 +108,8 @@ function selfPreviewFixture(t, { targetSkills = true } = {}) {
 }
 
 function modificationLines(text) {
-  return text.split(/\r?\n/).map(line => line.trim()).filter(line => /^[MA] /.test(line)).sort();
+  return stripVTControlCharacters(text).split(/\r?\n/)
+    .map(line => line.trim()).filter(line => /^[MA] /.test(line)).sort();
 }
 
 function assertSelfCheck(result, skills) {
