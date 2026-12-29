@@ -19,7 +19,7 @@ const covers = (parent, child) => child === parent || child.startsWith(parent ==
 export const overlaps = (a, b) => covers(a, b) || covers(b, a);
 
 const CONTROL_DIRECTORIES = [
-  '.zylos/credentials', 'activity-monitor', 'comm-bridge', 'components/dashboard', 'sandbox', 'scheduler', 'sock', 'web-console',
+  'activity-monitor', 'comm-bridge', 'components/dashboard', 'sandbox', 'scheduler', 'sock', 'web-console',
 ];
 const PACKAGE_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
@@ -57,7 +57,7 @@ export function validateMountPath(file, { root, writable = false } = {}) {
   if (protectedPaths.some(overlapsProtectedPath)) mountError(file, 'overlaps a control-plane path');
 
   const credentialPaths = [
-    ...(root ? [path.resolve(root, '.env')] : []),
+    ...(root ? [path.resolve(root, '.env'), path.resolve(root, '.zylos/credentials')] : []),
     ...runtimeProtectedPaths(root),
   ];
   if (credentialPaths.some(overlapsProtectedPath)) {
