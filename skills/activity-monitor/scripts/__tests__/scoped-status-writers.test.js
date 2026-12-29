@@ -24,3 +24,38 @@ test('writer preserves native payload; rejects wrong run, unknown version and st
  value.zylos.v=1;value.zylos.capturedAt=now-1001;fs.writeFileSync(file,JSON.stringify(value));assert.equal(read().reason,'stale');
 });
 
+
+test('quota writers stamp the producing run and preserve builtin bytes', async t => {
+  const { handleHookActivity } = await import('../hook-activity.js');
+  const { env, runDir } = fixture(t);
+  const raw = { session_id: 's', rate_limits: { seven_day: { used_percentage: 23 } } };
+  const statusFile = path.join(runDir, 'statusline.json');
+  const eventFile = path.join(runDir, 'events.jsonl');
+  const onStart = { hook_event_name: 'SessionStart', session_id: 's' };
+  const config = { runtime: 'claude' };
+  const builtin = { ...env, ZYLOS_MODEL_CONFIG: JSON.stringify(config) };
+  await publishContextSample(raw, { env: builtin, now: 123 });
+  assert.equal(fs.readFileSync(statusFile, 'utf8'), JSON.stringify({
+    ...raw, zylos: { v: 1, runId: 'r', sessionGroup: 'origin', capturedAt: 123 },
+  }));
+  await handleHookActivity(onStart, { env: builtin, nowMs: 123 });
+  assert.equal(fs.readFileSync(eventFile, 'utf8'), JSON.stringify({
+    v: 1, ts: 123, event: 'session_start', runtime: 'claude', session_group: 'origin', run_id: 'r', session_id: 's',
+  }) + '\n');
+  const credential = 'fixture00001';
+  const custom = { ...env, ZYLOS_MODEL_CONFIG: JSON.stringify({ ...config, credential }) };
+  await publishContextSample(raw, { env: custom, now: 123 });
+  const { zylos } = JSON.parse(fs.readFileSync(statusFile, 'utf8'));
+  assert.equal(zylos.credential, credential);
+  assert.equal(zylos.runId, 'r');
+  await handleHookActivity(onStart, { env: custom, nowMs: 123 });
+  const row = JSON.parse(fs.readFileSync(eventFile, 'utf8').trimEnd().split('\n').at(-1));
+  assert.equal(row.credential, credential);
+  assert.equal(row.run_id, 'r');
+  const prompt = await handleHookActivity({ ...onStart, hook_event_name: 'UserPromptSubmit' }, { env: custom });
+  assert.equal(Object.hasOwn(prompt, 'credential'), false);
+  for (const invalid of [undefined, '', '{', '[]', '{}']) {
+    const result = await publishContextSample(raw, { env: { ...env, ZYLOS_MODEL_CONFIG: invalid }, now: 123 });
+    assert.equal(result.zylos.credential, null);
+  }
+});
