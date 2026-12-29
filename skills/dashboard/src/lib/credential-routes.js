@@ -2,6 +2,7 @@ import { CREDENTIAL_ID as ID, CREDENTIAL_ROUTES, normalizePath } from '../../pub
 import { hasPermission, scopeRefusal } from './api-key-scope.js';
 import { isSameOriginRequest } from './request-origin.js';
 import { readJsonBody, sendJson } from './http.js';
+import { listErrorBody, listFailure } from './list-query.js';
 
 /*
  * Engine credential routes. Nothing a caller submits as a secret, and nothing the credential module says in free text,
@@ -169,6 +170,12 @@ export async function handleCredentialRoutes(req, res, url, { auth, credentials,
   const permission = route.name === 'list' ? 'instance.read' : 'instance.settings';
   if (!hasPermission(context.scope, permission) && !(permission === 'instance.read' && context.scope === 'read')) {
     sendJson(res, 403, scopeRefusal(context.scope, permission)); return true;
+  }
+  // The list takes no parameters; a parameter is refused rather than ignored (list API standard rule 2.5).
+  const param = route.name === 'list' ? [...url.searchParams.keys()][0] : undefined;
+  if (param !== undefined) {
+    sendJson(res, 400, listErrorBody(listFailure(400, 'invalid_parameter', 'The credential list takes no parameters', param)));
+    return true;
   }
   if (route.name !== 'list' && context.kind === 'cookie' && !isSameOriginRequest(req)) {
     sendJson(res, 403, { error: 'same_origin_required' }); return true;

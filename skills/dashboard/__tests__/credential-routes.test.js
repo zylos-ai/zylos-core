@@ -244,6 +244,9 @@ test('requests outside the accepted shape are refused before the module is calle
   const large = await f.request(ROUTES.add, { body: { ...ROUTES.add.body, secret: `${SUBMIT}${'x'.repeat(17000)}` } });
   assert.deepEqual([large.status, large.body], [413, failure('PAYLOAD_TOO_LARGE')]);
   assertNoSentinel('responses', invalid.text, large.text, f.logs.join('\n'));
+  // The list takes no parameters and names the one it refuses (list API standard rule 2.5).
+  const query = await f.request({ method: 'GET', path: '/api/instance/credentials?runtime=claude' });
+  assert.deepEqual([query.status, query.body.error.code, query.body.error.param], [400, 'invalid_parameter', 'runtime']);
   assert.deepEqual(f.calls, []);
 });
 
