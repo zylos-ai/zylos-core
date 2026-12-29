@@ -248,8 +248,10 @@ export async function removeCredential({ id, runtime }, {
           const { usage } = await getRuntime(engine);
           if (!usage?.accountQuota || usage.accountQuota === UNSUPPORTED) continue;
           for (const file of Object.values(quotaStateFiles(usage.accountQuota, id))) {
-            try { fs.rmSync(path.join(root, 'activity-monitor', file), { force: true }); }
-            catch { console.warn('Cannot remove credential quota state: ' + file); }
+            try { fs.unlinkSync(path.join(root, 'activity-monitor', file)); }
+            catch (error) {
+              if (error.code !== 'ENOENT') console.warn('Cannot remove credential quota state: ' + file);
+            }
           }
         } catch { console.warn('Cannot load quota state filenames for ' + engine); }
       }
