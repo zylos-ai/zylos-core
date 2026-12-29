@@ -46,8 +46,10 @@ export async function repairComponentProfiles(root, {
       }
     } catch (error) {
       const reason = error.field ? `invalid field ${error.field}` : error.message;
-      const message = `Sandbox profile for ${name} needs review: ${reason}. ` +
-        `Fix sandbox/profiles/components/${file} under the instance directory before retrying profile updates.`;
+      const recovery = error.mountDenied
+        ? 'Remove the mount in Dashboard sandbox settings, save the profile, and restart the component.'
+        : `Fix sandbox/profiles/components/${file} under the instance directory before retrying profile updates.`;
+      const message = `Sandbox profile for ${name} needs review: ${reason}. ` + recovery;
       log(message);
       try { await notice(message); }
       catch { log(`Could not send sandbox profile notice for ${name}`); }
