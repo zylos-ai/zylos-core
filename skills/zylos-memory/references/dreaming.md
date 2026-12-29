@@ -93,8 +93,8 @@ the path and reason in a warning and skips both weekly steps. Diary and
 checkpoint processing continue, and the state file stays intact.
 
 Page tidy checks for duplicate pages and reviews active pages unchanged for over 30 days. After
-that review, the script archives completed and abandoned pages over 30 days
-old. Then each page over 24 KiB is condensed to fit that limit; the original is
+that review, the script archives completed and abandoned project pages and
+archived decision pages over 30 days old. Then each page over 24 KiB is condensed to fit that limit; the original is
 saved in the archive. Headers are kept as written unless they exceed 12 KiB.
 Longer headers are shortened to at most 4 KiB and retain the title, entry
 marker, Status, and Updated fields. A project page is rewritten as a short
