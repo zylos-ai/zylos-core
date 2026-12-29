@@ -9,8 +9,8 @@ test('same runtime single-flight, independent runtime advances, U suppresses cur
   const f = routerFixture(t, { poolSize: 4 });
   f.health.set('claude', { health: 'unavailable' }); f.health.set('codex', { health: 'rate_limited' });
   f.add('a'); f.add('b'); f.add('c');
-  const resolve = f.db.resolveSessionLaunchConfig;
-  f.db.resolveSessionLaunchConfig = input => input.sessionGroup === 'c' ? { runtime: 'codex', mode: 'default' } : resolve(input);
+  const resolve = f.db.readSessionLaunchConfig;
+  f.db.readSessionLaunchConfig = input => input.sessionGroup === 'c' ? { launchConfig: { runtime: 'codex', mode: 'default' }, runtimeSource: 'override' } : resolve(input);
   const hold = deferred(); const submitted = [];
   f.deps.submit = async request => { submitted.push(request); if (request.runtime === 'claude') return hold.promise;
     return { kind: 'rejected', sent: true, reply: { ...request, ok: false, code: 'probe_inflight' } }; };
@@ -61,3 +61,26 @@ for (const ready of [false, true]) {
     assert.equal(router.state.activations.has('a'), ready);
   });
 }
+
+test('failed launcher identity still allows activation and settlement', async t => {
+  for (const group of ['a', 'origin']) {
+    await t.test(group, async t => {
+      const { launcherProcess } = await import('../../../../cli/lib/launcher-process.js');
+      const f = routerFixture(t);
+      if (group === 'origin') f.add('system');
+      else { f.put('origin'); f.add(group); }
+      t.mock.method(launcherProcess, 'identity', () => null);
+
+      await f.create().initialize();
+      await f.rounds(2);
+      f.advance(5000);
+      await f.rounds(3);
+      assert.equal(calls(f, 'launch').length, 1);
+      assert.equal(calls(f, 'launch')[0][1].sessionGroup, group);
+      const [record] = f.db.listSessionRuns();
+      assert.equal(record.runId, calls(f, 'launch')[0][1].runId);
+      assert.equal(record.phase, 'settled');
+      assert.deepEqual([record.bootId, record.pid, record.startedAt], [null, null, null]);
+    });
+  }
+});

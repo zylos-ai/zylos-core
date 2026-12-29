@@ -67,7 +67,7 @@ async function deliverAlert(t, { alertTarget, channelName, endpoint, group }) {
   const db = {
     getModeTransition: () => null, listDrainFences: () => [], getDrainFence: () => null,
     listPendingSessionGroups: () => [], listPendingContinuations: () => [], listRunEndings: () => [],
-    listSlotOccupancy: () => [], pruneSlots: () => ({ deletedHeld: 0, deletedOrphans: [] }),
+    listSessionRuns: () => [], listSlotOccupancy: () => [], pruneSlots: () => ({ deletedHeld: 0, deletedOrphans: [] }),
     getLastCompletedModeTransition: () => null, getControlById: () => null,
     getOriginNeed: () => ({ inbound: { count: 0, oldestAt: null }, controls: { count: 0 } }),
     resolveSessionLaunchConfig: () => ({ runtime: 'claude', mode: 'default' }),
