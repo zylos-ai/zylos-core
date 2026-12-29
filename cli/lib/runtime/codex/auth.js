@@ -95,10 +95,13 @@ export async function checkAuth(options = {}) {
   // auth_mode = "apikey" — live HTTP probe to OpenAI API.
   // Guard against corrupted auth.json (mode set to "apikey" but key missing).
   if (!apiKey) return { status: 'failure', reason: 'apikey_mode_but_no_key' };
+  return probeCodexApiKey({ key: apiKey, endpoint: `${getCodexApiBaseUrl(env)}/models`, fetch: options.fetch });
+}
+
+export async function probeCodexApiKey({ key, endpoint, fetch: request = fetch }) {
   try {
-    const baseUrl = getCodexApiBaseUrl(env);
-    const res = await (options.fetch || fetch)(`${baseUrl}/models`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
+    const res = await request(endpoint, {
+      headers: { Authorization: `Bearer ${key}` },
       signal: AbortSignal.timeout(10_000),
     });
     if (res.status === 200) return { status: 'success', reason: 'http_probe_200' };
