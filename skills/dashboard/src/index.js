@@ -129,6 +129,7 @@ import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent 
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
+import { handleCredentialRoutes } from './lib/credential-routes.js';
 import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-requests.js';
 import { notifySettingsRequest } from './lib/settings-request-notice.js';
 import { dreamEnabledSetting, handleAction } from './lib/actions.js';
@@ -1675,6 +1676,9 @@ export function createServer() {
       return;
     }
 
+    if (await handleCredentialRoutes(req, res, url, { auth, runtimes: SUPPORTED_RUNTIMES,
+      credentials: () => loadCoreModule('credentials/index.js'),
+      displayNames: () => { const names = displayNames.listAll(); return key => names.get(key)?.displayName ?? null; } })) return;
     if (await handleInstanceTimezone(req, res, url, { auth, timezone: instanceTimezone })) return;
     if (await handleInstanceTimezoneRestart(req, res, url, { auth, timezone: instanceTimezone,
       runAction: body => handleAction('restart-timezone-services', body, { zylosDir: config.zylosDir }, { timezone: instanceTimezone }) })) return;
