@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomInt } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { ZYLOS_DIR } from '../config.js';
 import { configLockArgs, detectConfigLockCapability } from '../config-lock.js';
 
@@ -12,6 +13,11 @@ const LOCK_WAIT_MS = 5000;
 
 export function credentialStoreRoot(root = ZYLOS_DIR) {
   return path.join(root, '.zylos', 'credentials');
+}
+
+export function removeStoreEntry(root, entry) {
+  const directory = fs.realpathSync(credentialStoreRoot(root));
+  return removeOwnedTree(directory, path.join(directory, path.basename(entry)));
 }
 
 export function credentialDirectory(root, id) {
@@ -74,10 +80,10 @@ export async function withCredentialLock(root, operation) {
   }
 }
 
-function recoverBackup(dir) {
+function recoverBackup(root, dir) {
   const backup = dir + '.bak';
   if (!fs.existsSync(backup)) return;
-  if (fs.existsSync(dir)) fs.rmSync(backup, { recursive: true });
+  if (fs.existsSync(dir)) removeStoreEntry(root, backup);
   else fs.renameSync(backup, dir);
 }
 
@@ -85,9 +91,9 @@ export function cleanupStaleCredentials(root) {
   const directory = credentialStoreRoot(root);
   for (const name of fs.readdirSync(directory)) {
     if (/^[a-z0-9]{12}\.bak$/.test(name)) {
-      recoverBackup(path.join(directory, name.slice(0, -4)));
+      recoverBackup(root, path.join(directory, name.slice(0, -4)));
     } else if (/^\.(?:tmp|del)-[a-z0-9]{12}-[a-zA-Z0-9]+$/.test(name)) {
-      fs.rmSync(path.join(directory, name), { recursive: true, force: true });
+      removeStoreEntry(root, name);
     }
   }
 }
@@ -152,7 +158,7 @@ export function loadCredential(runtime, id, { root = ZYLOS_DIR, adapter } = {}) 
     if (!fs.existsSync(dir + '.bak')) throw credentialUnavailable('missing');
     const fd = acquireCredentialLock(root, 0);
     if (fd === null) throw credentialUnavailable('replace in progress');
-    try { recoverBackup(dir); }
+    try { recoverBackup(root, dir); }
     finally { fs.closeSync(fd); }
   }
 

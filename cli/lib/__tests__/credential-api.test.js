@@ -123,15 +123,18 @@ for (const fault of ['verification denied', 'second rename failed', 'backup clea
   test(`replacement preserves the correct version when ${fault}`, async t => {
     const f = credentialFixture(t);
     const fresh = 'new fixture value';
-    const rename = fs.renameSync, rm = fs.rmSync;
+    const rename = fs.renameSync, access = fs.accessSync;
     const logs = [];
+    const backup = fs.realpathSync(f.dir) + '.bak';
     if (fault === 'second rename failed') t.mock.method(fs, 'renameSync', (from, to) => {
       if (to === f.dir && path.basename(from).startsWith('.tmp-')) throw new Error('fixture rename error');
       return rename(from, to);
     });
-    if (fault === 'backup cleanup failed') t.mock.method(fs, 'rmSync', (file, options) => {
-      if (file === f.dir + '.bak') throw new Error('fixture cleanup error');
-      return rm(file, options);
+    if (fault === 'backup cleanup failed') t.mock.method(fs, 'accessSync', (file, mode) => {
+      if (file === backup) {
+        throw Object.assign(new Error('fixture cleanup preflight denied'), { code: 'EACCES' });
+      }
+      return access(file, mode);
     });
     const result = await replaceCredential({ runtime: f.runtime, id: f.id, secret: fresh }, {
       root: f.root, observe: f.observe, log: record => logs.push(record),
@@ -144,9 +147,12 @@ for (const fault of ['verification denied', 'second rename failed', 'backup clea
     assert.equal(fs.readFileSync(path.join(f.dir, 'secret'), 'utf8'), committed ? fresh : f.old);
     if (!committed) assert.equal(fs.readFileSync(path.join(f.dir, 'meta.json'), 'utf8'), JSON.stringify(f.meta));
     if (committed) {
-      assert.equal(logs[0].reason, 'backup_cleanup_failed');
+      assert.deepEqual(logs, [{ code: 'CREDENTIAL_UNAVAILABLE', reason: 'backup_cleanup_failed' }]);
       assert.equal(fs.existsSync(f.dir + '.bak'), true);
+      const stale = path.join(path.dirname(f.dir), '.tmp-' + f.id + '-stale');
+      fs.mkdirSync(stale);
       await withCredentialLock(f.root, () => cleanupStaleCredentials(f.root));
+      assert.equal(fs.existsSync(stale), false);
       assert.equal(fs.readFileSync(path.join(f.dir, 'secret'), 'utf8'), fresh);
     }
     assert.equal(fs.existsSync(f.dir + '.bak'), false);
@@ -492,7 +498,7 @@ for (const sameAddress of [true, false]) {
   });
 }
 
-test('Codex add writes only a private auth document and safe metadata', async t => {
+test('Codex add writes private auth and removal preserves shared files', async t => {
   const f = credentialFixture(t);
   const secret = 'fixture credential material 1234';
   const calls = [];
@@ -511,6 +517,32 @@ test('Codex add writes only a private auth document and safe metadata', async t 
   assert.equal(readCredentialMeta(f.root, result.data.id).last4, '1234');
   assert.deepEqual(calls, [['https://fixture.invalid/v1/models', 'Bearer ' + secret]]);
   assert.doesNotMatch(JSON.stringify(result), /fixture credential material/);
+
+  // Use synthetic shared targets so the delete check stays inside this fixture.
+  const shared = path.join(f.root, 'shared');
+  fs.mkdirSync(shared);
+  fs.writeFileSync(path.join(shared, 'config.toml'), 'fixture configuration');
+  fs.mkdirSync(path.join(shared, 'sessions'));
+  fs.writeFileSync(path.join(shared, 'sessions', 'session'), 'fixture session');
+  for (const name of ['config.toml', 'sessions']) {
+    fs.unlinkSync(path.join(dir, name));
+    fs.symlinkSync(path.join(shared, name), path.join(dir, name));
+  }
+  const healthFiles = ['runtime-health', 'message-router-probe-cache'].map(directory =>
+    path.join(f.root, 'activity-monitor', directory, 'codex.' + result.data.id + '.json'));
+  for (const file of healthFiles) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{}');
+  }
+  const alias = path.join(shared, 'root-link');
+  fs.symlinkSync(f.root, alias);
+  const removed = await removeCredential({ runtime: 'codex', id: result.data.id }, { ...f, root: alias });
+  assert.equal(removed.ok, true, JSON.stringify(removed));
+  assert.equal(fs.existsSync(dir), false);
+  assert.equal(fs.readdirSync(path.dirname(dir)).some(name => name.startsWith('.del-')), false);
+  for (const file of healthFiles) assert.equal(fs.existsSync(file), false, file);
+  assert.equal(fs.readFileSync(path.join(shared, 'config.toml'), 'utf8'), 'fixture configuration');
+  assert.equal(fs.readFileSync(path.join(shared, 'sessions', 'session'), 'utf8'), 'fixture session');
 });
 
 test('deletion after a configured draft send observes its persisted credential reference', async t => {

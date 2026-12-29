@@ -13,7 +13,7 @@ import { readRuntimeHealth } from '../session-state-reader.js';
 import { assertCredentialNotOverridden } from './override.js';
 import { resolveCredentialId } from './resolve.js';
 import {
-  cleanupStaleCredentials, credentialDirectory, credentialStoreRoot, isCredentialAddress, loadCredential, newCredentialId, readCredentialMeta, withCredentialLock,
+  cleanupStaleCredentials, credentialDirectory, credentialStoreRoot, isCredentialAddress, loadCredential, newCredentialId, readCredentialMeta, removeStoreEntry, withCredentialLock,
 } from './store.js';
 
 const VERIFY_REASONS = new Set(['unauthorized', 'forbidden', 'rate_limited', 'server_error', 'network', 'timeout', 'bad_response', 'unavailable']);
@@ -108,7 +108,7 @@ async function writeVerifiedDirectory(root, adapter, meta, secret, commit, after
     commit(dir);
     return success({ id: meta.id });
   } finally {
-    try { fs.rmSync(dir, { force: true, recursive: true }); }
+    try { removeStoreEntry(root, dir); }
     catch { console.warn({ credential: meta.id, reason: 'temporary_cleanup_failed' }); }
   }
 }
@@ -240,7 +240,11 @@ export async function removeCredential({ id, runtime }, {
       for (const runtime of meta ? [meta.runtime] : SUPPORTED_RUNTIMES) {
         const filename = healthFileName(healthTarget(runtime, id));
         for (const directory of ['runtime-health', 'message-router-probe-cache']) {
-          fs.rmSync(path.join(root, 'activity-monitor', directory, filename), { force: true });
+          try {
+            fs.unlinkSync(path.join(root, 'activity-monitor', directory, filename));
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
         }
       }
       for (const engine of meta ? [meta.runtime] : SUPPORTED_RUNTIMES) {
@@ -255,7 +259,7 @@ export async function removeCredential({ id, runtime }, {
           }
         } catch { console.warn('Cannot load quota state filenames for ' + engine); }
       }
-      fs.rmSync(tomb, { recursive: true });
+      removeStoreEntry(root, tomb);
       return success({});
     });
   } catch (error) {
@@ -352,7 +356,7 @@ export async function replaceCredential(input, {
           throw error;
         }
         try {
-          fs.rmSync(backup, { recursive: true });
+          removeStoreEntry(root, backup);
         } catch {
           log({ code: 'CREDENTIAL_UNAVAILABLE', reason: 'backup_cleanup_failed' });
         }
