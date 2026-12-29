@@ -51,7 +51,7 @@ test('custom launched models have a readable description when native observation
 
 function fixture(t, { count = 1, statusError = false, modeError = false, overrideError = false,
   c4Error = false, queueError = false, groupListError = false, noSample = false, readPm2 = () => null, readSystem = () => null, groupKeys, displayNames, hotTtlSeconds,
-  readCredentialMeta } = {}) {
+  readCredentialMeta, statusConfig } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-snapshot-'));
   if (hotTtlSeconds !== undefined) {
     fs.mkdirSync(path.join(root, '.zylos'));
@@ -121,7 +121,8 @@ function fixture(t, { count = 1, statusError = false, modeError = false, overrid
           },
           requests: () => new RestartRequestStore({ file: path.join(root, 'restart-requests.json') }).read(),
           list: () => { if (groupListError) throw new Error('list'); return keys.map(sessionGroup => ({ sessionGroup })); },
-          health: () => healthRecord });
+          // With statusConfig, Core's status reads health through the snapshot's own callback.
+          ...(statusConfig ? { config: statusConfig } : { health: () => healthRecord }) });
       } };
     } });
   return { service, root, calls, observations, live, reads, events, reader, core, store, c4Reader, sessionObservations,
@@ -543,9 +544,11 @@ test('each session waits on its own credential and pending restarts compare the 
   const meta = { [B]: { runtime: 'claude', name: 'Team B' }, [X]: { runtime: 'claude', name: 'Group X' },
     [Y]: { runtime: 'claude', name: 'Default Y' }, [Z]: { runtime: 'codex', name: 'Codex Z' } };
   let metaFails = false;
-  const keys = ['telegram:run-b', 'telegram:run-old', 'telegram:start-b', 'telegram:off-x', 'telegram:off-y',
+  const keys = ['telegram:run-b', 'telegram:run-old', 'telegram:run-plain', 'telegram:start-b', 'telegram:off-x', 'telegram:off-y',
     'telegram:off-gone', 'telegram:run-unread'];
-  const f = fixture(t, { groupKeys: keys, readCredentialMeta: async () => {
+  let overrides;
+  const f = fixture(t, { groupKeys: keys, statusConfig: () => ({ state: 'ok', config: { default_credentials: overrides.defaultCredentials ?? {} } }),
+    readCredentialMeta: async () => {
     if (metaFails) throw new Error('store unreadable');
     return id => { if (!meta[id]) throw Object.assign(new Error('gone'), { code: 'CREDENTIAL_NOT_FOUND' }); return meta[id]; };
   } });
@@ -554,15 +557,17 @@ test('each session waits on its own credential and pending restarts compare the 
     createdAt: f.now() / 1000 - 10, launchConfig }, status: { valid: true, sampledAt: f.now(), value: { state: 'busy' } }, usage: { valid: false } });
   f.live.set('telegram:run-b', running(claude(B)));
   f.live.set('telegram:run-old', running(claude()));
+  f.live.set('telegram:run-plain', running(claude()));
   f.live.set('telegram:start-b', { identity: { present: true, ready: false, runtime: 'claude', runId: 'run-start', createdAt: f.now() / 1000 - 1 },
     target: { present: true, ready: false, runtime: 'claude', launchConfig: claude(B) }, status: { valid: false, reason: 'not_ready' }, usage: { valid: false } });
   for (const key of ['telegram:off-x', 'telegram:off-y', 'telegram:off-gone']) f.live.delete(key);
   const unread = running(claude());
   delete unread.identity.launchConfig;
   f.live.set('telegram:run-unread', unread);
-  let overrides = { baseline: { runtime: 'claude' }, runtime: [], model: [],
+  overrides = { baseline: { runtime: 'claude' }, runtime: [], model: [],
     credential: [{ sessionGroup: 'telegram:off-x', runtime: 'claude', credentialId: X }, { sessionGroup: 'telegram:off-x', runtime: 'codex', credentialId: Z },
-      { sessionGroup: 'telegram:run-old', runtime: 'claude', credentialId: B }, { sessionGroup: 'telegram:off-gone', runtime: 'claude', credentialId: GONE }],
+      { sessionGroup: 'telegram:run-old', runtime: 'claude', credentialId: B }, { sessionGroup: 'telegram:off-gone', runtime: 'claude', credentialId: GONE },
+      { sessionGroup: 'telegram:run-plain', runtime: 'claude', credentialId: 'builtin' }],
     defaultCredentials: { claude: Y, codex: Z } };
   f.core.readOverrides = async () => ({ ok: true, readAt: f.now(), data: overrides });
   f.core.groupQueues = async () => ({ ok: true, readAt: f.now(), data: { globalFence: null, groups: keys.map(sessionGroup => ({ sessionGroup,
@@ -597,7 +602,7 @@ test('each session waits on its own credential and pending restarts compare the 
   health = { 'claude.builtin': 'auth_failed', ['claude.' + B]: 'ok', ['claude.' + X]: 'ok', ['claude.' + Y]: 'ok' };
   let rows = await read();
   assert.deepEqual(Object.fromEntries(keys.map(key => [key, verdict(rows[key])])), {
-    'telegram:run-b': 'other', 'telegram:run-old': 'auth_wait:builtin', 'telegram:start-b': 'other', 'telegram:off-x': 'other',
+    'telegram:run-b': 'other', 'telegram:run-old': 'auth_wait:builtin', 'telegram:run-plain': 'auth_wait:builtin', 'telegram:start-b': 'other', 'telegram:off-x': 'other',
     'telegram:off-y': 'other', 'telegram:off-gone': 'unknown:credential_target_unknown', 'telegram:run-unread': 'unknown:launch_config_unreadable' });
   assert.equal(rows['telegram:run-old'].wait.credentialName, null);
   assert.equal(healthReads.some(key => key.endsWith('.' + GONE)), false);
@@ -605,9 +610,11 @@ test('each session waits on its own credential and pending restarts compare the 
   health = { 'claude.builtin': 'ok', ['claude.' + B]: 'auth_failed', ['claude.' + X]: 'rate_limited', ['claude.' + Y]: 'auth_failed' };
   rows = await read();
   assert.deepEqual(Object.fromEntries(keys.map(key => [key, verdict(rows[key])])), {
-    'telegram:run-b': 'auth_wait:' + B, 'telegram:run-old': 'other', 'telegram:start-b': 'auth_wait:' + B, 'telegram:off-x': 'rate_wait:' + X,
+    'telegram:run-b': 'auth_wait:' + B, 'telegram:run-old': 'other', 'telegram:run-plain': 'other', 'telegram:start-b': 'auth_wait:' + B, 'telegram:off-x': 'rate_wait:' + X,
     'telegram:off-y': 'auth_wait:' + Y, 'telegram:off-gone': 'unknown:credential_target_unknown', 'telegram:run-unread': 'unknown:launch_config_unreadable' });
   assert.equal(rows['telegram:off-x'].wait.credentialName, 'Group X');
+  // Core's status reads each engine at its default credential through the snapshot's callback: Y is failing here.
+  assert.equal((await f.service.getSnapshot()).instance.runtimeHealth.claude.health, 'auth_failed');
   assert.equal(rows['telegram:off-x'].blocked.recoveryAt, new Date((Math.floor(f.now() / 1000) + 600) * 1000).toISOString());
 
   // Expected credential: the group setting before the engine default before the built-in login, per engine; a gone
@@ -617,6 +624,7 @@ test('each session waits on its own credential and pending restarts compare the 
   assert.deepEqual(desired('telegram:off-y'), [Y, 'default', 'Default Y']);
   assert.deepEqual(desired('telegram:off-gone'), [null, null, null]);
   assert.deepEqual(desired('telegram:run-b'), [Y, 'default', 'Default Y']);
+  assert.deepEqual(desired('telegram:run-plain'), ['builtin', 'group', null]);
   // A run without a credential field ran on the built-in login: run-old expects B, so a restart is pending, and the
   // text names the credential only (the model is unchanged). run-b runs B but expects Y from the default.
   const { pendingModel, pendingText } = await import('../public/js/wb/board.js');
@@ -627,6 +635,9 @@ test('each session waits on its own credential and pending restarts compare the 
   assert.equal(pendingText(rows['telegram:run-b'].detail, translate), 'Credential → default (Default Y)');
   const info = row => groupRuntimeInfo(row, { zylosDir: f.root, runtimeVersionRecord: () => ({ installed: null, update: null }) });
   assert.equal(info(rows['telegram:run-old'].detail).pendingRestart, true);
+  // A run without a credential field that is expected on the built-in login has nothing pending.
+  assert.equal(pendingModel(rows['telegram:run-plain'].detail), false);
+  assert.equal(info(rows['telegram:run-plain'].detail).pendingRestart, false);
 
   // The default moves to the credential run-b already runs on, and run-old's setting points at a gone credential: no
   // credential restart is pending for either.
