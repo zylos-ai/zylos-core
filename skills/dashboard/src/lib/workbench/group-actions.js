@@ -31,6 +31,8 @@ function validateStartBody(body) {
 export const CREDENTIAL_START_ERRORS = Object.freeze({
   CREDENTIAL_NOT_FOUND: 'The selected credential no longer exists',
   CREDENTIAL_RUNTIME_MISMATCH: 'The selected credential belongs to a different engine',
+  CREDENTIAL_OVERRIDDEN: "The engine's own settings on this machine override the selected credential",
+  CREDENTIAL_UNAVAILABLE: 'Credential storage could not be read',
   START_ADMISSION_CLOSED: 'Session groups cannot be started right now',
   INSTANCE_ROOT_MISMATCH: 'Core instance root does not match this Dashboard',
   UPGRADE_IN_PROGRESS: 'A Core upgrade is in progress; try again after it finishes',
@@ -53,7 +55,7 @@ export const CREDENTIAL_START_ERRORS = Object.freeze({
 const START_REJECTIONS = new Set(['SESSION_GROUP_INVALID', 'INVALID_ARGS', 'RUNTIME_UNSUPPORTED', 'MODEL_PAIR_REQUIRED',
   'MODEL_CONFIG_INVALID', 'CONFIG_UNREADABLE', 'start_config_conflict', 'not_multi', 'transition_open', 'fence_conflict',
   'DB_BUSY', 'DB_WRITE_FAILED', 'identity_unavailable', 'capacity_unavailable', 'requests_unreadable', 'CREDENTIAL_NOT_FOUND',
-  'CREDENTIAL_RUNTIME_MISMATCH']);
+  'CREDENTIAL_RUNTIME_MISMATCH', 'CREDENTIAL_OVERRIDDEN', 'CREDENTIAL_UNAVAILABLE']);
 // The codes the supervisor's entry answers with before it takes a request (supervisor-admission.js): they also pass as
 // they are.
 const ENTRY_CODES = new Set(['entry_not_open', 'invalid_request']);

@@ -988,6 +988,8 @@
   "chat.error.launchConfigInvalid": "所选的 AI 配置已失效，消息没有发出，输入的内容还在。请重新选择后再发送。{reason}",
   "chat.error.credentialNotFound": "所选凭证已不存在，消息没有发出，输入的内容还在。请重新选择凭证后再发送。",
   "chat.error.credentialMismatch": "所选凭证不属于这个引擎，消息没有发出，输入的内容还在。请重新选择凭证后再发送。",
+  "chat.error.credentialOverridden": "本机引擎自己的设置会覆盖所选凭证，消息没有发出，输入的内容还在。请换一个凭证后再发送。",
+  "chat.error.credentialUnavailable": "读不到所选凭证，消息没有发出，输入的内容还在。请再发送一次。",
   "chat.error.launchTargetUnavailable": "这个新对话已不能按所选配置开始，消息没有发出，输入的内容还在。{reason}",
   "chat.error.launchConfigMismatch": "上一次发送的结果还没确认，重试要用那次的内容和配置，已恢复为那次发送的内容。",
   "chat.error.reason": "原因：{code}",

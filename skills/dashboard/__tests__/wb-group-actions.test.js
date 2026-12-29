@@ -169,7 +169,7 @@ for (const code of ['CREDENTIAL_NOT_FOUND']) {
 }
 
 test('a supervisor refusal keeps its reason or entry code as the code, so the status matches a start without a credential', async () => {
-  for (const reason of ['start_config_conflict', 'fence_conflict', 'requests_unreadable', 'CREDENTIAL_NOT_FOUND']) {
+  for (const reason of ['start_config_conflict', 'fence_conflict', 'requests_unreadable', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_OVERRIDDEN']) {
     const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-5', sent: true,
       reply: { ok: false, result: 'rejected', reason } }) });
     const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });

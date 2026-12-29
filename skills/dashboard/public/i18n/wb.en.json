@@ -991,6 +991,8 @@
   "chat.error.launchConfigInvalid": "The chosen AI configuration is no longer valid. The message was not sent and your text is kept. Choose again, then send. {reason}",
   "chat.error.credentialNotFound": "The chosen credential no longer exists. The message was not sent and your text is kept. Choose a credential again, then send.",
   "chat.error.credentialMismatch": "The chosen credential belongs to another engine. The message was not sent and your text is kept. Choose a credential again, then send.",
+  "chat.error.credentialOverridden": "The engine's own settings on this machine override the chosen credential. The message was not sent and your text is kept. Choose another credential, then send.",
+  "chat.error.credentialUnavailable": "The credential could not be read. The message was not sent and your text is kept. Try sending again.",
   "chat.error.launchTargetUnavailable": "This new conversation can no longer start with the chosen configuration. The message was not sent and your text is kept. {reason}",
   "chat.error.launchConfigMismatch": "The previous send is still unconfirmed. A retry must repeat its text and configuration, so they have been restored.",
   "chat.error.reason": "Reason: {code}",

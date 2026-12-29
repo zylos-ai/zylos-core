@@ -12,6 +12,8 @@ import { addCodeCopy, endLinksAtCjkPunctuation } from '../markdown-config.js';
 const LAUNCH_CREDENTIAL_REASONS = {
   CREDENTIAL_NOT_FOUND: 'chat.error.credentialNotFound',
   CREDENTIAL_RUNTIME_MISMATCH: 'chat.error.credentialMismatch',
+  CREDENTIAL_OVERRIDDEN: 'chat.error.credentialOverridden',
+  CREDENTIAL_UNAVAILABLE: 'chat.error.credentialUnavailable',
 };
 
 export function conversationErrorKey(code, reason = null) {

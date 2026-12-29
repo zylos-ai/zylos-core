@@ -241,8 +241,9 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     const credentialCalls = () => calls.filter(({ file, args }) => file === 'zylos' && args[1] === 'credential').map(({ args }) => args);
     const base = ['group', 'credential', 'set', '--group', 'telegram:a', '--runtime', 'claude', '--credential', 'abcdefghijkl', '--json'];
     credentialReply = args => args.includes('--yes')
-      ? { ok: true, data: { sessionGroup: 'telegram:a', desired: { credential: 'abcdefghijkl', path: SENTINEL },
-        restart: { status: 'accepted', reason: SENTINEL }, running: { launchConfig: { credential: 'abcdefghijkl' } } } }
+      // Core's reply: the credential the group now names, what it resolves to, the running one and the restart.
+      ? { ok: true, data: { configured: 'abcdefghijkl', resolved: { id: 'abcdefghijkl', source: 'group' }, changed: true,
+        running: 'abcdefghijkl', restart: { status: 'accepted', reason: SENTINEL }, path: SENTINEL } }
       : { ok: false, error: { code: 'CONFIRMATION_REQUIRED', message: `This change will interrupt ${SENTINEL}`, persisted: [] } };
     try {
       const unconfirmed = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl' });
@@ -259,8 +260,9 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
         data: { sessionGroup: 'telegram:a', desired: { credential: 'abcdefghijkl' }, restart: { status: 'accepted' } } });
       assert.deepEqual(credentialCalls(), [base, [...base, '--yes']]);
 
-      credentialReply = () => ({ ok: true, data: { sessionGroup: 'telegram:a', desired: { credential: null } } });
-      assert.equal((await request(route, 'admin', { kind: 'credential', runtime: 'codex', credentialId: null })).status, 200);
+      credentialReply = () => ({ ok: true, data: { configured: null, resolved: { id: 'builtin', source: 'builtin' }, changed: true, running: null } });
+      const reset = await request(route, 'admin', { kind: 'credential', runtime: 'codex', credentialId: null });
+      assert.deepEqual([reset.status, await reset.json()], [200, { ok: true, data: { sessionGroup: 'telegram:a', desired: { credential: null } } }]);
       assert.deepEqual(credentialCalls().at(-1), ['group', 'credential', 'reset', '--group', 'telegram:a', '--runtime', 'codex', '--json']);
 
       // The least permissions: a groups.settings key saves a credential, a groups.read key reads the detail that names
@@ -297,6 +299,18 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
         const text = await response.text();
         assert.equal(JSON.parse(text).error.code, code);
         assert.equal(text.includes(SENTINEL), false);
+      }
+      // A group that was starting or changed, and a save an upgrade kept from restarting, keep what the page shows.
+      for (const [reply, extra] of [
+        [{ code: 'SESSION_STARTING', reason: 'scope_changed', sessionGroup: 'telegram:a', stateUnverified: true },
+          { reason: 'scope_changed', sessionGroup: 'telegram:a', stateUnverified: true }],
+        [{ code: 'UPGRADE_IN_PROGRESS', persisted: ['credential'] }, { persisted: ['credential'] }],
+      ]) {
+        credentialReply = () => ({ ok: false, error: { ...reply, message: SENTINEL } });
+        const response = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl', confirmed: true });
+        const { error } = await response.json();
+        assert.deepEqual({ ...error, message: undefined }, { code: reply.code, message: undefined, ...extra });
+        assert.equal(error.message.includes(SENTINEL), false);
       }
     } finally {
       credentialReply = null;

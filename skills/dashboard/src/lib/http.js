@@ -28,11 +28,12 @@ const FAILURE_STATUSES = new Map([
     'task_wrong_status', 'runtime_not_installed', 'target_scope_mismatch', 'target_mismatch', 'stale_target', 'task_ambiguous', 'transition_open', 'legacy_session_present', 'manual_restart_pending',
     'deletion_in_progress', 'request_conflict', 'not_multi', 'fence_conflict', 'restart_all_pending', 'upgrade_in_progress',
     'run_changed', 'start_config_conflict', 'other_fence', 'deletion_preview_stale', 'deletion_ownership_mismatch', 'draft_became_active',
-    'credential_runtime_mismatch']],
+    'credential_runtime_mismatch', 'credential_overridden']],
   [500, ['internal_error', 'db_write_failed', 'config_store_failed', 'credential_save_failed', 'set_failed', 'credential_error']],
   [502, ['result_unknown', 'no_reply', 'scheduler_cli_failed', 'group_delete_result_unknown', 'instance_root_mismatch', 'upgrade_failed', 'runtime_upgrade_failed', 'wake_failed', 'restart_failed']],
   [503, ['instructions_unavailable', 'runtime_setup_incomplete', 'connect_failed', 'service_discovery_unavailable', 'group_delete_supervisor_unavailable', 'unknown_model_capabilities', 'config_unreadable', 'requests_unreadable', 'upgrade_state_unreadable',
-    'identity_unavailable', 'capacity_unavailable', 'db_busy', 'dependency_unavailable', 'entry_not_open', 'not_ready', 'snapshot_unavailable', 'start_admission_closed', 'control_target_required']],
+    'identity_unavailable', 'capacity_unavailable', 'db_busy', 'dependency_unavailable', 'entry_not_open', 'not_ready', 'snapshot_unavailable', 'start_admission_closed', 'control_target_required',
+    'credential_unavailable']],
   [504, ['deadline_exceeded', 'timeout', 'runtime_upgrade_timeout']],
 ].flatMap(([status, codes]) => codes.map(code => [code, status])));
 

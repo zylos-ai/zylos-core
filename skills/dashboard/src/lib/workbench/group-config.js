@@ -15,6 +15,10 @@ const CREDENTIAL_CONFIG_ERRORS = Object.freeze({
   CONFIRMATION_REQUIRED: 'This change restarts the running session group; confirm to continue',
   CREDENTIAL_NOT_FOUND: 'The selected credential no longer exists',
   CREDENTIAL_RUNTIME_MISMATCH: 'The selected credential belongs to a different engine',
+  CREDENTIAL_OVERRIDDEN: "The engine's own settings on this machine override the selected credential, so nothing was changed",
+  CREDENTIAL_UNAVAILABLE: 'Credential storage could not be read',
+  SESSION_STARTING: 'The session group is starting or changed while it was checked; nothing was changed',
+  SESSION_GROUP_NOT_FOUND: 'The session group does not exist',
   INVALID_ARGUMENT: 'A runtime and a credential id or null are required',
   INVALID_ARGS: 'Core did not accept the credential request',
   SESSION_GROUP_INVALID: 'Invalid session group',
@@ -24,9 +28,24 @@ const CREDENTIAL_CONFIG_ERRORS = Object.freeze({
   CREDENTIAL_ERROR: 'The credential setting could not be read or changed',
 });
 
-/** A known code with our wording; anything else is CREDENTIAL_ERROR. */
-export function credentialConfigError(code) {
+const SAVED_DURING_UPGRADE = 'The credential was saved, but an upgrade is in progress; restart the session group after it finishes';
+const STARTING_REASONS = new Set(['starting', 'scope_changed']);
+
+/**
+ * A known code with our wording; anything else is CREDENTIAL_ERROR. Of Core's error only the fields the page acts on
+ * pass: which group was starting or changed, and whether the credential was saved before an upgrade blocked the restart.
+ */
+export function credentialConfigError(code, error = {}) {
   const known = typeof code === 'string' && Object.hasOwn(CREDENTIAL_CONFIG_ERRORS, code) ? code : 'CREDENTIAL_ERROR';
+  if (known === 'SESSION_STARTING') {
+    return { code: known, message: CREDENTIAL_CONFIG_ERRORS[known],
+      reason: STARTING_REASONS.has(error?.reason) ? error.reason : null,
+      sessionGroup: typeof error?.sessionGroup === 'string' && error.sessionGroup.length <= 512 ? error.sessionGroup : null,
+      ...(error?.stateUnverified === true && { stateUnverified: true }) };
+  }
+  if (known === 'UPGRADE_IN_PROGRESS' && Array.isArray(error?.persisted) && error.persisted.includes('credential')) {
+    return { code: known, message: SAVED_DURING_UPGRADE, persisted: ['credential'] };
+  }
   return { code: known, message: CREDENTIAL_CONFIG_ERRORS[known] };
 }
 
@@ -44,18 +63,19 @@ export function projectCredentialConfig(data, options) {
   };
 }
 
-/** The result of a credential change: the existing result shape with only the fields the page needs. */
-export function projectCredentialChange(result) {
+/**
+ * The result of a credential change in the shape the other configuration writes answer with, from Core's reply
+ * (`configured` is the credential the group now names, null when it follows the default); only the named fields pass.
+ */
+export function projectCredentialChange(result, sessionGroup) {
   if (result?.ok === true) {
     const data = result.data ?? {};
     const restart = RESTART_STATUSES.has(data.restart?.status) ? { restart: { status: data.restart.status } } : {};
-    const desired = data.desired && typeof data.desired === 'object' ? credentialId(data.desired.credential) : null;
-    return { ok: true, data: { sessionGroup: typeof data.sessionGroup === 'string' ? data.sessionGroup : null,
-      desired: { credential: desired }, ...restart } };
+    return { ok: true, data: { sessionGroup, desired: { credential: credentialId(data.configured) }, ...restart } };
   }
   const code = result?.error?.code;
   return { ok: false, ...(code === 'RESULT_UNKNOWN' || result?.unknown === true ? { unknown: true } : {}),
-    error: credentialConfigError(result?.unknown === true ? 'RESULT_UNKNOWN' : code) };
+    error: credentialConfigError(result?.unknown === true ? 'RESULT_UNKNOWN' : code, result?.error) };
 }
 
 const unknown = message => ({ ok: false, unknown: true, error: { code: 'RESULT_UNKNOWN', message } });
@@ -136,7 +156,7 @@ export function createGroupConfig({ zylosDir, execute = promisify(execFile), env
         ? ['group', 'credential', 'reset', '--group', key, '--runtime', change.runtime, '--json']
         : ['group', 'credential', 'set', '--group', key, '--runtime', change.runtime, '--credential', change.credentialId, '--json'];
       if (change.confirmed === true) args.push('--yes');
-      return projectCredentialChange(await command(args));
+      return projectCredentialChange(await command(args), key);
     }
     if (change?.kind === 'runtime') {
       const args = change.value === 'inherit'
