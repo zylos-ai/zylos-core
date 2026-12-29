@@ -65,4 +65,20 @@ test('ten-minute launch reservations expire when tmux confirms the session is ab
   ]);
   await f.step();
   assert.equal(f.alerts.length, 2);
+
+  assert.equal(f.store.takeSlot('test:a', { ...options, runId: 'racing-launch', k: 1 }).taken, true);
+  const [racingRun] = f.store.listSessionRuns();
+  const replacementPid = launcher.pid + 1;
+  // Change the launcher after pruning snapshots the row, keeping its run ID and age.
+  f.service.readIdentity = group => {
+    if (group === 'test:a') {
+      f.db.prepare('UPDATE slot_occupancy SET launcher_pid=? WHERE session_group=?')
+        .run(replacementPid, group);
+    }
+    return f.deps.readIdentity(group);
+  };
+  await f.step(600_000);
+  assert.deepEqual(f.store.listSessionRuns(), [{ ...racingRun, pid: replacementPid }]);
+  assert.deepEqual(f.alerts.slice(2).map(event => event.event), [],
+    'an expired reservation that survives the conditional delete must not trigger an alert');
 });
