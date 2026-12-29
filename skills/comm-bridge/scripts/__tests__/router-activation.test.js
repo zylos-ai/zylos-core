@@ -117,3 +117,39 @@ test('activation reads the credentials of Origin, queued groups and continuation
   assert.ok(f.events.some(event => event.session_group === 'c' && event.code === 'auth_blocked'));
   assert.ok(f.events.some(event => event.session_group === 'origin' && event.code === 'auth_blocked'));
 });
+
+test('activation rechecks the credential after claiming a launch', async t => {
+  for (const kind of ['queued', 'continuation', 'origin']) {
+    for (const changed of [true, false]) {
+      await t.test(`${kind} with ${changed ? 'a changed credential' : 'builtin'}`, async t => {
+        const f = routerFixture(t);
+        const group = kind === 'origin' ? 'origin' : 'a';
+        if (kind === 'origin') f.add('system');
+        else {
+          f.put('origin');
+          const row = f.add(group);
+          if (kind === 'continuation') {
+            f.sqlite.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(row.id);
+            f.db.recordRunEnd(group, { runId: 'old-a', reason: 'unexpected' });
+          }
+        }
+        const readLaunch = f.db.readSessionLaunchConfig;
+        let reads = 0;
+        f.db.readSessionLaunchConfig = input => {
+          const result = readLaunch(input);
+          if (input.sessionGroup !== group) return result;
+          reads++;
+          if (!changed) return result;
+          return { ...result, launchConfig: { ...result.launchConfig, credential: reads % 2 ? 'first' : 'second' } };
+        };
+        const router = f.create();
+        await router.initialize();
+        await f.rounds(2);
+        f.advance(5000);
+        await f.rounds(4);
+        assert.ok(reads >= 2);
+        assert.equal(calls(f, 'launch').filter(([, input]) => input.sessionGroup === group).length, changed ? 0 : 1);
+      });
+    }
+  }
+});

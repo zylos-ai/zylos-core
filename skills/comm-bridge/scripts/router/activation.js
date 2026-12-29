@@ -12,7 +12,8 @@ const absent = (value, fields) => fields.every(field => !Object.hasOwn(value, fi
 
 function sameLaunchConfig(first, current) {
   return first.runtime === current.runtime && first.mode === current.mode &&
-    first.model === current.model && first.effort === current.effort;
+    first.model === current.model && first.effort === current.effort &&
+    credentialOf(first) === credentialOf(current);
 }
 
 /** Validate the caller-specific branch, even with an injected transport. */

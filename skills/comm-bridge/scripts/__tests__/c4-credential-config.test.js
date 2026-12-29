@@ -58,3 +58,31 @@ test('finalizing group deletion removes its credential override', t => {
   assert.deepEqual(store.listOverridesForGroups(['telegram', 'origin']).credential,
     [{ sessionGroup: 'origin', runtime: 'claude', credentialId: 'y' }]);
 });
+
+test('credential-only admission pins its runtime and retains explicit builtin', t => {
+  const { db, store } = fixture(t, {
+    readConfig: () => ({ state: 'ok', config: { runtime: 'claude', session_mode: 'multi' } }),
+    checkCredentialOverride() {},
+  });
+  const prepared = store.prepareGroupStart('telegram', { credential: 'builtin' });
+  assert.equal(prepared.selectedRuntime, 'claude');
+  assert.equal(prepared.credential, 'builtin');
+  store.markGroupStart('telegram', { requestId: 'credential-only-start', config: prepared });
+  assert.deepEqual(db.prepare('SELECT * FROM group_credential_overrides').all(), [
+    { session_group: 'telegram', runtime: 'claude', credential_id: 'builtin' },
+  ]);
+  assert.equal(store.resolveSessionLaunchConfig({ sessionGroup: 'telegram', sessionMode: 'multi' }).runtime, 'claude');
+});
+
+test('credential configuration rejects a different runtime and keeps the previous override', t => {
+  const id = 'fixture00001';
+  const { store } = fixture(t, {
+    readConfig: () => ({ state: 'ok', config: { runtime: 'claude', session_mode: 'multi' } }),
+    readCredentialMeta: () => ({ runtime: 'codex' }),
+    checkCredentialOverride() {},
+  });
+  assert.throws(() => store.setSessionCredentialConfig({ sessionGroup: 'origin', runtime: 'claude', credential: id }),
+    { code: 'CREDENTIAL_RUNTIME_MISMATCH' });
+  assert.deepEqual(store.getSessionCredentialConfig({ sessionGroup: 'origin', runtime: 'claude' }),
+    { configured: null, resolved: { id: 'builtin', source: 'builtin' } });
+});

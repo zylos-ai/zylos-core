@@ -2,12 +2,14 @@ import { loadCoreModule } from './core-modules.js';
 const { modelThreshold, rotationThresholdWarning } = await loadCoreModule('model-rotation-thresholds.js');
 import { MANUAL_WAKE_PROMPT } from './origin-prompts.js';
 
+const { credentialOf } = await loadCoreModule('runtime-credential.js');
 const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/index.js');
 
 const START_CONFIG_REJECTIONS = new Set([
   'SESSION_GROUP_INVALID', 'INVALID_ARGS', 'RUNTIME_UNSUPPORTED', 'MODEL_PAIR_REQUIRED',
   'MODEL_CONFIG_INVALID', 'CONFIG_UNREADABLE', 'start_config_conflict', 'not_multi',
   'transition_open', 'fence_conflict', 'DB_BUSY', 'DB_WRITE_FAILED',
+  'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH', 'CREDENTIAL_OVERRIDDEN',
 ]);
 const TERMINAL_CONTROLS = new Set(['done', 'timeout', 'superseded', 'failed', 'cancelled']);
 const CAPACITY_REASONS = new Set(['ttl', 'evict', 'upgrade', 'auth']);
@@ -569,7 +571,7 @@ export class SupervisorLifecycle {
   // and a full pool makes room through ordinary capacity eviction, so a start is accepted only when a
   // slot is free, already held by the group, or can be freed by evicting another group.
   async requestStart(request, context) {
-    if (request.model !== undefined || request.effort !== undefined) await this.d.db.loadModelValidation?.();
+    if (request.model !== undefined || request.effort !== undefined || request.credential !== undefined) await this.d.db.loadModelValidation?.();
     const reject = reason => ({ ok: false, result: 'rejected', reason });
     const group = request.sessionGroup;
     if (modeOf(context) !== 'multi' || legacy(context)) return reject('not_multi');
@@ -590,7 +592,12 @@ export class SupervisorLifecycle {
       if (config) {
         const launch = scene.launchConfig;
         if (!launch || launch.runtime !== scene.runtime) return reject('identity_unavailable');
-        if ((config.requestedRuntime !== undefined && launch.runtime !== config.requestedRuntime) ||
+        let activeCredential;
+        try { activeCredential = credentialOf(launch); }
+        catch { return reject('identity_unavailable'); }
+        if ((config.credential !== undefined &&
+              (launch.runtime !== config.selectedRuntime || activeCredential !== config.credential)) ||
+            (config.requestedRuntime !== undefined && launch.runtime !== config.requestedRuntime) ||
             (config.model !== undefined && (launch.runtime !== config.selectedRuntime ||
               launch.model !== config.model || launch.effort !== config.effort))) {
           return reject('start_config_conflict');

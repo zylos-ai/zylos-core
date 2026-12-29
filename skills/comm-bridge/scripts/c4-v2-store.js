@@ -1,7 +1,7 @@
 import { messageStart, previewMessage, projectC4Content } from './c4-content-projection.js';
 import { writeSync } from 'node:fs';
 import { composeSessionGroup, parseSessionGroup, requireGroup, validNamespace, dataError, isDataError } from './c4-session-group.js';
-import { configFunctions } from './c4-store-config.js';
+import { CREDENTIAL_REJECTIONS, configFunctions } from './c4-store-config.js';
 import { deliveryFunctions } from './c4-store-delivery.js';
 import { deletionFunctions } from './c4-store-deletion.js';
 import { progressFunctions } from './c4-store-progress.js';
@@ -158,7 +158,7 @@ export function createStore(database, dependencies = {}) {
         endpointId !== groupName || (options.status !== undefined && options.status !== 'pending') ||
         !launch || typeof launch !== 'object' || Array.isArray(launch) ||
         typeof launch.runtime !== 'string' || !launch.runtime.trim() ||
-        Object.keys(launch).some(key => !['runtime', 'model', 'effort'].includes(key))) {
+        Object.keys(launch).some(key => !['runtime', 'model', 'effort', 'credential'].includes(key))) {
       throw dataError('INVALID_ARGS', 'Launch configuration requires a Dashboard draft first message');
     }
   }
@@ -186,7 +186,7 @@ export function createStore(database, dependencies = {}) {
     // A configured first send requires a fresh group, with no model to grandfather.
     try { return read(c => config.prepareStart(c, null, launch)); }
     catch (error) {
-      if (!['MODEL_CONFIG_INVALID', 'MODEL_PAIR_REQUIRED', 'RUNTIME_UNSUPPORTED'].includes(error.code)) throw error;
+      if (!['MODEL_CONFIG_INVALID', 'MODEL_PAIR_REQUIRED', 'RUNTIME_UNSUPPORTED', ...CREDENTIAL_REJECTIONS].includes(error.code)) throw error;
       throw dataError('launch_config_invalid', error.message, { reason: error.code, cause: error });
     }
   }
@@ -230,7 +230,13 @@ export function createStore(database, dependencies = {}) {
         }
         if (launchConfig) checkInboundLaunchTarget(c, group, channel, options.groupName);
         const row = insert(c, direction, channel, endpointId, content, recordGroup ?? group, options);
-        if (launchConfig) config.applyStart(c, group, launchConfig);
+        if (launchConfig) {
+          try { config.applyStart(c, group, launchConfig); }
+          catch (error) {
+            if (!CREDENTIAL_REJECTIONS.includes(error.code)) throw error;
+            throw dataError('launch_config_invalid', error.message, { reason: error.code, cause: error });
+          }
+        }
         return row;
       });
     },
