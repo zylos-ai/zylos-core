@@ -7,19 +7,25 @@ export async function load(url, context, nextLoad) {
     export const sanitizeError = value => String(value);
     export const withRateLimitRetrySync = action => action();
   `};
-  const loaded = await nextLoad(url, context);
-  if (!url.endsWith('/cli/lib/download.js')) return loaded;
-  return {
-    ...loaded,
-    source: Buffer.from(loaded.source).toString('utf8') + `
-      registerSourceResolver('github-release', {
-        acquire(source, destination) {
-          if (source.repo !== 'fixture/zylos-ordinary') {
-            throw new Error('Unexpected GitHub fixture acquisition: ' + source.repo);
-          }
-          return copyLocal(process.env.ZYLOS_TEST_RESERVED_SOURCE, destination);
-        },
-      });
-    `,
-  };
+  if (url.endsWith('/cli/lib/download.js')) {
+    const productUrl = JSON.stringify(url + '?internal-reserved-fixture');
+    return {
+      format: 'module',
+      shortCircuit: true,
+      source: `
+        import { copyLocal, registerSourceResolver } from ${productUrl};
+        export * from ${productUrl};
+
+        registerSourceResolver('github-release', {
+          acquire(source, destination) {
+            if (source.repo !== 'fixture/zylos-ordinary') {
+              throw new Error('Unexpected GitHub fixture acquisition: ' + source.repo);
+            }
+            return copyLocal(process.env.ZYLOS_TEST_RESERVED_SOURCE, destination);
+          },
+        });
+      `,
+    };
+  }
+  return nextLoad(url, context);
 }
