@@ -1,3 +1,4 @@
+import { protectedPaths } from './protected-paths.js';
 import { InitEndpointConfigurationError, savedInitBaseUrl } from '../shared/init-base-url.js';
 import { writeEnvFile } from '../../env.js';
 import { writePrivateFile } from '../../private-file.js';
@@ -758,6 +759,7 @@ export const auth = Object.freeze({
   initPersist,
   remedy: 'replace credentials or log in again with zylos auth claude',
   credentialFiles,
+  protectedPaths,
   credentialKinds,
   saveCredential,
   saveBaseUrl,
