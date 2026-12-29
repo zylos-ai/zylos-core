@@ -22,7 +22,7 @@ On Linux, removing everything also deletes the component's sandbox profile, prof
 
 The CLI automatically runs `pre-uninstall` hooks declared in SKILL.md before stopping services and removing files; do not run them yourself.
 
-If the hook fails, the CLI warns and continues with the uninstall.
+If the hook fails, the CLI warns and continues with the uninstall. If the JSON result contains a `Pre-uninstall hook failed` entry in `steps`, tell the owner that cleanup may be incomplete. A declared hook whose file is missing is skipped without a step entry.
 
 After user chooses:
 ```bash

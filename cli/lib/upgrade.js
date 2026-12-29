@@ -848,9 +848,7 @@ function step0_runPreUpgradeHook(ctx, deps = {}) {
 /**
  * Step 7: run post-upgrade hook (non-fatal).
  *
- * Mirrors the post-install soft-failure pattern in cli/commands/add.js: hook
- * problems are reported as 'skipped' (not 'failed') so they never trigger a
- * rollback of an otherwise-successful upgrade.
+ * A hook warning lets subsequent upgrade steps run without triggering rollback.
  */
 export function step7_runPostUpgradeHook(ctx, deps = {}) {
   const startTime = Date.now();
@@ -858,11 +856,12 @@ export function step7_runPostUpgradeHook(ctx, deps = {}) {
   if (!hook) {
     return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: 'no post-upgrade hook', duration: Date.now() - startTime };
   }
-  if (!hook.ran) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: hook.error, duration: Date.now() - startTime };
-  }
-  if (hook.error) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook had issues (non-fatal): ${hook.error}`, output: hook.output, duration: Date.now() - startTime };
+  if (hook.error !== null) {
+    return {
+      step: 7, name: 'post_upgrade_hook', status: 'warning', message: hook.hookRel,
+      ran: hook.ran, hookPath: hook.hookRel, error: truncateHookOutput(hook.error).slice(0, 1000),
+      ...(hook.output && { output: hook.output }), duration: Date.now() - startTime,
+    };
   }
   return { step: 7, name: 'post_upgrade_hook', status: 'done', message: hook.hookRel, output: hook.output, duration: Date.now() - startTime };
 }
@@ -1079,6 +1078,10 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
   if (ctx.serviceStarted) {
     const warning = saveUpgradedService(ctx.serviceStarted);
     if (warning) warnings.push(warning);
+  }
+  if (ctx.steps.some(step => step.name === 'post_upgrade_hook' && step.status === 'warning')) {
+    warnings.push('Post-upgrade hook did not complete successfully (see the post_upgrade_hook step). ' +
+      'The new version is installed, but the component may need attention, such as configuration the hook should have migrated.');
   }
   ctx.to = readComponentVersion(ctx.skillDir) || ctx.to;
 

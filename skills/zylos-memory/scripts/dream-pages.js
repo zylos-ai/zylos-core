@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { inspectReferenceHeader, movePage, pagePath, publishReferenceFile, readReferenceIndex, rebuild } from './reference-index.js';
+import { archivableStatuses, existingPageFile, inspectReferenceHeader, movePage, publishReferenceFile, readReferenceIndex, rebuild } from './reference-index.js';
 import { resolveAllowedMemoryPath } from './self-write.js';
 import { globalRulesPath } from './dream-rule-review.js';
 
@@ -145,11 +145,6 @@ export async function repairPageHeaders(root, invoke, mutate, failedRepairs) {
   for (const { kind, malformed } of indexes(root)) for (const file of malformed) {
     const relative = `reference/${kind}/${file}`;
     if (failedRepairs.has(relative)) continue;
-    if (!pagePath(relative)) {
-      failedRepairs.add(relative);
-      remaining.push(relative);
-      continue;
-    }
     for (let attempt = 0; attempt < 2; attempt++) {
       const { error } = inspectReferenceHeader(read(root, relative), kind);
       if (!error) break;
@@ -163,9 +158,10 @@ export async function repairPageHeaders(root, invoke, mutate, failedRepairs) {
         // Recheck on-disk state even when a call exits after writing.
       }
     }
-    if (inspectReferenceHeader(read(root, relative), kind).error) {
+    const { reason } = inspectReferenceHeader(read(root, relative), kind);
+    if (reason) {
       failedRepairs.add(relative);
-      remaining.push(relative);
+      remaining.push({ relative, reason });
     }
   }
   await mutate(() => rebuild(root));
@@ -200,7 +196,7 @@ function splitHeader(text) {
 
 function largePages(root) {
   return pageCatalog(root, indexes(root)).map(page => ({ ...page, bytes: Buffer.byteLength(page.text) }))
-    .filter(page => page.bytes > PAGE_SOFT_LIMIT && pagePath(page.relative))
+    .filter(page => page.bytes > PAGE_SOFT_LIMIT)
     .sort((a, b) => b.bytes - a.bytes || a.relative.localeCompare(b.relative));
 }
 
@@ -342,8 +338,8 @@ async function condensePage({ root, date, relative, condense, mutate }) {
   } : null;
 }
 
-export function unparsableHeaderWarning(file) {
-  return { zh: `无法解析引用页页头：${file}`, en: `Unparsable reference header: ${file}` };
+export function unparsableHeaderWarning({ relative, reason }) {
+  return { zh: `无法解析引用页页头：${relative}（${reason.zh}）`, en: `Unparsable reference header: ${relative} (${reason.en})` };
 }
 
 export async function tidyReference({ root, date, call, condense, repair, mutate,
@@ -368,15 +364,14 @@ export async function tidyReference({ root, date, call, condense, repair, mutate
   catch (error) {
     warn({ zh: `每周记忆整理失败：${error.message}`, en: `Weekly memory tidy failed: ${error.message}` });
   }
-  for (const file of await repair()) warn(unparsableHeaderWarning(file));
+  for (const failure of await repair()) warn(unparsableHeaderWarning(failure));
   await mutate(() => {
     for (const { keep, archive } of result?.merged ?? []) {
-      if (!pagePath(keep) || !pagePath(archive) || keep === archive || keep.split('/')[1] !== archive.split('/')[1] ||
-          !fs.existsSync(pageFile(root, keep)) || !fs.existsSync(pageFile(root, archive))) {
+      const file = existingPageFile(root, archive);
+      if (!file || keep === archive || keep.split('/')[1] !== archive.split('/')[1] || !existingPageFile(root, keep)) {
         warn({ zh: `无效的合并页配对：${keep} / ${archive}`, en: `Invalid merged page pair: ${keep} / ${archive}` });
         continue;
       }
-      const file = pageFile(root, archive);
       const pointer = `Merged into: ${keep}`;
       try {
         const text = fs.readFileSync(file, 'utf8');
@@ -389,9 +384,8 @@ export async function tidyReference({ root, date, call, condense, repair, mutate
       }
     }
     for (const { kind, pages } of indexes(root)) for (const page of pages) {
-      if (!['completed', 'abandoned'].includes(page.Status) || !old(page, date)) continue;
+      if (!archivableStatuses[kind].includes(page.Status) || !old(page, date)) continue;
       const relative = `reference/${kind}/${page.file}`;
-      if (!pagePath(relative)) continue;
       try {
         movePage(root, relative, false, { rebuildIndex: false });
         stats.archived++;
