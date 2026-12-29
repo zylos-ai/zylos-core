@@ -248,7 +248,8 @@ test('approval rejects changes to previous profile and selected items without in
     if (change === 'profile') f.seed({ ...profile, autoUpgrade: true });
     if (change === 'persistentHome') {
       f.seed({ ...profile, mount: { ...profile.mount, persistentHome: true } });
-      assert.equal(f.preview().targetProfileHash, targetProfileHash);
+      // Switching carries the enabled HOME setting into the target profile.
+      assert.notEqual(f.preview().targetProfileHash, targetProfileHash);
     }
     const saved = fs.readFileSync(f.file, 'utf8');
     const source = hashComponentSourceTree(f.live, { includeDependencies: true });

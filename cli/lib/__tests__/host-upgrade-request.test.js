@@ -282,10 +282,10 @@ test('a Host upgrade preview can replace a malformed installed manifest', async 
   assert.equal(invalid.error, 'permission_preview_failed');
 });
 
-for (const mode of ['new profile', 'existing profile', 'declined', 'yes only', 'all']) {
+for (const mode of ['new profile', 'existing profile', 'existing profile with HOME off', 'declined', 'yes only', 'all']) {
   test(`Host upgrade permissions with ${mode}`, async t => {
     const f = await upgradeFixture(t, '');
-    const declaresHome = mode !== 'existing profile';
+    const declaresHome = mode !== 'existing profile' && mode !== 'existing profile with HOME off';
     await addUpgradeRequests(f, sensitiveRequest + domainRequest + (declaresHome ? '  persistent_home: true\n' : ''));
     if (mode === 'new profile' || mode === 'yes only') await fs.unlink(f.profileFile);
     else await f.writeProfile({ mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: mode === 'existing profile' },
@@ -320,7 +320,7 @@ for (const mode of ['new profile', 'existing profile', 'declined', 'yes only', '
       assert.equal(profile.enabled, false);
       assert.deepEqual(profile, {
         ...base,
-        mount: { ...base.mount, persistentHome: true },
+        mount: { ...base.mount, persistentHome: mode !== 'existing profile with HOME off' },
         dashboardApi: [...base.dashboardApi, sensitiveGrant],
       });
       const { hostComponentGrants } = await import('../sandbox/host-component.js');
