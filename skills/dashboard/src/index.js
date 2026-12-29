@@ -1683,7 +1683,7 @@ export function createServer() {
     }
 
     if (await handleCredentialRoutes(req, res, url, { auth, runtimes: SUPPORTED_RUNTIMES,
-      credentials: () => loadCoreModule('credentials/index.js'),
+      credentials: () => loadCoreModule('credentials/api.js'),
       displayNames: () => { const names = displayNames.listAll(); return key => names.get(key)?.displayName ?? null; } })) return;
     if (await handleInstanceTimezone(req, res, url, { auth, timezone: instanceTimezone })) return;
     if (await handleInstanceTimezoneRestart(req, res, url, { auth, timezone: instanceTimezone,

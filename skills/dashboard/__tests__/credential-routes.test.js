@@ -35,9 +35,12 @@ function successModule(calls) {
     } }),
     listCredentials: record('listCredentials', { ok: true, data: [
       { id: 'aaaaaaaaaaaa', runtime: 'codex', name: 'Alpha', kind: 'login', builtin: false, isDefault: false,
-        health: { state: 'ok', until: null }, users: { count: 0 } },
+        health: { state: 'ok', until: 'soon' }, users: { count: 0 }, quota: { recordedAt: 1767000000000, live: true, token: SAVED,
+          fiveHour: { usedPercent: 12.5, resetsAt: 1767003600, detail: SAVED }, sevenDay: { usedPercent: 140, resetsAt: 1767500000 },
+          pools: [{ id: 'pool-1', label: 'Pro', fiveHour: { usedPercent: 3, resetsAt: -1 }, sevenDay: { usedPercent: 40, resetsAt: null }, token: SAVED },
+            { label: SAVED }] } },
       { id: ID, runtime: 'claude', name: 'Work', kind: 'api-key', baseHost: 'https://api.example.com', last4: 'WXYZ',
-        builtin: false, isDefault: true, health: { state: 'rate_limited', until: 1767000000 }, users: { count: 2 },
+        builtin: false, isDefault: true, health: { state: 'rate_limited', until: '2025-12-29T17:20:00+08:00' }, users: { count: 2 },
         baseUrl: `${ADDRESS}&secret=${SAVED}`, quota: { token: SAVED }, path: `/home/agent/.zylos/credentials/${ID}` },
       { id: 'short0000001', runtime: 'claude', name: 'Short', kind: 'auth-token', baseHost: ADDRESS, last4: 'ABCDE',
         builtin: false, isDefault: 'yes', health: { state: 'other', until: { at: SAVED } }, users: { count: -1 } },
@@ -49,10 +52,10 @@ function successModule(calls) {
     addCredential: record('addCredential', { ok: true, data: { id: NEW_ID, secret: SAVED, path: '/home/agent/x' } }),
     replaceCredential: record('replaceCredential', { ok: true, data: { id: ID, secret: SAVED, restart: {
       accepted: [{ sessionGroup: 'openmax:group-a', runId: 'run-1', token: SAVED }],
-      notRestarted: ['telegram:dm-b'], unknown: [], extra: [SAVED] } } }),
+      not_restarted: [{ sessionGroup: 'telegram:dm-b', reason: 'stopped' }], unknown: [], extra: [SAVED] } } }),
     removeCredential: record('removeCredential', { ok: true, data: { removed: SAVED } }),
     setDefaultCredential: record('setDefaultCredential', { ok: true, data: { previous: SAVED,
-      restart: { accepted: [], notRestarted: [], unknown: [{ sessionGroup: 'openmax:group-a' }] } } }),
+      restart: { accepted: [], not_restarted: [], unknown: [{ sessionGroup: 'openmax:group-a' }, { reason: 'observation_failed' }] } } }),
   };
 }
 
@@ -66,7 +69,9 @@ const EXPECTED_LIST = {
     { id: ID, runtime: 'claude', name: 'Work', kind: 'api-key', baseHost: 'https://api.example.com', last4: 'WXYZ',
       builtin: false, isDefault: true, health: { state: 'rate_limited', until: '2025-12-29T09:20:00.000Z' }, quota: null, users: { count: 2 } },
     { id: 'aaaaaaaaaaaa', runtime: 'codex', name: 'Alpha', kind: 'login', baseHost: null, last4: null, builtin: false,
-      isDefault: false, health: { state: 'ok', until: null }, quota: null, users: { count: 0 } },
+      isDefault: false, health: { state: 'ok', until: null }, quota: { recordedAt: '2025-12-29T09:20:00.000Z', live: true,
+        fiveHour: { usedPercent: 12.5, resetsAt: '2025-12-29T10:20:00.000Z' }, sevenDay: null,
+        pools: [{ id: 'pool-1', label: 'Pro', fiveHour: null, sevenDay: { usedPercent: 40, resetsAt: null } }] }, users: { count: 0 } },
   ],
   nextCursor: null,
   engines: {
@@ -83,12 +88,12 @@ const ROUTES = {
   setDefault: { method: 'PUT', path: '/api/instance/credentials/default', op: 'setDefaultCredential',
     body: { runtime: 'claude', id: ID, confirmed: true }, args: { runtime: 'claude', id: ID, confirmed: true },
     expected: { ok: true, restart: { accepted: [], notRestarted: [],
-      unknown: [{ sessionGroup: 'openmax:group-a', runId: null, displayName: 'Group A' }] } } },
+      unknown: [{ sessionGroup: 'openmax:group-a', runId: null, displayName: 'Group A' }], incomplete: true } } },
   replace: { method: 'PUT', path: `/api/instance/credentials/${ID}`, op: 'replaceCredential',
     body: { secret: SUBMIT }, args: { id: ID, secret: SUBMIT },
     expected: { ok: true, id: ID, restart: {
       accepted: [{ sessionGroup: 'openmax:group-a', runId: 'run-1', displayName: 'Group A' }],
-      notRestarted: [{ sessionGroup: 'telegram:dm-b', runId: null, displayName: null }], unknown: [] } } },
+      notRestarted: [{ sessionGroup: 'telegram:dm-b', runId: null, displayName: null }], unknown: [], incomplete: false } } },
   remove: { method: 'DELETE', path: `/api/instance/credentials/${ID}`, op: 'removeCredential', args: { id: ID },
     expected: { ok: true } },
 };
@@ -260,6 +265,7 @@ test('unknown codes, module wording and thrown errors become fixed errors; logs 
   const outcomes = [
     [{ ok: false, error: { code: `WEIRD_${SAVED}`, message: SAVED } }, 500, failure('CREDENTIAL_ERROR')],
     [{ ok: false, error: { code: 'CREDENTIAL_RUNTIME_MISMATCH', message: SAVED, stack: SAVED } }, 409, failure('CREDENTIAL_RUNTIME_MISMATCH')],
+    [{ ok: false, error: { code: 'CREDENTIAL_UNAVAILABLE', message: SAVED } }, 503, failure('CREDENTIAL_UNAVAILABLE')],
     [{ ok: false }, 500, failure('CREDENTIAL_ERROR')],
     [{ ok: 'true', data: { id: NEW_ID } }, 500, failure('CREDENTIAL_ERROR')],
     [null, 500, failure('CREDENTIAL_ERROR')],
@@ -296,33 +302,43 @@ test('a Core module that cannot be loaded, or lacks an operation, is a fixed err
 test('a refused write keeps only the lists needed to decide what to do next', async t => {
   const f = await fixture(t, { module: {
     replaceCredential: async () => ({ ok: false, error: { code: 'CONFIRMATION_REQUIRED', message: SAVED,
-      affected: [{ sessionGroup: 'openmax:group-a', runId: 'run-1', secret: SAVED }, 'openmax:group-c', 42] } }),
+      affected: [{ sessionGroup: 'openmax:group-a', runId: 'run-1', secret: SAVED }, 'openmax:group-c', 42],
+      groups: [{ sessionGroup: 'openmax:group-a', status: 'starting' }, { sessionGroup: 'openmax:group-c', status: SAVED }] } }),
+    setDefaultCredential: async () => ({ ok: false, error: { code: 'CONFIRMATION_REQUIRED', message: SAVED, affected: [],
+      groups: [{ sessionGroup: 'openmax:group-a', status: 'unaffected' }] } }),
     removeCredential: async () => ({ ok: false, error: { code: 'IN_USE', message: SAVED, isDefault: true,
       references: [{ sessionGroup: 'openmax:group-a', runId: 'run-1', runtime: 'claude' }], detail: SAVED } }),
   } });
   const replaced = await f.request(ROUTES.replace);
   assert.deepEqual([replaced.status, replaced.body], [409, failure('CONFIRMATION_REQUIRED', { affected: [
-    { sessionGroup: 'openmax:group-a', runId: 'run-1', displayName: 'Group A' },
-    { sessionGroup: 'openmax:group-c', runId: null, displayName: 'Group C' }] })]);
+    { sessionGroup: 'openmax:group-a', runId: 'run-1', displayName: 'Group A', status: 'starting' },
+    { sessionGroup: 'openmax:group-c', runId: null, displayName: 'Group C', status: 'unknown' }] })]);
+  // No group listed but the sessions were not all read: still a question, with nothing named.
+  const defaulted = await f.request(ROUTES.setDefault);
+  assert.deepEqual([defaulted.status, defaulted.body], [409, failure('CONFIRMATION_REQUIRED', { affected: [] })]);
   const removed = await f.request(ROUTES.remove);
   assert.deepEqual([removed.status, removed.body], [409, failure('IN_USE', {
     references: [{ sessionGroup: 'openmax:group-a', displayName: 'Group A' }], isDefault: true })]);
-  assertNoSentinel('responses', replaced.text, removed.text, f.logs.join('\n'));
+  assertNoSentinel('responses', replaced.text, defaulted.text, removed.text, f.logs.join('\n'));
 });
 
 test('a failed verification shows neither the full address nor the adapter text', async t => {
+  const FAILED = { code: 'CREDENTIAL_VERIFY_FAILED', reason: 'unauthorized' };
   const cases = [
-    [{ code: 'CREDENTIAL_VERIFY_FAILED', baseHost: 'https://ADDR-SENTINEL.example' },
+    [{ ...FAILED, baseHost: 'https://ADDR-SENTINEL.example' },
       failure('CREDENTIAL_VERIFY_FAILED', { baseHost: 'https://ADDR-SENTINEL.example' })],
-    [{ code: 'CREDENTIAL_VERIFY_FAILED', baseHost: ADDRESS }, failure('CREDENTIAL_VERIFY_FAILED')],
-    [{ code: 'CREDENTIAL_VERIFY_FAILED', baseHost: 'https://user:pw@ADDR-SENTINEL.example' }, failure('CREDENTIAL_VERIFY_FAILED')],
-    [{ code: 'CREDENTIAL_VERIFY_FAILED' }, failure('CREDENTIAL_VERIFY_FAILED')],
+    [{ ...FAILED, baseHost: ADDRESS }, failure('CREDENTIAL_VERIFY_FAILED')],
+    [{ ...FAILED, baseHost: 'https://user:pw@ADDR-SENTINEL.example' }, failure('CREDENTIAL_VERIFY_FAILED')],
+    [FAILED, failure('CREDENTIAL_VERIFY_FAILED')],
+    // A check the adapter could not finish, or one that threw, is not a rejected key.
+    [{ ...FAILED, reason: 'rate_limited', uncertain: true }, failure('CREDENTIAL_VERIFY_UNCERTAIN'), 503],
+    [{ ...FAILED, reason: 'network' }, failure('CREDENTIAL_VERIFY_UNCERTAIN'), 503],
   ];
-  for (const [error, body] of cases) {
+  for (const [error, body, status = 422] of cases) {
     const f = await fixture(t, { module: { addCredential: async () => ({ ok: false, error: { ...error,
       message: `401 from ${ADDRESS}: ${RAW}`, url: ADDRESS, cause: { body: RAW, request: { url: ADDRESS } } } }) } });
     const response = await f.request(ROUTES.add);
-    assert.deepEqual([response.status, response.body], [422, body], JSON.stringify(error));
+    assert.deepEqual([response.status, response.body], [status, body], JSON.stringify(error));
     assertNoSentinel('verify failure', response.text, response.headers, f.logs.join('\n'));
   }
 });
@@ -374,15 +390,13 @@ test('credential writes at path edges reach the same operations as through the f
   }
 });
 
-// The list's health time goes out as an ISO time from the response's timestamp catalogue, which matches the path the
-// handler matches: repeated slashes merged.
-test('the list sends the credential health time as an ISO time, also on a path with repeated slashes', async t => {
+// The list's times go out as ISO times from the response's timestamp catalogue, which matches the path the handler
+// matches: repeated slashes merged.
+test('the list sends its health and quota times as ISO times, also on a path with repeated slashes', async t => {
   const f = await fixture(t);
   for (const path of [ROUTES.list.path, '/api//instance///credentials']) {
     const response = await f.request({ method: 'GET', path }, { identity: 'admin' });
-    assert.equal(response.status, 200, path);
-    assert.deepEqual(response.body.items.map(item => item.health?.until ?? null),
-      EXPECTED_LIST.items.map(item => item.health?.until ?? null), path);
+    assert.deepEqual([response.status, response.body.items], [200, EXPECTED_LIST.items], path);
   }
 });
 

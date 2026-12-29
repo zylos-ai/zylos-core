@@ -13,7 +13,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { mountCredentials } = await import('../public/js/wb/settings-credentials.js');
+const { confirmRestartText, mountCredentials, quotaText, restartText } = await import('../public/js/wb/settings-credentials.js');
 
 const SAVED = 'SAVED-SENTINEL-9f2c';
 const SUBMIT = 'SUBMIT-SENTINEL-"\\</é-41ab';
@@ -240,4 +240,28 @@ test('deleting asks first and sends the delete for that credential', async () =>
   await tick(); await tick();
   assert.equal(asked[0].danger, true);
   assert.deepEqual(writes(), [{ method: 'DELETE', path: BASE + '/abcdefabcdef', body: undefined }]);
+});
+
+test('unreadable storage keeps the result unknown: its own wording, and the list is read again', async () => {
+  const { request, calls } = requests(() => ({ ok: false, data: { ok: false, error: { code: 'CREDENTIAL_UNAVAILABLE', message: 'x' } } }));
+  const { root, dialog } = await mount({ request });
+  const reads = () => calls.filter(call => call.method === 'GET').length;
+  const before = reads();
+  byId(root, 'settings-credential-add').dispatch('click');
+  const inputs = allNodes(dialog()).filter(node => node.tagName === 'INPUT');
+  for (const [control, value] of [[inputs[0], 'New'], [inputs.at(-1), SUBMIT]]) { control.value = value; control.dispatch('input'); }
+  formOf(dialog()).dispatch('submit', { preventDefault() {} });
+  await tick(); await tick();
+  assert.ok(texts(dialog()).includes('wb.cred.error.CREDENTIAL_UNAVAILABLE'));
+  assert.equal(reads(), before + 1);
+});
+
+test('restart questions and results say when sessions could not all be read; quota shows its windows or unknown', () => {
+  assert.deepEqual(confirmRestartText([], t), ['wb.cred.confirmIncomplete']);
+  assert.deepEqual(confirmRestartText([{ sessionGroup: 'a', displayName: 'A', status: 'restart_needed' },
+    { sessionGroup: 'b', displayName: 'B', status: 'unknown' }], t),
+  ['wb.cred.confirmRestart{"groups":"A"}', 'wb.cred.confirmMaybe{"groups":"B"}']);
+  assert.deepEqual(restartText({ accepted: [], notRestarted: [], unknown: [], incomplete: true }, t), ['wb.cred.result.incomplete']);
+  assert.equal(quotaText(null, t), 'wb.unknown');
+  assert.equal(quotaText({ fiveHour: { usedPercent: 12.4 }, sevenDay: null }, t), 'wb.cred.quota.fiveHour{"value":"12%"}');
 });

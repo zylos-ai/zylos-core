@@ -7,13 +7,17 @@ import { settingsCard } from './settings.js';
 // The codes with which the credential routes refuse a request and change nothing. Any other failure (CREDENTIAL_ERROR,
 // a relay or server error) may come after the change was made, so its result is unknown.
 const REFUSALS = new Set(['INVALID_ARGUMENT', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_NAME_TAKEN', 'CREDENTIAL_VERIFY_FAILED',
-  'CREDENTIAL_VERIFY_UNCERTAIN', 'CREDENTIAL_RUNTIME_MISMATCH', 'IN_USE', 'GROUP_STARTING']);
+  'CREDENTIAL_VERIFY_UNCERTAIN', 'CREDENTIAL_RUNTIME_MISMATCH', 'IN_USE', 'CREDENTIAL_OVERRIDDEN']);
 const BASE = '/api/instance/credentials';
 const refusalCode = answer => answer?.ok === false && REFUSALS.has(answer.data?.error?.code) ? answer.data.error.code : null;
 
-/** The page's wording for a failed credential request: the refusal, or that the result is unknown. */
+/**
+ * The page's wording for a failed credential request: the refusal, or that the result is unknown. Storage that could
+ * not be read has wording of its own, but its result stays unknown: Core also reports other failures with that code.
+ */
 export function credentialErrorText(answer, t = key => key) {
-  const code = refusalCode(answer);
+  const code = refusalCode(answer) ??
+    (answer?.ok === false && answer.data?.error?.code === 'CREDENTIAL_UNAVAILABLE' ? 'CREDENTIAL_UNAVAILABLE' : null);
   return t(code ? 'wb.cred.error.' + code : 'wb.cred.resultUnknown');
 }
 
@@ -41,10 +45,28 @@ const groupNames = (groups, t) => {
 /** The restart outcome of a change: which groups restarted, which did not, and which are not known. */
 export function restartText(restart, t = key => key) {
   if (!restart) return [];
-  return ['accepted', 'notRestarted', 'unknown'].flatMap(kind => {
+  return [...['accepted', 'notRestarted', 'unknown'].flatMap(kind => {
     const names = groupNames(restart[kind], t);
     return names ? [t('wb.cred.result.' + kind, { groups: names })] : [];
-  });
+  }), ...(restart.incomplete === true ? [t('wb.cred.result.incomplete')] : [])];
+}
+
+/** The confirmation lines for the groups a change restarts: those that will, those that may, or that some may. */
+export function confirmRestartText(affected, t = key => key) {
+  const list = Array.isArray(affected) ? affected : [];
+  if (!list.length) return [t('wb.cred.confirmIncomplete')];
+  const will = groupNames(list.filter(group => group?.status !== 'unknown'), t);
+  const may = groupNames(list.filter(group => group?.status === 'unknown'), t);
+  return [...(will ? [t('wb.cred.confirmRestart', { groups: will })] : []), ...(may ? [t('wb.cred.confirmMaybe', { groups: may })] : [])];
+}
+
+const windowText = window => Number.isFinite(window?.usedPercent) ? Math.round(window.usedPercent) + '%' : null;
+/** A credential's quota as shown in its row: the five-hour and seven-day use, or unknown. */
+export function quotaText(quota, t = key => key) {
+  const fiveHour = windowText(quota?.fiveHour), sevenDay = windowText(quota?.sevenDay);
+  if (fiveHour === null && sevenDay === null) return t('wb.unknown');
+  return [fiveHour === null ? null : t('wb.cred.quota.fiveHour', { value: fiveHour }),
+    sevenDay === null ? null : t('wb.cred.quota.sevenDay', { value: sevenDay })].filter(Boolean).join(' · ');
 }
 
 /**
@@ -128,7 +150,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     const list = items();
     const table = element(document, 'table', undefined, 'wb-ktable wb-cred-table');
     const head = element(document, 'tr');
-    for (const key of ['name', 'state', 'users', '']) {
+    for (const key of ['name', 'state', 'quota', 'users', '']) {
       head.append(element(document, 'th', key ? t('wb.cred.col.' + key) : ''));
     }
     const thead = element(document, 'thead'); thead.append(head);
@@ -161,6 +183,8 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
       name.append(line);
     }
     const state = element(document, 'td', healthText(item.health, t), 'wb-cred-state');
+    const quota = element(document, 'td', quotaText(item.quota, t), 'wb-cred-quota');
+    quota.dataset.label = t('wb.cred.col.quota');
     const count = item.users?.count;
     const users = element(document, 'td', Number.isInteger(count) ? countLabel(t, 'wb.cred.users', count) : t('wb.unknown'), 'wb-cred-users');
     const actions = element(document, 'td', undefined, 'wb-cred-acts');
@@ -178,7 +202,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
       if (!builtin) action('wb.cred.remove', () => remove(item), ' wb-btn-danger-text');
     }
     actions.append(box);
-    tr.append(name, state, users, actions);
+    tr.append(name, state, quota, users, actions);
     return tr;
   }
 
@@ -196,8 +220,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
   async function confirmedRequest(method, path, payload, ask) {
     let answer = await request(method, path, payload);
     if (answer?.ok === false && answer.data?.error?.code === 'CONFIRMATION_REQUIRED') {
-      const names = groupNames(answer.data.error.affected, t);
-      if (destroyed || !(await confirm([ask.text, names ? t('wb.cred.confirmRestart', { groups: names }) : ''].filter(Boolean).join('\n'),
+      if (destroyed || !(await confirm([ask.text, ...confirmRestartText(answer.data.error.affected, t)].join('\n'),
         { title: ask.title, ok: t('btn.confirm'), danger: true }))) return null;
       if (destroyed) return null;
       answer = await request(method, path, { ...payload, confirmed: true });

@@ -67,6 +67,9 @@ const FLEET_RECORD = [
   ...beneath('group_summary.rows.*', GROUP),
 ];
 const FLEET = [...ms('updated_at'), ...beneath('items.*', FLEET_RECORD)];
+// Core sends the health time as ISO already; the quota keeps its sample time in ms and its reset times in seconds.
+const QUOTA_WINDOWS = ['fiveHour', 'sevenDay', 'pools.*.fiveHour', 'pools.*.sevenDay'].map(window => `${window}.resetsAt`);
+const CREDENTIALS = [...ms('items.*.health.until', 'items.*.quota.recordedAt'), ...beneath('items.*.quota', seconds(...QUOTA_WINDOWS))];
 const EVENTS = ms('items.*.timestamp', 'items.*.metadata.pasted_at');
 const MEMORY = ms('firstAt', 'items.*.firstAt', 'commit.author_date', 'mtime');
 
@@ -91,7 +94,7 @@ export function projectApiTimestamps(pathname, value) {
   if (typeof pathname !== 'string' || !value) return value;
   if (pathname === '/api/instance') return project(value, INSTANCE);
   // The credential routes match with repeated slashes merged, so this entry does too.
-  if (pathname.replace(/\/{2,}/g, '/') === '/api/instance/credentials') return project(value, seconds('items.*.health.until'));
+  if (pathname.replace(/\/{2,}/g, '/') === '/api/instance/credentials') return project(value, CREDENTIALS);
   if (pathname === '/api/health') return project(value, ms('startedAt', 'source.*.*.updated_at'));
   if (pathname === '/api/groups/activity') return project(value, ms('start', 'groups.*.inbound.*'));
   if (pathname === '/api/groups') return project(value, [...ms('readAt'), ...beneath('items.*', GROUP)]);

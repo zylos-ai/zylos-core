@@ -1936,15 +1936,22 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   .wb-ktable th, .wb-ktable td { padding-left: 5px; padding-right: 5px; }
   .wb-ktable td:nth-child(1) b { max-width: 7.5em; }
   .wb-k-acts { flex-wrap: wrap; row-gap: 4px; }
-  /* Engine credentials stack per row instead: name and facts, then state and use, then the actions. */
+  /* Engine credentials stack per row instead: name and facts, then state and use, then quota, then the actions. */
   .wb-cred-table { min-width: 0; }
   .wb-cred-table thead { display: none; }
-  .wb-cred-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--wb-line); }
+  .wb-cred-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name name" "state users" "quota quota" "acts acts";
+    gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--wb-line); }
   .wb-cred-table tr:last-child { border-bottom: 0; }
   .wb-ktable.wb-cred-table td { display: block; padding: 0; border: 0; }
   /* As specific as the desktop name rule, so the stacked name gets the row's full width back. */
   .wb-ktable.wb-cred-table td:first-child { width: auto; max-width: none; }
-  .wb-ktable.wb-cred-table td:first-child, .wb-cred-table td.wb-cred-acts { grid-column: 1 / -1; }
+  .wb-ktable.wb-cred-table td:first-child { grid-area: name; }
+  .wb-cred-table td.wb-cred-state { grid-area: state; }
+  .wb-cred-table td.wb-cred-users { grid-area: users; }
+  .wb-cred-table td.wb-cred-quota { grid-area: quota; color: var(--text-muted); }
+  /* The header is hidden here, so the quota line names itself. */
+  .wb-cred-table td.wb-cred-quota::before { content: attr(data-label) " "; }
+  .wb-cred-table td.wb-cred-acts { grid-area: acts; }
   .wb-ktable.wb-cred-table td:first-child b { max-width: calc(100% - 5em); }
   .wb-cred-table td.wb-cred-users { color: var(--text-muted); text-align: right; }
   /* State and use share a line; a long state wraps in its own column instead of running into the use count. */

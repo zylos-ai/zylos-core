@@ -75,7 +75,7 @@ async function describeResult(result) {
 
 /** Configuration writes are submitted once; the caller owns the one readback. */
 export function createGroupConfig({ zylosDir, execute = promisify(execFile), env = process.env,
-  loadCoreModule = defaultLoadCoreModule, loadCredentials = () => loadCoreModule('credentials/index.js'),
+  loadCoreModule = defaultLoadCoreModule, loadCredentials = () => loadCoreModule('credentials/api.js'),
   createHandler = createConfigHandler } = {}) {
   const childEnv = { ...env, ZYLOS_DIR: zylosDir };
   delete childEnv.ZYLOS_SESSION_GROUP;

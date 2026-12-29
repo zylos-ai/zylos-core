@@ -29,7 +29,9 @@ const ERRORS = Object.freeze({
   CREDENTIAL_RUNTIME_MISMATCH: [409, 'The credential belongs to a different engine'],
   CONFIRMATION_REQUIRED: [409, 'Confirm the session groups that will restart'],
   IN_USE: [409, 'The credential is still in use'],
-  GROUP_STARTING: [409, 'A session group using this credential is starting; try again shortly'],
+  CREDENTIAL_OVERRIDDEN: [409, "The engine's own settings override this credential, so it would not take effect; nothing was changed"],
+  // Core also answers this for any failure it does not name, so the change may or may not have been made.
+  CREDENTIAL_UNAVAILABLE: [503, 'Credential storage or running sessions could not be read; reload to see what changed'],
   CREDENTIAL_ERROR: [500, 'The credential operation failed'],
 });
 const NOT_FOUND = [404, 'Not found'];
@@ -59,13 +61,41 @@ export function projectEngines(engines, runtimes) {
     .map(runtime => [runtime, { kinds: projectKinds(engines[runtime]?.kinds) }]));
 }
 
-// The health store keeps its cooldown in epoch seconds. Only a number passes here; the response's timestamp catalogue
-// (wire-time.js) turns it into an ISO time like every public timestamp.
+// Core sends the end of a rate limit as an ISO time; anything that is not a time is dropped.
+const isoTime = value => {
+  const at = typeof value === 'string' && value.length <= 40 ? Date.parse(value) : NaN;
+  return Number.isFinite(at) ? new Date(at).toISOString() : null;
+};
+
 function projectHealth(health) {
   if (!health || typeof health !== 'object') return null;
-  const until = (typeof health.until === 'number' && Number.isFinite(health.until)) ||
-    (typeof health.until === 'string' && /^\d+(?:\.\d+)?$/.test(health.until)) ? health.until : null;
-  return { state: HEALTH_STATES.has(health.state) ? health.state : 'unknown', until };
+  return { state: HEALTH_STATES.has(health.state) ? health.state : 'unknown', until: isoTime(health.until) };
+}
+
+const percent = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+const epochSeconds = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+// A window with any value out of shape is dropped whole, as Core drops it.
+function projectWindow(window) {
+  if (!window || typeof window !== 'object') return null;
+  const usedPercent = percent(window.usedPercent);
+  const resetsAt = window.resetsAt == null ? null : epochSeconds(window.resetsAt);
+  return usedPercent === null || (window.resetsAt != null && resetsAt === null) ? null : { usedPercent, resetsAt };
+}
+
+/**
+ * A credential's quota in the shape the quota PR's listCredentials gives (numbers and times only); every value is
+ * checked and any other field is dropped. A sample without a time is not a quota.
+ */
+export function projectQuota(quota) {
+  if (!quota || typeof quota !== 'object' || !Number.isSafeInteger(quota.recordedAt) || quota.recordedAt < 0) return null;
+  const projected = { recordedAt: quota.recordedAt, live: bool(quota.live), fiveHour: projectWindow(quota.fiveHour),
+    sevenDay: projectWindow(quota.sevenDay) };
+  if (Array.isArray(quota.pools)) {
+    projected.pools = quota.pools.flatMap(pool => pool && typeof pool === 'object' && str(pool.id, 64) ? [{
+      id: pool.id, label: str(pool.label, 64), fiveHour: projectWindow(pool.fiveHour), sevenDay: projectWindow(pool.sevenDay),
+    }] : []);
+  }
+  return projected;
 }
 
 /** One list entry, from the public metadata the module names; an entry of an unsupported engine is dropped. */
@@ -76,8 +106,7 @@ export function projectCredential(item, runtimes) {
     id: item.id, runtime: item.runtime, name: str(item.name, 64), kind: KINDS.has(item.kind) ? item.kind : null,
     baseHost: baseHost(item.baseHost), last4: typeof item.last4 === 'string' && item.last4.length === 4 ? item.last4 : null,
     builtin: bool(item.builtin), isDefault: bool(item.isDefault), health: projectHealth(item.health),
-    // The quota shape arrives with its own PR; until then nothing passes.
-    quota: null,
+    quota: projectQuota(item.quota),
     users: { count: Number.isSafeInteger(count) && count >= 0 ? count : null },
   };
 }
@@ -97,17 +126,33 @@ function projectGroups(groups, displayName) {
   });
 }
 
+// Core reports an observation it could not finish as an unknown entry without a group; that becomes incomplete.
 function projectRestart(restart, displayName) {
   if (!restart || typeof restart !== 'object') return null;
-  return { accepted: projectGroups(restart.accepted, displayName), notRestarted: projectGroups(restart.notRestarted, displayName),
-    unknown: projectGroups(restart.unknown, displayName) };
+  const unknown = projectGroups(restart.unknown, displayName);
+  return { accepted: projectGroups(restart.accepted, displayName), notRestarted: projectGroups(restart.not_restarted, displayName),
+    unknown, incomplete: Array.isArray(restart.unknown) && restart.unknown.length > unknown.length };
 }
+
+const AFFECTED_STATUS = new Set(['restart_needed', 'starting', 'unknown']);
+// The groups a change would restart, each with its state from Core's full list: an unknown one only may restart.
+function projectAffected(error, displayName) {
+  const states = new Map((Array.isArray(error.groups) ? error.groups : [])
+    .filter(group => str(group?.sessionGroup, 512)).map(group => [group.sessionGroup, group.status]));
+  return projectGroups(error.affected, displayName).map(group => ({ ...group,
+    status: AFFECTED_STATUS.has(states.get(group.sessionGroup)) ? states.get(group.sessionGroup) : 'unknown' }));
+}
+
+// Core reports every failed check as CREDENTIAL_VERIFY_FAILED. The adapter marks a check it could not finish as
+// uncertain; a check that threw (network, timeout, an error) carries only its reason. Nothing is saved either way.
+const UNCHECKED = new Set(['network', 'timeout', 'verify_error']);
 
 /** A refused write keeps only the lists the caller needs to decide what to do next. */
 function projectFailure(error, displayName) {
-  const code = error?.code;
+  const code = error?.code === 'CREDENTIAL_VERIFY_FAILED' && (error.uncertain === true || UNCHECKED.has(error.reason))
+    ? 'CREDENTIAL_VERIFY_UNCERTAIN' : error?.code;
   const extra = {};
-  if (code === 'CONFIRMATION_REQUIRED') extra.affected = projectGroups(error.affected, displayName);
+  if (code === 'CONFIRMATION_REQUIRED') extra.affected = projectAffected(error, displayName);
   if (code === 'IN_USE') {
     extra.references = projectGroups(error.references, displayName).map(({ sessionGroup, displayName: name }) => ({ sessionGroup, displayName: name }));
     extra.isDefault = bool(error.isDefault);
