@@ -1,4 +1,6 @@
 import { openReadStore } from './c4-read-store.js';
+import { credentialOf, healthTarget } from './runtime-credential.js';
+import { readRuntimeHealth } from './session-state-reader.js';
 import { ZYLOS_DIR } from './config.js';
 import { readConfigStrict } from './config-store.js';
 import path from 'node:path';
@@ -25,12 +27,25 @@ export async function readOriginFacts({ zylosDir = ZYLOS_DIR, nowSec = Math.floo
   }
 }
 
+export async function readOriginHealth({ origin, sessionMode, launchConfig, zylosDir = ZYLOS_DIR }) {
+  try {
+    let config = launchConfig;
+    if (origin.presence === 'not_running') {
+      const { store, close } = await openReadStore(zylosDir);
+      try { config = store.resolveSessionLaunchConfig({ sessionGroup: 'origin', sessionMode }); }
+      finally { await close(); }
+    }
+    const { runtime, credential } = healthTarget(config.runtime, credentialOf(config));
+    return { runtime, record: readRuntimeHealth(runtime, credential, { root: zylosDir }) };
+  } catch { return { runtime: null, record: null }; }
+}
+
 /** Human-facing interpretation; the status JSON retains the observed presence. */
-export function describeOrigin({ view, sessionMode, origin, originNeed, runtimeHealth, targetRuntime, nowSec }) {
+export function describeOrigin({ view, sessionMode, origin, originNeed, runtimeHealth, targetRuntime, originHealth, nowSec }) {
   if (view !== 'multi' && sessionMode !== 'single') return { state: origin.presence, failure: false };
   const readable = originNeed && !originNeed.error;
   const needed = readable && (originNeed.inbound + originNeed.controls > 0 || originNeed.continuation);
-  const health = targetRuntime !== null ? runtimeHealth?.[targetRuntime] : null;
+  const health = originHealth === undefined ? runtimeHealth?.[targetRuntime] : originHealth;
   if (needed && health?.health === 'auth_failed') return { state: 'auth_wait', failure: true };
   if (origin.presence !== 'not_running') return { state: origin.presence, failure: false };
   if (!readable) return { state: 'need_unreadable', failure: true };

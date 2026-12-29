@@ -132,13 +132,12 @@ export async function showStatus(args = [], { collect, host = collectHostStatus,
       let targetRuntime = null;
       if (result.data.view === 'multi' || result.data.sessionMode === 'single') {
         try {
-          const resolve = resolveRuntime ?? (await import('../lib/session-state-reader.js')).resolveTargetRuntime;
-          targetRuntime = await resolve('origin');
+          targetRuntime = resolveRuntime ? await resolveRuntime('origin') : result.data.originHealthTarget?.runtime ?? null;
         } catch { /* Health cannot be attributed without a target. */ }
       }
       for (const row of [result.data.origin, ...result.data.groups]) {
         const description = row === result.data.origin && (result.data.view === 'multi' || result.data.sessionMode === 'single')
-          ? describeOrigin({ ...result.data, targetRuntime, nowSec: Math.floor(result.data.readAt / 1000) }) : null;
+          ? describeOrigin({ ...result.data, targetRuntime, originHealth: resolveRuntime ? undefined : result.data.originHealthTarget?.record ?? null, nowSec: Math.floor(result.data.readAt / 1000) }) : null;
         const message = description && formatOriginDescription(description, targetRuntime, result.data.originNeed);
         console.log(message ? `  origin: ${message}` : `  ${row.sessionGroup ?? 'single'}: ${row.presence} (${row.runtime ?? 'unknown'})`);
         if (row.status.valid) console.log(`    ${row.status.state}; idle: ${row.status.idleSeconds ?? 'unknown'}s`);

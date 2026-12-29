@@ -281,8 +281,8 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   if (!session && (selected.sessionGroup === 'origin' || selected.sessionGroup == null && readSessionMode().mode === 'single')) {
     const status = await collectStatus();
     originNeed = status.originNeed;
-    try { targetRuntime = await resolveTargetRuntime('origin'); } catch { /* Unknown target leaves health undecided. */ }
-    origin = describeOrigin({ ...status, targetRuntime, nowSec: Math.floor(status.readAt / 1000) });
+    targetRuntime = status.originHealthTarget?.runtime ?? null;
+    origin = describeOrigin({ ...status, targetRuntime, originHealth: status.originHealthTarget?.record ?? null, nowSec: Math.floor(status.readAt / 1000) });
   }
 
   const targetAuthRemedy = (await findRuntime(targetRuntime))?.auth.remedy ?? null;
