@@ -92,6 +92,48 @@ test('stable statistics on the real schema leave both read connections alone', a
   }
 });
 
+test('a newly selected empty table uses its own pre-analysis statistics', async t => {
+  const { store, db } = fixture(t);
+  db.exec(twoIndexes + "INSERT INTO api_keys(name, key_hash) VALUES ('fixture', 'fixture'); ANALYZE;" + growTarget);
+  const sql = recordAnalyze(t, db);
+  const readers = { recycle: t.mock.fn() };
+  const refresh = t.mock.method(store, 'refreshPlannerStats');
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  let run;
+  const eventLoopMonitor = { runTask(_name, task) {
+    run = task();
+    return run;
+  } };
+  const maintenance = createMetricMaintenance({ store, readers, eventLoopMonitor, requestCheckpoint: () => {} });
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  t.after(() => maintenance.stop());
+
+  maintenance.start();
+  await flush();
+  await run;
+  await flush();
+  const first = await refresh.mock.calls[0].result;
+  assert.equal(first.changed, true);
+  assert.deepEqual(first.analyzed.map(row => row.table), ['target']);
+  assert.deepEqual(sql.splice(0).sort(), ['ANALYZE "main"."target_a"', 'ANALYZE "main"."target_b"']);
+  assert.equal(readers.recycle.mock.callCount(), 1);
+
+  db.exec(`
+    CREATE TABLE filtered (n INTEGER);
+    CREATE INDEX filtered_positive ON filtered(n) WHERE n > 0;
+    ANALYZE filtered;
+  `);
+  assert.deepEqual(stats(db, 'filtered'), [{ idx: 'filtered_positive', stat: '0 0' }]);
+  t.mock.timers.tick(60 * 60 * 1000);
+  await flush();
+  await run;
+  const second = await refresh.mock.calls[1].result;
+  assert.deepEqual(sql, ['ANALYZE "main"."filtered"']);
+  assert.equal(second.changed, false);
+  assert.equal(second.analyzed[0].changed, false);
+  assert.equal(readers.recycle.mock.callCount(), 1);
+});
+
 test('a new index triggers analysis with no row count change', async t => {
   const { store, db } = fixture(t);
   db.exec(twoIndexes + 'ANALYZE; CREATE INDEX target_ab ON target(a,b);');

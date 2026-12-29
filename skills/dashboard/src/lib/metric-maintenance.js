@@ -106,21 +106,21 @@ export function createMetricMaintenance({ store, readers, eventLoopMonitor, conf
     }
   }
 
-  function run(name, task) {
+  function run(name, logPrefix, task) {
     if (running || signal.aborted) return;
     running = Promise.resolve().then(() => {
       if (!signal.aborted) return eventLoopMonitor.runTask(name, task);
     }).catch(error => {
-      process.stderr.write(`[${name}] Error: ${error.message}\n`);
+      process.stderr.write(`[${logPrefix}] Error: ${error.message}\n`);
     }).finally(() => { running = undefined; });
   }
 
   return {
     start() {
       if (timer || signal.aborted) return;
-      run('db.stats', () => refresh());
+      run('db.stats', 'db.stats', () => refresh());
       timer = setInterval(() => {
-        run('metrics.retention', async () => {
+        run('metrics.retention', 'retention', async () => {
           const result = await runMetricMaintenance(store, { configPath, requestCheckpoint, lastConversionDate, signal });
           lastConversionDate = result.lastConversionDate;
           await refresh(result.conversion?.converted);

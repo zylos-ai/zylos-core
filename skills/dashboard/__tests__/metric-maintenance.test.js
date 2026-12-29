@@ -203,6 +203,22 @@ test('startup and hourly maintenance share one slot and retain Sunday conversion
   assert.equal(recycle.mock.callCount(), 3);
 });
 
+test('hourly maintenance reports checkpoint errors with the retention prefix', async t => {
+  const store = fixture(t);
+  const refresh = t.mock.method(store, 'refreshPlannerStats', () => ({ changed: false }));
+  const output = t.mock.method(process.stderr, 'write', () => true);
+  const { maintenance } = schedulerFixture(t, store, {
+    requestCheckpoint: () => { throw new Error('checkpoint failed'); },
+  });
+  maintenance.start();
+  await flush();
+  t.mock.timers.tick(hour);
+  await flush();
+  const lines = output.mock.calls.map(({ arguments: [line] }) => line);
+  assert.deepEqual(lines.filter(line => line.includes('checkpoint failed')), ['[retention] Error: checkpoint failed\n']);
+  assert.equal(refresh.mock.callCount(), 1);
+});
+
 test('Sunday conversion recycles the readers when the stats check finds no change', async t => {
   const store = fixture(t);
   t.mock.method(store, 'autoVacuumMode', () => 0);
