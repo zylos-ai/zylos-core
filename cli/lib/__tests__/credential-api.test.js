@@ -6,6 +6,7 @@ import { fixture as databaseFixture } from '../../../skills/comm-bridge/scripts/
 import { getRuntime } from '../runtime/index.js';
 import { createStore } from '../../../skills/comm-bridge/scripts/c4-v2-store.js';
 import { credentialCommand } from '../../commands/credential.js';
+import { observeRuntimeGroups } from '../config-restart.js';
 import { addCredential, listCredentials, removeCredential, replaceCredential, setDefaultCredential } from '../credentials/api.js';
 import { cleanupStaleCredentials, credentialDirectory, loadCredential, readCredentialMeta, withCredentialLock } from '../credentials/store.js';
 
@@ -181,6 +182,32 @@ test('replacement confirms and restarts only the run using the selected credenti
   assert.equal(readCredentialMeta(f.root, f.id).rev, f.meta.rev);
   assert.equal((await replaceCredential({ ...input, confirmed: true }, deps)).ok, true);
   assert.deepEqual(restarts, [selected]);
+});
+
+test('replacement requires confirmation without an affected list when session enumeration fails', async t => {
+  const f = credentialFixture(t);
+  fs.writeFileSync(f.config, '{"session_mode":"multi"}\n');
+  const result = await replaceCredential({ id: f.id, runtime: f.runtime, secret: 'new fixture value' }, {
+    root: f.root,
+    observe: (baseline, mode, options) => observeRuntimeGroups(baseline, mode, {
+      ...options,
+      list: () => { throw new Error('Cannot list sessions'); },
+    }),
+    readIdentity: () => ({
+      present: true, ready: true, runtime: f.runtime, runId: 'origin-run',
+      launchConfig: { runtime: f.runtime, mode: 'default', credential: f.id },
+    }),
+    runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], verify: async () => ({ ok: true }) } }),
+  });
+
+  assert.deepEqual(result, { ok: false, error: {
+    code: 'CONFIRMATION_REQUIRED',
+    message: 'Running sessions could not all be read, so some session groups may restart. Confirm the credential change.',
+    affected: [],
+    groups: [{ sessionGroup: 'origin', status: 'restart_needed' }],
+  } });
+  assert.equal(readCredentialMeta(f.root, f.id).rev, f.meta.rev);
+  assert.equal(fs.readFileSync(path.join(f.dir, 'secret'), 'utf8'), f.old);
 });
 
 test('replacement holds the credential lock through verification and commit', async t => {
