@@ -1,6 +1,7 @@
 import { countLabel } from '../count-label.js';
 import { formatZoned } from './instance-zone.js';
 import { element, icon, runtimeName } from './plain-text.js';
+import { watchScrollHint } from './scroll-hint.js';
 import { settingsCard } from './settings.js';
 
 // The codes with which the credential routes refuse a request and change nothing. Any other failure (CREDENTIAL_ERROR,
@@ -73,6 +74,9 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
   status.setAttribute('role', 'status');
   card.card.append(body, status);
   root.append(card.card);
+  // One table box for the card's life, so its scroll hint follows every redraw.
+  const scroll = element(document, 'div', undefined, 'settings-table-scroll');
+  const stopHint = watchScrollHint(scroll);
 
   async function load() {
     const current = loading = {};
@@ -124,15 +128,14 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     const list = items();
     const table = element(document, 'table', undefined, 'wb-ktable wb-cred-table');
     const head = element(document, 'tr');
-    for (const key of ['name', 'kind', 'address', 'key', 'state', 'quota', 'users', '']) {
+    for (const key of ['name', 'state', 'users', '']) {
       head.append(element(document, 'th', key ? t('wb.cred.col.' + key) : ''));
     }
     const thead = element(document, 'thead'); thead.append(head);
     const rows = element(document, 'tbody');
     for (const item of list) rows.append(row(item, canWrite));
     table.append(thead, rows);
-    const scroll = element(document, 'div', undefined, 'settings-table-scroll');
-    scroll.append(table);
+    scroll.replaceChildren(table);
     const notes = list.length ? [] : [element(document, 'p', t('wb.cred.empty'), 'wb-note')];
     if (list.some(item => item.id === 'builtin')) notes.push(element(document, 'p', t('wb.cred.builtinNote'), 'wb-note'));
     if (!writable()) notes.push(element(document, 'p', t('wb.readOnly'), 'wb-note'));
@@ -148,15 +151,19 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     label.title = label.textContent;
     name.append(label);
     if (item.isDefault) name.append(' ', element(document, 'span', t('wb.cred.default'), 'wb-default-badge'));
-    const kind = element(document, 'td', builtin ? '' : kindText(item.kind));
-    const address = element(document, 'td', addressText(item.baseHost), 'wb-addr');
-    const key = element(document, 'td', typeof item.last4 === 'string' ? '••••' + item.last4 : '');
-    const state = element(document, 'td', healthText(item.health, t));
-    // Quota arrives with its own change; until then it is unknown.
-    const quota = element(document, 'td', '—');
+    // Type, address (host only) and the key's last four characters on one line under the name.
+    const facts = [builtin ? '' : kindText(item.kind), addressText(item.baseHost)].filter(Boolean)
+      .map(value => element(document, 'span', value));
+    if (typeof item.last4 === 'string') facts.push(element(document, 'span', '••••' + item.last4, 'wb-cred-key'));
+    if (facts.length) {
+      const line = element(document, 'div', undefined, 'wb-cred-facts');
+      facts.forEach((fact, index) => line.append(...(index ? [' · ', fact] : [fact])));
+      name.append(line);
+    }
+    const state = element(document, 'td', healthText(item.health, t), 'wb-cred-state');
     const count = item.users?.count;
-    const users = element(document, 'td', Number.isInteger(count) ? countLabel(t, 'wb.cred.users', count) : t('wb.unknown'));
-    const actions = element(document, 'td');
+    const users = element(document, 'td', Number.isInteger(count) ? countLabel(t, 'wb.cred.users', count) : t('wb.unknown'), 'wb-cred-users');
+    const actions = element(document, 'td', undefined, 'wb-cred-acts');
     const box = element(document, 'div', undefined, 'wb-k-acts');
     const action = (text, run, className = '') => {
       const button = element(document, 'button', t(text), 'wb-btn wb-btn-sm' + className);
@@ -171,7 +178,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
       if (!builtin) action('wb.cred.remove', () => remove(item), ' wb-btn-danger-text');
     }
     actions.append(box);
-    tr.append(name, kind, address, key, state, quota, users, actions);
+    tr.append(name, state, users, actions);
     return tr;
   }
 
@@ -374,6 +381,6 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     },
     /** Redraws only when the page's write access changed, so a lock refresh does not rebuild the list under focus. */
     refreshLocks() { if (!destroyed && writable() !== shownWritable) draw(); },
-    destroy() { destroyed = true; dialog?.close(); },
+    destroy() { destroyed = true; stopHint(); dialog?.close(); },
   };
 }

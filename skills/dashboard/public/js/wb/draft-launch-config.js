@@ -24,7 +24,8 @@ export function credentialName(id, credentials, t = key => key) {
 /**
  * "Global default: Claude · Opus · effort high" before anything is chosen, "Codex · GPT-5 · effort low" once it is.
  * An engine chosen alone shows that engine's global model and effort. `meta` holds the runtime options already read
- * per engine; a value not read yet is left out instead of guessed. A chosen credential is named last.
+ * per engine; a value not read yet is left out instead of guessed. A chosen credential follows its engine, so a
+ * shortened summary still shows it.
  */
 export function launchConfigText(launchConfig, { defaultRuntime, meta = {}, credentials } = {}, t = key => key) {
   const runtime = launchConfig?.runtime ?? defaultRuntime;
@@ -40,6 +41,6 @@ export function launchConfigText(launchConfig, { defaultRuntime, meta = {}, cred
   } else ({ model, effort } = defaultPair(options, t));
   const shown = visibleEffort(effort);
   const credential = text(launchConfig?.credential) ? credentialName(launchConfig.credential, credentials, t) : null;
-  const config = [runtimeName(runtime), model, shown ? t('wb.term.effort') + ' ' + shown : null, credential].filter(Boolean).join(' · ');
+  const config = [runtimeName(runtime), credential, model, shown ? t('wb.term.effort') + ' ' + shown : null].filter(Boolean).join(' · ');
   return launchConfig ? config : t('chat.launch.followGlobal', { config });
 }
