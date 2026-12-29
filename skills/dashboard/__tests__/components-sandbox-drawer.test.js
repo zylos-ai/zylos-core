@@ -1034,18 +1034,21 @@ test('a switch Core reports as already over keeps being read when that read fail
     await confirmSwitch(f);
     await tick();
     assert.equal(f.reads.length, reads + 1, 'the detail is read at once');
+    assert.deepEqual(f.changed, [], 'a failed read does not tell the page its process changed');
     const assign = buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching');
     assert.ok(assign?.disabled, 'the stale host profile cannot be acted on');
     current = sandboxedDetail({ operation: operation('switched') });
     t.mock.timers.tick(SWITCH_POLL_MS);
     await tick();
     assert.equal(f.reads.length, reads + 2, 'the failed read is retried');
+    assert.deepEqual(f.changed, ['openmax'], 'the successful retry tells the page once');
     assert.equal(opLine(f)?.dataset.switchOp, 'switched');
     assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.unassign'), 'the drawer shows the sandbox profile');
     assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign'), undefined);
     t.mock.timers.tick(SWITCH_POLL_MS * 2);
     await tick();
     assert.equal(f.reads.length, reads + 2, 'nothing is polled after a successful read');
+    assert.deepEqual(f.changed, ['openmax'], 'and only once');
   }
 });
 

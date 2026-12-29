@@ -123,7 +123,10 @@ function sandboxPage(route, { mode = 'local' } = {}) {
     const label = rows.findIndex(node => node.tagName === 'DT' && node.textContent === 'wb.cs.detail.uptime');
     return label >= 0 ? rows[label + 1].textContent : null;
   }
-  return { page, root, requests, nodes, button, row, pill, count, refreshFailed, runningFor };
+  // The drawer's 「允许的域名」 entry box, where an owner types a domain before pressing Add.
+  const domainInput = () => nodes().find(node => node.tagName === 'INPUT' && node.placeholder === 'api.example.com');
+  const drawerPill = () => allNodes(root.querySelectorAll('.wb-d-top')[0]).find(node => node.classList?.contains('wb-pill'))?.className ?? null;
+  return { page, root, document, requests, nodes, button, row, pill, count, refreshFailed, runningFor, domainInput, drawerPill };
 }
 
 // Queues answers per request: each call takes the next one, the last one repeats.
@@ -186,13 +189,49 @@ test('a restart answered after the owner opened another component refreshes the 
   f.row('openmax').dispatch('click');
   await tick();
   assert.equal(f.runningFor(), '2m 30s', 'the openmax detail is shown');
+  const input = f.domainInput();
+  assert.ok(input, 'the openmax drawer offers a domain entry');
+  input.value = 'api.openmax.test';
+  input.focus();
   held.resolve(json({ ok: true }));
   await tick();
+  assert.ok(f.nodes().includes(input), 'the openmax drawer is not rebuilt');
+  assert.equal(input.value, 'api.openmax.test', 'an unsent domain entry is kept');
+  assert.equal(f.document.activeElement, input, 'focus stays in the entry');
   assert.equal(f.count('GET /api/components'), 2, 'the list is read again');
   assert.match(f.pill('telegram'), /wb-stopped/);
   assert.equal(f.count('GET /api/components/telegram'), 1, 'the closed detail is not read again');
   assert.equal(f.count('GET /api/components/openmax'), 1);
   assert.equal(f.runningFor(), '2m 30s', 'the open detail is untouched');
+  f.page.destroy();
+});
+
+test('a background detail read updates the service state in place, keeping an entry being typed', async () => {
+  const held = deferred();
+  const f = sandboxPage(answers({
+    'GET /api/components': [{ items: [componentItem('telegram', 'online')], unowned: { services: [], directories: [] }, updates: null },
+      { items: [componentItem('telegram', 'stopped')], unowned: { services: [], directories: [] }, updates: null }],
+    'GET /api/components/telegram': [componentDetail('telegram', '2026-12-24T11:00:00.000Z'), held.promise],
+    'POST /api/sandbox/components/telegram/restart': [json({ ok: true })],
+  }));
+  f.page.open();
+  await tick();
+  f.row('telegram').dispatch('click');
+  await tick();
+  f.button('wb.cs.sbx.action.restart').dispatch('click');
+  await tick();
+  assert.equal(f.count('GET /api/components/telegram'), 2, 'the detail is read again');
+  assert.equal(f.runningFor(), '1h 2m', 'the old detail stays until the read answers');
+  const input = f.domainInput();
+  input.value = 'api.telegram.test';
+  input.focus();
+  held.resolve(json({ ...componentDetail('telegram', null), service: { name: 'zylos-telegram', status: 'stopped', uptimeSince: null } }));
+  await tick();
+  assert.equal(f.runningFor(), 'wb.cs.service.stopped', 'the service section shows the new state');
+  assert.match(f.drawerPill(), /wb-stopped/, 'the drawer header shows the new state');
+  assert.ok(f.nodes().includes(input), 'the rest of the drawer is not rebuilt');
+  assert.equal(input.value, 'api.telegram.test');
+  assert.equal(f.document.activeElement, input);
   f.page.destroy();
 });
 
