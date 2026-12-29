@@ -25,7 +25,7 @@ export function validSupervisorRequest(request) {
       && (!Object.hasOwn(request, 'interrupt') || typeof request.interrupt === 'boolean');
     case 'start_group':
       return validGroup(request.sessionGroup) && request.sessionGroup !== 'origin'
-        && ['runtime', 'model', 'effort'].every(key => !Object.hasOwn(request, key) || typeof request[key] === 'string')
+        && ['runtime', 'model', 'effort', 'credential'].every(key => !Object.hasOwn(request, key) || typeof request[key] === 'string')
         && ['evictExempt', 'ttlExempt'].every(key => !Object.hasOwn(request, key) || typeof request[key] === 'boolean');
     case 'defer_reclaim': return validGroup(request.sessionGroup) && nonempty(request.expectedRunId)
       && nonempty(request.reason) && request.reason.trim().length > 0;
