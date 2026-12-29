@@ -361,6 +361,8 @@ async function a5(f, servers, evidence) {
     // The app-server otherwise syncs the curated plugin marketplace on startup.
     '[features]',
     'plugins = false',
+    // Statsig gate initialization is independent of analytics consent.
+    'statsig_gates = false',
     '[analytics]',
     'enabled = false',
     '',
