@@ -272,9 +272,10 @@ Replace a key or token with `zylos credential add <runtime> --replace <id>`
 and provide the new value on stdin. Replacement uses the saved address.
 If a change requires session restarts, repeat it with `--yes` to confirm.
 Use `zylos credential remove <runtime> <id>` after removing all references to it.
-Removal also fails if a running or starting session uses the credential. The
-error lists the affected session groups. Sessions whose launch records are
-unreadable are skipped.
+Removal also fails if a running or starting session uses the credential. With
+`--json`, the error's `references` field lists the affected session groups.
+Sessions zylos cannot observe, such as those with unreadable launch records,
+are skipped.
 
 If engine settings override a credential, adding it, replacing it, setting it
 as the default, or selecting it for a session group fails. Remove the settings
