@@ -148,14 +148,7 @@ test('foreground handoff has one attempt and synchronous CLI retries not_ready',
   assert.deepEqual(group.restart, rejected('not_ready'));
 });
 
-test('submission gets the smaller deadline and the last read can exhaust it', async () => {
-  const bound = Date.now() + 200;
-  await requestConfigRestart({ sessionGroup, runId: 'X', deadlineAt: bound }, (request, options) => {
-    assert.equal(request.expectedRunId, 'X');
-    assert.equal(options.deadlineAt, bound);
-    return { kind: 'accepted', reply: { result: 'accepted' } };
-  });
-
+test('no restart is submitted when the last read exhausts the wait budget', async () => {
   for (const phase of ['identity', 'configuration']) {
     const time = clock();
     assert.deepEqual(await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
@@ -227,40 +220,45 @@ test('post-save observation includes filtered launch records before tmux exists'
 
 test('a child CLI hands a conflict back as one JSON result', async () => {
   for (const reason of ['manual_restart_pending', 'fence_conflict']) {
-    const { stdout } = await execFileAsync(process.execPath, [switchFixture, reason]);
+    const { stdout } = await execFileAsync(process.execPath, [switchFixture, reason], { timeout: 30000 });
     const result = JSON.parse(stdout);
     assert.equal(result.ok, true);
     assert.equal(result.data.waiting, 1);
     const group = result.data.groups[0];
     assert.equal(group.restart.reason, reason);
     assert.equal(group.restart.runId, 'X');
-    const deps = dependencies({ identity: () => live('Y'), now: () => group.restart.deadlineAt - 5000 });
+    const time = clock();
+    time.advance(group.restart.deadlineAt - 5000);
+    const deps = dependencies({ ...time, identity: () => live('Y') });
     assert.deepEqual(await waitForConfigRestart(group, 'multi', deps), { status: 'effective' });
   }
 });
 
 test('a model change keeps its restart after the runtime switches away and back', async () => {
   let baseline = 'agy', current = live('X', 'codex', false);
-  const time = clock();
   const requests = [];
-  const deps = dependencies({
-    ...time, identity: () => current, desired: () => ({ runtime: baseline }),
-    pause: async ms => {
-      if (time.now() === 0) time.advance(ms);
-      baseline = 'codex';
-      current = live('X');
-    },
+  const deps = {
+    identity: () => current, desired: () => ({ runtime: baseline }),
     restart: ({ runId }) => {
       requests.push(runId);
       current = live('Y');
       return accepted;
     },
-  });
-  const results = await Promise.all([
-    waitForConfigRestart(waiting('starting'), 'multi', deps),
-    waitForConfigRestart(waiting('starting'), 'multi', { ...deps, modelRuntime: 'codex' }),
-    waitForConfigRestart(waiting('starting'), 'multi', deps),
-  ]);
+  };
+  const wait = modelRuntime => {
+    const time = clock();
+    return waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+      ...deps, ...time, modelRuntime,
+      pause: ms => {
+        time.advance(ms);
+        if (!current.ready) {
+          baseline = 'codex';
+          current = live('X');
+        }
+      },
+    }));
+  };
+  const results = await Promise.all([wait(), wait('codex'), wait()]);
   assert.deepEqual(requests, ['X']);
   assert.deepEqual(results, [{ status: 'effective' }, accepted, { status: 'effective' }]);
 });

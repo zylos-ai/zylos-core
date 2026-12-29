@@ -95,13 +95,11 @@ export async function observeRuntimeGroups(baseline, sessionMode, { list = listG
   return result;
 }
 
-export async function restartObservedGroups(observed, { restart = requestConfigRestart, modeChanged = false, skipStartingRuntime } = {}) {
+export async function restartObservedGroups(observed, { restart = requestConfigRestart } = {}) {
   await Promise.all(observed.groups.map(async group => {
     const { sessionGroup, runId, inherits, status } = group;
-    if (['override_kept', 'effective', 'not_running'].includes(status) ||
-      (status === 'starting' && group.liveRuntime === skipStartingRuntime)) return;
-    const reason = modeChanged ? 'mode_changed' : inherits === null ? 'override_state_unknown'
-      : status === 'starting' ? 'not_ready' : !runId ? 'identity_unavailable' : null;
+    if (['override_kept', 'effective', 'not_running'].includes(status)) return;
+    const reason = inherits === null ? 'override_state_unknown' : !runId ? 'identity_unavailable' : null;
     group.restart = reason ? { status: 'not_restarted', reason } : await restart({ sessionGroup, runId });
   }));
 }

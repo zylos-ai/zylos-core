@@ -370,7 +370,7 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
       // The helper writes restart outcomes to the same rows returned in observed.groups.
       const repair = { groups: candidates };
-      await restartObservedGroups(repair, { restart, skipStartingRuntime: baseline });
+      await restartObservedGroups(repair, { restart });
       if (restartRejectedByUpgrade(repair)) {
         return fail('UPGRADE_IN_PROGRESS', 'Core upgrade is in progress. Some sessions may not have restarted. Retry after the upgrade finishes.');
       }
@@ -485,8 +485,10 @@ ${authenticationOptions.join('\n')}
 Credential input from stdin:
   Supply one value by pipe or file, up to 64 KiB including surrounding whitespace.
 
-Validation:
+Restart checks:
   --no-wait returns pending restart checks to programmatic callers such as Dashboard.
+
+Validation:
   --no-validate skips only the switch-time auth probe. Use it for prepared,
   mocked, or gateway contexts where the target runtime cannot be probed yet.
 
