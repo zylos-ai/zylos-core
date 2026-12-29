@@ -5,13 +5,10 @@ const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/de
 
 const PAGE = 100;
 
-export function runAffected(record, change) {
+export function runAffected(record, next) {
   const { runtime, runtimeSource, mode, model, effort } = record;
   if (!SUPPORTED_RUNTIMES.includes(runtime) || !['override', 'default'].includes(runtimeSource) ||
       !(mode === 'default' || (mode === 'override' && model && effort))) return true;
-  if (change.kind === 'runtime-default') return runtimeSource === 'default' && runtime !== change.runtime;
-  if (change.kind === 'model-default') return runtime === change.runtime && mode === 'default';
-  const next = change.launchConfig;
   return runtime !== next.runtime || mode !== next.mode || (mode === 'override' && (model !== next.model || effort !== next.effort));
 }
 

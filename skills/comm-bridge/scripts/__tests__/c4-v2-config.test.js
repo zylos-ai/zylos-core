@@ -104,7 +104,6 @@ test('markGroupStart model-only config pins runtime and dual-table writes roll b
 });
 
 test('group changes compare the effective launch configuration of a run', () => {
-  assert.equal(typeof config.runAffected, 'function', 'runAffected is introduced with launch reservations');
   const current = { runtime: 'claude', mode: 'override', model: 'current', effort: 'medium' };
   const record = { ...current, runtimeSource: 'default' };
   const cases = [
@@ -116,6 +115,6 @@ test('group changes compare the effective launch configuration of a run', () => 
     ['adopted run has no launch configuration', { runtime: null, runtimeSource: null, mode: null, model: null, effort: null }, current, true],
   ];
   for (const [label, run, launchConfig, expected] of cases) {
-    assert.equal(config.runAffected(run, { kind: 'group', launchConfig }), expected, label);
+    assert.equal(config.runAffected(run, launchConfig), expected, label);
   }
 });

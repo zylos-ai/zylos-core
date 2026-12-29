@@ -4,7 +4,7 @@ import path from 'node:path';
 import { loadCoreModule } from './router/core-modules.js';
 
 import { runAffected } from './c4-store-config.js';
-import { observeRestartScope } from './c4-runtime-observer.js';
+import { observeRestartTarget } from './c4-runtime-observer.js';
 
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 function validateRequest(kind, request) {
@@ -114,17 +114,15 @@ export function createConfigHandler({ store, validateComponent, readSessionMode,
         if (![null, 'single', 'multi'].includes(sessionMode)) throw dataError('CONFIG_UNREADABLE', 'Invalid session mode');
         active = sessionMode === 'multi' || sessionMode === 'single' && sessionGroup === 'origin';
         if (active) {
-          const scope = await observeRestartScope({ groups: [sessionGroup], sessionMode, observeRunning, listSessionRuns: store.listSessionRuns });
-          observed = scope.get(sessionGroup);
+          observed = await observeRestartTarget({ sessionGroup, sessionMode, observeRunning, listSessionRuns: store.listSessionRuns });
         }
       } catch (error) { observationError = error; }
       if (active) args.beforeRestartingChange = ({ launchConfig, record, affectsRunning }) => {
-        const change = { kind: 'group', launchConfig };
         const original = observed.record;
         const { observation, runId } = observed;
         const error = observationError ?? observed.error;
-        const affected = record && runAffected(record, change);
-        const plannedRestart = runId && (original ? runAffected(original, change) : affectsRunning);
+        const affected = record && runAffected(record, launchConfig);
+        const plannedRestart = runId && (original ? runAffected(original, launchConfig) : affectsRunning);
         if (affected && (record.phase === 'launching' || !plannedRestart || record.runId !== runId)) {
           const reason = record.phase === 'launching' ? 'starting' : 'scope_changed';
           const stateUnverified = Boolean(error || observation?.identityVerified === false ||
