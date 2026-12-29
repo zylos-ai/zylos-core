@@ -13,7 +13,7 @@ test('a downloaded Core upgrade checks live component records before installing 
     tempDir: path.join(root, 'target'), zylosDir: path.join(root, 'deployment') };
   fs.mkdirSync(input.tempDir);
   fs.writeFileSync(path.join(input.tempDir, 'package.json'), '{"type":"module"}');
-  for (const relative of ['cli/lib', 'skills/comm-bridge/scripts', 'skills/dashboard/public/js/wb']) {
+  for (const relative of ['cli/lib', 'skills/activity-monitor/scripts', 'skills/comm-bridge/scripts', 'skills/dashboard/public/js/wb']) {
     fs.cpSync(path.resolve(relative), path.join(input.tempDir, relative), {
       recursive: true,
       filter: file => !file.split(path.sep).some(part => part === '__tests__' || part === 'node_modules'),
