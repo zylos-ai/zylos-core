@@ -74,7 +74,7 @@ function fixture(t, { pages = [[]], target = NEXT, downloadFails = false, c4 = '
 
   const source = path.join(root, 'archive/package');
   fs.mkdirSync(path.join(source, 'cli/lib'), { recursive: true });
-  fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: 'zylos', version: target, type: 'module' }));
+  fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: 'zylos', version: target ?? undefined, type: 'module' }));
   fs.writeFileSync(path.join(source, 'cli/lib/upgrade-entry.js'), `
     import fs from 'node:fs';
     fs.writeFileSync(${JSON.stringify(handoffFile)}, fs.readFileSync(0, 'utf8'));
@@ -166,7 +166,7 @@ process.exit(99);
   // An uninitialized machine: no deployment directory at all.
   if (!deployment) { fs.rmSync(zylos, { recursive: true }); databaseHashes = databases.map(sha256); }
   return {
-    run, calls, commit, handoffFile, zylosDir: zylos,
+    run, calls, commit, handoffFile, tmp, zylosDir: zylos,
     recoveryCalls: () => fs.existsSync(recoveryFile) ? fs.readFileSync(recoveryFile, 'utf8') : '',
   };
 }
@@ -246,6 +246,19 @@ test('self branch check fails when only the raw version is reachable', t => {
   assert.equal(Object.hasOwn(output, 'hasUpdate'), false);
   assert.ok(f.calls().some(call => call.args.at(-1).includes('/archive/refs/heads/')));
   assert.ok(f.calls().every(call => !call.args.at(-1).endsWith('/CHANGELOG.md')));
+});
+
+test('self branch check cleans up an archive with no package version', t => {
+  const f = fixture(t, { target: null, rawBranchVersion: CURRENT });
+  const before = fs.readdirSync(f.tmp).sort();
+  const result = f.run(['upgrade', '--self', '--check', '--branch', BRANCH, '--json']);
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.success, false);
+  assert.equal(output.error, 'version_not_found');
+  assert.equal(Object.hasOwn(output, 'hasUpdate'), false);
+  assert.ok(f.calls().some(call => call.args.at(-1).includes('/archive/refs/heads/')));
+  assert.deepEqual(fs.readdirSync(f.tmp).sort(), before);
 });
 
 // Boundary: exact release archive and existing target-owned JSON handoff.
