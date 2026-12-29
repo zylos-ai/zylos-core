@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { launcherProcess } from '../../../../cli/lib/launcher-process.js';
 import { runEndingFixture } from './helpers/run-ending-fixture.js';
 
 // Integration boundary: real reconciliation and Store transactions with injected
@@ -32,3 +33,36 @@ test('an identity read exception never becomes evidence that a running slot is a
   assert.equal(f.failures().length, 0);
 });
 
+test('ten-minute launch reservations expire when tmux confirms the session is absent', async t => {
+  const f = await runEndingFixture(t);
+  f.context.scenes = [];
+  t.mock.method(launcherProcess, 'status', record => record.sessionGroup === 'origin' ? 'unknown' : 'alive');
+  const launcher = { bootId: 'test-boot', pid: 42, startedAt: '100' };
+  const options = { launcher, launchConfig: { runtime: 'claude', mode: 'default' } };
+  assert.equal(f.store.takeSlot('test:a', { ...options, runId: 'group-launch', k: 1 }).taken, true);
+  assert.equal(f.store.claimOriginRun({ ...options, runId: 'origin-launch' }).taken, true);
+  const runs = () => f.store.listSessionRuns().map(row => row.runId).sort();
+  const expectedRuns = ['group-launch', 'origin-launch'];
+  assert.deepEqual(runs(), expectedRuns);
+
+  await f.step(599_000);
+  assert.deepEqual(runs(), expectedRuns);
+  assert.deepEqual(f.alerts, []);
+
+  f.service.readIdentity = () => { throw new Error('tmux timed out'); };
+  await f.step(1_000);
+  assert.deepEqual(runs(), expectedRuns);
+  assert.deepEqual(f.alerts, []);
+
+  f.service.readIdentity = f.deps.readIdentity;
+  await f.step();
+  assert.deepEqual(runs(), [], 'ten-minute reservations with alive or unknown launcher status are reclaimed');
+  const expires = f.alerts.map(({ event, session_group, run_id, age_ms, launcher_status }) =>
+    [event, session_group, run_id, age_ms, launcher_status]).sort();
+  assert.deepEqual(expires, [
+    ['launch_reservation_expired', 'origin', 'origin-launch', 600_000, 'unknown'],
+    ['launch_reservation_expired', 'test:a', 'group-launch', 600_000, 'alive'],
+  ]);
+  await f.step();
+  assert.equal(f.alerts.length, 2);
+});
