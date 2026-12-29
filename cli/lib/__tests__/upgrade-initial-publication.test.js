@@ -69,6 +69,15 @@ test('initial metadata error publishes no transaction and leaves ordinary databa
   assert.doesNotThrow(() => m.assertCoreDatabaseAvailable(f.root));
 });
 
+test('protected upgrade rejects packages with no skills declaration', t => {
+  const f = fixture(t);
+  for (const packageKey of ['coreDir', 'tempDir']) {
+    const ctx = { ...f.ctx, [packageKey]: path.join(f.root, 'missing-skills') };
+    assert.throws(() => beginUpgrade(ctx, { zylosDir: f.root, skillsDir: f.skillsDir }), /package core declaration missing/);
+  }
+  assert.equal(m.discover(f.root).blocked, false);
+});
+
 for (const databaseMode of ['migrate', 'unchanged']) {
   test(`initial snapshot records restarting Sandbox services in ${databaseMode} mode`, t => {
     const f = fixture(t);
