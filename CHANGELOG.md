@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Core upgrades now distinguish interrupted sandbox component upgrades and restarts from live operations and show how to check recovery progress.
+
 ## [1.4.0-beta.1] - 2026-12-29
 
 First beta of 1.4.0, on top of 1.3.3. On hosts that can run bubblewrap,

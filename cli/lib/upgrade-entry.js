@@ -12,6 +12,7 @@ import { beginUpgrade, saveProtectedCode, prepareProtectedInstall, markInstallat
 import { saveOriginalPackage } from './upgrade-package.js';
 import { recoveryNext, runningUpgradeNotice } from './upgrade-discovery.js';
 import { validIdentifier } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { upgradeOwnerIsLive } from './sandbox/admission.js';
 import { readRecord, recordIsActive } from './sandbox/component-operation.js';
 
 // Keep local presentation context out of the legacy JSON result protocol.
@@ -143,12 +144,23 @@ function sandboxEntries(root, directory) {
 
 function activeComponentOperations(root) {
   const components = new Map();
+  const recovery = new Set();
   for (const entry of sandboxEntries(root, 'upgrades')) {
     if (!entry.isFile() || entry.name.endsWith('.prev-profile.json')) continue;
     const extension = path.extname(entry.name);
     if (extension !== '.json' && extension !== '.restart') continue;
     const name = entry.name.slice(0, -extension.length);
-    if (validIdentifier(name)) components.set(name, name);
+    if (!validIdentifier(name)) continue;
+    try {
+      const txn = JSON.parse(fs.readFileSync(path.join(root, 'sandbox/upgrades', entry.name), 'utf8'));
+      if (txn?.bootId && !upgradeOwnerIsLive(txn)) {
+        recovery.add(name);
+        continue;
+      }
+      components.set(name, name);
+    } catch {
+      components.set(name, name + ' (record unreadable)');
+    }
   }
   for (const entry of sandboxEntries(root, 'operations')) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
@@ -162,6 +174,15 @@ function activeComponentOperations(root) {
       continue;
     }
     if (recordIsActive(record)) components.set(name, name);
+  }
+  // The gateway may already be recovering a receipt under a new live owner.
+  const stalled = [...recovery].filter(name => !components.has(name)).sort();
+  if (stalled.length) {
+    const code = 'COMPONENT_UPGRADE_RECOVERY_REQUIRED';
+    throw Object.assign(new Error(`Sandbox component upgrades need recovery (${code}): ${stalled.join(', ')}.`), {
+      code,
+      next: `Run zylos sandbox upgrade-status ${stalled[0]}. Fix the component failure and let the sandbox gateway retry recovery before upgrading Core.`,
+    });
   }
   return [...components.values()].sort();
 }

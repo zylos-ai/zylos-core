@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { inspectUpgradeSource, runUpgradeEntry, installUpgradeTarget } from '../upgrade-entry.js';
+import { inspectUpgradeSource, runUpgradeEntry, installUpgradeTarget, outputUpgradeResult } from '../upgrade-entry.js';
 import { readBootId, readProcStat } from '../sandbox/run-record.js';
 
 function fixture(t, version = '0.9.3') {
@@ -146,6 +146,20 @@ test('entry refuses recent pending and running switches before opening a transac
 });
 
 for (const suffix of ['json', 'restart']) {
+  test(`entry directs an abandoned ${suffix} to component recovery before installation`, async t => {
+    const input = fixture(t), f = pipeline(input);
+    const name = 'demo-component';
+    const file = `${name}.${suffix}`;
+    writeSandboxEntry(input, 'upgrades', file, { ...liveOperationOwner(), ownerPidStartTime: '0' });
+    const result = await runUpgradeEntry(input, f.deps);
+    assert.equal(result.code, 'COMPONENT_UPGRADE_RECOVERY_REQUIRED');
+    assert.match(result.error, /demo-component/);
+    assert.match(result.next, /zylos sandbox upgrade-status demo-component/);
+    assert.deepEqual(f.calls, []);
+    assert.equal(result.rollback.performed, false);
+    assert.ok(fs.existsSync(path.join(input.zylosDir, 'sandbox/upgrades', file)));
+  });
+
   test(`entry refuses a component with a retained ${suffix} upgrade file`, async t => {
     const input = fixture(t), f = pipeline(input);
     writeSandboxEntry(input, 'upgrades', `demo-component.${suffix}`);
@@ -156,6 +170,29 @@ for (const suffix of ['json', 'restart']) {
     assert.equal(result.rollback.performed, false);
   });
 }
+
+test('a live upgrade takes precedence over a prior restart receipt for the same component', async t => {
+  const input = fixture(t), f = pipeline(input);
+  writeSandboxEntry(input, 'upgrades', 'demo.restart', { ...liveOperationOwner(), bootId: 'previous-boot' });
+  writeSandboxEntry(input, 'upgrades', 'demo.json', liveOperationOwner());
+  const result = await runUpgradeEntry(input, f.deps);
+  assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
+  assert.match(result.error, /demo/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('a restart receipt from an earlier boot shows the recovery step in CLI output', async t => {
+  const input = fixture(t), f = pipeline(input);
+  writeSandboxEntry(input, 'upgrades', 'telegram.restart', { ...liveOperationOwner(), bootId: 'previous-boot' });
+  const result = await runUpgradeEntry(input, f.deps);
+  let stderr = '';
+  outputUpgradeResult(result, { jsonOutput: false }, {
+    stdout: { write() {} },
+    stderr: { write(text) { stderr += text; } },
+  });
+  assert.match(stderr, /Next: Run zylos sandbox upgrade-status telegram/);
+  assert.deepEqual(f.calls, []);
+});
 
 test('entry ignores interrupted operations and previous-profile snapshots', async t => {
   const input = fixture(t), f = pipeline(input);

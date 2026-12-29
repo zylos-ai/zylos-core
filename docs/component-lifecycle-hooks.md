@@ -12,6 +12,13 @@ component that runs in the sandbox, `zylos upgrade` requests a sandbox upgrade
 instead, which runs as a separate transaction and is not described here;
 `zylos sandbox upgrade-status <component>` shows its progress.
 
+If `zylos upgrade --self` reports `COMPONENT_UPGRADE_RECOVERY_REQUIRED`,
+check the named component with `zylos sandbox upgrade-status <component>`.
+Correct the failure reported by the sandbox gateway (for example, a service
+that cannot start). The gateway retries recovery automatically. Leave the
+upgrade and restart records in place and retry the Core upgrade after
+recovery completes.
+
 ## Hook contract
 
 The upgrade hooks receive no additional arguments or environment variables.
