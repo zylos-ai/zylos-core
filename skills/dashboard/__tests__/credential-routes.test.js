@@ -341,10 +341,12 @@ test('T2b: the last check compares string values before serialization and only f
     assert.equal(withholdSubmitted(ok, [SUBMIT]), ok);
     assert.equal(withholdSubmitted(ok, [undefined]), ok);
     assert.equal(withholdSubmitted(ok, ['  ']), ok);
+    const spaced = { status: 200, body: { ok: true, name: 'two  spaces' } };
+    assert.equal(withholdSubmitted(spaced, ['  ']), spaced);
     assert.deepEqual(withholdSubmitted(holding, [SUBMIT_SPECIAL]), { status: 500, body: failure('CREDENTIAL_ERROR') });
     assert.deepEqual(withholdSubmitted(holding, [` ${SUBMIT_SPECIAL} `]), { status: 500, body: failure('CREDENTIAL_ERROR') });
   } finally { console.error = original; }
-  assert.deepEqual(logs, ['[credentials] response withheld']);
+  assert.deepEqual(logs, ['[credentials] response withheld', '[credentials] response withheld']);
 });
 
 test('T4: each credential method and path reaches the operation the table names, and nothing else does', async t => {

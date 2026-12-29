@@ -11,7 +11,7 @@ import { dashboardRequestDecision } from '../../../../../../cli/lib/sandbox/dash
 import { SseHub } from '../../sse.js';
 import {
   INTERNAL_SOCKET, SANDBOX_ROUTES, createHostComponentHandler, createSandboxInternalHandler, hostContext,
-  hostGrantsLost, listenSandboxInternal, sandboxContext, sandboxInstanceView, sandboxOriginMetricsView, stripSandboxHeaders,
+  hostGrantsLost, listenSandboxInternal, sandboxContext, sandboxGroupView, sandboxInstanceView, sandboxOriginMetricsView, stripSandboxHeaders,
 } from '../internal-channel.js';
 
 const ALL = 'groups.control,groups.counts,groups.read,instance.read,schedules.read,usage.read';
@@ -516,4 +516,29 @@ test('host streams close when a subscribed usage or history event loses its gran
     assert.equal(hostGrantsLost(stream, new Set(['instance.read', grant])), false, event);
     assert.equal(hostGrantsLost(stream, new Set(['instance.read'])), true, event);
   }
+});
+
+// T8 (unit): every credential path is removed from a copy; the paths are listed here on their own.
+test('sandboxGroupView removes every credential path from a copy and keeps everything else', () => {
+  const B = 'credbsentnl1';
+  const row = {
+    id: 'telegram:own', displayName: 'Own', runtime: 'claude',
+    config: { runtime: { ok: true }, credential: { configured: B }, credentialError: { code: 'CREDENTIAL_ERROR' } },
+    launchConfig: { runtime: 'claude', credential: B }, target: { runtime: 'claude', credential: B },
+    live: { runId: 'run-1', credential: B }, desired: { mode: 'inherit', credential: B, credentialName: B },
+    wait: { kind: 'starting', credential: B }, flags: { queued: { count: 1 }, blocked: { reason: 'auth_failed', credential: B } },
+  };
+  const before = structuredClone(row);
+  const view = sandboxGroupView(row);
+  assert.deepEqual(view, {
+    id: 'telegram:own', displayName: 'Own', runtime: 'claude', config: { runtime: { ok: true } },
+    launchConfig: { runtime: 'claude' }, target: { runtime: 'claude' }, live: { runId: 'run-1' }, desired: { mode: 'inherit' },
+    wait: { kind: 'starting' }, flags: { queued: { count: 1 }, blocked: { reason: 'auth_failed' } },
+  });
+  assert.deepEqual(row, before);
+  // Missing or null parents, list items and non-objects pass through.
+  assert.deepEqual(sandboxGroupView({ id: 'a', config: null, live: null, flags: { blocked: null } }),
+    { id: 'a', config: null, live: null, flags: { blocked: null } });
+  assert.deepEqual(sandboxGroupView({ id: 'b', flags: { blocked: { credential: B } } }), { id: 'b', flags: { blocked: {} } });
+  assert.equal(sandboxGroupView(null), null);
 });

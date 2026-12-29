@@ -120,8 +120,7 @@ function strings(value, out = []) {
  * trimmed, is replaced as a whole. The projections above are the defence; this only catches a projection mistake.
  */
 export function withholdSubmitted(response, submitted) {
-  const needles = [...new Set(submitted.flatMap(value => typeof value === 'string' ? [value, value.trim()] : [])
-    .filter(value => value.length > 0))];
+  const needles = [...new Set(submitted.flatMap(value => typeof value === 'string' && value.trim() ? [value, value.trim()] : []))];
   if (!needles.length || !strings(response.body).some(text => needles.some(needle => text.includes(needle)))) return response;
   console.error('[credentials] response withheld');
   return credentialError('CREDENTIAL_ERROR');

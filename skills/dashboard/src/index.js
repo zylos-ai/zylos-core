@@ -111,7 +111,7 @@ import { createGatewayClient } from './lib/sandbox/gateway.js';
 import { createCoreSandbox, createPm2Control } from './lib/sandbox/core-bridge.js';
 import { sandboxPaths } from './lib/sandbox/files.js';
 import { createHostComponentHandler, createSandboxInternalHandler, listenHostComponent, listenSandboxInternal, refuse,
-  sandboxInstanceView, sandboxOriginMetricsView, streamEvents, stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
+  sandboxGroupView, sandboxInstanceView, sandboxOriginMetricsView, streamEvents, stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
 import { createHostComponentAccess } from './lib/sandbox/host-access.js';
 import { readSandboxControlBody } from './lib/workbench/stop-all.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
@@ -1010,7 +1010,10 @@ function sandboxInternalHandlers() {
     instance: read(async ({ res, context }) => sendJson(res, 200, sandboxInstanceView(await readInstancePayload(), context.actions.has('instance.accounts')))),
     ...settingsRequestHandlers(settingsRequests),
     resources: reuse,
-    groupList: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.list(url.searchParams, { channel: context.channel }))),
+    groupList: read(async ({ res, url, context }) => {
+      const list = await groupsApi.list(url.searchParams, { channel: context.channel });
+      sendJson(res, 200, { ...list, items: list.items.map(sandboxGroupView) });
+    }),
     groupCounts: read(async ({ res }) => sendJson(res, 200, await groupsApi.counts())),
     groupActivity: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.activity(url.searchParams, { channel: context.channel }))),
     group: read(async request => {
@@ -1020,7 +1023,10 @@ function sandboxInternalHandlers() {
         refuse(request.res, 'API_NOT_ALLOWED', 'The sandbox grant does not cover message content');
         return;
       }
-      await reuse(request);
+      // The ordinary group detail, without the engine credential fields.
+      const locale = request.req.headers['x-zylos-locale'] === 'en' ? 'en' : 'zh';
+      sendJson(request.res, 200, sandboxGroupView(await groupsApi.detail(workbenchGroupDetailKey(request.params[0]),
+        request.url.searchParams, { locale })));
     }),
     // Single-session mode only (the route is absent otherwise): Origin then takes every channel's messages, so a
     // component reads its metrics view and nothing that carries message content.
