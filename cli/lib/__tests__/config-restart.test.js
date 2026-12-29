@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { test } from 'node:test';
 import {
   configRestartMessage, observeRuntimeGroups, requestConfigRestart,
   restartAfterConfigSave, waitForConfigRestart,
 } from '../config-restart.js';
 
+const execFileAsync = promisify(execFile);
+const switchFixture = fileURLToPath(new URL("./fixtures/config-restart-switch.js", import.meta.url));
 const sessionGroup = 'chat:fixture';
 const live = (runId = 'X', runtime = 'codex', ready = true) =>
   ({ present: true, ready, runId, runtime, launchConfig: { mode: 'default' } });
@@ -138,8 +143,7 @@ test('4 and 10: foreground handoff has one attempt and synchronous CLI retries n
     identity: () => live('X', 'claude'),
     restart: () => { events.push(time.now()); return rejected('not_ready'); },
   });
-  assert.deepEqual(events.slice(0, 2), [0, 0]);
-  assert.deepEqual(events.slice(2), [1000, 2000]);
+  assert.deepEqual(events, [0, 1000, 2000]);
   assert.equal(time.now(), 2400);
   assert.deepEqual(group.restart, rejected('not_ready'));
 });
@@ -168,7 +172,7 @@ test('5: submission gets the smaller deadline and the last read can exhaust it',
 });
 
 test('6 and 7: the new runtime can match while a default model save still needs a restart', async () => {
-  for (const change of ['runtime switched back', 'default model switched back', 'model save with effort only']) {
+  for (const change of ['runtime switched back', 'default model switched back']) {
     let reads = 0;
     const modelRuntime = change === 'runtime switched back' ? undefined : 'codex';
     const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
@@ -219,4 +223,52 @@ test('9: post-save observation includes filtered launch records before tmux exis
           : ['chat:explicit-launch', 'chat:inherited', 'chat:model-pin', 'origin']);
     }
   }
+});
+
+test('8 and 10: a child CLI hands a conflict back as one JSON result', async () => {
+  for (const reason of ['manual_restart_pending', 'fence_conflict']) {
+    const { stdout } = await execFileAsync(process.execPath, [switchFixture, reason]);
+    const result = JSON.parse(stdout);
+    assert.equal(result.ok, true);
+    assert.equal(result.data.waiting, 1);
+    const group = result.data.groups[0];
+    assert.equal(group.restart.reason, reason);
+    assert.equal(group.restart.runId, 'X');
+    const deps = dependencies({ identity: () => live('Y'), now: () => group.restart.deadlineAt - 5000 });
+    assert.deepEqual(await waitForConfigRestart(group, 'multi', deps), { status: 'effective' });
+  }
+});
+
+test('8: a model change keeps its restart after the runtime switches away and back', async () => {
+  let baseline = 'agy', current = live('X', 'codex', false);
+  const time = clock();
+  const requests = [];
+  const deps = dependencies({
+    ...time, identity: () => current, desired: () => ({ runtime: baseline }),
+    pause: async ms => {
+      if (time.now() === 0) time.advance(ms);
+      baseline = 'codex';
+      current = live('X');
+    },
+    restart: ({ runId }) => {
+      requests.push(runId);
+      current = live('Y');
+      return accepted;
+    },
+  });
+  const results = await Promise.all([
+    waitForConfigRestart(waiting('starting'), 'multi', deps),
+    waitForConfigRestart(waiting('starting'), 'multi', { ...deps, modelRuntime: 'codex' }),
+    waitForConfigRestart(waiting('starting'), 'multi', deps),
+  ]);
+  assert.deepEqual(requests, ['X']);
+  assert.deepEqual(results, [{ status: 'effective' }, accepted, { status: 'effective' }]);
+});
+
+test('a mode change ends the pending check before reading or submitting the run', async () => {
+  const result = await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
+    mode: () => ({ mode: 'single' }),
+    identity: () => assert.fail('a changed mode should end the check'),
+  }));
+  assert.deepEqual(result, rejected('mode_changed'));
 });

@@ -114,6 +114,9 @@ export async function waitForConfigRestart(group, sessionMode, { modelRuntime, r
   const { runId, deadlineAt } = group.restart;
   let { reason } = group.restart;
   let obsoleteRun = reason === 'stale_target' ? runId : null;
+  if (['not_ready', 'manual_restart_pending', 'fence_conflict'].includes(reason)) {
+    await pause(Math.max(0, Math.min(1000, deadlineAt - now())));
+  }
   while (now() < deadlineAt) {
     if (mode().mode !== sessionMode) return { status: 'not_restarted', reason: 'mode_changed' };
     const live = await identity(sessionGroup);

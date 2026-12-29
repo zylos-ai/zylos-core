@@ -14,7 +14,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { modelDraftChanges, modelSaveConfirmation, renderDefaults } = await import('../public/js/wb/settings-defaults.js');
+const { modelDraftChanges, modelSaveConfirmation, renderDefaults, restartFailures } = await import('../public/js/wb/settings-defaults.js');
 
 const preset = 'gemini-pro-orchestrator-neon';
 const presetName = 'Orchestrator (Neon)';
@@ -90,7 +90,7 @@ const agyMeta = {
   model_thresholds: { [helium]: 35, [carbon]: 35 },
 };
 const checked = (available, catalog_error) => ({ model_check: { available, ...(catalog_error && { catalog_error }) } });
-const checkText = (key, params) => params?.config == null ? key : `${key}: ${params.config}`;
+const checkText = (key, params) => key === 'wb.settings.savedRestartWaiting' ? key + ' ' + params.count : params?.config == null ? key : `${key}: ${params.config}`;
 
 function defaultsPanel({ meta = agyMeta, onCheck, onCatalog, execute, root, document = root?.ownerDocument ?? createDocument() }) {
   root ??= document.createElement('div');
@@ -197,4 +197,36 @@ test('a destroyed instance discards its outstanding default model check', async 
   await tick();
   assert.equal(oldWarning.hidden, true, 'late response does not modify the destroyed panel');
   assert.equal(current.visible('wb.settings.defaultNotOffered: Gemini Helium'), false);
+});
+
+test('12: waiting reasons are omitted from immediate failures', async () => {
+  const groups = ['starting', 'not_ready', 'manual_restart_pending', 'fence_conflict', 'stale_target']
+    .map(reason => ({ sessionGroup: reason, restart: { status: 'waiting', reason } }));
+  const label = (key, { group }) => key + ' ' + group;
+  assert.deepEqual(await restartFailures({ groups, waiting: 5 }, async () => assert.fail('waiting is not a failure'), label), []);
+  groups.push({ sessionGroup: 'failed', restart: { status: 'not_restarted', reason: 'transition_open' } });
+  assert.deepEqual(await restartFailures({ groups, waiting: 5 }, group => group, label), ['wb.settings.savedRestartFailed failed']);
+});
+
+test('12: a successful model save displays the waiting count once', async () => {
+  const reasons = ['starting', 'not_ready', 'manual_restart_pending', 'fence_conflict', 'stale_target'];
+  const f = defaultsPanel({
+    onCheck: () => checked(true),
+    execute: async action => {
+      assert.equal(action, 'switch-model');
+      return { ok: true, data: { waiting: reasons.length, groups: reasons.map(reason => ({
+        sessionGroup: reason, restart: { status: 'waiting', reason },
+      })) } };
+    },
+  });
+  const model = f.node('settings-model-agy');
+  model.value = carbon;
+  model.dispatch('change');
+  f.node('settings-save-models').dispatch('click');
+  await tick();
+  const feedback = allNodes(f.root).filter(node => !node.hidden && node.children.length === 0)
+    .map(node => node.textContent).join('\n');
+  assert.equal(feedback.match(/wb\.settings\.savedRestartWaiting 5/g)?.length, 1);
+  assert.doesNotMatch(feedback, /wb\.settings\.savedRestartFailed/);
+  f.panel.destroy();
 });
