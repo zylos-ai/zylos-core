@@ -130,7 +130,7 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     let list = null;
     try {
       const value = await request('/api/instance/credentials');
-      list = Array.isArray(value?.credentials) ? value.credentials : null;
+      list = Array.isArray(value?.items) ? value.items : null;
     } catch { list = null; }
     if (!active() || credentialsRequest !== ticket) return state.credentials;
     credentialsRequest = null;

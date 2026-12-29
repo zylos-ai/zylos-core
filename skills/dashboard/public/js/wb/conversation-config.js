@@ -253,7 +253,7 @@ export function createConversationConfig({ document, t, request, identity, writa
     summaryCredentials = null;
     const generation = draftGeneration;
     let list;
-    try { list = (await fetchJson(request, '/api/instance/credentials'))?.credentials; }
+    try { list = (await fetchJson(request, '/api/instance/credentials'))?.items; }
     catch { /* The summary shows the id until a later draft reads the list. */ }
     if (generation !== draftGeneration || !Array.isArray(list)) return;
     summaryCredentials = list;

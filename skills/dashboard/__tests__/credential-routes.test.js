@@ -34,13 +34,15 @@ function successModule(calls) {
       unsupported: { kinds: [{ kind: 'api-key', baseUrl: 'none', input: 'secret' }] },
     } }),
     listCredentials: record('listCredentials', { ok: true, data: [
-      { id: 'builtin', runtime: 'claude', name: 'Local', kind: 'login', builtin: true, isDefault: false,
-        health: { state: 'ok', until: null, detail: SAVED }, users: { count: 0, groups: ['openmax:group-a'] }, secret: SAVED },
+      { id: 'aaaaaaaaaaaa', runtime: 'codex', name: 'Alpha', kind: 'login', builtin: false, isDefault: false,
+        health: { state: 'ok', until: null }, users: { count: 0 } },
       { id: ID, runtime: 'claude', name: 'Work', kind: 'api-key', baseHost: 'https://api.example.com', last4: 'WXYZ',
         builtin: false, isDefault: true, health: { state: 'rate_limited', until: 1767000000 }, users: { count: 2 },
         baseUrl: `${ADDRESS}&secret=${SAVED}`, quota: { token: SAVED }, path: `/home/agent/.zylos/credentials/${ID}` },
       { id: 'short0000001', runtime: 'claude', name: 'Short', kind: 'auth-token', baseHost: ADDRESS, last4: 'ABCDE',
         builtin: false, isDefault: 'yes', health: { state: 'other', until: { at: SAVED } }, users: { count: -1 } },
+      { id: 'builtin', runtime: 'claude', name: 'Your login', kind: 'login', builtin: true, isDefault: false,
+        health: { state: 'ok', until: null, detail: SAVED }, users: { count: 0, groups: ['openmax:group-a'] }, secret: SAVED },
       { id: 'zzzzzzzzzzzz', runtime: 'unsupported', name: SAVED, kind: 'api-key' },
       { id: '../../etc', runtime: 'claude', name: SAVED, kind: 'api-key' },
     ] }),
@@ -54,19 +56,23 @@ function successModule(calls) {
   };
 }
 
-const EXPECTED_LIST = { ok: true,
+// The stub lists out of order; the response sorts by engine, the engine's own login first, then by name.
+const EXPECTED_LIST = {
+  items: [
+    { id: 'builtin', runtime: 'claude', name: 'Your login', kind: 'login', baseHost: null, last4: null, builtin: true,
+      isDefault: false, health: { state: 'ok', until: null }, quota: null, users: { count: 0 } },
+    { id: 'short0000001', runtime: 'claude', name: 'Short', kind: 'auth-token', baseHost: null, last4: null,
+      builtin: false, isDefault: null, health: { state: 'unknown', until: null }, quota: null, users: { count: null } },
+    { id: ID, runtime: 'claude', name: 'Work', kind: 'api-key', baseHost: 'https://api.example.com', last4: 'WXYZ',
+      builtin: false, isDefault: true, health: { state: 'rate_limited', until: '2025-12-29T09:20:00.000Z' }, quota: null, users: { count: 2 } },
+    { id: 'aaaaaaaaaaaa', runtime: 'codex', name: 'Alpha', kind: 'login', baseHost: null, last4: null, builtin: false,
+      isDefault: false, health: { state: 'ok', until: null }, quota: null, users: { count: 0 } },
+  ],
+  nextCursor: null,
   engines: {
     claude: { kinds: [{ kind: 'api-key', baseUrl: 'optional', input: 'secret' }] },
     codex: { kinds: [{ kind: 'login', baseUrl: 'none', input: 'login' }] },
-  },
-  credentials: [
-    { id: 'builtin', runtime: 'claude', name: 'Local', kind: 'login', baseHost: null, last4: null, builtin: true,
-      isDefault: false, health: { state: 'ok', until: null }, quota: null, users: { count: 0 } },
-    { id: ID, runtime: 'claude', name: 'Work', kind: 'api-key', baseHost: 'https://api.example.com', last4: 'WXYZ',
-      builtin: false, isDefault: true, health: { state: 'rate_limited', until: '2025-12-29T09:20:00.000Z' }, quota: null, users: { count: 2 } },
-    { id: 'short0000001', runtime: 'claude', name: 'Short', kind: 'auth-token', baseHost: null, last4: null,
-      builtin: false, isDefault: null, health: { state: 'unknown', until: null }, quota: null, users: { count: null } },
-  ] };
+  } };
 
 const ROUTES = {
   list: { method: 'GET', path: '/api/instance/credentials', op: 'list', expected: EXPECTED_LIST },
@@ -393,8 +399,8 @@ test('the list sends the credential health time as an ISO time, also on a path w
   for (const path of [ROUTES.list.path, '/api//instance///credentials']) {
     const response = await f.request({ method: 'GET', path }, { identity: 'admin' });
     assert.equal(response.status, 200, path);
-    assert.deepEqual(response.body.credentials.map(item => item.health?.until ?? null),
-      EXPECTED_LIST.credentials.map(item => item.health?.until ?? null), path);
+    assert.deepEqual(response.body.items.map(item => item.health?.until ?? null),
+      EXPECTED_LIST.items.map(item => item.health?.until ?? null), path);
   }
 });
 

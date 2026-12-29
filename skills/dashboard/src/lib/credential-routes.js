@@ -82,6 +82,13 @@ export function projectCredential(item, runtimes) {
   };
 }
 
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+/** The list order: by engine, the engine's own login first, then by name; runtime and id together are unique. */
+export function credentialOrder(a, b) {
+  return compare(a.runtime, b.runtime) || compare(b.builtin === true, a.builtin === true) ||
+    compare(a.name ?? '', b.name ?? '') || compare(a.id, b.id);
+}
+
 function projectGroups(groups, displayName) {
   return (Array.isArray(groups) ? groups : []).flatMap(group => {
     const sessionGroup = typeof group === 'string' ? group : group?.sessionGroup;
@@ -215,8 +222,10 @@ async function run(route, body, { credentials, runtimes, displayName }) {
     case 'list': {
       const [engines, list] = await Promise.all([call(credentials?.describeEngines), call(credentials?.listCredentials, {})]);
       if (engines?.ok !== true || list?.ok !== true) return projectFailure(engines?.ok !== true ? engines?.error : list?.error, displayName);
-      return { status: 200, body: { ok: true, engines: projectEngines(engines.data, runtimes),
-        credentials: (Array.isArray(list.data) ? list.data : []).map(item => projectCredential(item, runtimes)).filter(Boolean) } };
+      const items = (Array.isArray(list.data) ? list.data : []).map(item => projectCredential(item, runtimes)).filter(Boolean)
+        .sort(credentialOrder);
+      // A list in the list API shape: every credential in one page, with the engines' credential types beside it.
+      return { status: 200, body: { items, nextCursor: null, engines: projectEngines(engines.data, runtimes) } };
     }
     case 'add':
       if (!only(body, ['runtime', 'name', 'kind', 'secret', 'baseUrl'], ['runtime', 'name', 'kind']) ||

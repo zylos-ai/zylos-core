@@ -79,7 +79,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     let value = null;
     try {
       const answer = await request('GET', BASE);
-      value = answer?.ok === true && Array.isArray(answer.data?.credentials) ? answer.data : null;
+      value = answer?.ok === true && Array.isArray(answer.data?.items) ? answer.data : null;
     } catch { value = null; }
     if (destroyed || current !== loading) return;
     loading = null;
@@ -93,7 +93,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
   const shownName = item => item.id === 'builtin' ? t('wb.cred.builtin') : (item.name ?? item.id);
   const kindText = kind => kind ? t('wb.cred.kind.' + kind) : '';
   const engineKinds = () => (data?.engines?.[view]?.kinds ?? []).filter(kind => kind?.input === 'secret');
-  const items = () => (data?.credentials ?? []).filter(item => item.runtime === view);
+  const items = () => (data?.items ?? []).filter(item => item.runtime === view);
 
   function draw() {
     if (destroyed) return;

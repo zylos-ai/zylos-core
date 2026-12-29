@@ -70,7 +70,7 @@ const credential = (over = {}) => ({ id: 'abcdefabcdef', runtime: 'claude', name
   quota: null, users: { count: 2 }, ...over });
 const builtin = { ...credential({ id: 'builtin', name: null, kind: null, baseHost: null, last4: null, builtin: true, isDefault: true,
   users: { count: 1 } }) };
-const list = (credentials = [builtin, credential()]) => ({ ok: true, engines, credentials });
+const list = (credentials = [builtin, credential()]) => ({ items: credentials, nextCursor: null, engines });
 
 // A request double: every call is recorded; answers come from `answer(method, path, body)` or the GET list.
 function requests(answer = () => ({ ok: true, data: { ok: true } }), listed = () => list()) {
