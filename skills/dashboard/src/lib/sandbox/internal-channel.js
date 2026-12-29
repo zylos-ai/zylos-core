@@ -5,7 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { DASHBOARD_API_ACTIONS, dashboardApiAction, validIdentifier } from '../../../public/js/wb/sandbox-profile.js';
 import { componentRoute, ROUTE_PERMISSIONS, SANDBOX_ORIGIN_METRICS, STREAM_EVENT_PERMISSIONS } from '../../../public/js/wb/dashboard-routes.js';
-import { sendJson } from '../http.js';
+import { logInternalError, sendJson } from '../http.js';
 import { canonicalGrants } from '../../../public/js/wb/sandbox-profile.js';
 import { fullComponentGrant, isSttStreamUpgrade, unrestrictedActions } from '../../../public/js/wb/dashboard-routes.js';
 import { attachComponent } from '../component-context.js';
@@ -376,7 +376,8 @@ async function listenOwnerSocket(directory, file, handler, upgrade, onConnection
   ownerOnlyDirectory(directory);
   await clearStaleSocket(file);
   const server = http.createServer({ maxHeaderSize: 8192, headersTimeout: 5000, requestTimeout: 0 }, (req, res) => {
-    Promise.resolve().then(() => handler(req, res)).catch(() => {
+    Promise.resolve().then(() => handler(req, res)).catch(error => {
+      logInternalError(res, error);
       if (!res.headersSent) sendJson(res, 500, { ok: false, error: { code: 'internal_error', message: 'Request failed' } });
       else if (!res.writableEnded) res.end();
     });
