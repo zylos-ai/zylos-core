@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,8 +22,17 @@ function makeFixture(t, registryResponse) {
   fs.writeFileSync(path.join(stateDir, 'registry.json'), '{"components":{}}\n');
   fs.writeFileSync(path.join(stateDir, 'components.json'), '{}\n');
   fs.writeFileSync(path.join(binDir, 'curl'), `#!/bin/sh
-for arg do
-  if [ "$arg" = https://raw.githubusercontent.com/zylos-ai/zylos-registry/main/registry.json ]; then
+output=
+while [ "$#" -gt 0 ]; do
+  arg=$1
+  shift
+  if [ "$arg" = -o ]; then
+    output=$1
+    shift
+  elif [ "$arg" = https://github.com/zylos-ai/zylos-feishu/archive/refs/heads/x.tar.gz ]; then
+    [ -n "$output" ] && [ -n "$FEISHU_ARCHIVE" ] || exit 99
+    exec /bin/cat "$FEISHU_ARCHIVE" > "$output"
+  elif [ "$arg" = https://raw.githubusercontent.com/zylos-ai/zylos-registry/main/registry.json ]; then
     if [ "$REGISTRY_REQUEST_FAILS" = 1 ]; then
       printf '%s\\n' 'fixture curl diagnostic' >&2
       exit 28
@@ -36,7 +45,7 @@ exit 99
 `, { mode: 0o755 });
 
   // Start from an allowlist so external authentication, mirrors and proxies
-  // cannot affect these checks. Only the test curl is on the child's PATH.
+  // cannot affect these checks. The child's PATH contains only fixture tools.
   const env = {
     HOME: userHome,
     ZYLOS_DIR: zylosDir,
@@ -106,7 +115,17 @@ describe('zylos add registry resolution', () => {
   });
 
   it('resolves Feishu and its branch from the bundled registry when the request fails', (t) => {
-    const result = runAdd(makeFixture(t), 'feishu', 0);
+    const fixture = makeFixture(t);
+    const source = path.join(fixture.root, 'zylos-feishu-x');
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: feishu\nversion: 1.0.0\ndescription: Feishu fixture\n---\n');
+    const archive = path.join(fixture.root, 'feishu.tar.gz');
+    execFileSync('/usr/bin/tar', ['-czf', archive, '-C', fixture.root, path.basename(source)]);
+    fixture.env.FEISHU_ARCHIVE = archive;
+    fs.symlinkSync('/usr/bin/tar', path.join(fixture.env.PATH, 'tar'));
+    fs.symlinkSync('/usr/bin/gzip', path.join(fixture.env.PATH, 'gzip'));
+
+    const result = runAdd(fixture, 'feishu', 0);
 
     assert.equal(result.success, true);
     assert.equal(result.repo, 'zylos-ai/zylos-feishu');
