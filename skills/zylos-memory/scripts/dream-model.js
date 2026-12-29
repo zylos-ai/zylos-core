@@ -37,12 +37,12 @@ function describeFailure(runtime, error, stdout, stderr, code, env) {
   });
 }
 
-export async function createDreamModel(root, config) {
-  const { DEFAULT_RUNTIME, getRuntime } = await loadCoreModule('runtime/index.js');
-  const { launchEnvironment, backgroundCredential } = await loadCoreModule('runtime/session-command.js');
-  const { dreamSettings } = await loadCoreModule('dream-settings.js');
-  const { runModel } = await loadCoreModule('runtime/run-model.js');
-  const { recordCallUsage } = await loadCoreModule('model-call-usage.js');
+export async function createDreamModel(root, config, { loadCore = loadCoreModule } = {}) {
+  const { DEFAULT_RUNTIME, getRuntime } = await loadCore('runtime/index.js');
+  const { launchEnvironment, backgroundCredential } = await loadCore('runtime/session-command.js');
+  const { dreamSettings } = await loadCore('dream-settings.js');
+  const { runModel } = await loadCore('runtime/run-model.js');
+  const { recordCallUsage } = await loadCore('model-call-usage.js');
   const runtime = await getRuntime(config.runtime ?? DEFAULT_RUNTIME);
   const { model, effort } = dreamSettings(config, runtime);
   const credential = backgroundCredential(root, runtime);
