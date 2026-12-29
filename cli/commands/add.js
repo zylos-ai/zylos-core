@@ -616,6 +616,7 @@ async function addStagedComponent(resolved, {
         deliveredVia: resolved.deliveredVia || null, isThirdParty: Boolean(resolved.isThirdParty),
         ...preview, items, install, artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest,
       };
+      const previewOnly = checkOnly || jsonOutput || !process.stdin.isTTY;
       if (jsonOutput) console.log(JSON.stringify({
         action: sandbox ? 'add_sandbox_preview' : 'add_check', component: name,
         success: true, approvalRequired: true, ...metadata,
@@ -624,14 +625,13 @@ async function addStagedComponent(resolved, {
       else {
         printComponentInfo(resolved, metadata);
         console.log(installPermissionSummary(items, declines, sandbox));
-        if (checkOnly) {
+        if (previewOnly) {
           console.log('Approval digest: ' + approvalDigest);
-          console.log('Run again with --approve ' + approvalDigest + ' in place of --check and keep all other arguments.');
+          const replacement = checkOnly ? ' in place of --check' : '';
+          console.log('Run again with --approve ' + approvalDigest + replacement + ' and keep all other arguments.');
         }
       }
-      if (checkOnly || jsonOutput || !process.stdin.isTTY) {
-        return;
-      }
+      if (previewOnly) return;
       if (!sandbox && selected.length) {
         console.log('Terminal confirmation uses the default Host permissions. ' + message);
       }

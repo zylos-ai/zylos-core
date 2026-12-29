@@ -1000,7 +1000,7 @@ for (const kind of ['external link', 'missing manifest', 'dangling manifest link
   });
 }
 
-test('terminal Host add shows permissions and only check prints the approval digest', t => {
+test('terminal Host add shows permissions and prints a digest when it stops for review', t => {
   const { run } = runComponentAdd(t, permissionDeclaration, undefined,
     { host: true, service: '', json: false, interactive: true });
   const preview = output(run('--check', '--json'));
@@ -1015,6 +1015,20 @@ test('terminal Host add shows permissions and only check prints the approval dig
   }
   assert.ok(check.stdout.includes('Approval digest: ' + preview.approvalDigest));
   assert.doesNotMatch(install.stdout, /Approval digest:/);
+});
+
+test('non-interactive Host preview shows how to approve with the same options', t => {
+  const { run, zylos } = runComponentAdd(t, permissionDeclaration, undefined,
+    { host: true, service: '', json: false });
+  const decline = ['--decline', 'dashboard:groups.read@preview-test'];
+  const preview = output(run('--check', '--json', ...decline));
+  const terminal = run(...decline);
+  assert.equal(terminal.status, 0, terminal.stderr + terminal.stdout);
+  assert.match(terminal.stdout, /Installation mode: Host/);
+  assert.ok(terminal.stdout.includes('Approval digest: ' + preview.approvalDigest));
+  assert.ok(terminal.stdout.includes('Run again with --approve ' + preview.approvalDigest + ' and keep all other arguments.'));
+  assert.doesNotMatch(terminal.stdout, /Proceed with installation|"sourceTreeSha256"/);
+  assertNoInstallation(zylos);
 });
 
 const stageManifest = hostManifest('sandbox:\n  env: [STAGED_ENV]\n  dashboard_api:\n    - action: schedules.read\n      scope: own_channel\n');
