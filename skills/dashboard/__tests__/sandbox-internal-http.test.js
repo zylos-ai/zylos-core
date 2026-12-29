@@ -112,10 +112,14 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
         launchConfig: { runtime: 'claude', mode: 'default', credential: CRED_B },
         target: { runtime: 'claude', credential: CRED_B },
         desired: { mode: 'inherit', credential: CRED_B, credentialName: CRED_B },
-        wait: { kind: 'fixture', credential: CRED_B } },
+        wait: { kind: 'fixture', credential: CRED_B },
+        // A queued message on a failing B puts flags.blocked (with B) on the list item too.
+        queue: { known: true, pending: { count: 1, oldestAt: Date.now() / 1000 - 5 }, running: { count: 0 } } },
       { sessionGroup: 'openmax:foreign', c4: { componentName: 'openmax' }, presence: 'running',
         live: { status: { valid: true, state: 'busy' } }, working: { on: true } },
     ],
+    groupEvidence: { healthTargets: new Map([['telegram:own', { runtime: 'claude', credential: CRED_B, credentialName: CRED_B }]]),
+      credentialHealth: { ['claude.' + CRED_B]: { source: 'record', health: 'auth_failed', cooldownUntil: null } } },
   };
   let current = snapshot;
   t.mock.module('../src/lib/workbench/group-snapshot.js', { namedExports: {
@@ -334,9 +338,8 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   });
 
   // A component reads groups and the instance without any engine credential metadata. The expected paths are
-  // listed here on their own, not taken from CREDENTIAL_PATHS. A list item carries no credential field yet (its flags
-  // are built here and have no flags.blocked.credential until Core reports one), so the list scan below cannot fail
-  // today; it guards later fields, and the removal from list items is covered by sandboxGroupView's unit test.
+  // listed here on their own, not taken from CREDENTIAL_PATHS. The list item carries B in flags.blocked, so the list
+  // scan tests a real removal.
   await t.test('a component reads groups and the instance without credential metadata', async () => {
     const paths = [['config', 'credential'], ['config', 'credentialError'], ['launchConfig', 'credential'], ['target', 'credential'],
       ['live', 'credential'], ['desired', 'credential'], ['desired', 'credentialName'], ['wait', 'credential']];
@@ -360,6 +363,8 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
       const detail = await ordinary('/api/groups/telegram%3Aown?include=config');
       // Each path is present and carries B, so the component assertions below test a real removal.
       for (const path of paths) assert.equal(JSON.stringify(at(detail, path) ?? null).includes(CRED_B), true, path.join('.'));
+      const item = (await ordinary('/api/groups')).items.find(row => row.id === 'telegram:own');
+      assert.deepEqual([item.flags.blocked.credential, item.flags.blocked.credentialName], [CRED_B, CRED_B]);
     };
     await assertOrdinary();
 
