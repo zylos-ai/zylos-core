@@ -523,6 +523,54 @@ test('weekly tidy reviews once, archives by refreshed status, then condenses eac
   assert.match(read('memory/reference/projects/still-active.md'), /Status:\*\* active/);
 });
 
+test('weekly tidy archives old decision pages marked archived', async t => {
+  const { root, read } = fixture(t);
+  const ref = name => `reference/decisions/${name}.md`;
+  const add = (name, status, date) => createPage(root, ref(name),
+    `# ${name}\n<!-- zylos:entry kind=decisions -->\n- **Status:** ${status}\n- **Updated:** ${date}\n- **Keys:** ${name}\n- **Scope:** ${name}\n\nbody\n`);
+  add('old-archived', 'archived', '2026-10-22');
+  add('replaced', 'active', '2026-10-13');
+  add('recent-archived', 'archived', '2026-10-24');
+  add('in-force', 'active', '2026-10-13');
+  rebuild(root);
+  const stats = { merged: 0, archived: 0, condensed: 0, condenseFailed: 0 };
+  const { completed, warnings: errors } = await tidyReference({ root, date: '2026-11-22', mutate: action => action(), repair: () => [], stats,
+    call: async () => {
+      const file = path.join(root, 'memory', ref('replaced'));
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('** active', '** archived'));
+      return parseDreamResult('tidy', JSON.stringify({ ...tidy,
+        status_changes: [{ page: ref('replaced'), from: 'active', to: 'archived', why: 'Replaced' }] }));
+    },
+  });
+  assert.equal(completed, true);
+  assert.deepEqual(errors, []);
+  assert.equal(stats.archived, 2);
+  const files = index => [...read(index).matchAll(/\| ([a-z-]+\.md) \|/g)].map(match => match[1]);
+  assert.deepEqual(files('memory/reference/decisions/INDEX.md'), ['in-force.md', 'recent-archived.md']);
+  assert.deepEqual(files('memory/reference/decisions/archive/INDEX.md'), ['old-archived.md', 'replaced.md']);
+});
+
+test('weekly tidy archives an old decision with a dotted filename', async t => {
+  const { root, read, write } = fixture(t);
+  const decisions = 'memory/reference/decisions';
+  const filename = 'old-1.2.md';
+  const content = '# Old decision\n<!-- zylos:entry kind=decisions -->\n- **Status:** archived\n- **Updated:** 2026-10-22\n\nBody\n';
+  write(`${decisions}/${filename}`, content);
+  rebuild(root);
+  const indexRow = '| old-1.2.md |';
+  assert.ok(read(`${decisions}/INDEX.md`).includes(indexRow));
+
+  const { completed, warnings } = await tidyReference({ root, date: '2026-11-22',
+    mutate: action => action(), repair: () => [], call: async () => tidy });
+
+  assert.equal(completed, true);
+  assert.deepEqual(warnings, []);
+  assert.equal(read(`${decisions}/archive/${filename}`), content);
+  assert.equal(fs.existsSync(path.join(root, decisions, filename)), false);
+  assert.ok(read(`${decisions}/archive/INDEX.md`).includes(indexRow));
+  assert.ok(!read(`${decisions}/INDEX.md`).includes(indexRow));
+});
+
 test('weekly tidy reports the final header error once without echoing field values', async t => {
   const { root, write, read } = fixture(t);
   const relative = 'reference/decisions/old-1.2.md';

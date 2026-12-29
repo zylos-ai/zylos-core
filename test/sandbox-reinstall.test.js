@@ -20,6 +20,15 @@ import { TEST_RUN_ROOT } from '../cli/lib/test-home-guard.js';
 import { defaultProfile } from '../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 const cli = new URL('../cli/zylos.js', import.meta.url).pathname;
+const probeModule = new URL('../cli/lib/sandbox/probe.js', import.meta.url).href;
+const mockProbe = `data:text/javascript,${encodeURIComponent(`
+  import { mock } from 'node:test';
+  const probeModule = ${JSON.stringify(probeModule)};
+  mock.module(probeModule, { namedExports: {
+    ...await import(probeModule),
+    probeSandboxSupport: () => ({ ok: true }),
+  } });
+`)}`;
 const runFile = promisify(execFile);
 const linux = { skip: process.platform !== 'linux' };
 const name = 'example';
@@ -49,14 +58,25 @@ async function fixture(t, reload = () => 200) {
   for (const dir of [source, fixtureHome, pm2Home, tmp, path.dirname(registry), path.dirname(profile)]) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  fs.writeFileSync(path.join(source, 'SKILL.md'), '---\nname: example\nversion: 1.0.0\n---\n');
+  fs.writeFileSync(path.join(source, 'SKILL.md'), [
+    '---',
+    'name: example',
+    'version: 1.0.0',
+    'lifecycle:',
+    '  service:',
+    '    entry: service.js',
+    'sandbox: {}',
+    '---',
+    '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(source, 'service.js'), '');
   fs.writeFileSync(registry, '{}\n');
   fs.writeFileSync(pm2, '#!/bin/sh\nif [ "$1" = jlist ]; then echo "[]"; fi\n', { mode: 0o700 });
   fs.writeFileSync(path.join(instance, '.zylos/config.json'), JSON.stringify({ tool_path_pm2: pm2 }));
   server.listen(path.join(instance, 'sandbox/admin.sock'));
   await once(server, 'listening');
 
-  async function run(args, expected = 0) {
+  async function run(args, expected = 0, { yes = true } = {}) {
     const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ZYLOS_')));
     const env = {
       ...inherited,
@@ -67,7 +87,9 @@ async function fixture(t, reload = () => 200) {
       // The runner's HOME guard uses this metadata to validate the fixture paths.
       [TEST_RUN_ROOT]: process.env[TEST_RUN_ROOT],
     };
-    const result = await runFile(process.execPath, [cli, ...args, '--yes', '--json'],
+    const result = await runFile(process.execPath, [
+      '--experimental-test-module-mocks', '--import', mockProbe, cli, ...args, ...(yes ? ['--yes'] : []), '--json',
+    ],
       { cwd: root, env, timeout: 10000 }).catch(error => error);
     assert.ok(!result.signal, 'CLI terminated by signal ' + result.signal);
     assert.equal(result.code ?? 0, expected, result.stdout + result.stderr || result.message);
@@ -82,6 +104,7 @@ async function fixture(t, reload = () => 200) {
   return {
     profile, data, run, assertInstalled,
     add: (...args) => run(['add', source, '--sandbox', ...args]),
+    addWithoutConfirmation: () => run(['add', source, '--sandbox'], 0, { yes: false }),
     approve: (digest, expected) => run(['add', source, '--sandbox', '--approve-sandbox', digest], expected),
     readBytes: () => fs.readFileSync(profile),
     writeProfile: (value, mode = 0o600) => fs.writeFileSync(profile, value, { mode }),
@@ -135,7 +158,7 @@ test('absent and mismatched digests leave the leftover profile and installation 
   const old = Buffer.from(JSON.stringify(leftover));
   f.writeProfile(old);
 
-  const preview = await f.add();
+  const preview = await f.addWithoutConfirmation();
   assert.equal(preview.action, 'add_sandbox_preview');
   assert.equal(preview.approvalRequired, true);
   assert.deepEqual(f.readBytes(), old);
@@ -144,7 +167,7 @@ test('absent and mismatched digests leave the leftover profile and installation 
   const wrongDigest = (preview.approvalDigest[0] === '0' ? '1' : '0') + preview.approvalDigest.slice(1);
   const refused = await f.approve(wrongDigest, 1);
   assert.equal(refused.success, false);
-  assert.match(refused.message, /Sandbox approval no longer matches/);
+  assert.match(refused.message, /Approval no longer matches the staged artifact and profile/);
   assert.deepEqual(f.readBytes(), old);
   f.assertInstalled(false);
 });

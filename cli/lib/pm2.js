@@ -3,9 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 import { ZYLOS_DIR } from './config.js';
 import { savePm2ProcessList } from './pm2-save.js';
+import { resolvePm2Home } from './pm2-logrotate.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
+import maintenance from './upgrade-maintenance.cjs';
 
 const require = createRequire(import.meta.url);
 const SENSITIVE_COMPONENT_ENV = [
@@ -30,12 +33,52 @@ const PM2_APP_ENV_KEYS = [
   'versioning', 'vizion', 'vizion_running', 'unique_id', 'PROCESS_TITLE',
   'km_link', 'PM2_INTERACTOR_PROCESSING',
 ];
+const PM2_SNAPSHOT_METADATA_KEYS = [
+  ...PM2_APP_ENV_KEYS, 'version', 'node_version', 'script', '_', 'increment_var',
+  'PM2_USAGE', 'PM2_JSON_PROCESSING', '_pm2_version',
+];
 
 export function ecosystemStartEnvironment(env) {
   if (!Object.hasOwn(env, 'pm_id')) return env;
   const childEnv = { ...env };
   for (const key of PM2_APP_ENV_KEYS) delete childEnv[key];
   return childEnv;
+}
+
+// PM2 flattens the effective app environment alongside registration metadata.
+export function serviceEnvironmentSnapshot(list, name) {
+  let snapshot;
+  for (const row of list) {
+    if (row.name !== name) continue;
+    const registration = row.pm2_env;
+    if (!registration || typeof registration !== 'object' || Array.isArray(registration)) {
+      throw Error(`Invalid PM2 environment for ${name}`);
+    }
+    const env = Object.fromEntries(
+      Object.entries(registration).filter(([, value]) => typeof value === 'string'),
+    );
+    for (const key of PM2_SNAPSHOT_METADATA_KEYS) delete env[key];
+    delete env[name];
+    for (const field of ['instance_var', 'increment_var']) {
+      if (typeof registration[field] === 'string') delete env[registration[field]];
+    }
+    const cleaned = systemSendEnvironment(env);
+    if (snapshot && !isDeepStrictEqual(snapshot, cleaned)) {
+      throw Error(`Inconsistent PM2 environments for ${name}`);
+    }
+    snapshot = cleaned;
+  }
+  return snapshot;
+}
+
+export function serviceStartEnvironment(snapshot, {
+  fallback = systemSendEnvironment(), overrides = {}, host = false,
+} = {}) {
+  if (!snapshot) return { ...ecosystemStartEnvironment(fallback), ...overrides };
+  // The PM2 client must reach the daemon that supplied the snapshot even if
+  // the saved app environment has a different HOME or PM2_HOME.
+  const env = { ...snapshot, PM2_HOME: resolvePm2Home(), ZYLOS_DIR, ...overrides };
+  return host ? { ...componentPm2Environment(env), ...overrides } : env;
 }
 
 export function componentPm2Environment(env = process.env) {
@@ -46,12 +89,45 @@ export function componentPm2Environment(env = process.env) {
   return childEnv;
 }
 
-export function filteredComponentServices(ecosystemPath) {
+function hasComponentEnvFilter(app) {
+  return Array.isArray(app.filter_env) && SENSITIVE_COMPONENT_ENV.every(key => app.filter_env.includes(key));
+}
+
+function isHostComponentApp(app) {
+  const identity = app.env?.ZYLOS_COMPONENT;
+  return (typeof identity === 'string' && identity.length > 0) || hasComponentEnvFilter(app);
+}
+
+function ecosystemApps(ecosystemPath) {
   if (!fs.existsSync(ecosystemPath)) return [];
   delete require.cache[require.resolve(ecosystemPath)];
-  return require(ecosystemPath).apps
-    .filter(app => Array.isArray(app.filter_env) && SENSITIVE_COMPONENT_ENV.every(key => app.filter_env.includes(key)))
-    .map(app => app.name);
+  const config = require(ecosystemPath);
+  if (!Array.isArray(config?.apps)) throw Error('invalid ecosystem apps');
+  return config.apps;
+}
+
+function ecosystemAppNames(ecosystemPath, matches) {
+  return ecosystemApps(ecosystemPath).filter(matches).map(app => app.name);
+}
+
+export function filteredComponentServices(ecosystemPath) {
+  return ecosystemAppNames(ecosystemPath, hasComponentEnvFilter);
+}
+
+export function componentServiceNames(ecosystemPath) {
+  return ecosystemAppNames(ecosystemPath, app => isHostComponentApp(app) || maintenance.sandboxServiceComponent(app));
+}
+
+export function ecosystemServiceGroups(ecosystemPath, root) {
+  const names = new Set(), components = new Set(), sandbox = new Set();
+  for (const app of ecosystemApps(ecosystemPath)) {
+    if (typeof app?.name !== 'string') continue;
+    names.add(app.name);
+    const sandboxComponent = maintenance.sandboxServiceComponent(app, root);
+    if (sandboxComponent) sandbox.add(app.name);
+    if (sandboxComponent || isHostComponentApp(app)) components.add(app.name);
+  }
+  return { names, components, sandbox };
 }
 
 /**
@@ -97,7 +173,10 @@ export function createPm2Helpers({
     try {
       const output = exec(`${shellTool('pm2')} jlist 2>/dev/null`, { encoding: 'utf8' });
       const arrayStart = output.search(/(?:^|\n)\s*\[(?:\s*\{|\s*\])/);
-      if (arrayStart >= 0) return JSON.parse(output.slice(arrayStart));
+      if (arrayStart >= 0) {
+        const list = JSON.parse(output.slice(arrayStart));
+        if (Array.isArray(list) && list.every(row => typeof row?.name === 'string')) return list;
+      }
     } catch {
       // PM2 output can contain credentials, so keep it out of errors.
     }
@@ -110,17 +189,25 @@ export function createPm2Helpers({
     save = false,
     replace = false,
     env = systemSendEnvironment(),
+    snapshots,
+    overrides = {},
+    host = false,
   } = {}) {
     if (!ecosystemPath || !exists(ecosystemPath)) {
       throw new Error(`ecosystem config not found: ${ecosystemPath}`);
     }
-    const startEnv = ecosystemStartEnvironment(env);
+    const fallback = ecosystemStartEnvironment(env);
+    const records = replace && !snapshots ? readPm2List() : undefined;
+    const environments = replace ? names.map(name => {
+      const snapshot = snapshots ? snapshots.get(name) : serviceEnvironmentSnapshot(records, name);
+      return serviceStartEnvironment(snapshot, { fallback, overrides, host });
+    }) : names.map(() => fallback);
 
-    for (const name of names) {
+    for (const [index, name] of names.entries()) {
       if (replace) {
         deletePm2Process(name, { stdio });
       }
-      exec(`${shellTool('pm2')} start "${ecosystemPath}" --only "${name}" --update-env 2>/dev/null`, { stdio, env: startEnv });
+      exec(`${shellTool('pm2')} start "${ecosystemPath}" --only "${name}" --update-env 2>/dev/null`, { stdio, env: environments[index] });
       if (replace) {
         const list = readPm2List();
         if (!list.some(process => process.name === name)) {

@@ -54,13 +54,17 @@ Exit status 1 means the request failed or was refused.
 | --- | --- |
 | `INVALID_ARGS` | The caller passed arguments. |
 | `AUTO_UPGRADE_DISABLED` | Automatic upgrades are disabled for this component. |
-| `UPGRADE_IN_PROGRESS` | Another upgrade is active for this component. Avoid immediate retries. |
+| `UPGRADE_IN_PROGRESS` | A component upgrade is in progress. For host components, a Core upgrade (including pending session restarts) also returns this code. Retry after the upgrade finishes. |
+| `operation_in_progress` | A component operation such as a sandbox switch is active. Wait for it to finish before retrying. |
+| `UPGRADE_STATE_UNREADABLE` | Host components only: Core upgrade state could not be verified. Retry when the state is readable. |
 | `COMPONENT_IDENTITY_REQUIRED` | The host process lacks a component identity. |
 | `COMPONENT_IDENTITY_INVALID` | Core could not validate the installed host component. |
 | `INVALID_SANDBOX_PROFILE` | The profile is invalid or unreadable. |
 | `UPGRADE_LIMIT` | The sandbox gateway has reached its concurrent upgrade limit. |
 | `GATEWAY_STOPPING` | The sandbox gateway is shutting down. |
 | `UPGRADE_REQUEST_FAILED` | The worker could not start or the request failed without a specific code. |
+
+The script returns only the error code alongside `ok:false`. Handle both causes of `UPGRADE_IN_PROGRESS` by retrying later.
 
 Other gateway or system errors can also appear. Treat unknown error codes
 as failures. A missing or malformed receipt leaves acceptance uncertain.
@@ -80,3 +84,4 @@ including failures before installation. In the sandbox, Core reports failures
 handled by the installation transaction. The notice includes the component,
 known versions, a failure code, and the rollback outcome when available.
 A duplicate request for an upgrade already in progress sends no failure notice.
+A request that collides with another upgrade or a component operation such as a sandbox switch sends no failure notice.

@@ -7,12 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Host component upgrades now report a post-upgrade hook that failed or could not start: the upgrade still completes without rolling back, the step is reported as a warning, and automatic upgrades tell the owner and the agent instead of reporting a plain success. Manual upgrades show the same warning in their output and reply.
+- Weekly memory tidy now archives decision pages marked `archived` when
+  they are more than 30 days old.
+- Weekly memory tidy now also handles existing project and decision pages whose filenames contain extra dots (such as `plan-1.2.md`), and its warning for a page header it cannot read now says what is wrong.
+
+## [1.4.0-beta.1] - 2026-12-29
+
+First beta of 1.4.0, on top of 1.3.3. On hosts that can run bubblewrap,
+service components with a `sandbox` section install into the component sandbox
+by default once the owner approves the permissions they request (see Changed
+for the conditions), installed Host components can move into the
+sandbox and back, and component commands run through `zylos component exec`
+in the component's current mode. Dashboard has a new look. Short-name installs
+work for all official components when the online registry cannot be reached.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.4.0-beta.1` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Behaviour changes.** Read Changed before upgrading, in particular the
+  sandbox default for new service component installs and command routing
+  through `zylos component exec`, and the service environment entry under
+  Fixed if you rely on a proxy set only in your shell. Components that are
+  already installed keep their current mode after the upgrade.
+- **Known issues in this beta.** One component with a missing or invalid
+  `SKILL.md` makes every component command and every install, upgrade and
+  uninstall fail until it is removed (#2423). An interactive `zylos add` that
+  installs on the Host can reject packages it used to accept and prints the
+  raw preview (#2424). `zylos component setup` with an empty value replaces
+  the existing `.env` value with an empty one (#2425); to keep an existing
+  value, leave the key out instead of passing an empty value.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- Component sandbox approval: installing a component into the sandbox shows each permission it requests for the owner to approve, either by answering the terminal prompt or with `zylos add <component> --approve <digest>` using the preview's digest (`--decline <item>` leaves an item out). See [Component sandbox](docs/component-sandbox.md).
+- Installed Host components can be moved into the sandbox with approval (`zylos sandbox enable <component>`, then `--approve <digest>`, or from the Dashboard) and moved back with `zylos sandbox disable <component>`. After lark or feishu (new versions) switches mode, its bot identity keeps working, but a personal user login (`lark-cli auth login`) is not carried over: log in again in a mode where you have not logged in before.
+- `zylos component exec <component> -- <command>` runs a component's command in the component's current mode, from `~/zylos/workspace/share/<component>/`. `zylos component setup <component>` reruns a component's configuration and post-install hooks in its current mode.
+- Components can require a minimum Core version (`engines.zylos` in `SKILL.md`). From this release, Core refuses to install or upgrade a component that requires a newer Core or declares a malformed value; Core 1.3.3 and earlier ignore the field.
+- A sandboxed component keeps its HOME (for example a CLI login) between runs when its `SKILL.md` declares `persistent_home: true` in the `sandbox` section; by default HOME is cleared when the sandbox exits. The owner can change this per component in the Dashboard. See [Component sandbox](docs/component-sandbox.md).
+
 ### Changed
 
+- Agent sessions route commands declared by installed components through `zylos component exec`. In Host mode, direct invocations now resolve relative paths from `~/zylos/workspace/share/<component>/`.
+- If two components provide the same command name, upgrade both together. During a mixed-version upgrade or rollback, a component without a declaration can have its direct calls routed to the other component. Once both declare the name, direct calls print the choices. Scripts and scheduled jobs whose PATH finds that entry must use `zylos component exec <component> -- <command>` to select a provider.
+- The entry applies through PATH. A full path to a component file or globally installed command can bypass it.
 - Dashboard has a new look: the top bar, colours, buttons and switches change on every page, and the Overview and Conversations pages are redesigned. The Overview adds Groups, Cost today and System cards, today's hourly cost and a line showing when it last updated; run mode and account quota moved to the Host status panel. Other pages keep their layout and control sizes for now, but their text sizes change too.
+- On hosts that can run bubblewrap, a service component whose `SKILL.md` has a `sandbox` section now installs into the sandbox by default, unless it must run on the Host (see [Component sandbox](docs/component-sandbox.md) for the conditions). `zylos add` then shows the permission preview and waits for approval instead of installing directly. `--yes` accepts the permissions checked by default, and `--host` installs on the Host.
+- Automatic upgrades of Host components pause with `approval_required` when the new version requests Dashboard permissions that need the owner's approval. Upgrade the component manually to review and approve them.
+- A Core upgrade is refused with `COMPONENT_OPERATION_IN_PROGRESS` while a component mode switch or sandbox upgrade is unfinished, and mode switches are refused while Core is upgrading.
+- When Core saves values from `zylos component setup` or installation to `.env`, they now replace keys that already exist. Keys left out keep their values.
 
 ### Fixed
 
+- Custom web route ports are preserved when a component switches back from sandbox to Host mode. Components already in sandbox mode before this fix still use the default ports when switched back and need to be configured again (see [Component sandbox](docs/component-sandbox.md)).
+- Sandboxed components can receive public web requests on a custom port; see [Component sandbox](docs/component-sandbox.md) for when this applies.
+- Component services recreated during upgrades and sandbox transitions keep their existing environment and no longer pick up variables set only in the shell running the upgrade. To keep using a proxy, configure it in `.env` for sandboxed components and Host components that read `.env`. For other Host components, use the component's own proxy settings.
+  Services keep values they already inherited. To clear unwanted values, run `pm2 kill` followed by `zylos start` from a clean shell.
 - Uninstalling a component with public web access no longer warns that sandbox web routes could not be reloaded when the sandbox gateway was idle.
 - On macOS, host components can use granted Dashboard capabilities such as inference and speech, and writing component permissions no longer fails with `ENOENT`.
 - Dashboard: on phones, a run at either end of the Scheduled tasks timeline is
@@ -22,6 +77,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Weekly memory tidy can now condense oversized pages whose header is followed
   directly by a section heading. It also shortens very long headers while
   keeping the title, Status, and Updated.
+- Dashboard: line charts with a second unit no longer draw the end-of-line
+  value labels over the right-hand axis, and on phones the left axis title no
+  longer overlaps its ticks. Charts over time with more than one unit can
+  leave out an axis title that only repeats the unit shown on each tick.
+- `zylos add <short name>` finds every official component when the online
+  registry cannot be reached (before, only browser, lark and telegram were
+  bundled). An unknown short name is reported as not found, also with
+  `--branch`, with a hint to use the full GitHub repository name.
 
 ## [1.3.3] - 2026-12-28
 

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { existingPageFile, inspectReferenceHeader, movePage, publishReferenceFile, readReferenceIndex, rebuild } from './reference-index.js';
+import { archivableStatuses, existingPageFile, inspectReferenceHeader, movePage, publishReferenceFile, readReferenceIndex, rebuild } from './reference-index.js';
 import { resolveAllowedMemoryPath } from './self-write.js';
 import { globalRulesPath } from './dream-rule-review.js';
 
@@ -384,7 +384,7 @@ export async function tidyReference({ root, date, call, condense, repair, mutate
       }
     }
     for (const { kind, pages } of indexes(root)) for (const page of pages) {
-      if (!['completed', 'abandoned'].includes(page.Status) || !old(page, date)) continue;
+      if (!archivableStatuses[kind].includes(page.Status) || !old(page, date)) continue;
       const relative = `reference/${kind}/${page.file}`;
       try {
         movePage(root, relative, false, { rebuildIndex: false });

@@ -1,3 +1,4 @@
+import { migrateToV10, RUN_COLUMNS } from './c4-migrations-v10.js';
 import { migrateSchema } from './c4-migrations.js';
 import { migrateToV2 } from './c4-migrations-v2.js';
 import { migrateToV3 } from './c4-migrations-v3.js';
@@ -12,7 +13,7 @@ import { rejectLegacySchemaProbe } from './upgrade-admission.js';
 
 rejectLegacySchemaProbe();
 
-export const SUPPORTED_SCHEMA_VERSION = 9;
+export const SUPPORTED_SCHEMA_VERSION = 10;
 export const supportsNewDatabase = true;
 
 export const COLUMN_DEFINITIONS = {
@@ -136,7 +137,14 @@ export const COLUMN_DEFINITIONS = {
     evict_exempt: { type: 'INTEGER', pk: false },
     ttl_exempt: { type: 'INTEGER', pk: false }
   },
+  origin_run: {
+    session_group: { type: 'TEXT', pk: true },
+    run_id: { type: 'TEXT', pk: false },
+    created_at: { type: 'INTEGER', pk: false },
+    ...RUN_COLUMNS,
+  },
   slot_occupancy: {
+    ...RUN_COLUMNS,
     session_group: { type: 'TEXT', pk: true },
     run_id: { type: 'TEXT', pk: false },
     state: { type: 'TEXT', pk: false },
@@ -177,6 +185,10 @@ export const TABLES = Object.fromEntries(
 );
 
 export const MIGRATIONS = Object.freeze({
+  9: Object.freeze({ to: 10, migrate: migrateToV10, changes: {
+    addColumns: { slot_occupancy: RUN_COLUMNS },
+    addTables: { origin_run: COLUMN_DEFINITIONS.origin_run },
+  } }),
   8: Object.freeze({ to: 9, migrate: migrateToV9, changes: {
     addColumns: {
       slot_occupancy: { ttl_exempt: COLUMN_DEFINITIONS.slot_occupancy.ttl_exempt },
@@ -234,7 +246,7 @@ export const MIGRATIONS = Object.freeze({
         ]
           .map(table => [table, Object.fromEntries(Object.entries(COLUMN_DEFINITIONS[table])
             .filter(([name]) => !(table === 'drain_fences' && ['operation_id', 'actor'].includes(name)) &&
-              !(['slot_occupancy', 'run_endings'].includes(table) && ['evict_exempt', 'ttl_exempt'].includes(name))))]),
+              !(['slot_occupancy', 'run_endings'].includes(table) && ['evict_exempt', 'ttl_exempt', ...Object.keys(RUN_COLUMNS)].includes(name))))]),
       ),
     },
   }),

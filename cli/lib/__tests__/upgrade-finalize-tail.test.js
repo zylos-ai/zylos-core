@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { commandEntryWarnings, rebuildCommandEntries } from '../bin-entries.js';
 import { completeUpgradeFinalization } from '../self-upgrade.js';
 import { outputUpgradeResult } from '../upgrade-entry.js';
 
@@ -292,3 +293,56 @@ for(const failing of [null,'registration','route','verify','dbCopy']) test(`Dash
   if(failing){assert.match(result.next,/dashboard\.errors/);assert.match(result.next,/zylos init/);}
   else assert.equal(result.next,null);
 });
+
+for (const unlinkFails of [false, true]) {
+  test('Core upgrade finishes when a legacy entry cannot be replaced, unlinkFails=' + unlinkFails, async t => {
+    const ctx = fixture(t);
+    const root = ctx.zylosDir;
+    const skill = path.join(root, '.claude/skills/example');
+    const bin = path.join(root, 'bin');
+    const entry = path.join(bin, 'demo-cli');
+    const target = path.join(skill, 'command');
+    const registry = path.join(root, '.zylos/components.json');
+    for (const dir of [skill, bin]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nbin: {demo-cli: command}\n---\n');
+    fs.writeFileSync(target, '#!/bin/sh\nexit 0\n');
+    fs.symlinkSync(target, entry);
+    fs.writeFileSync(registry, JSON.stringify({ example: { bin: { 'demo-cli': entry } } }));
+    const renameSync = fs.renameSync;
+    const unlinkSync = fs.unlinkSync;
+    const rename = t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to === entry) throw new Error('fixture replacement failed');
+      return renameSync(from, to);
+    });
+    const unlink = t.mock.method(fs, 'unlinkSync', file => {
+      if (file === entry && unlinkFails) throw new Error('fixture unlink failed');
+      return unlinkSync(file);
+    });
+    const calls = [];
+    const notices = [];
+    const result = await completeUpgradeFinalization(ctx, deps(calls, {
+      notifyCommandMigration: async message => { calls.push('notice'); notices.push(message); },
+    }));
+    rename.mock.restore();
+    unlink.mock.restore();
+    assert.equal(result.success, true);
+    assert.equal(result.completion.install, 'done');
+    assert.ok(calls.indexOf('start') < calls.indexOf('verify'));
+    assert.deepEqual(calls.slice(-2), ['restart', 'notice']);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0], /demo-cli.*zylos doctor.*next component operation/);
+    assert.ok(result.warnings.includes(notices[0]));
+    if (unlinkFails) {
+      assert.equal(fs.readlinkSync(entry), target);
+      assert.match(notices[0], /Could not remove legacy link/);
+    } else {
+      assert.equal(fs.lstatSync(entry, { throwIfNoEntry: false }), undefined);
+    }
+    assert.deepEqual(commandEntryWarnings(root), [
+      (unlinkFails ? 'Stale' : 'Missing') + ' component command entry: demo-cli',
+    ]);
+    rebuildCommandEntries(root);
+    assert.equal(fs.lstatSync(entry).isFile(), true);
+    assert.deepEqual(commandEntryWarnings(root), []);
+  });
+}
