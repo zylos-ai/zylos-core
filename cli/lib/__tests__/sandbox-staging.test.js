@@ -4,12 +4,16 @@ import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { parseSkillMd } from '../skill.js';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { DEFAULT_GATEWAY_RPC_LIMIT } from '../sandbox/limits.js';
 import { componentMountArgs } from '../sandbox/mounts.js';
-import { assertStagedSourceHash, hashComponentSourceTree, installStagedDependencies, prepareComponentStaging, removeComponentStaging } from '../sandbox/staging.js';
+import * as staging from '../sandbox/staging.js';
+
+const { assertHostSkillTarget, assertStagedSourceHash, readHostSkill, sandboxSourceProblem,
+  hashComponentSourceTree, installStagedDependencies, prepareComponentStaging, removeComponentStaging } = staging;
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zst-'));
@@ -20,9 +24,10 @@ function fixture(t) {
 function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
   host = false, json = true, npm = !host, blockedDomain,
   mode = host ? '--host' : '--sandbox', service = '  service:\n    entry: service.js\n', setupHooks = false,
+  interactive = false, stagedSkillTarget, beforeAdmission,
 } = {}) {
   const root = fixture(t);
-  const source = path.join(root, 'source');
+  const source = path.join(root, 'preview-test');
   const home = path.join(root, 'home');
   const zylos = path.join(root, 'instance');
   for (const dir of [source, home, zylos, path.join(zylos, '.zylos')]) fs.mkdirSync(dir);
@@ -42,9 +47,9 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
     `);
   }
   const at = relative => new URL(relative, import.meta.url).href;
-  const script = `
+  const makeScript = () => `
     import { mock } from 'node:test';
-    import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+    import { appendFileSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
     import { EventEmitter } from 'node:events';
     import { PassThrough } from 'node:stream';
     import path from 'node:path';
@@ -56,9 +61,16 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
     const download = await import(${JSON.stringify(at('../download.js'))});
     mock.module(${JSON.stringify(at('../download.js'))}, { namedExports: {
       ...download,
-      acquireSource: (...args) => {
+      acquireSource: async (...args) => {
         appendFileSync(${JSON.stringify(path.join(root, 'acquisitions'))}, 'acquired\\n');
-        return download.acquireSource(...args);
+        const acquired = await download.acquireSource(...args);
+        const stagedTarget = ${JSON.stringify(stagedSkillTarget)};
+        if (acquired.success && stagedTarget) {
+          const shared = path.join(path.dirname(args[1]), 'shared');
+          mkdirSync(shared);
+          writeFileSync(path.join(shared, 'SKILL.md'), stagedTarget);
+        }
+        return acquired;
       },
     } });
     const staging = await import(${JSON.stringify(at('../sandbox/staging.js'))});
@@ -104,12 +116,42 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
         componentNodeCommand: (_root, _name, _skillDir, hook) => ({ file: process.execPath, args: [hook] }),
       } });
     }
-    const { addComponent } = await import(${JSON.stringify(at('../../commands/add.js'))});
+    if (${interactive}) {
+      Object.defineProperty(process.stdin, 'isTTY', { value: true });
+      mock.module(${JSON.stringify(at('../prompts.js'))}, { namedExports: {
+        ...await import(${JSON.stringify(at('../prompts.js'))}),
+        promptYesNo: question => {
+          console.log(question.trim());
+          return true;
+        },
+      } });
+    }
+    const beforeAdmission = ${JSON.stringify(beforeAdmission)};
+    if (beforeAdmission) {
+      const admission = await import(${JSON.stringify(at('../sandbox/admission.js'))});
+      mock.module(${JSON.stringify(at('../sandbox/admission.js'))}, { namedExports: {
+        ...admission,
+        assertComponentAdmission: (...args) => {
+          admission.assertComponentAdmission(...args);
+          if (beforeAdmission.content === null) unlinkSync(beforeAdmission.file);
+          else writeFileSync(beforeAdmission.file, beforeAdmission.content);
+        },
+      } });
+    }
     const args = process.argv.slice(1);
-    if (args.includes('--inspect-host-grants')) {
+    if (args.includes('--inspect-doctor')) {
+      const { collectDiagnostics, buildDiagnosticJson } = await import(${JSON.stringify(at('../../commands/doctor.js'))});
+      const missing = () => ({ installed: false });
+      const diagnostics = await collectDiagnostics(new Map(), {
+        resolve: () => ({ runtime: 'unknown', sessionGroup: 'fixture' }),
+        pm2Check: missing, tmuxCheck: missing, psCheck: missing,
+      });
+      console.log(JSON.stringify(buildDiagnosticJson(diagnostics, { success: false })));
+    } else if (args.includes('--inspect-host-grants')) {
       const { hostComponentGrants, resolveHostComponent } = await import(${JSON.stringify(at('../sandbox/host-component.js'))});
       console.log(JSON.stringify(hostComponentGrants(resolveHostComponent('preview-test'))));
     } else {
+      const { addComponent } = await import(${JSON.stringify(at('../../commands/add.js'))});
       await addComponent(args, undefined, { syncRuntimeHooks: () => ({}) });
     }
   `;
@@ -118,11 +160,11 @@ function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
     npm_config_offline: 'true', npm_config_audit: 'false', npm_config_ignore_scripts: 'false',
     npm_config_cache: path.join(home, '.npm'),
   };
-  const run = (...extra) => spawnSync(process.execPath,
-    ['--experimental-test-module-mocks', '--input-type=module', '-e', script, source, ...(mode ? [mode] : []), ...(json ? ['--json'] : []), ...extra],
+  const runSource = (localSource, ...extra) => spawnSync(process.execPath,
+    ['--experimental-test-module-mocks', '--input-type=module', '-e', makeScript(), localSource, ...(mode ? [mode] : []), ...(json ? ['--json'] : []), ...extra],
     { env, encoding: 'utf8', timeout: 10000 });
   return {
-    run, zylos, home,
+    run: (...extra) => runSource(source, ...extra), runSource, zylos, home, source,
     installedDependencies: () => fs.existsSync(path.join(root, 'install-called')),
     stagedDomains: () => JSON.parse(fs.readFileSync(path.join(root, 'install-called'), 'utf8')).domains,
     stagedSourceHash: () => JSON.parse(fs.readFileSync(path.join(root, 'install-called'), 'utf8')).sourceHash,
@@ -197,7 +239,6 @@ for (const [label, manifest, probe, reason, service] of [
   ['missing service', sandboxDeclaration, undefined, 'NOT_A_SERVICE', ''],
   ['service without entry', sandboxDeclaration, undefined, 'NOT_A_SERVICE', '  service:\n    type: pm2\n'],
   ['unsupported service type', sandboxDeclaration, undefined, 'NOT_A_SERVICE', '  service:\n    entry: service.js\n    type: other\n'],
-  ['missing SKILL.md', null, undefined, 'NOT_A_SERVICE'],
   ['system packages', sandboxDeclaration + packageDeclaration, undefined, 'SYSTEM_PACKAGES_DECLARED'],
   ['unavailable sandbox', sandboxDeclaration, { ok: false, code: 'BWRAP_NOT_FOUND' }, 'BWRAP_NOT_FOUND'],
 ]) {
@@ -871,4 +912,245 @@ test('staging egress is scoped to the registry and disappears on unregister', as
   assert.deepEqual(resolved, ['registry.npmjs.org']);
   await sandboxGatewayRequest(root, 'unregister', id);
   assert.deepEqual(fs.readdirSync(socketDir), []);
+});
+
+const hostManifest = body => '---\nname: preview-test\n' + body + '---\n';
+
+test('Host interactive add accepts an in-package SKILL.md link', t => {
+  const { run, source, zylos } = runComponentAdd(t, null, undefined, { host: true, json: false, interactive: true });
+  fs.writeFileSync(path.join(source, 'guide.md'), hostManifest(''));
+  fs.symlinkSync('guide.md', path.join(source, 'SKILL.md'));
+  const result = run();
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /Proceed with installation/);
+  assert.equal(fs.readlinkSync(path.join(zylos, installedSkill, 'SKILL.md')), 'guide.md');
+});
+
+function linkExtraFiles(source) {
+  const target = path.join(path.dirname(source), 'extra.md');
+  fs.writeFileSync(target, 'external content\n');
+  fs.symlinkSync('../extra.md', path.join(source, 'relative.md'));
+  fs.symlinkSync(target, path.join(source, 'absolute.md'));
+  return target;
+}
+
+for (const interactive of [true, false]) {
+  test('Host add preserves external links with ' + (interactive ? 'terminal confirmation' : 'digest approval'), t => {
+    const { run, source, zylos } = runComponentAdd(t, '', undefined, {
+      host: true, service: '', json: !interactive, interactive,
+    });
+    const target = linkExtraFiles(source);
+    const result = interactive ? run() : run('--approve', output(run('--check')).approvalDigest);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.equal(fs.readlinkSync(path.join(zylos, installedSkill, 'relative.md')), '../extra.md');
+    assert.equal(fs.readlinkSync(path.join(zylos, installedSkill, 'absolute.md')), target);
+  });
+}
+
+test('Host interactive add falls back for malformed frontmatter', t => {
+  const { run, runSource, source, zylos } = runComponentAdd(t, null, undefined, { host: true, json: false, interactive: true });
+  fs.writeFileSync(path.join(source, 'SKILL.md'), hostManifest('description: [\n'));
+  const result = run();
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /Proceed with installation/);
+  assert.ok(fs.existsSync(path.join(zylos, installedSkill, 'SKILL.md')));
+  const registry = JSON.parse(fs.readFileSync(path.join(zylos, '.zylos/components.json'), 'utf8'));
+  assert.deepEqual(registry['preview-test'].commandBins, {});
+
+  const second = path.join(path.dirname(source), 'command-fixture');
+  fs.mkdirSync(second);
+  fs.writeFileSync(path.join(second, 'SKILL.md'), '---\nname: command-fixture\nbin:\n  example-cli: command\n---\n');
+  fs.writeFileSync(path.join(second, 'command'), '#!/bin/sh\n', { mode: 0o755 });
+  const installed = runSource(second, '--yes');
+  assert.equal(installed.status, 0, installed.stderr + installed.stdout);
+  assert.match(fs.readFileSync(path.join(zylos, 'bin', 'example-cli'), 'utf8'), /--declared command-fixture -- example-cli/);
+  const doctor = output(run('--inspect-doctor'));
+  assert.ok(doctor.issues.some(issue => issue.id === 'component_command_entry' &&
+    /Could not read SKILL.md for preview-test/.test(issue.label)));
+});
+
+test('Host add rejects a bin declaration that is not a mapping', t => {
+  const { run, source, zylos } = runComponentAdd(t, null, undefined, { host: true });
+  fs.writeFileSync(path.join(source, 'SKILL.md'), hostManifest('bin: [command]\n'));
+  const rejected = output(run('--approve', output(run('--check')).approvalDigest), 1);
+  assert.match(rejected.message, /Invalid SKILL.md bin declarations/);
+  assertNoInstallation(zylos);
+});
+
+test('default add rejects a sandbox declaration with invalid sources until Host is selected', t => {
+  const { run, source, zylos } = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false });
+  linkExtraFiles(source);
+  const rejected = output(run('--yes'), 1);
+  assert.equal(rejected.error, 'SANDBOX_SOURCE_INVALID');
+  assert.match(rejected.message, /--host/);
+  assertNoInstallation(zylos);
+  const preview = output(run('--host', '--check'));
+  assert.equal(preview.mode, 'host');
+  assert.equal(output(run('--host', '--approve', preview.approvalDigest)).success, true);
+});
+
+for (const kind of ['external link', 'missing manifest', 'dangling manifest link']) {
+  test('explicit Sandbox reports invalid source before eligibility for ' + kind, t => {
+    const { run, source, zylos } = runComponentAdd(t, kind === 'external link' ? '' : null, undefined,
+      { npm: false, service: '' });
+    if (kind === 'external link') linkExtraFiles(source);
+    if (kind === 'dangling manifest link') fs.symlinkSync('missing.md', path.join(source, 'SKILL.md'));
+    assert.equal(output(run('--yes'), 1).error, 'SANDBOX_SOURCE_INVALID');
+    assertNoInstallation(zylos);
+  });
+}
+
+test('terminal Host add shows permissions and only check prints the approval digest', t => {
+  const { run } = runComponentAdd(t, permissionDeclaration, undefined,
+    { host: true, service: '', json: false, interactive: true });
+  const preview = output(run('--check', '--json'));
+  const check = run('--check');
+  const install = run();
+  for (const result of [check, install]) {
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.match(result.stdout, /Component:.*preview-test/);
+    assert.match(result.stdout, /Installation mode: Host/);
+    assert.match(result.stdout, /env:TEST_KEY/);
+    assert.doesNotMatch(result.stdout, /"sourceTreeSha256"/);
+  }
+  assert.ok(check.stdout.includes('Approval digest: ' + preview.approvalDigest));
+  assert.doesNotMatch(install.stdout, /Approval digest:/);
+});
+
+const stageManifest = hostManifest('sandbox:\n  env: [STAGED_ENV]\n  dashboard_api:\n    - action: schedules.read\n      scope: own_channel\n');
+const finalManifest = hostManifest('sandbox:\n  env: [FINAL_ENV]\n  dashboard_api:\n    - action: groups.read\n      scope: own_channel\n');
+
+function externalManifest(t, { link = 'direct', content = finalManifest, ...options } = {}) {
+  const f = runComponentAdd(t, null, undefined, { host: true, stagedSkillTarget: stageManifest, ...options });
+  const file = path.join(f.zylos, '.claude/skills/shared/SKILL.md');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+  const skill = path.join(f.source, 'SKILL.md');
+  if (link === 'direct') {
+    fs.symlinkSync('../shared/SKILL.md', skill);
+  } else {
+    fs.symlinkSync('docs/SKILL.md', skill);
+    const docs = path.join(f.source, 'docs');
+    if (link === 'directory') fs.symlinkSync('../shared', docs);
+    else {
+      fs.mkdirSync(docs);
+      fs.symlinkSync('../../shared/SKILL.md', path.join(docs, 'SKILL.md'));
+    }
+  }
+  return { ...f, file };
+}
+
+for (const link of ['direct', 'indirect', 'directory']) {
+  test('Host terminal preview resolves the final manifest through a ' + (link === 'indirect' ? 'nested file' : link) + ' link', t => {
+    const { run, zylos } = externalManifest(t, { link, json: false, interactive: true });
+    const preview = run('--check');
+    assert.equal(preview.status, 0, preview.stdout + preview.stderr);
+    assert.match(preview.stdout, /env:FINAL_ENV/);
+    assert.doesNotMatch(preview.stdout, /STAGED_ENV/);
+    if (link === 'directory') {
+      const installed = run();
+      assert.equal(installed.status, 0, installed.stdout + installed.stderr);
+      assert.deepEqual(parseSkillMd(path.join(zylos, installedSkill)).frontmatter.sandbox.env, ['FINAL_ENV']);
+    }
+  });
+}
+
+test('Host approval grants only the final external manifest permissions', t => {
+  const { run, zylos } = externalManifest(t);
+  const preview = output(run('--check'));
+  assert.equal(preview.type, 'declarative');
+  assert.equal(output(run('--approve', preview.approvalDigest)).success, true);
+  const grants = JSON.parse(fs.readFileSync(path.join(zylos, profilePath), 'utf8')).dashboardApi;
+  assert.ok(grants.some(grant => grant.action === 'groups.read'));
+  assert.ok(!grants.some(grant => grant.action === 'schedules.read'));
+});
+
+test('Host compatibility checks the final external manifest', t => {
+  const { run, zylos } = externalManifest(t, { content: hostManifest('engines:\n  zylos: ">=999.0.0"\n') });
+  assert.equal(output(run('--check'), 1).error, 'CORE_VERSION_TOO_OLD');
+  assertNoInstallation(zylos);
+});
+
+test('Host approval binds the external env declaration even with unchanged profile', t => {
+  const { run, zylos, file } = externalManifest(t);
+  const preview = output(run('--check'));
+  fs.writeFileSync(file, finalManifest.replace('FINAL_ENV', 'CHANGED_ENV'));
+  assert.equal(output(run('--check')).targetProfileHash, preview.targetProfileHash);
+  assert.equal(output(run('--approve', preview.approvalDigest), 1).error, 'approval_mismatch');
+  assertNoInstallation(zylos);
+});
+
+for (const content of [hostManifest('sandbox:\n  env: [CHANGED_ENV]\n'), null]) {
+  test('Host publication refuses an external manifest ' + (content ? 'changed' : 'removed') + ' after approval', t => {
+    // Inject the change inside the command's admission callback, after digest comparison.
+    const beforeAdmission = { file: '', content };
+    const { run, zylos, file } = externalManifest(t, { beforeAdmission });
+    beforeAdmission.file = file;
+    const preview = output(run('--check'));
+    assert.equal(output(run('--approve', preview.approvalDigest), 1).error, 'approval_mismatch');
+    assertNoInstallation(zylos);
+  });
+}
+
+test('Host manifest recheck refuses changed external content', t => {
+  const base = fs.realpathSync(fixture(t));
+  const directory = path.join(base, 'package');
+  fs.mkdirSync(directory);
+  const target = path.join(base, 'guide.md');
+  fs.writeFileSync(target, hostManifest('description: original\n'));
+  fs.symlinkSync('../guide.md', path.join(directory, 'SKILL.md'));
+  const expected = readHostSkill(directory).skillTargetSha256;
+  assert.match(expected, /^[a-f0-9]{64}$/);
+  fs.writeFileSync(target, hostManifest('description: changed\n'));
+  assert.throws(() => assertHostSkillTarget(directory, directory, expected), { code: 'approval_mismatch' });
+});
+
+test('Host source hashing retains the strict hash for an eligible tree', t => {
+  const directory = fs.realpathSync(fixture(t));
+  fs.chmodSync(directory, 0o700);
+  const file = path.join(directory, 'SKILL.md');
+  fs.writeFileSync(file, '---\nname: test\n---\n');
+  fs.chmodSync(file, 0o644);
+  fs.symlinkSync('SKILL.md', path.join(directory, 'guide.md'));
+  const expected = 'd70b7a1548574204bdd8fd06102a10e9510ab1fa7bf9332923fa88e701cda005';
+  assert.equal(hashComponentSourceTree(directory), expected);
+  assert.equal(hashComponentSourceTree(directory, { hostRules: true }), expected);
+});
+
+test('sandbox source validation identifies manifest and link problems without capturing read errors', t => {
+  const directory = fs.realpathSync(fixture(t));
+  const file = path.join(directory, 'SKILL.md');
+  fs.symlinkSync('guide.md', file);
+  assert.match(sandboxSourceProblem(directory).message, /regular SKILL.md/);
+  fs.unlinkSync(file);
+  fs.writeFileSync(file, '---\ndescription: [\n---\n');
+  assert.equal(sandboxSourceProblem(directory).code, 'SANDBOX_SOURCE_INVALID');
+  fs.writeFileSync(file, hostManifest(''));
+  assert.equal(sandboxSourceProblem(directory), null);
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (filename, ...args) => {
+    if (filename === file) throw Object.assign(new Error('fixture read failed'), { code: 'EACCES' });
+    return read(filename, ...args);
+  });
+  assert.throws(() => sandboxSourceProblem(directory), { code: 'EACCES' });
+  t.mock.restoreAll();
+  fs.symlinkSync('../external', path.join(directory, 'extra'));
+  assert.match(sandboxSourceProblem(directory).message, /leaves source tree/);
+});
+
+test('Host staging rejects dangling or non-regular SKILL.md targets', t => {
+  const directory = fs.realpathSync(fixture(t));
+  fs.symlinkSync('guide', path.join(directory, 'SKILL.md'));
+  assert.throws(() => readHostSkill(directory), { code: 'INVALID_SKILL_MD' });
+  fs.mkdirSync(path.join(directory, 'guide'));
+  assert.throws(() => readHostSkill(directory), { code: 'INVALID_SKILL_MD' });
+});
+
+test('Host and strict tree hashing both reject special entries', t => {
+  const directory = fs.realpathSync(fixture(t));
+  const made = spawnSync('mkfifo', [path.join(directory, 'pipe')]);
+  assert.equal(made.status, 0, String(made.stderr));
+  for (const hostRules of [true, false]) {
+    assert.throws(() => hashComponentSourceTree(directory, { hostRules }), /Unsupported staged component entry/);
+  }
 });
