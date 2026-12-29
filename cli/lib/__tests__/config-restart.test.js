@@ -31,7 +31,7 @@ function dependencies(overrides = {}) {
   };
 }
 
-test('1: runtime and model changes submit the run that becomes ready', async () => {
+test('runtime and model changes submit the run that becomes ready', async () => {
   for (const modelRuntime of [undefined, 'codex']) {
     const runtime = modelRuntime ?? 'claude';
     let reads = 0;
@@ -56,7 +56,7 @@ test('1: runtime and model changes submit the run that becomes ready', async () 
   }
 });
 
-test('2: disappearance and replacement are resolved against the current run', async () => {
+test('disappearance and replacement are resolved against the current run', async () => {
   assert.deepEqual(await waitForConfigRestart(waiting('starting'), 'multi', dependencies({
     identity: () => ({ present: false }),
   })), { status: 'not_running', reason: 'run_ended' });
@@ -74,7 +74,7 @@ test('2: disappearance and replacement are resolved against the current run', as
   }
 });
 
-test('2: conflicts reread identity before every retry and retain the final group-level reason', async () => {
+test('conflicts reread identity before every retry and retain the final group-level reason', async () => {
   for (const reason of ['manual_restart_pending', 'fence_conflict', 'transition_open']) {
     const events = [];
     const time = clock();
@@ -91,7 +91,7 @@ test('2: conflicts reread identity before every retry and retain the final group
   }
 });
 
-test('3: the launch budget starts at observation and uses the largest window for an unknown runtime', async () => {
+test('the launch budget starts at observation and uses the largest window for an unknown runtime', async () => {
   const group = { sessionGroup, status: 'starting', runId: 'X', liveRuntime: 'unknown' };
   const observed = { groups: [group] };
   const windows = { claude: 28750, codex: 31750, agy: 57000 };
@@ -109,7 +109,7 @@ test('3: the launch budget starts at observation and uses the largest window for
   assert.match(configRestartMessage(result), /Still starting at the deadline/);
 });
 
-test('4 and 10: foreground handoff has one attempt and synchronous CLI retries not_ready', async () => {
+test('foreground handoff has one attempt and synchronous CLI retries not_ready', async () => {
   for (const reason of ['starting', 'not_ready', 'manual_restart_pending', 'fence_conflict', 'stale_target']) {
     let submissions = 0;
     const group = { sessionGroup, status: reason === 'starting' ? 'starting' : 'restart_needed',
@@ -148,7 +148,7 @@ test('4 and 10: foreground handoff has one attempt and synchronous CLI retries n
   assert.deepEqual(group.restart, rejected('not_ready'));
 });
 
-test('5: submission gets the smaller deadline and the last read can exhaust it', async () => {
+test('submission gets the smaller deadline and the last read can exhaust it', async () => {
   const bound = Date.now() + 200;
   await requestConfigRestart({ sessionGroup, runId: 'X', deadlineAt: bound }, (request, options) => {
     assert.equal(request.expectedRunId, 'X');
@@ -171,7 +171,7 @@ test('5: submission gets the smaller deadline and the last read can exhaust it',
   }
 });
 
-test('6 and 7: the new runtime can match while a default model save still needs a restart', async () => {
+test('the new runtime can match while a default model save still needs a restart', async () => {
   for (const change of ['runtime switched back', 'default model switched back']) {
     let reads = 0;
     const modelRuntime = change === 'runtime switched back' ? undefined : 'codex';
@@ -183,7 +183,7 @@ test('6 and 7: the new runtime can match while a default model save still needs 
   }
 });
 
-test('8: independent waits hand the losing request to the replacement without restarting it', async () => {
+test('independent waits hand the losing request to the replacement without restarting it', async () => {
   for (const conflict of ['manual_restart_pending', 'fence_conflict']) {
     let run = 'X';
     const submissions = [];
@@ -203,7 +203,7 @@ test('8: independent waits hand the losing request to the replacement without re
   }
 });
 
-test('9: post-save observation includes filtered launch records before tmux exists', async () => {
+test('post-save observation includes filtered launch records before tmux exists', async () => {
   const runs = () => [
     ['origin', 'claude', 'default'], ['chat:runtime-pin', 'claude', 'default'],
     ['chat:model-pin', 'claude', 'default'], ['chat:inherited', 'claude', 'default'],
@@ -225,7 +225,7 @@ test('9: post-save observation includes filtered launch records before tmux exis
   }
 });
 
-test('8 and 10: a child CLI hands a conflict back as one JSON result', async () => {
+test('a child CLI hands a conflict back as one JSON result', async () => {
   for (const reason of ['manual_restart_pending', 'fence_conflict']) {
     const { stdout } = await execFileAsync(process.execPath, [switchFixture, reason]);
     const result = JSON.parse(stdout);
@@ -239,7 +239,7 @@ test('8 and 10: a child CLI hands a conflict back as one JSON result', async () 
   }
 });
 
-test('8: a model change keeps its restart after the runtime switches away and back', async () => {
+test('a model change keeps its restart after the runtime switches away and back', async () => {
   let baseline = 'agy', current = live('X', 'codex', false);
   const time = clock();
   const requests = [];

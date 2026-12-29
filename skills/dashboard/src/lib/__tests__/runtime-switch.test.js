@@ -44,7 +44,7 @@ test('the switch subprocess reserves installation time only for a missing on-dem
   assert.equal(deadlines[1], 65_000);
 });
 
-test('11: background logs each outcome and survives a rejected check', async () => {
+test('background logs each outcome and survives a rejected check', async () => {
   const logs = [];
   let finish, report;
   const complete = new Promise(resolve => { report = resolve; });

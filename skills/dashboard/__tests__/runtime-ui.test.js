@@ -199,7 +199,7 @@ test('a destroyed instance discards its outstanding default model check', async 
   assert.equal(current.visible('wb.settings.defaultNotOffered: Gemini Helium'), false);
 });
 
-test('12: waiting reasons are omitted from immediate failures', async () => {
+test('waiting reasons are omitted from immediate failures', async () => {
   const groups = ['starting', 'not_ready', 'manual_restart_pending', 'fence_conflict', 'stale_target']
     .map(reason => ({ sessionGroup: reason, restart: { status: 'waiting', reason } }));
   const label = (key, { group }) => key + ' ' + group;
@@ -208,7 +208,7 @@ test('12: waiting reasons are omitted from immediate failures', async () => {
   assert.deepEqual(await restartFailures({ groups, waiting: 5 }, group => group, label), ['wb.settings.savedRestartFailed failed']);
 });
 
-test('12: a successful model save displays the waiting count once', async () => {
+test('a successful model save displays the waiting count once', async () => {
   const reasons = ['starting', 'not_ready', 'manual_restart_pending', 'fence_conflict', 'stale_target'];
   const f = defaultsPanel({
     onCheck: () => checked(true),
