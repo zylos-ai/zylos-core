@@ -272,9 +272,8 @@ Replace a key or token with `zylos credential add <runtime> --replace <id>`
 and provide the new value on stdin. Replacement uses the saved address.
 If a change requires session restarts, repeat it with `--yes` to confirm.
 Use `zylos credential remove <runtime> <id>` after removing all references to it.
-Before deleting a credential, confirm that no running session still uses it.
-For example, a session that failed to restart after a default change may still
-use the previous credential.
+If a session failed to restart after a default change, it may still use the
+previous credential. Restart it successfully before you remove that credential.
 
 To change an address, add a credential with the new address, switch any group
 overrides and the default to it, then remove the old credential. The
@@ -284,9 +283,8 @@ A session that is starting while a default changes or a key is replaced may
 start with the previous credential or key. Restart that session to apply the
 change. A Codex launch or health check that reaches the credential directory
 during replacement may have to retry once the directory becomes available.
-If a Codex replacement finishes between loading the credential and reading
-its auth file, the new key can take effect a few seconds earlier than expected.
-Both keys use the same saved address.
+A Codex session that is starting while its key is replaced may start with
+either key. Both keys use the same saved address.
 
 Codex links the credential directory's configuration and sessions to the shared
 Codex home. A regular file or directory occupying either link path blocks launch

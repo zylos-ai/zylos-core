@@ -303,7 +303,7 @@ test('list skips a credential with an invalid saved address', async t => {
   const badDir = credentialDirectory(f.root, badId);
   fs.mkdirSync(badDir);
   fs.writeFileSync(path.join(badDir, 'meta.json'),
-    JSON.stringify({ ...f.meta, id: badId, baseUrl: 'invalid saved address' }));
+    JSON.stringify({ ...f.meta, id: badId, baseUrl: 'relay.example.test' }));
   const warning = t.mock.method(console, 'warn', () => {});
 
   const result = await listCredentials({ runtime: f.runtime }, f);
