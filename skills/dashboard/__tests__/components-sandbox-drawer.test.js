@@ -905,6 +905,27 @@ test('a refused switch shows its reason in both locales and keeps the dialog ope
   }
 });
 
+test('after Core refuses a changed preview, the next switch dialog shows the current tasks and sends their digest', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let current = switchDetail();
+  const answers = [{ ok: false, status: 409, body: { error: { code: 'switch_tasks_changed', message: 'changed' } } },
+    accepted(operation('running', { phase: 'pending' }))];
+  const f = drawer(current, { allowDialogs: true, detailAnswer: () => current, postAnswer: () => answers.shift() });
+  await f.ui.openComponent('openmax');
+  // A host task that runs the component's code appears after the drawer read the preview.
+  current = switchDetail({ switch: { ...current.switch, tasksDigest: 'tasks-digest-2',
+    legacySchedules: [{ id: 'task-new', name: 'late', command: '~/zylos/bin/openmax-sync', status: 'pending', updated_at: 4 }] } });
+  const first = await confirmSwitch(f);
+  assert.equal(first.closed, false);
+  assert.equal(first.result.textContent, 'wb.cs.sbx.err.switch_tasks_changed');
+  await tick();
+
+  const second = await confirmSwitch(f);
+  assert.ok(allNodes(second.content).some(el => el.dataset.switchLegacyTask === 'task-new'));
+  assert.deepEqual(f.posts.map(({ body }) => body.tasksDigest), ['tasks-digest-1', 'tasks-digest-2']);
+  assert.equal(second.closed, true);
+});
+
 test('an accepted switch answered after the drawer was reopened does not touch the new drawer', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pending = deferred();

@@ -1986,7 +1986,7 @@
   "wb.cs.sbx.switch.every": "每 {every}",
   "wb.cs.sbx.switch.timeout": "时限 {timeout}",
   "wb.cs.sbx.switch.legacy": "在宿主机上直接运行它代码的定时任务",
-  "wb.cs.sbx.switch.legacyLead": "这些任务直接在宿主机上运行 {name} 的代码，不经过沙箱。切换时会暂停其中正在排程的任务；切换成功后它们保持暂停，即使把 {name} 改回宿主机运行也不会自动恢复，需要你自己恢复或修改。",
+  "wb.cs.sbx.switch.legacyLead": "这些任务直接在宿主机上运行 {name} 的代码，不经过沙箱。切换时会暂停其中正在排程的任务；如果有任务正在执行，这次切换会被拒绝，等它结束后再试。切换成功后它们保持暂停，即使把 {name} 改回宿主机运行也不会自动恢复，需要你自己恢复或修改。",
   "wb.cs.sbx.switch.notPaused": "未在排程，保持不变",
   "wb.cs.sbx.switch.proxyWarning": "代理设置有问题，组件在沙箱里可能连不上外网，建议先改好再切换：{detail}",
   "wb.cs.sbx.switch.confirm": "在沙箱中运行",

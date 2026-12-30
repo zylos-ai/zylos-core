@@ -32,6 +32,8 @@ export const SWITCH_POLL_MS = 5000;
 const SWITCH_PHASES = { pending: 'preparing', preparing: 'preparing', installing: 'installing', switching: 'switching' };
 // Failure codes Core records on a switch that have a plain-language reason under `wb.cs.sbx.op.why.`. Core's catch-all
 // `sandbox_switch_failed` adds nothing to the failed line; any other code is shown as is, so it can still be looked up.
+// Refusals that mean the preview the dialog showed is out of date: the drawer reads it again for the next dialog.
+const STALE_SWITCH_PREVIEW = new Set(['switch_items_changed', 'switch_tasks_changed', 'unknown_item']);
 const SWITCH_FAILURES = ['npm_install_failed', 'SANDBOX_SOURCE_CHANGED', 'approval_mismatch', 'UPGRADE_IN_PROGRESS',
   'SANDBOX_SWITCH_INTERRUPTED', 'SWITCH_START_FAILED', 'PUBLIC_WEB_ROUTE_CONFLICT', 'UPGRADE_DRAIN_UNVERIFIABLE', 'SCHEDULE_RUNNING'];
 
@@ -690,7 +692,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       const list = node('ul', undefined, 'cs-will');
       for (const task of legacySchedules) {
         const title = node('span', task.name + ' ');
-        // Core pauses only pending tasks; a running one makes the switch wait until it finishes, so it is not tagged.
+        // Core pauses only pending tasks. A running one makes Core refuse the switch until it finishes, so it is not
+        // tagged either: once it finishes it is pending again and a new preview lists it as one to pause.
         if (!['pending', 'running'].includes(task.status)) title.append(node('span', t('wb.cs.sbx.switch.notPaused'), 'wb-tag'));
         const li = row(list, 'pause', title, node('div', task.command, 'wb-mono'));
         li.dataset.switchLegacyTask = task.id;
@@ -755,6 +758,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
           result.hidden = false; result.className = 'cs-dlg-result cs-error';
           result.replaceChildren(node('span', errorText(answer.body)));
           lock(false);
+          const error = answer.body?.error;
+          if (STALE_SWITCH_PREVIEW.has(typeof error === 'object' ? error?.code : error)) refreshSwitchPreview(name, at);
           return;
         }
         // Only this dialog: the owner may have closed it while the request was pending and opened another one.
@@ -772,6 +777,15 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         readSwitch(name, epoch, watchToken);
       });
     } });
+  }
+
+  // After Core refused a preview that changed, reads it again so the next dialog shows and sends the current one. Only
+  // the preview is replaced: the owner's unsaved edits in the drawer stay.
+  async function refreshSwitchPreview(name, at) {
+    const answer = await call(`/api/sandbox/components/${encoded(name)}`);
+    if (at !== epoch || current?.name !== name || !current.detail || !answer.ok) return;
+    current.detail = { ...current.detail, switch: answer.body?.switch ?? null };
+    renderSide();
   }
 
   function openUnassign() {
