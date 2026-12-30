@@ -67,7 +67,7 @@ function quotaText(quota) {
   return pools?.length ? pools.map(pool => pool.label + ': ' + quotaText(pool)).join(' | ') : 'unknown';
 }
 
-async function loginCommand(input, io, { startLogin, submitLoginCode, loginStatus, cancelLogin }, runtimeFor) {
+async function loginCommand(input, io) {
   const abort = new AbortController();
   let loginId;
   let reader;
@@ -89,9 +89,8 @@ async function loginCommand(input, io, { startLogin, submitLoginCode, loginStatu
     const { url, userCode, needsCode, expiresAt } = start.data;
     io.stderr.write(`Open ${url} (expires in ${Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000))} seconds).\n`);
     if (userCode) {
-      const hint = (await runtimeFor(input.runtime)).credentials?.login?.userCodeHint;
-      const prefix = typeof hint === 'string' && hint ? hint + ' ' : '';
-      io.stderr.write(`${prefix}Device code ${userCode}\n`);
+      const hint = (await getRuntime(input.runtime)).credentials?.login?.userCodeHint;
+      io.stderr.write(`${hint ? hint + ' ' : ''}Device code ${userCode}\n`);
     }
     if (needsCode) {
       if (io.stdin.isTTY) io.stderr.write('Authorization code: ');
@@ -127,11 +126,7 @@ async function loginCommand(input, io, { startLogin, submitLoginCode, loginStatu
   return { ...failed, interrupted: true };
 }
 
-export async function credentialCommand(args, {
-  io = process, secretInput,
-  loginOps = { startLogin, submitLoginCode, loginStatus, cancelLogin },
-  runtimeFor = getRuntime,
-} = {}) {
+export async function credentialCommand(args, { io = process, secretInput } = {}) {
   const json = args.includes('--json');
   const parsed = parse(args);
   let result;
@@ -141,7 +136,7 @@ export async function credentialCommand(args, {
     if (action === 'list') result = await listCredentials(input);
     else if (action === 'remove') result = await removeCredential(input);
     else if (action === 'default') result = await setDefaultCredential(input);
-    else if (input.login) result = await loginCommand(input, io, loginOps, runtimeFor);
+    else if (input.login) result = await loginCommand(input, io);
     else {
       try {
         input.secret = secretInput ? await secretInput()

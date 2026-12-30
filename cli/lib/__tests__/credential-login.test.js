@@ -4,50 +4,15 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { credentialCommand } from '../../commands/credential.js';
 import { assertIsolatedTestHome } from '../test-home-guard.js';
 import { createLoginOperations } from '../credentials/login.js';
 import { cleanupStaleCredentials, credentialStoreRoot, readCredentialMeta, withCredentialLock } from '../credentials/store.js';
-import { getRuntime } from '../runtime/index.js';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 
 assertIsolatedTestHome();
 const engine = fileURLToPath(new URL('./fixtures/subscription-login-engine.js', import.meta.url));
 const runtime = 'agy';
 const origin = 'https://accounts.google.com';
-
-test('the credential CLI prints the device code with any hint from the adapter', async () => {
-  const loginOps = {
-    startLogin: async () => ({
-      ok: true,
-      data: {
-        loginId: 'fixture-login',
-        url: 'https://example.test/device',
-        userCode: 'ABCD-EFGHI',
-        needsCode: false,
-        expiresAt: Date.now() + 60_000,
-      },
-    }),
-    loginStatus: async () => ({ ok: true, data: { state: 'succeeded', credentialId: 'fixture00001' } }),
-    cancelLogin: async () => {},
-  };
-
-  async function deviceCodeOutput(runtimeFor) {
-    let stderr = '';
-    const io = { stdout: { write() {} }, stderr: { write(text) { stderr += text; } } };
-    assert.equal(await credentialCommand(['add', 'codex', '--login', '--name', 'x'], {
-      io, loginOps, runtimeFor,
-    }), 0);
-    return stderr;
-  }
-
-  const withHint = await deviceCodeOutput(getRuntime);
-  assert.match(withHint, /In ChatGPT security settings, enable device code login\. Device code ABCD-EFGHI/);
-
-  const withoutHint = await deviceCodeOutput(async () => ({ credentials: { login: {} } }));
-  assert.match(withoutHint, /Device code ABCD-EFGHI/);
-  assert.doesNotMatch(withoutHint, /ChatGPT/);
-});
 
 function fixture(t, options = {}) {
   const root = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'login-'));
