@@ -76,7 +76,7 @@ The next round to reach review collects these from earlier pending rounds,
 including same-day retry directories. It uses the current unreviewed
 corrections for recovered identity types. If a round ends before it updates
 the ledger, a saved type can still be reviewed when the ledger already has
-unreviewed evidence for it on two dates. If enqueue fails, the owner alert
+unreviewed evidence for it on two dates. If enqueue fails, the operational alert
 includes the material path and dreaming retries at the next review step.
 A successful enqueue is recorded after the queue accepts the control, so a
 crash or an uncertain queue response can cause a repeat submission.
