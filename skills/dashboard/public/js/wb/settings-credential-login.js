@@ -58,16 +58,19 @@ const httpsLink = value => typeof value === 'string' && value.startsWith('https:
  * - `start` is the body for starting: `{ runtime, name }` to add a credential, `{ runtime, replaceId }` to sign one in
  *   again. Signing in again may first need the affected session groups confirmed: `confirmRestart(error)` asks and
  *   resolves true to go on.
- * - `finish(result)` ends the panel: `{ state: 'succeeded', restart }`, `{ state: 'closed' }` (cancelled or closed:
- *   read the list again, nothing to say), `{ state: 'close', text }` (read the list again and show the text) or
- *   `{ state: 'rename', text }` (back to the name, with the text as its error).
+ * - `finish(result)` ends the panel: `{ state: 'succeeded', restart }`, `{ state: 'closed', settled? }` (cancelled or
+ *   closed: read the list again; `settled`, when present, resolves once the machine has handled the cancel, to null or
+ *   the text to show, and the list is read only then), `{ state: 'close', text }` (read the list again and show the
+ *   text) or `{ state: 'rename', text }` (back to the name, with the text as its error).
  *
  * Returns `{ cancel(), detach() }`: `cancel` is the person closing the panel (the sign-in is cancelled on the machine);
  * `detach` stops drawing and polling without cancelling, as when the page goes away.
  */
 export function runLogin(box, { document, t, request, engine, start, confirmRestart = async () => false, finish }) {
   let login = null, done = false, abandoned = false, timer = null, ticker = null, failedPolls = 0, submitted = false;
-  let body = { ...start };
+  // `starting` while a start is in flight; `sending` while a code is on its way; `settleLate` ends the cancel of a start
+  // still in flight once that start has answered.
+  let starting = false, sending = false, settleLate = null;
 
   const panel = element(document, 'div', undefined, 'wb-cred-login');
   const message = element(document, 'p', '', 'wb-cred-login-msg');
@@ -167,6 +170,7 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
     }
     if (login.needsCode) {
       code.value = '';
+      code.disabled = false;
       syncSubmit();
       parts.push(step(2, t('wb.cred.login.pasteCode'), code, element(document, 'small', t('wb.cred.login.codeNote'), 'wb-note')));
     }
@@ -221,6 +225,12 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
         panel.classList.add('is-verifying');
         drawVerifying();
       }
+      // Still waiting after a send whose answer was lost: the machine never took the code, so it can be entered again
+      // while there is time left.
+      if (state === 'waiting' && current.needsCode && code.disabled && !sending && remainingText(current.expiresAt)) {
+        code.disabled = false;
+        syncSubmit();
+      }
       schedulePoll();
       return;
     }
@@ -241,8 +251,10 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
     const current = login;
     submit.disabled = true; code.disabled = true;
     let answer;
+    sending = true;
     try { answer = await request('POST', LOGINS + '/' + encodeURIComponent(current.loginId) + '/code', { code: value }); }
     catch { answer = undefined; }
+    finally { sending = false; }
     // The code is spent either way: the field is emptied, and whether it was taken is the machine's state to tell.
     code.value = '';
     if (done || login !== current) return;
@@ -273,24 +285,29 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
     panel.classList.remove('is-verifying');
     steps.replaceChildren();
     show(t('wb.cred.login.preparing'));
+    starting = true;
     let answer;
     try {
-      answer = await request('POST', LOGINS, body);
+      // Every start asks with the original request: who would restart may have changed since the last confirmation, so
+      // only the request made right after this start's own confirmation carries it.
+      answer = await request('POST', LOGINS, { ...start });
       if (!done && !abandoned && errorCode(answer) === 'CONFIRMATION_REQUIRED') {
-        if (!(await confirmRestart(answer.data.error))) { end({ state: 'closed', declined: true }); return; }
-        if (done || abandoned) return;
-        // Starting again later uses the same confirmed request.
-        body = { ...body, confirmed: true };
-        answer = await request('POST', LOGINS, body);
+        if (!(await confirmRestart(answer.data.error))) { starting = false; end({ state: 'closed', declined: true }); return; }
+        if (!done && !abandoned) answer = await request('POST', LOGINS, { ...start, confirmed: true });
+        else answer = undefined;
       }
     } catch { answer = undefined; }
+    starting = false;
     const started = succeeded(answer) && typeof answer.data.loginId === 'string' ? answer.data : null;
-    if (abandoned || done) {
-      // Closed (or the page left) while the link was being prepared: nobody has the link, so the sign-in that started
-      // meanwhile is cancelled now.
-      if (started) void request('DELETE', LOGINS + '/' + encodeURIComponent(started.loginId)).catch(() => {});
+    if (abandoned) {
+      // Closed by the person while the link was being prepared: nobody has the link, so the sign-in that started
+      // meanwhile is cancelled now, and the cancel ends once that is done.
+      const outcome = started ? cancelOn(started.loginId) : Promise.resolve(null);
+      void outcome.then(text => settleLate?.(text));
       return;
     }
+    // The page went away: the sign-in goes on until it expires, as one whose link is already shown does.
+    if (done) return;
     if (!started) { fail(errorCode(answer) ?? 'CREDENTIAL_ERROR'); return; }
     const url = httpsLink(started.url);
     if (!url) {
@@ -304,12 +321,28 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
     schedulePoll();
   }
 
+  // Cancels a sign-in on the machine; resolves once the machine has answered, to null or the text to show.
+  function cancelOn(loginId) {
+    return request('DELETE', LOGINS + '/' + encodeURIComponent(loginId)).then(answer => {
+      if (succeeded(answer)) return null;
+      const failure = errorCode(answer);
+      // Already gone is what the person asked for.
+      if (failure === 'LOGIN_NOT_FOUND') return null;
+      return loginFailure(failure ?? 'CREDENTIAL_ERROR', { engine }, t).text;
+    }, () => loginFailure('CREDENTIAL_ERROR', { engine }, t).text);
+  }
+
+  // The panel closes at once; the list is read again only after the machine has handled the cancel, since a code sent
+  // just before may still have saved the credential.
   function cancel() {
     if (done) return;
     const current = login;
     abandoned = true;
-    if (current) void request('DELETE', LOGINS + '/' + encodeURIComponent(current.loginId)).catch(() => {});
-    end({ state: 'closed' });
+    let settled;
+    if (current) settled = cancelOn(current.loginId);
+    else if (starting) settled = new Promise(resolve => { settleLate = resolve; });
+    else settled = Promise.resolve(null);
+    end({ state: 'closed', settled });
   }
 
   void begin();

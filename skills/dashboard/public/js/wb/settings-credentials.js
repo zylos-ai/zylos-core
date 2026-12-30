@@ -398,7 +398,13 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
         notice = { text: [t(done), ...restartText(result.restart, t)].join('\n'), ok: true };
       } else if (result.state === 'close') notice = { text: result.text, ok: false };
       draw();
-      void load();
+      if (!result.settled) { void load(); return; }
+      // A cancel: the list is read once the machine has handled it, and a cancel it refused is said on the card.
+      void result.settled.then(text => {
+        if (destroyed) return;
+        if (text) { notice = { text, ok: false }; draw(); }
+        void load();
+      });
     };
     const startSignIn = (start, done) => {
       form.hidden = true;

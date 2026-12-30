@@ -243,3 +243,40 @@ test('making a credential the default asks with the affected groups first; decli
   ]);
   assert.ok(texts(root).includes('wb.cred.defaultSaved'));
 });
+
+test('closing a sign-in reads the list only once the machine has handled the cancel, and says a refused one', async () => {
+  const logins = '/api/instance/credential-logins';
+  let cancelled = null;
+  const { request, calls } = requests((method, path) => {
+    if (method === 'DELETE') return cancelled.promise;
+    return { ok: true, data: { ok: true, loginId: 'c'.repeat(32), url: 'https://login.example.test/device', userCode: 'ABCD-12345',
+      needsCode: false, expiresAt: new Date(Date.now() + 300_000).toISOString() } };
+  });
+  const { root, document, dialog } = await mount({ request, runtime: 'codex' });
+  const closeOnce = async answer => {
+    byId(root, 'settings-credential-add').dispatch('click');
+    const form = formOf(dialog());
+    const types = allNodes(form).find(node => node.tagName === 'SELECT');
+    types.value = 'login'; types.dispatch('change');
+    const name = allNodes(form).find(node => node.tagName === 'INPUT');
+    name.value = 'Subscription'; name.dispatch('input');
+    form.dispatch('submit', { preventDefault() {} });
+    await tick();
+    cancelled = { promise: null };
+    cancelled.promise = new Promise(resolve => { cancelled.resolve = resolve; });
+    document.key('Escape');
+    assert.equal(dialog(), null, 'the dialog closes at once');
+    const before = calls.length;
+    await tick(); await tick();
+    assert.deepEqual(calls.slice(before), [], 'the list waits for the cancel');
+    assert.equal(calls.at(-1).method, 'DELETE');
+    assert.equal(calls.at(-1).path, logins + '/' + 'c'.repeat(32));
+    cancelled.resolve(answer);
+    await tick(); await tick();
+    assert.deepEqual(calls.slice(before).map(call => [call.method, call.path]), [['GET', BASE]]);
+  };
+  await closeOnce({ ok: true, data: { ok: true } });
+  assert.equal(texts(root).includes('wb.cred.login.error'), false);
+  await closeOnce({ ok: false, data: { ok: false, error: { code: 'CREDENTIAL_ERROR', message: 'x' } } });
+  assert.ok(texts(root).includes('wb.cred.login.error'), 'a refused cancel is said on the card');
+});
