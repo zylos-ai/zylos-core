@@ -50,6 +50,7 @@ test('schema migration preserves old keys and attribution survives owner mutatio
   const db = new Database(file);
   owner.migrate(db);
   db.exec(`ALTER TABLE api_keys DROP COLUMN last_component;
+    DROP INDEX idx_events_group_run_type_agent;
     DELETE FROM schema_migrations WHERE version >= 33;
     INSERT INTO api_keys(name, key_hash, scope) VALUES ('old', 'old-hash', 'read');`);
   const cli = fileURLToPath(new URL('../scripts/api-key.js', import.meta.url));

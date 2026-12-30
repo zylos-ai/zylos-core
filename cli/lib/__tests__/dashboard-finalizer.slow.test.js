@@ -106,6 +106,7 @@ test('takeover migration 20 failure restores the copy, leaves Core upgrade_compl
     DROP INDEX idx_events_group_seq;
     DROP INDEX idx_events_group_run_seq;
     DROP INDEX idx_events_group_type_ts;
+    DROP INDEX idx_events_group_run_type_agent;
     DROP TABLE core_log_cursors;
     ALTER TABLE runtime_events DROP COLUMN session_group;
     ALTER TABLE runtime_events DROP COLUMN run_id;
