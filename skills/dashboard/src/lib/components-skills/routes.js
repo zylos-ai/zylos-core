@@ -7,7 +7,7 @@ import { isSameOriginRequest } from '../request-origin.js';
 import { listErrorBody, parseListQuery } from '../list-query.js';
 import {
   componentCatalog, componentDataDir, componentSkillDir, componentSource, componentUpdate, readComponents, readUpdateResult,
-  skillCatalog, updatesPayload,
+  hasServiceStatus, skillCatalog, updatesPayload,
 } from './catalog.js';
 import { InstructionInputError, registeredComponentName, uninstallInstruction, upgradeInstruction } from './instructions.js';
 
@@ -56,6 +56,11 @@ const METHODS = {
 };
 
 const isoTime = ms => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null);
+
+function serviceDetails(name, status, uptime) {
+  const online = status === 'online';
+  return { name, status: online ? 'online' : 'stopped', uptimeSince: online ? isoTime(uptime) : null };
+}
 
 function fail(res, status, code) {
   sendJson(res, status, { error: code, message: FAILURES[code] ?? code });
@@ -108,6 +113,17 @@ export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses,
 
   async function processes() {
     try { return (await readProcesses()) ?? []; } catch { return []; }
+  }
+
+  async function detailService(name, service) {
+    const serviceName = service?.name ?? null;
+    if (hasServiceStatus(service)) return serviceDetails(serviceName, service.status, service.uptime);
+
+    const proc = (await processes()).find(item => item?.name === serviceName);
+    if (proc) return serviceDetails(serviceName, proc.pm2_env?.status, proc.pm2_env?.pm_uptime);
+    return declaredService(name)
+      ? { name: serviceName, status: 'stopped', uptimeSince: null }
+      : { name: null, status: 'none', uptimeSince: null };
   }
 
   function components(res) {
@@ -178,11 +194,15 @@ export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses,
       const updateResult = readUpdateResult(zylosDir);
       const catalog = await componentCatalog({
         zylosDir, parseSkillMd, processes: await processes(), updateResult, components: registry,
-        localChanges: async name => {
+        readInfo: async name => {
           const result = await info(name);
-          const changes = result.ok ? result.value.changes : null;
-          return changes && Number.isInteger(changes.modified) && Number.isInteger(changes.deleted)
-            ? changes.modified + changes.deleted : null;
+          if (!result.ok) return null;
+          const { changes, service } = result.value;
+          return {
+            localChanges: changes && Number.isInteger(changes.modified) && Number.isInteger(changes.deleted)
+              ? changes.modified + changes.deleted : null,
+            service: result.value.name === name ? service : null,
+          };
         },
       });
       sendJson(res, 200, { items: catalog.items, nextCursor: null, unowned: catalog.unowned, updates: updatesPayload(updateResult, registry) });
@@ -204,9 +224,6 @@ export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses,
         } catch { return false; }
       }).sort();
       const update = readUpdateResult(zylosDir)?.components?.[name] ?? null;
-      const processList = await processes();
-      const serviceName = value.service?.name ?? null;
-      const proc = processList.find(item => item?.name === serviceName);
       sendJson(res, 200, {
         name,
         version: value.version ?? null,
@@ -218,10 +235,7 @@ export function createComponentRoutes({ auth, zylosDir, loadCore, readProcesses,
         dependents,
         skillDir: value.skillDir ?? componentSkillDir(zylosDir, name, record),
         dataDir: value.dataDir ?? componentDataDir(zylosDir, name, record),
-        service: proc
-          ? { name: serviceName, status: proc.pm2_env?.status === 'online' ? 'online' : 'stopped',
-            uptimeSince: proc.pm2_env?.status === 'online' ? isoTime(proc.pm2_env?.pm_uptime) : null }
-          : declaredService(name) ? { name: serviceName, status: 'stopped', uptimeSince: null } : { name: null, status: 'none', uptimeSince: null },
+        service: await detailService(name, value.service),
         changes: value.changes && typeof value.changes === 'object'
           ? { modified: value.changes.modified ?? 0, added: value.changes.added ?? 0, deleted: value.changes.deleted ?? 0 } : null,
         update: componentUpdate(value.version, update),

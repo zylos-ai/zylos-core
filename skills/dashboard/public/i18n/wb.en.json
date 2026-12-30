@@ -1622,6 +1622,7 @@
   "wb.cs.view.components": "Installed components",
   "wb.cs.view.skills": "Skills",
   "wb.cs.loading": "Loading…",
+  "wb.cs.refreshFailed": "Could not refresh the status; what is shown may be out of date.",
   "wb.cs.none": "None",
   "wb.cs.back": "Back to components",
   "wb.cs.todayAt": "today {time}",
