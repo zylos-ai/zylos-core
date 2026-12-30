@@ -2,10 +2,12 @@ import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
 import { configureWalWriter } from './wal-settings.js';
 import path from 'node:path';
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import { INVALIDATE_USAGE_SERIES, SUMMARY_GROUP, SUMMARY_HOUR, SUMMARY_TOOL, SUMMARY_TYPES } from './runtime-event-summary.js';
 import { inspectDatabase, migrateDatabase } from './schema.js';
+import { EVENT_AGENT_ID } from './runtime-event-agent.js';
 import { loadCoreModule } from './core-modules.js';
 
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
@@ -30,7 +32,49 @@ async function deleteRetentionBatches(statement, params, signal, afterDeletion) 
   return { changes };
 }
 
+function quoteIdentifier(name) {
+  return '"' + name.replaceAll('"', '""') + '"';
+}
+
+// Use SQLite's time conversion for both the full read and the merge. Only
+// admit fixed, timezone-qualified timestamps to the incremental cache.
+const EVENT_TIME = 'julianday(timestamp)';
+const ISO_DATE_MINUTE = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]';
+const ISO_OFFSET = '[+-][0-9][0-9]:[0-9][0-9]';
+const FIXED_EVENT_TIME = `(${EVENT_TIME} IS NOT NULL
+  AND substr(timestamp, 1, 16) GLOB '${ISO_DATE_MINUTE}'
+  AND (substr(timestamp, -1) = 'Z' OR substr(timestamp, -6) GLOB '${ISO_OFFSET}'))`;
+// Hex preserves SQLite's bytewise text equality through the JS boundary.
+const TEXT_AGENT_KEY = `CASE WHEN typeof(${EVENT_AGENT_ID}) = 'text' THEN hex(${EVENT_AGENT_ID}) END`;
+const SAFE_EVENT_SEQUENCE = "typeof(event_seq) = 'integer' AND event_seq BETWEEN -9007199254740991 AND 9007199254740991";
+const WORKING_EVENT_COLUMNS = `runtime_events.*, ${EVENT_TIME} AS eventTime,
+  ${TEXT_AGENT_KEY} AS agentKey, ${FIXED_EVENT_TIME} AS fixedTime, (${SAFE_EVENT_SEQUENCE}) AS safeSequence`;
+
+function rawWorkingRow({ runtime_events: row, '$': keys }) {
+  return { row, ...keys };
+}
+
+function addEventIdentity(clauses, params, { sessionId, sessionGroup, runId, runtime, includeLegacyOrigin }) {
+  for (const [column, value] of Object.entries({
+    session_id: sessionId, session_group: sessionGroup, run_id: runId, runtime,
+  })) {
+    // Single-session hooks write origin; older single-session records use null.
+    if (column === 'session_group' && includeLegacyOrigin && (value === null || value === 'origin')) {
+      clauses.push("(session_group = 'origin' OR session_group IS NULL)");
+    } else if (value === null) {
+      clauses.push(`${column} IS NULL`);
+    } else if (value !== undefined) {
+      clauses.push(`${column} = @${column}`);
+      params[column] = value;
+    }
+  }
+}
+
 export class Store {
+  #pendingStatSteps = [];
+  // Keep the original rows until the final step, even across an hourly retry.
+  #statRowsBeforeTable;
+
   constructor(dbPath, schemaOptions) {
     const readonly = schemaOptions?.readonly === true;
     // History attribution and transcript discovery stay warm between imports.
@@ -575,26 +619,16 @@ export class Store {
   }
 
   queryEvents({ since, until, types, sessionId, sessionGroup, runId, runtime, afterSeq,
-    limit = 100, offset = 0, order = 'asc', sourceTime = false, agentScope, latestPerAgent = false, includeLegacyOrigin = false } = {}) {
+    limit = 100, offset = 0, order = 'asc', sourceTime = false, agentScope, latestPerAgent = false, includeLegacyOrigin = false } = {}, { rawWorking = false } = {}) {
     const clauses = sourceTime
       ? ['julianday(timestamp) >= julianday(@since)', 'julianday(timestamp) <= julianday(@until)']
       : ['timestamp >= @since', 'timestamp <= @until'];
     const params = { since: since || '1970-01-01T00:00:00.000Z', until: until || '2099-12-31T23:59:59Z',
       limit: Number.isFinite(limit) ? Math.min(10000, Math.max(1, Math.floor(limit))) : 100,
       offset: Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0 };
-    for (const [column, value] of Object.entries({ session_id: sessionId, session_group: sessionGroup,
-      run_id: runId, runtime })) {
-      // Single-session hooks write origin; older single-session records use null.
-      if (column === 'session_group' && includeLegacyOrigin && (value === null || value === 'origin')) {
-        clauses.push("(session_group = 'origin' OR session_group IS NULL)");
-        continue;
-      }
-      if (value === undefined) continue;
-      if (value === null) clauses.push(`${column} IS NULL`);
-      else { clauses.push(`${column} = @${column}`); params[column] = value; }
-    }
-    if (agentScope === 'main') clauses.push("COALESCE(json_extract(metadata, '$.agent_id'), '') = ''");
-    if (agentScope === 'child') clauses.push("COALESCE(json_extract(metadata, '$.agent_id'), '') != ''");
+    addEventIdentity(clauses, params, { sessionId, sessionGroup, runId, runtime, includeLegacyOrigin });
+    if (agentScope === 'main') clauses.push(`${EVENT_AGENT_ID} = ''`);
+    if (agentScope === 'child') clauses.push(`${EVENT_AGENT_ID} != ''`);
     if (Number.isSafeInteger(afterSeq) && afterSeq >= 0) {
       clauses.push('event_seq > @afterSeq'); params.afterSeq = afterSeq;
     }
@@ -606,14 +640,71 @@ export class Store {
     // a noisy sibling must not evict another child's most recent own tool.
     const selection = latestPerAgent && agentScope === 'child'
       ? `event_seq IN (SELECT event_seq FROM (
-          SELECT event_seq, ROW_NUMBER() OVER (PARTITION BY json_extract(metadata, '$.agent_id')
+          SELECT event_seq, ROW_NUMBER() OVER (PARTITION BY ${EVENT_AGENT_ID}
             ORDER BY julianday(timestamp) DESC, event_seq DESC) AS agent_rank
           FROM runtime_events WHERE ${clauses.join(' AND ')}
         ) WHERE agent_rank = 1)`
       : clauses.join(' AND ');
-    return this.db.prepare(`SELECT * FROM runtime_events WHERE ${selection}
-      ORDER BY ${sourceTime ? `julianday(timestamp) ${order === 'desc' ? 'DESC' : 'ASC'}, ` : ''}event_seq ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT @limit OFFSET @offset`)
-      .all(params).map(this._parseEventRow);
+    const statement = this.db.prepare(`SELECT ${rawWorking ? WORKING_EVENT_COLUMNS : '*'} FROM runtime_events WHERE ${selection}
+      ORDER BY ${sourceTime ? `julianday(timestamp) ${order === 'desc' ? 'DESC' : 'ASC'}, ` : ''}event_seq ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT @limit OFFSET @offset`);
+    return rawWorking ? statement.expand().all(params).map(rawWorkingRow)
+      : statement.all(params).map(this._parseEventRow);
+  }
+
+  readEventWatermark() {
+    this._eventWatermark ??= this.db.prepare(`SELECT
+      (SELECT COALESCE(MAX(event_seq), 0) FROM runtime_events) AS sequence,
+      COALESCE((SELECT version FROM usage_series_revision WHERE id = 1), 0) AS revision`);
+    return this._eventWatermark.get();
+  }
+
+  hasDuplicateEventSequences() {
+    return Boolean(this.db.prepare(`SELECT 1 FROM runtime_events
+      GROUP BY event_seq HAVING count(*) > 1 LIMIT 1`).get());
+  }
+
+  eventTimeBounds(since, until) {
+    this._eventTimeBounds ??= this.db.prepare('SELECT julianday(?) AS since, julianday(?) AS until');
+    return this._eventTimeBounds.get(since ?? '1970-01-01T00:00:00.000Z', until);
+  }
+
+  workingEventCacheIssue(filter) {
+    const clauses = [];
+    const params = {};
+    addEventIdentity(clauses, params, filter);
+    clauses.push(`(NOT ${FIXED_EVENT_TIME} OR ${TEXT_AGENT_KEY} IS NULL OR NOT (${SAFE_EVENT_SEQUENCE}))`);
+    const invalid = this.db.prepare(`SELECT ${FIXED_EVENT_TIME} AS fixedTime,
+      ${TEXT_AGENT_KEY} AS agentKey, (${SAFE_EVENT_SEQUENCE}) AS safeSequence
+      FROM runtime_events WHERE ${clauses.join(' AND ')} LIMIT 1`).get(params);
+    if (!invalid) return null;
+    if (!invalid.fixedTime) return 'nonFixedTime';
+    if (invalid.agentKey === null) return 'nonTextAgent';
+    return 'unsafeSequence';
+  }
+
+  readRawWorkingEvents(filter, { afterSequence, afterTime, limit }) {
+    const clauses = [];
+    const params = { limit };
+    addEventIdentity(clauses, params, filter);
+    if (afterSequence !== undefined) {
+      clauses.push('event_seq > @afterSequence');
+      params.afterSequence = afterSequence;
+    } else {
+      clauses.push(`${EVENT_TIME} > @afterTime`);
+      params.afterTime = afterTime;
+    }
+    const sql = `SELECT ${WORKING_EVENT_COLUMNS} FROM runtime_events WHERE ${clauses.join(' AND ')} LIMIT @limit`;
+    this._rawWorkingStatements ??= new Map();
+    let statement = this._rawWorkingStatements.get(sql);
+    if (!statement) {
+      statement = this.db.prepare(sql).expand();
+      this._rawWorkingStatements.set(sql, statement);
+    }
+    return statement.all(params).map(rawWorkingRow);
+  }
+
+  parseWorkingEvent({ row }) {
+    return this._parseEventRow(row);
   }
 
   latestEventByType(eventType) {
@@ -765,6 +856,80 @@ export class Store {
     } catch {
       return 0;
     }
+  }
+
+  #planStatSteps() {
+    const tableInfo = this.db.prepare(`
+      SELECT tables.wr FROM main.sqlite_schema AS schema
+      JOIN pragma_table_list AS tables ON tables.schema = 'main' AND tables.name = schema.name
+      WHERE schema.type = 'table' AND schema.name = ?
+    `);
+    const indexList = this.db.prepare("SELECT name, partial FROM pragma_index_list(?, 'main')");
+    const steps = [];
+    for (const { optimize } of this.db.pragma('main.optimize(0x10003)')) {
+      const identifier = /^ANALYZE "main"\."((?:[^"]|"")*)"$/.exec(optimize)?.[1];
+      const table = identifier?.replaceAll('""', '"');
+      const info = table === undefined ? undefined : tableInfo.get(table);
+      if (!info) {
+        process.stderr.write('[db.stats] Skipped an unrecognized table from SQLite optimize\n');
+        continue;
+      }
+      const indexes = info.wr ? [] : indexList.all(table);
+      if (indexes.every(index => index.partial === 1)) steps.push({ table, target: table });
+      else for (const { name } of indexes) steps.push({ table, target: name });
+    }
+    return steps;
+  }
+
+  #readPlannerStats(table) {
+    const stat1 = this.db.prepare("SELECT 1 FROM main.sqlite_schema WHERE name = 'sqlite_stat1' AND type = 'table'");
+    if (!stat1.get()) return [];
+    return this.db.prepare('SELECT tbl, idx, stat FROM main.sqlite_stat1 WHERE tbl = ? ORDER BY idx, stat').all(table);
+  }
+
+  async refreshPlannerStats({ signal } = {}) {
+    const startedAt = performance.now();
+    const analyzed = new Map();
+    let error;
+    const runPending = async () => {
+      while (this.#pendingStatSteps.length && !signal?.aborted) {
+        const { table, target } = this.#pendingStatSteps[0];
+        this.#statRowsBeforeTable ??= this.#readPlannerStats(table);
+        const stepStartedAt = performance.now();
+        this.db.exec(`ANALYZE "main".${quoteIdentifier(target)}`);
+        const ms = performance.now() - stepStartedAt;
+        this.#pendingStatSteps.shift();
+        const entry = analyzed.get(table) ?? { table, steps: 0, ms: 0, maxStepMs: 0, changed: false };
+        entry.steps++;
+        entry.ms += ms;
+        entry.maxStepMs = Math.max(entry.maxStepMs, ms);
+        analyzed.set(table, entry);
+        if (this.#pendingStatSteps[0]?.table !== table) {
+          const before = this.#statRowsBeforeTable;
+          this.#statRowsBeforeTable = undefined;
+          const after = this.#readPlannerStats(table);
+          entry.changed ||= !isDeepStrictEqual(before, after);
+        }
+        await yieldToEventLoop();
+      }
+    };
+    try {
+      if (this.#pendingStatSteps.length) await runPending();
+      if (!signal?.aborted) {
+        this.#pendingStatSteps = this.#planStatSteps();
+        await runPending();
+      }
+    } catch (cause) {
+      error = cause;
+    }
+    const tables = [...analyzed.values()];
+    const changed = tables.some(entry => entry.changed);
+    if (changed || error) {
+      const maxStepMs = tables.reduce((max, entry) => Math.max(max, entry.maxStepMs), 0);
+      const status = error ? `Refresh failed: ${error.message}` : 'Refreshed planner statistics';
+      process.stderr.write(`[db.stats] ${status} (${(performance.now() - startedAt).toFixed(1)}ms total, longest step ${maxStepMs.toFixed(1)}ms)\n`);
+    }
+    return { changed, analyzed: tables, pending: this.#pendingStatSteps.length, error };
   }
 
   vacuum() {

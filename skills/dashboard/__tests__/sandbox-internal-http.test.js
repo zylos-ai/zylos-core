@@ -12,7 +12,7 @@ import { hashApiKey, hashPassword } from '../src/lib/auth.js';
 import { componentAccess } from '../../../cli/commands/component-access.js';
 import { StateEngine } from '../src/lib/state-engine.js';
 import { EventLoopMonitor } from '../src/lib/event-loop-monitor.js';
-import { SseHub } from '../src/lib/sse.js';
+import { publicationKey, SseHub } from '../src/lib/sse.js';
 import { VersionChecker } from '../src/lib/version-checker.js';
 import { defaultProfile } from '../public/js/wb/sandbox-profile.js';
 import { createGroupActions } from '../src/lib/workbench/group-actions.js';
@@ -100,6 +100,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     StateEngine: class extends StateEngine { constructor(...args) { super(...args); engine = this; } },
   } });
   t.mock.module('../src/lib/sse.js', { namedExports: {
+    publicationKey,
     SseHub: class extends SseHub { constructor(...args) { super(...args); hub = this; } },
   } });
   const snapshot = {
@@ -166,6 +167,16 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
       onInterrupt: () => {},
     })),
   } });
+  const scheduleRead = await import('../src/lib/workbench/schedule-read.js');
+  t.mock.module('../src/lib/workbench/schedule-read.js', { namedExports: {
+    ...scheduleRead,
+    scheduleReadResponse(reader, pathname, params, options) {
+      if (options?.channel === 'telegram' && params.get('q') === 'fixture-failure') {
+        throw new Error('scoped schedule read failed');
+      }
+      return scheduleRead.scheduleReadResponse(reader, pathname, params, options);
+    },
+  } });
   process.env.ZYLOS_DIR = fixtureRoot;
   const { createServer } = await import(`../src/index.js?sandbox-internal=${Date.now()}`);
   server = createServer();
@@ -193,6 +204,19 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     for await (const chunk of res) body += chunk;
     return { status: res.statusCode, body: JSON.parse(body) };
   };
+
+  await t.test('the scoped schedule read logs a generic failure once and keeps bad requests quiet', async caseTest => {
+    const log = caseTest.mock.method(console, 'error', () => {});
+    const headers = trusted('schedules.read');
+    assert.equal((await internalJson('/api/schedules?limit=0', headers)).status, 400);
+    assert.equal(log.mock.callCount(), 0);
+    const response = await internalJson('/api/schedules?q=fixture-failure', headers);
+    assert.deepEqual(response, { status: 500,
+      body: { ok: false, error: { code: 'internal_error', message: 'internal_error' } } });
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+      ['[http] internal_error method=GET path=/api/schedules code=- error=scoped schedule read failed'],
+    ]);
+  });
   const sttPath = '/api/capabilities/v1/stt/stream';
   const issueTicket = async (via, headers) => {
     const { status, body } = await internalJson(sttPath + '-ticket', headers, undefined, via, 'POST');

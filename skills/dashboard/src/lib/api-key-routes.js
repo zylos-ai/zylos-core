@@ -1,7 +1,7 @@
 import { generateApiKey, hashApiKey } from './auth.js';
 import { apiKeyPayload, apiKeysPage } from './api-key-list.js';
 import { normalizeApiKeyScope } from './api-key-scope.js';
-import { readJsonBody, sendJson } from './http.js';
+import { logInternalError, readJsonBody, sendJson } from './http.js';
 import { listErrorBody } from './list-query.js';
 
 function normalizeApiKeyName(value) {
@@ -45,6 +45,7 @@ export function createApiKeyRoutes({ auth, store }) {
       try {
         sendJson(res, 200, apiKeysPage(store, url.searchParams));
       } catch (error) {
+        if (error.statusCode == null) logInternalError(res, error);
         sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
       }
       return;

@@ -1,14 +1,15 @@
 import { c4HostRoutes } from '../sandbox/c4-host-routes.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { createConnection, createServer } from 'node:net';
 import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import { dialPinnedAddress, isPublicAddress, parseUpstreamProxy, resolvePublicAddresses } from '../sandbox/egress.js';
 import { atomicJson, openDeniedStore } from '../sandbox/denied-store.js';
@@ -172,6 +173,53 @@ async function runFixture(t, root) {
   const admin = (action, data) => gatewayRequest(root, 'POST', '/admin/' + action, data);
   return { root, sockets, save, profile, record, running, admin };
 }
+
+test('ordinary registration checks the profile of a recovered run', async t => {
+  async function recoveredRun(t, { staging } = {}) {
+    const fixture = await runFixture(t);
+    const { root, sockets, record } = fixture;
+    if (staging) {
+      writeSandboxRun(root, {
+        ...record, staging, profileHash: stagingProfileHash(root, staging),
+      });
+    }
+    const gateway = await startSandboxGateway({
+      root,
+      verify: async () => ({ status: 'live', runner: 'verified' }),
+      limits: { runs: 1, sockets: 16, perComponent: 8, rpc: 1 },
+    });
+    t.after(gateway.close);
+    // Recovery has opened the listener and filled the run limit before the request.
+    assert.ok((await lstat(path.join(sockets, 'egress.sock'))).isSocket());
+    return {
+      ...fixture,
+      async register() {
+        const { status, body } = await unixHttp(path.join(root, 'sandbox/admin.sock'), '/admin/register', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, chunks: [JSON.stringify({ id: record.id })],
+        });
+        return { status, body: JSON.parse(body) };
+      },
+    };
+  }
+
+  await t.test('accepts an unchanged profile at the run limit', async t => {
+    const { register } = await recoveredRun(t);
+    assert.deepEqual(await register(), { status: 200, body: { ok: true } });
+  });
+
+  await t.test('rejects a profile disabled after recovery', async t => {
+    const { profile, save, register } = await recoveredRun(t);
+    await save({ ...profile, enabled: false });
+    assert.deepEqual(await register(), { status: 403, body: { code: 'SANDBOX_PROFILE_CHANGED' } });
+  });
+
+  await t.test('rejects a staging profile whose registry changed after recovery', async t => {
+    const { root, register } = await recoveredRun(t, { staging: 'test-install' });
+    await mkdir(path.join(root, '.zylos'), { recursive: true });
+    await writeFile(path.join(root, '.zylos/config.json'), '{"npm_registry":"https://registry.example.org/"}');
+    assert.deepEqual(await register(), { status: 403, body: { code: 'SANDBOX_PROFILE_CHANGED' } });
+  });
+});
 
 test('a child can accept the published ingress socket after the host releases its listener', { timeout: 6000 }, async t => {
   const dir = await fixture(t);
@@ -1736,6 +1784,38 @@ test('sandbox CLI reads status, profiles and denials and applies profile and gat
   assert.deepEqual(await reloadSandboxGateway(root, 'invalid'), { status: 400, error: 'INVALID_SANDBOX_SOURCE' });
 });
 
+test('sandbox CLI reports when the component is already running in the requested mode', async t => {
+  const root = await fixture(t);
+  const { record } = await profileToggleFixture(t, root);
+  writeSandboxRun(root, { ...record, bootId: readBootId() });
+  const gateway = await startSandboxGateway({ root, verify: async () => ({ status: 'live', runner: 'verified' }) });
+  t.after(gateway.close);
+
+  // Keep the child in the runner-owned environment and pass the short socket root to the CLI.
+  const pm2 = path.join(root, 'pm2-mock', 'pm2');
+  await mkdir(path.dirname(pm2));
+  await writeFile(pm2, '#!/bin/sh\ncase "$1" in\n  jlist) cat "$(dirname "$0")/../pm2-list.json";;\n  delete|start|save) exit 0;;\n  *) exit 1;;\nesac\n',
+    { mode: 0o700 });
+  await mkdir(path.join(root, 'pm2'));
+  await writeFile(path.join(root, 'pm2/ecosystem.config.cjs'), '');
+  const module = new URL('../../commands/sandbox.js', import.meta.url).href;
+  const run = async (action, row) => {
+    await writeFile(path.join(root, 'pm2-list.json'), JSON.stringify([row]));
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e',
+      `import { sandboxCommand } from ${JSON.stringify(module)}; await sandboxCommand([process.argv[1], 'test'], { root: process.argv[2] });`, action, root],
+    { env: { ...process.env, PATH: path.dirname(pm2) + path.delimiter + process.env.PATH }, timeout: 5000 });
+    return JSON.parse(stdout);
+  };
+
+  assert.equal((await run('enable', sandboxServiceRow(root))).reply,
+    'Component is already running in the sandbox. It was not restarted.');
+  const switched = await run('disable', sandboxServiceRow(root));
+  assert.equal(switched.status, 200);
+  assert.equal(Object.hasOwn(switched, 'reply'), false);
+  assert.equal((await run('disable', hostServiceRow())).reply,
+    'Component is already running on Host. It was not restarted.');
+});
+
 test('sandbox network-errors CLI returns empty or stored diagnostics', async t => {
   const root = await fixture(t);
   const log = t.mock.method(console, 'log', () => {});
@@ -1852,6 +1932,178 @@ test('sandbox CLI checks partial approval support before sending decline options
   assert.deepEqual(calls, []);
 });
 
+function hostServiceRow(status = 'online', name = 'zylos-test') {
+  return { name, pm2_env: { status, ZYLOS_COMPONENT: 'test' } };
+}
+
+function sandboxServiceRow(root, overrides = {}) {
+  return {
+    name: 'zylos-test',
+    pm2_env: {
+      status: 'online',
+      exec_interpreter: 'none',
+      args: ['--disable-sigusr1', path.join(root, 'cli/lib/sandbox/runner.js'),
+        JSON.stringify({ root, name: 'test', role: 'service', ...overrides })],
+    },
+  };
+}
+
+async function profileToggleFixture(t, testRoot) {
+  const fixture = await runFixture(t, testRoot);
+  const { root } = fixture;
+  const skillDir = path.join(root, 'test-skill');
+  await mkdir(skillDir);
+  await mkdir(path.join(root, '.zylos'));
+  await writeFile(path.join(root, '.zylos/components.json'), JSON.stringify({ test: { skillDir } }));
+  await writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: test\nlifecycle:\n  service:\n    entry: service.js\n---\n');
+  const profilePath = path.join(root, 'sandbox/profiles/components/test.json');
+  const calls = [];
+  const update = (changes, rows, options = {}) => updateSandboxProfile(root, 'test', changes, {
+    ensure: async () => { calls.push('ensure'); },
+    needed: async () => false,
+    health: async () => ({ status: 200 }),
+    reload: async () => { calls.push('reload'); return { status: 200, ok: true }; },
+    reconcile: async () => { calls.push('caddy'); return { success: true }; },
+    stopIfIdle: async () => { calls.push('stop'); },
+    pm2: {
+      readPm2List: () => rows,
+      restartFromEcosystem(services, { replace, save }) {
+        assert.deepEqual(services, ['zylos-test']);
+        assert.equal(replace, true);
+        assert.equal(save, true);
+        calls.push('delete/start');
+      },
+    },
+    ...options,
+  });
+  return { ...fixture, profilePath, calls, update };
+}
+
+test('sandbox disable skips restarting a component already running on Host', async t => {
+  const { profile, save, calls, update } = await profileToggleFixture(t);
+  await save({ ...profile, enabled: false });
+  const result = await update({ enabled: false }, [hostServiceRow()]);
+  assert.deepEqual(calls, ['reload', 'caddy', 'stop']);
+  assert.equal(result.alreadyInMode, true);
+});
+
+test('sandbox enable skips restarting a component already running in the sandbox', async t => {
+  const { root, calls, update } = await profileToggleFixture(t);
+  const result = await update({ enabled: true }, [sandboxServiceRow(root)]);
+  assert.deepEqual(calls, ['ensure', 'reload', 'caddy']);
+  assert.equal(result.alreadyInMode, true);
+});
+
+test('sandbox enable recognizes the sandbox service through a symlinked root', async t => {
+  const { root, calls, update } = await profileToggleFixture(t);
+  const alias = path.join(root, 'alias');
+  await symlink(root, alias);
+  const row = sandboxServiceRow(root, { root: alias });
+  const result = await update({ enabled: true }, [row]);
+  assert.deepEqual(calls, ['ensure', 'reload', 'caddy']);
+  assert.equal(result.alreadyInMode, true);
+});
+
+test('sandbox disable restarts an online sandbox service after a failed reload', async t => {
+  const { root, profilePath, calls, update } = await profileToggleFixture(t);
+  const rows = [sandboxServiceRow(root)];
+  const changes = { enabled: false };
+  const failed = await update(changes, rows, {
+    reload: async () => { calls.push('reload'); return { status: 503, ok: false }; },
+  });
+  assert.equal(failed.status, 503);
+  assert.deepEqual(calls.splice(0), ['reload', 'caddy']);
+  assert.equal(JSON.parse(await readFile(profilePath, 'utf8')).enabled, false);
+  const retried = await update(changes, rows);
+  assert.equal(retried.status, 200);
+  assert.equal(retried.alreadyInMode, undefined);
+  assert.deepEqual(calls, ['reload', 'caddy', 'delete/start', 'stop']);
+});
+
+test('sandbox disable restarts when PM2 service ownership is ambiguous', async t => {
+  const { root, profile, save, calls, update } = await profileToggleFixture(t);
+  await save({ ...profile, enabled: false });
+  const malformed = sandboxServiceRow(root);
+  malformed.pm2_env.args[2] = '{';
+  const cases = [
+    ['another root', [sandboxServiceRow(root, { root: path.join(root, 'other') })]],
+    ['upgrade operation', [sandboxServiceRow(root, { opId: 'upgrade-1' })]],
+    ['another component', [sandboxServiceRow(root, { name: 'other' })]],
+    ['malformed runner arguments', [malformed]],
+    ['duplicate rows', [hostServiceRow(), hostServiceRow('stopped')]],
+  ];
+  for (const [label, rows] of cases) {
+    const result = await update({ enabled: false }, rows);
+    assert.equal(result.alreadyInMode, undefined, label);
+    assert.deepEqual(calls.splice(0), ['reload', 'caddy', 'delete/start', 'stop'], label);
+  }
+});
+
+test('sandbox disable without a profile leaves an online Host component alone', async t => {
+  const { profilePath, calls, update } = await profileToggleFixture(t);
+  await rm(profilePath);
+  await assert.rejects(lstat(profilePath), { code: 'ENOENT' });
+  const result = await update({ enabled: false }, [hostServiceRow()]);
+  await assert.rejects(lstat(profilePath), { code: 'ENOENT' });
+  assert.deepEqual(calls, []);
+  assert.equal(result.profile.enabled, false);
+  assert.equal(result.status, 200);
+  assert.equal(result.ok, true);
+  assert.equal(result.alreadyInMode, true);
+});
+
+test('sandbox disable without a profile leaves an offline component alone', async t => {
+  const { profilePath, calls, update } = await profileToggleFixture(t);
+  await rm(profilePath);
+  const result = await update({ enabled: false }, [hostServiceRow('stopped')]);
+  await assert.rejects(lstat(profilePath), { code: 'ENOENT' });
+  assert.deepEqual(calls, []);
+  assert.equal(result.alreadyInMode, true);
+});
+
+test('sandbox disable without a profile recovers an online sandbox service', async t => {
+  const { root, profilePath, calls, update } = await profileToggleFixture(t);
+  await rm(profilePath);
+  const result = await update({ enabled: false }, [sandboxServiceRow(root)]);
+  assert.equal(JSON.parse(await readFile(profilePath, 'utf8')).enabled, false);
+  assert.deepEqual(calls, ['reload', 'caddy', 'delete/start', 'stop']);
+  assert.equal(result.alreadyInMode, undefined);
+});
+
+test('sandbox disable without a profile restarts a service with ambiguous PM2 ownership', async t => {
+  const { root, profilePath, calls, update } = await profileToggleFixture(t);
+  await rm(profilePath);
+  await assert.rejects(lstat(profilePath), { code: 'ENOENT' });
+  const result = await update({ enabled: false }, [sandboxServiceRow(root), hostServiceRow('stopped')]);
+  assert.equal(result.status, 200);
+  assert.equal(result.alreadyInMode, undefined);
+  assert.equal(JSON.parse(await readFile(profilePath, 'utf8')).enabled, false);
+  assert.deepEqual(calls, ['reload', 'caddy', 'delete/start', 'stop']);
+});
+
+test('sandbox auto-upgrade still creates a missing profile', async t => {
+  const { profilePath, calls, update } = await profileToggleFixture(t);
+  for (const autoUpgrade of [true, false]) {
+    await rm(profilePath);
+    await update({ autoUpgrade }, [hostServiceRow()]);
+    const saved = JSON.parse(await readFile(profilePath, 'utf8'));
+    assert.equal(saved.enabled, false);
+    assert.equal(saved.autoUpgrade, autoUpgrade);
+    assert.deepEqual(calls.splice(0), ['reload']);
+  }
+});
+
+test('sandbox disable skips reload when the gateway is idle and unhealthy', async t => {
+  const { profile, save, calls, update } = await profileToggleFixture(t);
+  await save({ ...profile, enabled: false });
+  const result = await update({ enabled: false }, [hostServiceRow()], {
+    health: async () => ({ status: 503 }),
+  });
+  assert.deepEqual(calls, ['caddy', 'stop']);
+  assert.equal(result.status, 200);
+  assert.equal(result.alreadyInMode, true);
+});
+
 test('sandbox toggles replace and save only online component services after reload', async t => {
   const { shellTool } = await import('../../../skills/comm-bridge/scripts/tool-paths.js');
   const command = shellTool('pm2');
@@ -1884,7 +2136,9 @@ test('sandbox toggles replace and save only online component services after relo
       exists: file => file === ecosystemPath,
       exec(command) {
         calls.push(command);
-        return JSON.stringify(status ? [{ name: serviceName, pm2_env: { status } }] : []);
+        return JSON.stringify(status ? [changes.enabled === false && status === 'online'
+          ? sandboxServiceRow(root)
+          : hostServiceRow(status, serviceName)] : []);
       },
     });
     const result = await updateSandboxProfile(root, 'test', changes, {
@@ -1937,7 +2191,7 @@ test('disabling a sandbox retains the gateway when the online component cannot r
     health: async () => ({ status: 200 }),
     reload: async () => { calls.push('reload'); return { status: 200 }; },
     pm2: {
-      readPm2List: () => [{ name: 'zylos-test', pm2_env: { status: 'online' } }],
+      readPm2List: () => [sandboxServiceRow(root)],
       restartFromEcosystem() { calls.push('restart'); throw new Error('PM2 restart failed'); },
     },
     stopIfIdle: async () => { calls.push('stop'); },

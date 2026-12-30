@@ -33,7 +33,7 @@ import { addedPermissions, applyPermissions, describePermissionItems, formatPerm
 import { componentProfilePath } from '../lib/sandbox/policy.js';
 import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, readComponentProfileBytes, sandboxInstallEligibility } from '../lib/sandbox/profile.js';
 import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
-import { assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, promoteStagedComponentToSandbox, removeComponentStaging } from '../lib/sandbox/staging.js';
+import { assertHostSkillTarget, assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, promoteStagedComponentToSandbox, removeComponentStaging } from '../lib/sandbox/staging.js';
 import { probeSandboxSupport } from '../lib/sandbox/probe.js';
 import { execFileSync } from 'node:child_process';
 import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, BIN_DIR } from '../lib/config.js';
@@ -45,7 +45,7 @@ import { sha256File, isValidSha256Hex } from '../lib/checksum.js';
 import { generateManifest, saveMergeBaseline } from '../lib/manifest.js';
 import { assertComponentCoreVersion } from '../lib/component-core-version.js';
 import { parseSkillMd, detectComponentType } from '../lib/skill.js';
-import { commandDeclarations, rebuildCommandEntries } from '../lib/bin-entries.js';
+import { commandDeclarations, hostRegistrationCommands, rebuildCommandEntries } from '../lib/bin-entries.js';
 import { applyCaddyRoutes, checkCaddyRouteMarkers } from '../lib/caddy.js';
 import { promptYesNo, prompt, promptSecret } from '../lib/prompts.js';
 import { hasConfigureHook } from '../lib/configure-hook.js';
@@ -383,23 +383,7 @@ async function addTarget(target, { branch, file, fileSha256, gitTarget, fileFlag
   }
 
   // 5. Display component info (terminal only)
-  if (!jsonOutput) {
-    const versionInfo = branch ? ` (branch: ${bold(branch)})` : (resolved.version ? `@${bold(resolved.version)}` : '');
-    console.log(`\n${heading('Component:')} ${bold(resolved.name)}${versionInfo}`);
-    console.log(`${heading(resolved.sourceHeading)} ${dim(resolved.sourceLabel)}`);
-
-    if (resolved.deliveredVia) {
-      console.log(`${heading('File:')} ${dim(resolved.deliveredVia.path)}`);
-      console.log(`${heading('Checksum:')} ${resolved.deliveredVia.verified ? green('sha256 verified') : warn('NOT VERIFIED (--trust-file)')}`);
-    }
-
-    if (resolved.isThirdParty) {
-      console.log(warn('Third-party component — not verified by Zylos team.'));
-    }
-
-    if (regInfo.description) console.log(`${heading('Description:')} ${regInfo.description}`);
-    if (regInfo.type) console.log(`${heading('Type:')} ${regInfo.type}`);
-  }
+  if (!jsonOutput) printComponentInfo(resolved, { ...regInfo, branch, version: resolved.version });
 
   // 6. User confirmation (skip in JSON mode — confirmation handled at application layer)
   if (!skipConfirm && !jsonOutput) {
@@ -521,6 +505,24 @@ async function installAcquiredComponent(resolved, skillDir, skipConfirm, jsonOut
   }
 }
 
+function printComponentInfo(resolved, { branch, version, description, type }) {
+  const versionInfo = branch ? ` (branch: ${bold(branch)})` : (version ? `@${bold(version)}` : '');
+  console.log(`\n${heading('Component:')} ${bold(resolved.name)}${versionInfo}`);
+  console.log(`${heading(resolved.sourceHeading)} ${dim(resolved.sourceLabel)}`);
+
+  if (resolved.deliveredVia) {
+    console.log(`${heading('File:')} ${dim(resolved.deliveredVia.path)}`);
+    console.log(`${heading('Checksum:')} ${resolved.deliveredVia.verified ? green('sha256 verified') : warn('NOT VERIFIED (--trust-file)')}`);
+  }
+
+  if (resolved.isThirdParty) {
+    console.log(warn('Third-party component — not verified by Zylos team.'));
+  }
+
+  if (description) console.log(`${heading('Description:')} ${description}`);
+  if (type) console.log(`${heading('Type:')} ${type}`);
+}
+
 function componentPreviewReply(resolved, { branch, version, description, type }) {
   const lines = [resolved.name + (branch ? ` (branch: ${branch})` : version ? ` (v${version})` : '')];
   if (description) lines.push(description);
@@ -551,11 +553,12 @@ async function addStagedComponent(resolved, {
   try {
     staged = await prepareComponentStaging({
       root: ZYLOS_DIR, name, opId: randomUUID(), source: resolved.acquisition || resolved.source, host: true,
+      finalDir: skillDir, sandboxRequested: sandbox,
     });
     if (resolved.deliveredVia?.verified && resolved.deliveredVia.sha256 !== staged.artifactSha256) {
       throw new Error('The staged archive does not match the verified checksum');
     }
-    assertComponentCoreVersion(staged.directory);
+    assertComponentCoreVersion(staged.directory, { skillContent: staged.skillContent });
     const preview = previewComponentProfile(ZYLOS_DIR, name, staged.directory, staged.skill);
     let install = sandboxInstallEligibility(preview.manifest);
     let providerError;
@@ -570,6 +573,10 @@ async function addStagedComponent(resolved, {
     const defaultMode = install.sandboxAllowed ? 'sandbox' : 'host';
     const mode = requestedMode ?? defaultMode;
     sandbox = mode === 'sandbox';
+    if (sandbox && staged.sandboxProblem) {
+      const { code, message } = staged.sandboxProblem;
+      throw Object.assign(new Error(message + ' Use --host to install on the Host.'), { code });
+    }
     if (sandbox && providerError) throw providerError;
     if (sandbox && !install.sandboxAllowed) {
       const { reason } = install;
@@ -594,9 +601,10 @@ async function addStagedComponent(resolved, {
         grantKey(permission.value) === grantKey(item) && (permission.hostDefault || selected.includes(permission))),
     }));
     const targetProfileHash = hashUpgradeProfile(targetProfile);
-    const { artifactSha256, sourceTreeSha256 } = staged;
-    const approvalDigest = createHash('sha256')
-      .update(JSON.stringify([artifactSha256, sourceTreeSha256, targetProfileHash])).digest('hex');
+    const { artifactSha256, sourceTreeSha256, skillTargetSha256 } = staged;
+    const approvalInputs = [artifactSha256, sourceTreeSha256, targetProfileHash];
+    if (skillTargetSha256 !== null) approvalInputs.push(skillTargetSha256);
+    const approvalDigest = createHash('sha256').update(JSON.stringify(approvalInputs)).digest('hex');
     const automaticHost = autoRouted && !sandbox;
     if (checkOnly || (!approval && !automaticHost && !skipConfirm)) {
       const message = 'Review the installation preview and pass its digest with --approve to confirm the selected permissions.';
@@ -604,20 +612,26 @@ async function addStagedComponent(resolved, {
       const metadata = {
         alreadyInstalled: false, version, branch: branch || null, mode, defaultMode,
         description: staged.skill?.frontmatter?.description || regInfo.description || null,
-        type: detectComponentType(staged.directory), repo: resolved.repo, source: resolved.source,
+        type: staged.skillContent === null ? 'ai' : 'declarative', repo: resolved.repo, source: resolved.source,
         deliveredVia: resolved.deliveredVia || null, isThirdParty: Boolean(resolved.isThirdParty),
         ...preview, items, install, artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest,
       };
+      const previewOnly = checkOnly || jsonOutput || !process.stdin.isTTY;
       if (jsonOutput) console.log(JSON.stringify({
         action: sandbox ? 'add_sandbox_preview' : 'add_check', component: name,
         success: true, approvalRequired: true, ...metadata,
         reply: [componentPreviewReply(resolved, metadata), installPermissionSummary(items, declines, sandbox), message].join('\n\n'),
       }, null, 2));
-      else console.log(JSON.stringify({ component: name, ...metadata }, null, 2));
-      if (checkOnly || jsonOutput || !process.stdin.isTTY) {
-        if (!jsonOutput) console.log(message);
-        return;
+      else {
+        printComponentInfo(resolved, metadata);
+        console.log(installPermissionSummary(items, declines, sandbox));
+        if (previewOnly) {
+          console.log('Approval digest: ' + approvalDigest);
+          const replacement = checkOnly ? ' in place of --check' : '';
+          console.log('Run again with --approve ' + approvalDigest + replacement + ' and keep all other arguments.');
+        }
       }
+      if (previewOnly) return;
       if (!sandbox && selected.length) {
         console.log('Terminal confirmation uses the default Host permissions. ' + message);
       }
@@ -631,7 +645,7 @@ async function addStagedComponent(resolved, {
         !await promptYesNo('Proceed with installation? [Y/n]: ', true)) return;
     const markers = checkCaddyRouteMarkers(name);
     if (!markers.success) throw new Error(markers.error);
-    assertStagedSourceHash(staged.directory, sourceTreeSha256);
+    assertStagedSourceHash(staged.directory, sourceTreeSha256, { hostRules: !sandbox });
     const assertNotInstalled = () => {
       assertComponentAdmission(ZYLOS_DIR, name);
       if (Object.hasOwn(loadComponents(), name) || fs.lstatSync(skillDir, { throwIfNoEntry: false })) {
@@ -641,6 +655,7 @@ async function addStagedComponent(resolved, {
     if (!sandbox) {
       withHostInstallAdmission(name, () => {
         assertNotInstalled();
+        assertHostSkillTarget(staged.directory, skillDir, skillTargetSha256);
         if ((approval && selected.length) || fs.lstatSync(profileFile, { throwIfNoEntry: false })) {
           restoreProfile = replaceInstallProfile(name, profileFile, approval ? targetProfile : defaultInstallProfile);
         }
@@ -844,7 +859,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   if (branch) componentEntry.branch = branch;
   if (resolved.deliveredVia) componentEntry.deliveredVia = resolved.deliveredVia;
   try {
-    componentEntry.commandBins = commandDeclarations(skillDir) ?? {};
+    componentEntry.commandBins = (staged ? commandDeclarations(skillDir) : hostRegistrationCommands(skillDir)) ?? {};
     registerProvider(resolved.name, readProvides(skillDir), () => updateComponentRegistry({ set: { [resolved.name]: componentEntry } }));
   } catch (err) {
     cleanup(skillDir);
@@ -1068,7 +1083,7 @@ function installAI(resolved, skillDir, branch, acquired) {
     skillDir,
     setupComplete: false,
     source: recordedSource(resolved.source, acquired),
-    commandBins: commandDeclarations(skillDir) ?? {},
+    commandBins: hostRegistrationCommands(skillDir) ?? {},
   };
   if (branch) aiEntry.branch = branch;
   if (resolved.deliveredVia) aiEntry.deliveredVia = resolved.deliveredVia;

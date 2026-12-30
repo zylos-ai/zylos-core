@@ -48,7 +48,7 @@ import {
 } from './lib/config.js';
 import { projectEventTimestamps } from './lib/wire-time.js';
 import { isRetiredApiPath } from './lib/api-routes.js';
-import { readJsonBody, sendHtml, sendJson, sendCommandJson, sendText, serveStatic } from './lib/http.js';
+import { logInternalError, readJsonBody, sendHtml, sendJson, sendCommandJson, sendText, serveStatic } from './lib/http.js';
 import { Store } from './lib/store.js';
 import { Sanitizer } from './lib/sanitizer.js';
 import { CoreLogImporter } from './lib/core-log-importer.js';
@@ -57,10 +57,10 @@ import { createHealthAlerts } from './lib/collectors/health-alerts.js';
 import { SystemCollector } from './lib/collectors/system-collector.js';
 import { UsageTranscripts } from './lib/collectors/usage-transcripts.js';
 import { StateEngine } from './lib/state-engine.js';
-import { runMetricMaintenance } from './lib/metric-maintenance.js';
+import { createMetricMaintenance } from './lib/metric-maintenance.js';
 import { createCheckpointService } from './lib/checkpoint-service.js';
 import { EventLoopMonitor } from './lib/event-loop-monitor.js';
-import { SseHub } from './lib/sse.js';
+import { publicationKey, SseHub } from './lib/sse.js';
 import { FleetPoller, stateToFleetRecord, fleetStateFromObjects } from './lib/fleet-poller.js';
 import { buildSafeFleetPayload } from './lib/fleet-payload.js';
 import { fleetPage, fleetSummary, pageFleetRows, reorderFleetAgents } from './lib/fleet-list.js';
@@ -316,10 +316,6 @@ const sse = new SseHub(15_000, { onClientCountChange: count => coreState.setWatc
 const scheduleHistoryBroadcast = createCoalescedBroadcast(() => eventLoopMonitor.runTask('history.broadcast', () => sse.broadcast('history_changed', {})));
 let fleetPollerReady = false; // fleetPoller is declared later (TDZ guard)
 
-const volatilePublicationFields = new Set(['readAt', 'sampledAt', 'sampled_at', 'updated_at', 'duration', 'waitSeconds', 'idleSeconds', 'lastIdleSeconds']);
-function publicationKey(value) {
-  return JSON.stringify(value, (key, item) => volatilePublicationFields.has(key) ? undefined : item);
-}
 let lastInstancePublication = null, lastGroupsPublication = null;
 async function broadcastFleetState() {
   if (sse.clients.size === 0) return;
@@ -975,6 +971,7 @@ const checkReadiness = createReadinessCheck();
 const readInstancePayload = createInstancePayloadReader({ refreshDashboardState, scheduleTz, buildInstancePayload });
 
 function scheduleFailure(res, error) {
+  if (error.statusCode == null) logInternalError(res, error);
   sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
 }
 
@@ -1090,6 +1087,7 @@ async function handleApi(req, res, pathname, url, history) {
         event_loop: eventLoopMonitor.snapshot(),
         threadpool: threadpoolWatchdog.snapshot(),
         checkpoint: checkpoints.snapshot(),
+        snapshot_events: workbenchReads.getSnapshotCounts(),
         source: stateEngine.getSourceHealth()
       } : {})
     });
@@ -1172,6 +1170,7 @@ async function handleApi(req, res, pathname, url, history) {
         sortMessage: key => c4Reader.getGroupSortMessage(key),
         badges: keys => groupBadges(groupBacklog, keys) }));
     } catch (error) {
+      if (error.statusCode == null) logInternalError(res, error);
       sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
     }
     return true;
@@ -1181,6 +1180,7 @@ async function handleApi(req, res, pathname, url, history) {
     try {
       sendJson(res, 200, await readBacklogPage(memoryBacklog, url.searchParams));
     } catch (error) {
+      if (error.statusCode == null) logInternalError(res, error);
       sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
     }
     return true;
@@ -1246,6 +1246,7 @@ async function handleApi(req, res, pathname, url, history) {
       if (value === undefined) return false;
       sendJson(res, 200, value);
     } catch (error) {
+      if (error.statusCode == null) logInternalError(res, error);
       sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
     }
     return true;
@@ -1809,6 +1810,7 @@ export function createServer() {
           (error.status === 413 && error.message === 'payload_too_large')) {
           sendJson(res, error.status, { error: error.message });
         } else {
+          logInternalError(res, error);
           sendJson(res, 500, { error: 'internal_error' });
         }
       }
@@ -1826,6 +1828,7 @@ export function createServer() {
           (error.status === 413 && error.message === 'payload_too_large')) {
           sendJson(res, error.status, { error: error.message });
         } else {
+          logInternalError(res, error);
           sendJson(res, 500, { error: 'internal_error' });
         }
       }
@@ -2013,9 +2016,10 @@ if (isMain && process.argv.includes('--smoke')) {
     process.exit(1);
   });
 
-  let retentionTimer = null;
-  let retentionRun = null;
-  const retentionAbort = new AbortController();
+  const maintenance = createMetricMaintenance({
+    store, readers: workbenchReads, eventLoopMonitor, configPath: config.configPath,
+    requestCheckpoint: store.checkpointWorkerEnabled ? checkpoints.request : undefined,
+  });
   const threadpoolWake = new ThreadpoolWake({ dataDir: config.dataDir });
 
   publishHealthProcess(config.dataDir);
@@ -2042,6 +2046,7 @@ if (isMain && process.argv.includes('--smoke')) {
     setTimeout(() => {
       (async () => {
         await startupSequence({ initialCollectors: false });
+        maintenance.start();
         fleetPoller.start();
 
         // Start periodic collectors
@@ -2055,22 +2060,6 @@ if (isMain && process.argv.includes('--smoke')) {
         runInitialCollectors().catch((err) => {
           process.stderr.write(`[startup] Initial collectors failed after listen: ${err.message}\n`);
         });
-
-        // Retention cleanup timer (hourly)
-        let lastConversionDate = null;
-        retentionTimer = setInterval(() => {
-          if (retentionRun || retentionAbort.signal.aborted) return;
-          retentionRun = eventLoopMonitor.runTask('metrics.retention', () => runMetricMaintenance(store, {
-            configPath: config.configPath,
-            requestCheckpoint: store.checkpointWorkerEnabled ? checkpoints.request : undefined,
-            lastConversionDate, signal: retentionAbort.signal,
-          })).then((result) => {
-            lastConversionDate = result.lastConversionDate;
-          }).catch((err) => {
-            process.stderr.write(`[retention] Error: ${err.message}\n`);
-          }).finally(() => { retentionRun = null; });
-        }, 60 * 60 * 1000);
-        retentionTimer.unref();
       })().catch((err) => {
         process.stderr.write(`[startup] Background startup failed: ${err.message}\n`);
       });
@@ -2088,8 +2077,7 @@ if (isMain && process.argv.includes('--smoke')) {
     const shutdownDeadline = performance.now() + 10_000;
     threadpoolWake.stop();
     threadpoolWatchdog.stop();
-    if (retentionTimer) clearInterval(retentionTimer);
-    retentionAbort.abort();
+    const maintenanceShutdown = maintenance.stop();
     const checkpointShutdown = checkpoints.close();
     const pendingNaming = server.closeNaming();
     pm2Collector.stop();
@@ -2098,7 +2086,7 @@ if (isMain && process.argv.includes('--smoke')) {
     await usageTranscripts.stop();
     stateEngine.stopSnapshotTimer();
     await coreState.stop();
-    await retentionRun;
+    await maintenanceShutdown;
     fleetPoller.stop();
     sse.closeAll();
     await internalReady;

@@ -74,6 +74,20 @@ export function sendCommandJson(res, status, payload) {
   sendJson(res, response.status, response.body);
 }
 
+export function logInternalError(res, error) {
+  try {
+    const method = res?.req?.method || '-';
+    const pathname = res?.apiPath || res?.req?.url?.split('?', 1)[0] || '-';
+    const rawCode = error?.code;
+    const code = typeof rawCode === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(rawCode) ? rawCode : '-';
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = Array.from(String(rawMessage).replace(/\s+/gu, ' ').trim()).slice(0, 500).join('');
+    console.error(`[http] internal_error method=${method} path=${pathname} code=${code} error=${message}`);
+  } catch {
+    // Logging must not interfere with the response.
+  }
+}
+
 export function sendJson(res, status, payload) {
   const response = jsonResponse(status, payload, { write: res.apiWrite === true });
   status = response.status;

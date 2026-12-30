@@ -8,13 +8,28 @@ const response = error => {
   return { status, body };
 };
 
-test('group HTTP failures preserve expected statuses and conceal internal failures', () => {
+test('expected group HTTP failures preserve the status and body without logging', t => {
+  const log = t.mock.method(console, 'error', () => {});
   for (const statusCode of [400, 404, 502]) {
     const actual = response(Object.assign(new Error('Expected observation failure'), { code: 'GROUP_NOT_FOUND', statusCode }));
     assert.equal(actual.status, statusCode);
     assert.deepEqual(actual.body, { ok: false, error: { code: 'GROUP_NOT_FOUND', message: 'Expected observation failure' } });
   }
-  assert.deepEqual(response(new Error('private failure')), { status: 500,
-    body: { ok: false, error: { code: 'internal_error', message: 'Request failed' } } });
-  assert.deepEqual(response(Object.assign(new Error('Too large'), { status: 413 })), { status: 413, body: { ok: false, error: { code: 'invalid_request', message: 'Too large' } } });
+  for (const status of [400, 413]) {
+    assert.deepEqual(response(Object.assign(new Error('Expected body failure'), { status })), { status,
+      body: { ok: false, error: { code: 'invalid_request', message: 'Expected body failure' } } });
+  }
+  assert.equal(log.mock.callCount(), 0);
 });
+
+for (const statusCode of [undefined, 500]) {
+  test(`group HTTP failure logs one cause for statusCode=${statusCode}`, t => {
+    const log = t.mock.method(console, 'error', () => {});
+    const error = Object.assign(new Error('private failure'), { statusCode, code: 'EIO' });
+    assert.deepEqual(response(error), { status: 500,
+      body: { ok: false, error: { code: 'internal_error', message: 'Request failed' } } });
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+      ['[http] internal_error method=- path=- code=EIO error=private failure'],
+    ]);
+  });
+}

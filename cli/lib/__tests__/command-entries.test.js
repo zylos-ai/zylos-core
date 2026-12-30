@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { commandEntryWarnings, migrateCommandEntries, rebuildCommandEntries } from '../bin-entries.js';
+import { fileURLToPath } from 'node:url';
+import { commandEntryWarnings, hostRegistrationCommands, rebuildCommandEntries } from '../bin-entries.js';
+import { migrateCommandEntries } from '../migrate-command-entries.js';
 
 const cli = new URL('../../zylos.js', import.meta.url).pathname;
 
-function fixture(t, { pathPrefix = [] } = {}) {
+function fixture(t, { pathPrefix = [], preload } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'command-entries-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const bin = path.join(root, 'bin');
@@ -17,7 +19,10 @@ function fixture(t, { pathPrefix = [] } = {}) {
   const marker = path.join(root, 'executed');
   for (const dir of [bin, globalBin, path.dirname(registryFile)]) fs.mkdirSync(dir);
   const launcher = path.join(globalBin, 'zylos');
-  fs.writeFileSync(launcher, '#!/bin/sh\nexec "' + process.execPath + '" "' + cli + '" "$@"\n', { mode: 0o755 });
+  const preloadPath = path.join(root, 'record-module-loads.mjs');
+  if (preload) fs.writeFileSync(preloadPath, preload);
+  const nodeArgs = preload ? ' --import "' + preloadPath + '"' : '';
+  fs.writeFileSync(launcher, '#!/bin/sh\nexec "' + process.execPath + '"' + nodeArgs + ' "' + cli + '" "$@"\n', { mode: 0o755 });
   const global = path.join(globalBin, 'demo-cli');
   fs.writeFileSync(global, '#!/bin/sh\nprintf global > "' + marker + '"\n', { mode: 0o755 });
   const env = { ...process.env, ZYLOS_DIR: root, PATH: [...pathPrefix.map(name => path.join(root, name)), bin, globalBin, '/usr/bin', '/bin'].join(':') };
@@ -420,3 +425,64 @@ for (const [kind, replace, reason] of skillFailures.slice(0, 2)) {
     assertRan(f, fooEntry, 'foo');
   });
 }
+
+test('Host registration only falls back for frontmatter parsing errors', t => {
+  const f = fixture(t);
+  const dir = f.install('alpha').skillDir;
+  const manifest = path.join(dir, 'SKILL.md');
+  fs.writeFileSync(manifest, '---\nbin: [command]\n---\n');
+  assert.throws(() => hostRegistrationCommands(dir), /Invalid SKILL.md bin declarations/);
+  fs.unlinkSync(manifest);
+  assert.equal(hostRegistrationCommands(dir), undefined);
+  fs.mkdirSync(manifest);
+  assert.throws(() => hostRegistrationCommands(dir), { code: 'EISDIR' });
+});
+
+test('a generated component command loads only the CLI modules needed to execute it', t => {
+  const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  const f = fixture(t, { preload: `
+    import { appendFileSync } from 'node:fs';
+    import { registerHooks } from 'node:module';
+    import path from 'node:path';
+    import { fileURLToPath } from 'node:url';
+
+    const root = ${JSON.stringify(repoRoot)};
+    const log = new URL('./loaded-modules', import.meta.url);
+    const seen = new Set();
+    registerHooks({
+      load(url, context, nextLoad) {
+        const loaded = nextLoad(url, context);
+        if (url.startsWith('file:')) {
+          const relative = path.relative(root, fileURLToPath(url));
+          if (relative && !relative.startsWith('..' + path.sep) && relative !== '..' &&
+              !path.isAbsolute(relative) && !seen.has(relative)) {
+            seen.add(relative);
+            appendFileSync(log, relative + '\\n');
+          }
+        }
+        return loaded;
+      },
+    });
+  ` });
+  const alpha = f.install('alpha');
+  fs.appendFileSync(path.join(alpha.skillDir, 'command'), 'exit 42\n');
+  f.commit({ alpha });
+  rebuildCommandEntries(f.root);
+
+  const args = ['--help', '--upstream-config', 'custom source', '', "a 'b'"];
+  const result = f.run(f.entry, args);
+  assert.equal(result.status, 42, result.stderr);
+  assert.equal(fs.readFileSync(f.marker, 'utf8'), [path.join(f.root, 'workspace/share/alpha'), ...args, ''].join('\n'));
+
+  const loaded = new Set(fs.readFileSync(path.join(f.root, 'loaded-modules'), 'utf8').trimEnd().split('\n'));
+  assert.ok(loaded.has('cli/zylos.js'));
+  assert.ok(loaded.has('cli/lib/component-exec.js'));
+  const unrelated = new Set([
+    'cli/lib/components.js',
+    'cli/lib/caddy.js',
+    'cli/lib/sandbox/admission.js',
+    'cli/lib/sandbox/service-exec.js',
+    'cli/lib/sandbox/probe.js',
+  ]);
+  assert.deepEqual([...loaded].filter(file => file.startsWith('cli/commands/') || unrelated.has(file)), []);
+});

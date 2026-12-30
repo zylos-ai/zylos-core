@@ -15,8 +15,9 @@ import { assertTransactionAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS }
 import { frame, readFrames, sendFrames, writeChunk, writeFrame } from './exec-protocol.mjs';
 import { execSocketName, readSandboxRun, verifySandboxRunIdentity } from './run-record.js';
 import { validateSandboxName } from './profile-storage.js';
+import { EXEC_UNAVAILABLE } from './exit-codes.js';
 
-export const EXEC_UNAVAILABLE = 69;
+export { EXEC_UNAVAILABLE };
 const missing = error => error.code === 'ENOENT';
 
 async function findRun(root, name, verify) {
