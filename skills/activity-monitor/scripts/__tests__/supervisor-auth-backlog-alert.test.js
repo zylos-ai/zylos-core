@@ -40,8 +40,8 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
   assert.equal(messages.length,1);
   assert.deepEqual(messages[0].target,{channel:'dashboard',endpoint:'origin'});
   assert.equal(messages[0].message, [
-    '[Zylos] Claude 登录失效，最早一条待处理消息从 2026-11-21 10:00 Asia/Singapore 起排队。请重新登录 Claude，恢复后会继续投递。',
-    '[Zylos] Claude sign-in has failed. The oldest message has been queued since 2026-11-21 10:00 Asia/Singapore. Sign in to Claude again to resume delivery.',
+    '[Zylos] 登录已失效。最早一条待处理消息从 2026-11-21 10:00 Asia/Singapore 起排队。需要重新登录才能恢复。托管的智能体请联系平台。',
+    '[Zylos] Sign-in has expired or become invalid. The oldest waiting message has been queued since 2026-11-21 10:00 Asia/Singapore. Sign in again to resume delivery. If your agent is hosted, contact the platform.',
   ].join('\n'));
   await service.supervisor.loop.tick();
   assert.equal(messages.length,1);
