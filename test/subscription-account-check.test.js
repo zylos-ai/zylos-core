@@ -171,4 +171,13 @@ test('Antigravity account checks and login use the proxy from the instance envir
   });
   assert.deepEqual(verified, { ok: true });
   assert.deepEqual(proxyValues, [proxy]);
+
+  const envFile = path.join(root, '.env');
+  fs.renameSync(envFile, envFile + '.fixture');
+  fs.mkdirSync(envFile);
+  assert.deepEqual(await runtime.credentials.accountIdentity({ dir }, { root }),
+    { ok: false, reason: 'unreadable' });
+  assert.deepEqual(await runtime.credentials.verify({ kind: 'api-key', secret: 'fixture-key' }, {
+    root, execFile: () => assert.fail('Request started before the environment loaded'),
+  }), { ok: false, reason: 'unavailable', uncertain: true });
 });
