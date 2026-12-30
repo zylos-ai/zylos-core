@@ -341,7 +341,43 @@ for (const mode of ['single', 'multi']) {
   });
 }
 
-test('invalid credentials requeue before paste and back off until the next retry', async t => {
+test('the delivery lane keeps backing off when the running credential differs from the configured one', async t => {
+  const f = routerFixture(t);
+  const group = 'a';
+  f.put('origin');
+  f.put(group, { runtime: 'codex', launchConfig: { runtime: 'codex', mode: 'default', credential: 'x' } });
+  f.sqlite.prepare('INSERT INTO group_runtime_overrides VALUES (?, ?)').run(group, 'codex');
+  f.sqlite.prepare('INSERT INTO group_credential_overrides VALUES (?, ?, ?)').run(group, 'codex', 'y');
+  f.deps.readCredentialMeta = () => ({ rev: 1 });
+  const healthReads = [];
+  f.deps.readRuntimeHealth = (runtime, credential) => {
+    healthReads.push([runtime, credential]);
+    return { health: 'ok' };
+  };
+  const row = f.add(group);
+  const runningCredentials = [];
+  f.deps.deliverConversation = async (message, live) => {
+    runningCredentials.push(live.launchConfig.credential);
+    assert.equal(f.db.requeueConversation(message.id), true);
+    return { retryBeforePaste: { code: 'CONNECTION_FAILED' } };
+  };
+  await f.create().initialize();
+  await f.rounds(3);
+  assert.deepEqual(runningCredentials, ['x']);
+  for (const [index, delay] of [60000, 300000, 1500000].entries()) {
+    f.advance(delay - 1);
+    await f.rounds(3);
+    assert.equal(runningCredentials.length, index + 1);
+    assert.equal(f.row(row.id).status, 'pending');
+    f.advance(1);
+    await f.rounds(3);
+    assert.equal(runningCredentials.length, index + 2);
+  }
+  assert.deepEqual(runningCredentials, ['x', 'x', 'x', 'x']);
+  assert.deepEqual([...new Set(healthReads.map(read => read.join('/')))], ['codex/y']);
+});
+
+test('invalid credentials back off until the configured target changes', async t => {
   const router = routerFixture(t);
   const group = 'a';
   router.put('origin');
@@ -353,7 +389,14 @@ test('invalid credentials requeue before paste and back off until the next retry
   const delivery = f.create();
   t.after(() => delivery.stop());
   router.deps.deliverConversation = delivery.deliverConversation;
-  router.deps.readRuntimeHealth = () => assert.fail('invalid credentials must not select a health record');
+  router.sqlite.prepare('INSERT INTO group_runtime_overrides VALUES (?, ?)').run(group, 'codex');
+  router.sqlite.prepare('INSERT INTO group_credential_overrides VALUES (?, ?, ?)').run(group, 'codex', 'x');
+  router.deps.readCredentialMeta = () => ({ rev: 1 });
+  const healthReads = [];
+  router.deps.readRuntimeHealth = (runtime, credential) => {
+    healthReads.push([runtime, credential]);
+    return { health: 'ok' };
+  };
   await router.create().initialize();
 
   const attempts = () => f.calls.filter(([kind]) => kind === 'resolve').length;
@@ -366,14 +409,19 @@ test('invalid credentials requeue before paste and back off until the next retry
   await router.rounds(2);
   assert.equal(attempts(), 1, 'the lane must back off before trying the pending row again');
 
-  router.advance(1000);
+  assert.deepEqual([...new Set(healthReads.map(read => read.join('/')))], ['codex/x']);
+  healthReads.length = 0;
+  router.sqlite.prepare('UPDATE group_credential_overrides SET credential_id=? WHERE session_group=?').run('y', group);
   await router.rounds(2);
-  assert.equal(attempts(), 2);
+  assert.equal(attempts(), 2, 'the new target must allow a retry before 60 seconds');
+  assert.deepEqual([...new Set(healthReads.map(read => read.join('/')))], ['codex/y']);
   assert.equal(router.row(row.id).status, 'pending');
   assert.ok(!f.calls.some(([kind]) => kind === 'paste'));
   const alerts = router.calls.filter(([kind, event]) => kind === 'alert' && event === 'delivery_backoff');
   assert.equal(alerts.length, 1);
   assert.equal(alerts[0][2].reason.code, 'CREDENTIAL_INVALID');
+  await router.rounds(2);
+  assert.equal(attempts(), 2, 'the invalid running credential must wait again after the immediate retry fails');
 });
 
 test('lost markDelivered stays final without a second paste', async t => {

@@ -252,3 +252,171 @@ test('legacy component names leave old links alone and allow other commands to r
     'Unsupported component name "MyTool". Core command entries and explicit component exec are unavailable.',
   ]);
 });
+
+const skillFailures = [
+  ['missing', () => {}, /not found/],
+  ['invalid', file => fs.writeFileSync(file, '---\nbin: [\n---\n'), /invalid:/],
+  ['unreadable', file => fs.mkdirSync(file), /could not be read:.*EISDIR/],
+];
+
+function breakSkill(record, replace) {
+  const file = path.join(record.skillDir, 'SKILL.md');
+  fs.unlinkSync(file);
+  replace(file);
+}
+
+function assertRan(f, entry, component) {
+  const result = f.run(entry);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(f.marker, 'utf8'), path.join(f.root, 'workspace/share', component) + '\n');
+}
+
+function assertBlocked(f, entry, component, reason) {
+  const result = f.run(entry);
+  assert.equal(result.status, 125, result.stderr);
+  assert.ok(result.stderr.includes('Could not read SKILL.md for ' + component + ' ('), result.stderr);
+  assert.match(result.stderr, reason);
+  assert.equal(fs.existsSync(f.marker), false);
+  return result.stderr;
+}
+
+for (const [kind, replace, reason] of skillFailures) {
+  test('healthy command executes with an unrelated ' + kind + ' skill', t => {
+    const f = fixture(t);
+    const foo = f.install('foo', { 'foo-cli': 'command' });
+    f.commit({ alpha: f.install('alpha'), foo });
+    rebuildCommandEntries(f.root);
+    breakSkill(foo, replace);
+    assertRan(f, f.entry, 'alpha');
+  });
+
+  test('rebuild and doctor isolate an unrelated ' + kind + ' skill', t => {
+    const f = fixture(t);
+    const fooEntry = path.join(f.bin, 'foo-cli');
+    const otherEntry = path.join(f.bin, 'other-cli');
+    const foo = f.install('foo', { 'foo-cli': 'command' });
+    const alpha = f.install('alpha');
+    f.commit({ alpha, foo });
+    rebuildCommandEntries(f.root);
+    const original = fs.readFileSync(fooEntry);
+    breakSkill(foo, replace);
+
+    const beta = f.install('beta', { 'other-cli': 'command' });
+    f.commit({ alpha, beta, foo });
+    rebuildCommandEntries(f.root);
+    assert.equal(fs.lstatSync(otherEntry).isFile(), true);
+    assert.match(fs.readFileSync(otherEntry, 'utf8'), /--declared beta -- other-cli/);
+    assert.deepEqual(fs.readFileSync(fooEntry), original);
+    const warnings = commandEntryWarnings(f.root);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /Could not read SKILL.md for foo.*foo-cli/);
+    assert.match(warnings[0], reason);
+
+    f.commit({ alpha, foo });
+    rebuildCommandEntries(f.root);
+    assert.equal(fs.existsSync(otherEntry), false);
+  });
+}
+
+test('a broken same-name provider blocks execution until repair and keeps other commands usable', t => {
+  const f = fixture(t);
+  const alpha = f.install('alpha', { 'demo-cli': 'command', 'other-cli': 'command' });
+  f.commit({ alpha });
+  rebuildCommandEntries(f.root);
+  const foo = f.install('foo');
+  f.commit({ alpha, foo });
+  breakSkill(foo, skillFailures[1][1]);
+
+  const stderr = assertBlocked(f, f.entry, 'foo', /invalid:/);
+  assert.match(stderr, /zylos component exec alpha -- demo-cli <original arguments>/);
+  assert.doesNotMatch(stderr, /zylos component exec foo -- demo-cli/);
+  assertRan(f, path.join(f.bin, 'other-cli'), 'alpha');
+  fs.unlinkSync(f.marker);
+
+  f.install('foo');
+  const conflict = f.run(f.entry);
+  assert.equal(conflict.status, 125, conflict.stderr);
+  assert.match(conflict.stderr, /Multiple components declare demo-cli/);
+  assert.match(conflict.stderr, /zylos component exec alpha -- demo-cli/);
+  assert.match(conflict.stderr, /zylos component exec foo -- demo-cli/);
+  assert.equal(fs.existsSync(f.marker), false);
+
+  f.install('foo', {});
+  assertRan(f, f.entry, 'alpha');
+  rebuildCommandEntries(f.root);
+  assertRan(f, f.entry, 'alpha');
+});
+
+test('rebuild creates an absent shared entry with a broken provider', t => {
+  const f = fixture(t);
+  const foo = f.install('foo');
+  breakSkill(foo, skillFailures[0][1]);
+  f.commit({ foo, alpha: f.install('alpha') });
+  assert.equal(fs.existsSync(f.entry), false);
+  rebuildCommandEntries(f.root);
+  assert.match(fs.readFileSync(f.entry, 'utf8'), /# Providers: alpha foo\n/);
+  assertBlocked(f, f.entry, 'foo', /not found/);
+
+  f.commit({ alpha: f.install('alpha') });
+  rebuildCommandEntries(f.root);
+  assert.match(fs.readFileSync(f.entry, 'utf8'), /# Providers: alpha\n/);
+  assertRan(f, f.entry, 'alpha');
+});
+
+test('withdrawing a repaired entry-bound provider requires rebuilding before dispatch', t => {
+  const f = fixture(t);
+  const aaa = f.install('aaa');
+  const alpha = f.install('alpha');
+  breakSkill(aaa, skillFailures[0][1]);
+  f.commit({ aaa, alpha });
+  rebuildCommandEntries(f.root);
+  assert.match(fs.readFileSync(f.entry, 'utf8'), /--declared aaa -- demo-cli/);
+  assertBlocked(f, f.entry, 'aaa', /not found/);
+
+  f.install('aaa', {});
+  const stale = f.run(f.entry);
+  assert.equal(stale.status, 125, stale.stderr);
+  assert.match(stale.stderr, /No current component bin entry for aaa/);
+  assert.equal(fs.existsSync(f.marker), false);
+  rebuildCommandEntries(f.root);
+  assertRan(f, f.entry, 'alpha');
+});
+
+for (const [kind, replace, reason] of skillFailures.slice(1)) {
+  test('a command reports its own ' + kind + ' skill and does not run', t => {
+    const f = fixture(t);
+    const foo = f.install('foo');
+    f.commit({ foo });
+    rebuildCommandEntries(f.root);
+    breakSkill(foo, replace);
+    assertBlocked(f, f.entry, 'foo', reason);
+  });
+}
+
+for (const [kind, replace, reason] of skillFailures.slice(0, 2)) {
+  test('migration replaces legacy links despite a ' + kind + ' skill', t => {
+    const f = fixture(t);
+    const fooEntry = path.join(f.bin, 'foo-cli');
+    const alpha = f.install('alpha');
+    const foo = f.install('foo', { 'foo-cli': 'command' });
+    fs.symlinkSync(path.join(alpha.skillDir, 'command'), f.entry);
+    fs.symlinkSync(path.join(foo.skillDir, 'command'), fooEntry);
+    f.commit({
+      alpha: { skillDir: alpha.skillDir, bin: { 'demo-cli': f.entry } },
+      foo: { skillDir: foo.skillDir, bin: { 'foo-cli': fooEntry } },
+    });
+    breakSkill(foo, replace);
+
+    migrateCommandEntries(f.root);
+    const registry = JSON.parse(fs.readFileSync(f.registryFile, 'utf8'));
+    assert.deepEqual(registry.alpha.commandBins, { 'demo-cli': 'command' });
+    assert.equal(Object.hasOwn(registry.foo, 'commandBins'), false);
+    assert.equal(fs.lstatSync(f.entry).isFile(), true);
+    assert.equal(fs.lstatSync(fooEntry).isFile(), true);
+    assertBlocked(f, fooEntry, 'foo', reason);
+    assertRan(f, f.entry, 'alpha');
+
+    f.install('foo', { 'foo-cli': 'command' });
+    assertRan(f, fooEntry, 'foo');
+  });
+}

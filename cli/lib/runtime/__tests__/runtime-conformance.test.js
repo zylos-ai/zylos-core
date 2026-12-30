@@ -1,7 +1,26 @@
 import test from 'node:test';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import { getRuntime, runtimesWith, SUPPORTED_RUNTIMES } from '../index.js';
 import { RUNTIME_CONTRACT, UNSUPPORTED } from '../contract.js';
+
+const home = '/test-home';
+const root = '/test-instance';
+const protectedPaths = {
+  claude: [path.join(home, '.claude'), path.join(home, '.claude.json'), '/test-claude'],
+  codex: [path.join(home, '.codex'), path.join(root, 'test-codex')],
+  agy: [path.join(home, '.gemini'), path.join(home, '.config', 'antigravity')],
+};
+
+for (const id of SUPPORTED_RUNTIMES) {
+  test(`${id} declares its credential paths`, async () => {
+    const { auth } = await getRuntime(id);
+    assert.equal(typeof auth.protectedPaths, 'function');
+    const paths = auth.protectedPaths({ home, root, env: { CODEX_HOME: 'test-codex', CLAUDE_CONFIG_DIR: '/test-claude' } });
+    assert.ok(paths.length > 0 && paths.every(file => path.isAbsolute(file)));
+    assert.deepEqual(new Set(paths), new Set(protectedPaths[id]));
+  });
+}
 
 for (const id of SUPPORTED_RUNTIMES) {
   test(`${id} implements the runtime contract`, async () => {
@@ -83,7 +102,7 @@ for (const id of SUPPORTED_RUNTIMES) {
       } else {
         assert.ok(Object.isFrozen(accountQuota));
         for (const [member, type] of Object.entries({
-          readLiveSample: 'function', readRecordedSample: 'function',
+          readLiveSample: 'function', readRecordedSamples: 'function',
           stateFile: 'string', alertStateFile: 'string', sampleOnStart: 'boolean',
         })) {
           assert.ok(Object.hasOwn(accountQuota, member), `missing member usage.accountQuota.${member}`);

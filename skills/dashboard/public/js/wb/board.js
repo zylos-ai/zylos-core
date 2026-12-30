@@ -6,26 +6,6 @@ import { toolLabel } from './view-mode.js';
 import { activityStrip } from './activity-strip.js';
 import { createFetchGuard } from './fetch-guard.js';
 import { visibleEffort } from '../runtime-ui.js';
-const sameModel = (a, b) => a.runtime === b.runtime && a.mode === b.mode &&
-  (a.mode === 'default' || (a.model === b.model && a.effort === b.effort));
-// A run without a credential field ran on the engine's own login. The expected credential is null when the server
-// could not tell it (unreadable settings, or a saved credential that is gone): then only engine and model count.
-const runCredential = launchConfig => Object.hasOwn(launchConfig, 'credential') ? launchConfig.credential : 'builtin';
-const credentialDiffers = (launch, desired) => desired.credential != null && runCredential(launch) !== desired.credential;
-const same = (a, b) => sameModel(a, b) && !credentialDiffers(a, b);
-/** What a pending restart changes: the model part as before, then "Credential → name" when the credential differs. */
-export function pendingText(row, t) {
-  const desired = row.desired;
-  const parts = [];
-  if (!sameModel(row.launchConfig, desired)) {
-    parts.push(desired.mode === 'override' ? [desired.model, visibleEffort(desired.effort)].filter(Boolean).join(' · ') : t('wb.term.inherit'));
-  }
-  if (credentialDiffers(row.launchConfig, desired)) {
-    const name = desired.credential === 'builtin' ? t('wb.cred.builtin') : desired.credentialName || desired.credential;
-    parts.push(t(desired.credentialSource === 'group' ? 'wb.pending.credential' : 'wb.pending.credentialDefault', { name }));
-  }
-  return parts.filter(Boolean).join(' · ');
-}
 export function customModelText(runtime, custom, t) {
   return [runtimeName(runtime), t(custom.label), ...custom.labels].filter(Boolean).join(' · ');
 }
@@ -40,10 +20,6 @@ export function modelCell(row, t = key => key) {
   const value = ['running', 'starting'].includes(row.presence) && row.launchConfig ? row.launchConfig : row.target?.runtime ? row.target : null;
   return value ? [runtimeName(value.runtime), row.model ?? (typeof value.model === 'object' ? value.model?.model : value.model ?? value.mode),
     visibleEffort(value.effort ?? value.model?.effort)].filter(Boolean).join(' · ') : '—';
-}
-export function pendingModel(row) {
-  return !row.target?.onlyMulti && Boolean(row.presence === 'running' && row.launchConfig && row.desired &&
-    !same(row.launchConfig, row.desired));
 }
 /** Compact elapsed time: 42s, 4m12s, 41m, 2h05m. */
 export function shortDuration(seconds) {
@@ -207,10 +183,6 @@ export function renderRow(row, { document, level = 'plain', activity, single = f
     else queue.append(element(document, 'b', row.queue.pending?.count ?? 0), element(document, 'span', ` · ${row.queue.running?.count ?? 0}`));
     queue.title = t('wb.board.queueHint');
     const model = element(document, 'span', modelCell(row, t), 'wb-model');
-    if (!single && pendingModel(row)) {
-      const value = pendingText(row, t);
-      model.append(element(document, 'small', t('wb.pending') + (value ? '：' + value : ''), 'wb-pend'));
-    }
     const context = contextBar(document, row.contextPct);
     context.title = row.contextPct == null ? t('wb.unknown') : t('wb.board.contextOfModel', { value: Math.round(row.contextPct) });
     // At 80% or more the bar turns amber and says High in words (visual standard, colour roles).

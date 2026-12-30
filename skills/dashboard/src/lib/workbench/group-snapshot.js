@@ -18,11 +18,23 @@ import { queryAllEvents, readSnapshotEvents, activityLookbackLimit } from './sna
 const { resolveSessionHotTtl } = await defaultLoadCoreModule('session-hot-ttl.js');
 const { rotationThresholdWarning } = await defaultLoadCoreModule('model-rotation-thresholds.js');
 import { readPool, poolPositions } from './pool-capacity.js';
+import { sameVersions } from '../account-usage-cache.js';
+import path from 'node:path';
+const { readConfigStrict } = await defaultLoadCoreModule('config-store.js');
+
+/** The instance's default credential per engine; a missing file means none are configured. */
+function readInstanceDefaultCredentials(zylosDir) {
+  const result = readConfigStrict(path.join(zylosDir, '.zylos', 'config.json'));
+  if (result.state === 'missing') return {};
+  if (result.state === 'error') throw result.error;
+  return result.config.default_credentials ?? {};
+}
 
 const { readPaneProcess } = await defaultLoadCoreModule('runtime/pane-process.js');
 const { groupRunDir } = await defaultLoadCoreModule('session-group-paths.js');
 
 const { runtimesWith, SUPPORTED_RUNTIMES } = await defaultLoadCoreModule('runtime/descriptors.js');
+const { resolveCredentialId } = await defaultLoadCoreModule('credentials/resolve.js');
 const { loadRuntimeContexts } = await defaultLoadCoreModule('model-rotation-thresholds.js');
 const observationContexts = await loadRuntimeContexts();
 
@@ -83,6 +95,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
   displayNames = emptyNames, readConfigRuntime = () => null, channelRestartCounter = createChannelRestartCounter(),
   readChannels = () => installedChannels(zylosDir, loadCoreModule),
   readPm2 = () => null, readSystem = () => null, readTaskNames = ids => defaultReadTaskNames(zylosDir, ids),
+  readDefaultCredentials = () => readInstanceDefaultCredentials(zylosDir),
   sessionObservations = createSessionObservations({ zylosDir, loadCoreModule, now }),
   readCredentialMeta = async () => {
     const { readCredentialMeta: read } = await loadCoreModule('credentials/store.js');
@@ -230,25 +243,42 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
     const sample = store.latestEventByType('pool_sample')?.metadata;
     const { occupancy, ...pool } = await readPool({ mode, now: at, sample, c4Reader, loadCoreModule });
     const activations = queryAllEvents(store, { since: new Date(at - 30 * 60000).toISOString(), types: activationTypes });
-    if (!accountsCache || at - accountsCache.at >= 30000) {
-      const accounts = {}, accountSources = {};
-      if (!reader) reader = sessionObservations.reader;
+    if (!reader) reader = sessionObservations.reader;
+    // Cached per-credential records expire with their TTL or when any credential's version changes.
+    let accountsStale = !accountsCache || at - accountsCache.at >= 30000;
+    if (!accountsStale) {
+      const current = await Promise.all(Object.entries(accountsCache.records).map(async ([runtime, record]) =>
+        !record || sameVersions(record.versions, await reader.readCredentialVersions(runtime))));
+      accountsStale = current.includes(false);
+    }
+    if (accountsStale) {
+      const records = {}, accountSources = {};
       await Promise.all(runtimesWith('accountQuota').map(async runtime => {
         try {
-          const sample = await reader.readAccountUsage(runtime, { allowRecorded: true });
-          const weekly = sample?.value?.seven_day ?? sample?.value?.sevenDay;
-          const pools = sample?.value?.pools;
-          accounts[runtime] = weekly || pools ? { ...weekly, ...(pools ? { pools } : {}),
-            recordedAt: sample.recordedAt, live: sample.live } : null;
+          const { recorded, versions } = await reader.readAccountUsageSnapshot(runtime);
+          records[runtime] = { recorded, versions };
           accountSources[runtime] = { ok: true, readAt: now() };
         } catch {
-          accounts[runtime] = null;
+          records[runtime] = null;
           accountSources[runtime] = { ok: false, reason: 'account_usage_unreadable', readAt: now() };
         }
       }));
-      accountsCache = { at: now(), accounts, sources: accountSources };
+      accountsCache = { at: now(), records, sources: accountSources };
     }
-    sources.accounts = accountsCache.sources;
+    // Each snapshot projects the engine's current default credential, so a default change applies at once.
+    let defaults = null;
+    try { defaults = readDefaultCredentials(); } catch { /* Without the defaults no credential can be chosen. */ }
+    const accounts = {};
+    sources.accounts = {};
+    for (const runtime of runtimesWith('accountQuota')) {
+      const sample = defaults ? accountsCache.records[runtime]?.recorded.get(resolveCredentialId({ defaults, runtime }).id) : null;
+      const weekly = sample?.value?.seven_day ?? sample?.value?.sevenDay;
+      const pools = sample?.value?.pools;
+      accounts[runtime] = weekly || pools ? { ...weekly, ...(pools ? { pools } : {}),
+        recordedAt: sample.recordedAt, live: sample.live } : null;
+      sources.accounts[runtime] = defaults ? accountsCache.sources[runtime]
+        : { ok: false, reason: 'account_usage_unreadable', readAt: accountsCache.sources[runtime]?.readAt ?? now() };
+    }
     const thresholdPolicy = await readThresholdPolicy(zylosDir);
     hotTtlMs = resolveSessionHotTtl(thresholdPolicy.config).seconds * 1000;
     const currentLaunchDefaults = new Map();
@@ -376,7 +406,7 @@ export function createGroupSnapshot({ zylosDir, store, c4Reader, loadCoreModule 
     try { system = systemSample(readSystem()); } catch { /* an unreadable host sample stays unknown */ }
     const value = { readAt: at, mode, view: status?.view ?? null, rows, counts: countRows(rows), hasOlder,
       listKnown, baselineRuntime,
-      instance: { runtimeHealth: status?.runtimeHealth ?? null, supervisorPaused: status?.supervisorPaused ?? null, accounts: accountsCache.accounts,
+      instance: { runtimeHealth: status?.runtimeHealth ?? null, supervisorPaused: status?.supervisorPaused ?? null, accounts,
         pool, services, system, sessionModeStatus, autoRestarts: { count: restarts } },
       overrides: ov.ok ? ov.data : null, sources };
     // Projection evidence is shared with the object APIs, but is not an extra

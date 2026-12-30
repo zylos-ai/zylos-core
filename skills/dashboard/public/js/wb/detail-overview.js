@@ -3,7 +3,7 @@ import { mismatchText, visibleEffort } from '../runtime-ui.js';
 import { countLabel } from '../count-label.js';
 import { listen } from './detail-update.js';
 import { element, icon, lastReceived, runtimeName } from './plain-text.js';
-import { annotateStatus, customModelText, modelCell, pendingModel, shortDuration } from './board.js';
+import { annotateStatus, customModelText, modelCell, shortDuration } from './board.js';
 import { toolLabel, waitText } from './view-mode.js';
 import { displayTime, eventLabel, timeValue } from './event-labels.js';
 import { eventRows, newestFirst, plainActivityRows, recentRows } from './timeline-rows.js';
@@ -180,6 +180,17 @@ export function repeatRow(document, group, { level = 'plain', t = key => key, cl
 /** Every recorded event of a group: those that belong to a run and those that belong to none. */
 export const groupEventCount = data => (data.totalEvents ?? 0) + (data.unattributed ?? 0);
 
+const sameModel = (a, b) => a.runtime === b.runtime && a.mode === b.mode &&
+  (a.mode === 'default' || (a.model === b.model && a.effort === b.effort));
+// A run without a credential field ran on the engine's own login. The expected credential is null when the server
+// could not tell it (unreadable settings, or a saved credential that is gone): then only engine and model count.
+const runCredential = launchConfig => Object.hasOwn(launchConfig, 'credential') ? launchConfig.credential : 'builtin';
+const credentialDiffers = (launch, desired) => desired.credential != null && runCredential(launch) !== desired.credential;
+const same = (a, b) => sameModel(a, b) && !credentialDiffers(a, b);
+function pendingModel(row) {
+  return !row.target?.onlyMulti && Boolean(row.presence === 'running' && row.launchConfig && row.desired &&
+    !same(row.launchConfig, row.desired));
+}
 /** Whether the saved configuration is what runs: applied, pending (next safe point), mismatch (started with it but
  * reports another model, which a restart does not fix), not_running or unknown. */
 export function configStatus(row) {

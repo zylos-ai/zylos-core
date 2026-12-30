@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runtimeProtectedPaths } from '../runtime/protected-paths.js';
 import { publicWebRouteConflict } from '../caddy.js';
 import { ProfileError, isNormalizedPath, validIdentifier, validateProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
@@ -18,7 +19,7 @@ const covers = (parent, child) => child === parent || child.startsWith(parent ==
 export const overlaps = (a, b) => covers(a, b) || covers(b, a);
 
 const CONTROL_DIRECTORIES = [
-  '.zylos/credentials', 'activity-monitor', 'comm-bridge', 'components/dashboard', 'sandbox', 'scheduler', 'sock', 'web-console',
+  'activity-monitor', 'comm-bridge', 'components/dashboard', 'sandbox', 'scheduler', 'sock', 'web-console',
 ];
 const PACKAGE_ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
@@ -32,7 +33,9 @@ function canonicalPath(file) {
 }
 
 function mountError(file, reason) {
-  throw Object.assign(new Error(`Mount ${file} is forbidden because it ${reason}.`), { code: 'INVALID_SANDBOX_PROFILE' });
+  throw Object.assign(new Error(`Mount ${file} is forbidden because it ${reason}.`), {
+    code: 'INVALID_SANDBOX_PROFILE', mountDenied: true,
+  });
 }
 
 export function validateMountPath(file, { root, writable = false } = {}) {
@@ -52,6 +55,14 @@ export function validateMountPath(file, { root, writable = false } = {}) {
     return candidates.some(candidate => overlaps(candidate, canonical));
   };
   if (protectedPaths.some(overlapsProtectedPath)) mountError(file, 'overlaps a control-plane path');
+
+  const credentialPaths = [
+    ...(root ? [path.resolve(root, '.env'), path.resolve(root, '.zylos/credentials')] : []),
+    ...runtimeProtectedPaths(root),
+  ];
+  if (credentialPaths.some(overlapsProtectedPath)) {
+    mountError(file, 'can expose credentials (Core .env or a runtime engine login)');
+  }
 
   if (writable) {
     const readOnlyPaths = [PACKAGE_ROOT];

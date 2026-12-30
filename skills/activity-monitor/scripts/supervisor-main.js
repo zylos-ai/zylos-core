@@ -110,12 +110,14 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
   });
   const targetReader=createSessionReader({env,connectionOptions:baseScenes.connectionOptions ?? {},resolveConfig:input=>db.resolveSessionLaunchConfig(input)});
   const resolveHealthTarget=async group=>targetReader.resolveHealthTarget(group==='origin' && (await readMode()).legacy?null:group);
+  const credentialDisplayName = (name, id) =>
+    typeof name === 'string' ? name.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 100) : id;
   const credentialLabel = ({ runtime, credential }) => {
     const engine = runtimeDisplayName(runtime);
     if (!credential || credential === BUILTIN_CREDENTIAL) return engine;
     try {
       const { name } = readCredentialMeta(root, credential);
-      return engine + ' / ' + (typeof name === 'string' ? name.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 100) : credential);
+      return engine + ' / ' + credentialDisplayName(name, credential);
     }
     catch { return engine + ' / ' + credential; }
   };
@@ -171,6 +173,23 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     log({ error: 'DEPENDENCY_UNAVAILABLE', dependency: 'Reference reorganization prompt' });
   }
   const healthIdentity=scene=>Number.isSafeInteger(scene.runtimePid)?{runtime:scene.runtime,session_id:scene.sessionId,claude_pid:scene.runtimePid}:null;
+  const listHealthTargets = () => {
+      const targets = SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime));
+      let ids;
+      try { ids = fs.readdirSync(credentialStoreRoot(root)); }
+      catch (error) {
+        if (error.code !== 'ENOENT') log('Cannot list saved credentials for health checks');
+        return targets;
+      }
+      for (const id of ids) {
+        if (!/^[a-z0-9]{12}$/.test(id)) continue;
+        try {
+          const { runtime, name } = readCredentialMeta(root, id);
+          if (runtimes.has(runtime)) targets.push({ ...healthTarget(runtime, id), name: credentialDisplayName(name, id) });
+        } catch { log('Cannot read credential metadata for health checks: ' + id); }
+      }
+      return targets;
+    };
   supervisor=createSupervisor({env,zylosDir:root,db,scenes,readMode,requestStore:new RestartRequestStore({file:path.join(directory,'restart-requests.json')}),
     readReclaimConfiguration:async()=>parseSupervisorConfiguration(await readConfig(),env),
     readConfiguration:async()=>{
@@ -218,23 +237,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
       finally {await connection?.close();}
     },
     resolveHealthTarget,
-    listHealthTargets: () => {
-      const targets = SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime));
-      let ids;
-      try { ids = fs.readdirSync(credentialStoreRoot(root)); }
-      catch (error) {
-        if (error.code !== 'ENOENT') log('Cannot list saved credentials for health checks');
-        return targets;
-      }
-      for (const id of ids) {
-        if (!/^[a-z0-9]{12}$/.test(id)) continue;
-        try {
-          const { runtime } = readCredentialMeta(root, id);
-          if (runtimes.has(runtime)) targets.push(healthTarget(runtime, id));
-        } catch { log('Cannot read credential metadata for health checks: ' + id); }
-      }
-      return targets;
-    },
+    listHealthTargets,
     checkAuth: async ({ runtime, credential }) => {
       const implementation = runtimes.get(runtime);
       if (credential === BUILTIN_CREDENTIAL) return implementation.auth.checkAuth();
@@ -289,7 +292,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     },alert,log,notifyRateLimited,...overrides,readMode,scenes,updateCapacity,afterRound:async({context})=>{await scenes.advance?.();try{await legacy.tick();}catch(error){log({error:error.code ?? error.message,phase:'legacy-status'});}await machineTasks.tick(context);await overrides.afterRound?.();},
   });
   legacy=overrides.legacyStatus ?? new SupervisorLegacyStatus({env,connectionOptions:baseScenes.connectionOptions ?? {},readHealth:target=>supervisor.health.store(target).read(),log});
-  machineTasks=overrides.machineTasks ?? new SupervisorMachineTasks({zylosDir:root,readMode,readConfig,resolveHealthTarget,readHealth:target=>supervisor.health.store(target).read(),log});
+  machineTasks=overrides.machineTasks ?? new SupervisorMachineTasks({zylosDir:root,readMode,readConfig,resolveHealthTarget,listHealthTargets,readHealth:target=>supervisor.health.store(target).read(),log});
   const socketPath=path.join(directory,'am.sock');
   const sockets=new Set();
   const server=net.createServer(socket=>{

@@ -32,18 +32,39 @@ export function commandDeclarations(directory) {
   return Object.fromEntries(Object.entries(bins).filter(([name, script]) => eligible(name) && validBinEntry(name, script)));
 }
 
+function readComponentDeclarations(directory, record) {
+  let bins;
+  try {
+    bins = commandDeclarations(directory);
+  } catch (error) {
+    const reason = error.syscall ? 'could not be read: ' : 'invalid: ';
+    return { reason: reason + error.message.replace(/[\r\n]+/g, ' ') };
+  }
+  if (bins === undefined && record.type !== 'ai') return { reason: 'not found' };
+  return { bins };
+}
+
+function validateComponentRecord(component, record) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    throw new Error('Invalid component registration for ' + JSON.stringify(component));
+  }
+}
+
 export function commandProviders(root, registry, onlyCommand) {
   const commands = new Map();
+  const failures = [];
   for (const component of Object.keys(registry).sort()) {
     const record = registry[component];
-    if (!record || typeof record !== 'object' || Array.isArray(record)) {
-      throw new Error('Invalid component registration for ' + JSON.stringify(component));
-    }
+    validateComponentRecord(component, record);
     if (!validIdentifier(component)) continue;
     const directory = componentSkillDirectory(root, component, record);
-    const bins = commandDeclarations(directory);
-    if (!bins && record.type === 'ai') continue;
-    if (!bins) throw new Error('Could not read SKILL.md for ' + component);
+    const { bins, reason } = readComponentDeclarations(directory, record);
+    if (reason) {
+      const claims = record.commandBins === undefined ? record.bin : record.commandBins;
+      failures.push({ component, reason, claimed: Object.keys(claims ?? {}).filter(eligible).sort() });
+      continue;
+    }
+    if (!bins) continue;
     for (const [name, script] of Object.entries(bins)) {
       if (onlyCommand !== undefined && name !== onlyCommand) continue;
       if (record.commandBins !== undefined &&
@@ -54,12 +75,12 @@ export function commandProviders(root, registry, onlyCommand) {
       commands.get(name).push({ component, directory, target });
     }
   }
-  return commands;
+  return { commands, failures };
 }
 
-export function collisionMessage(name, providers) {
+export function collisionMessage(name, providers, heading = 'Multiple components declare ' + name + '. Choose one:') {
   return [
-    'Multiple components declare ' + name + '. Choose one:',
+    heading,
     ...providers.map(component => '  zylos component exec ' + component + ' -- ' + name + ' <original arguments>'),
   ].join('\n');
 }
@@ -102,11 +123,15 @@ export function migrateCommandEntries(root) {
     if (error.code === 'ENOENT' && !fs.existsSync(path.join(root, 'bin'))) return;
     throw new Error(error.message + '. ' + recoveryHint, { cause: error });
   }
-  const set = Object.fromEntries(Object.entries(registry)
-    .filter(([component, record]) => validIdentifier(component) && record.commandBins === undefined)
-    .map(([name, record]) => [name, {
-      ...record, commandBins: commandDeclarations(componentSkillDirectory(root, name, record)) ?? {},
-    }]));
+  const snapshots = [];
+  for (const [component, record] of Object.entries(registry)) {
+    validateComponentRecord(component, record);
+    if (!validIdentifier(component) || record.commandBins !== undefined) continue;
+    const directory = componentSkillDirectory(root, component, record);
+    const { bins, reason } = readComponentDeclarations(directory, record);
+    if (!reason) snapshots.push([component, { ...record, commandBins: bins ?? {} }]);
+  }
+  const set = Object.fromEntries(snapshots);
   if (Object.keys(set).length) {
     updateComponentRegistry({ set }, path.join(root, '.zylos/components.json'));
   }
@@ -128,7 +153,13 @@ export function isCoreCommandEntry(root, candidate, registry) {
 }
 
 function reconcile(root, { write = false, registry = readCommandRegistry(root), removeLegacyOnFailure = false } = {}) {
-  const commands = commandProviders(root, registry);
+  const { commands, failures: declarationFailures } = commandProviders(root, registry);
+  for (const { component, claimed } of declarationFailures) {
+    for (const name of claimed) {
+      if (!commands.has(name)) commands.set(name, []);
+      commands.get(name).push({ component });
+    }
+  }
   const binDir = path.join(root, 'bin');
   const binStat = fs.lstatSync(binDir, { throwIfNoEntry: false });
   if (binStat && !binStat.isDirectory()) {
@@ -151,13 +182,17 @@ function reconcile(root, { write = false, registry = readCommandRegistry(root), 
   }
   const warnings = Object.keys(registry).filter(component => !validIdentifier(component)).sort().map(component =>
     'Unsupported component name ' + JSON.stringify(component) + '. Core command entries and explicit component exec are unavailable.');
+  for (const { component, reason, claimed } of declarationFailures) {
+    const affected = claimed.length ? ' Its commands return an error until it is fixed: ' + claimed.join(', ') : '';
+    warnings.push('Could not read SKILL.md for ' + component + ' (' + reason + ').' + affected);
+  }
   const failures = [];
   const failedCommands = [];
   for (const name of new Set([...commands.keys(), ...files.filter(eligible)])) {
     try {
       const file = path.join(binDir, name);
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-      const desired = commands.has(name) ? entryContent(name, commands.get(name).map(p => p.component)) : null;
+      const desired = commands.has(name) ? entryContent(name, commands.get(name).map(p => p.component).sort()) : null;
       const generated = generatedEntry(file, name, stat);
       const legacy = legacyEntry(binDir, file, name, registry, stat);
       const owned = !!generated || legacy;

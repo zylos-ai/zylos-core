@@ -180,6 +180,13 @@ Retries in unavailable/recovering use exponential backoff (1m, 5m, 25m, then
 verifies responsiveness. Failed or expired pending probes still run their
 existing failure handling, including API-error fast scanning while waiting.
 
+During conversation delivery backoff, changing the configured credential or
+replacing a saved credential allows one immediate retry when the target's
+health permits it. Signing in again with the built-in login follows the
+scheduled backoff. Starting the group from Dashboard or with `zylos group start`
+without a credential change leaves the retry on its backoff schedule. The CLI
+command may time out while waiting.
+
 Recovery and post-restart probes require end-to-end acknowledgement. The
 dispatcher retains confirmed-active busy auto-ack for other heartbeat phases;
 idle heartbeat auto-ack has been removed.
@@ -318,7 +325,7 @@ wording is operator configuration, not content accepted from an incoming user.
 
 | ID | Variables | Purpose |
 | --- | --- | --- |
-| `could_not_restart` | `{group}`, `{count}`, `{reason}` | Consecutive continuation starts that never became ready |
+| `could_not_restart` | `{group}`, `{count}`, `{reason}` | Consecutive continuation or Origin starts that never became ready |
 | `could_not_restart_others` | `{others}` | Appended within each language when at least one other group has five failures |
 | `could_not_restart_launch_error` | `{code}` | Localized reason; only launch error code, or `unknown`, never error message text |
 | `could_not_restart_timeout` | `{seconds}` | Localized reason; elapsed wait in whole seconds |
@@ -327,8 +334,8 @@ wording is operator configuration, not content accepted from an incoming user.
 These notices use the common brand prefix once per language, Chinese then English,
 without inbound/failure suffixes. Invalid overrides use defaults under the same
 nonempty/2000-character/control-character validation as other notices.
-The Router alerts after five failed continuation starts, at most once per machine
-every thirty minutes. Any activation becoming ready resets that group's failures,
+The Router alerts after five failed continuation or Origin starts, at most once
+per machine every thirty minutes. Any activation becoming ready resets that group's failures,
 including inbound activation. Alert destination and templates are read at sending;
 unreadable configuration uses defaults and the Origin conversation in Dashboard,
 as does an `alert_target` that is not set, is `default`, cannot be parsed, or

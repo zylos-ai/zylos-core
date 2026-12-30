@@ -56,7 +56,18 @@ export async function componentExec(root, invocation) {
       : loadComponents(path.join(root, '.zylos/components.json'));
     let skillDir, target;
     if (declared) {
-      const providers = commandProviders(root, components, command).get(command) ?? [];
+      const { commands, failures } = commandProviders(root, components, command);
+      const providers = commands.get(command) ?? [];
+      const blocked = failures.filter(({ claimed }) => claimed.includes(command));
+      if (blocked.length) {
+        const issues = blocked.map(({ component, reason }) => 'Could not read SKILL.md for ' + component + ' (' + reason + ')');
+        const status = fail(issues.join('. '));
+        if (providers.length) {
+          console.error(collisionMessage(command, providers.map(provider => provider.component),
+            'Run ' + command + ' explicitly from a verified component:'));
+        }
+        return status;
+      }
       if (providers.length > 1) {
         console.error(collisionMessage(command, providers.map(provider => provider.component)));
         return 125;

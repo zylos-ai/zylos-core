@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fixture as databaseFixture } from '../../../skills/comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
+import { readRecordedAccountUsage } from '../recorded-account-usage.js';
 import { getRuntime } from '../runtime/index.js';
 import { createStore } from '../../../skills/comm-bridge/scripts/c4-v2-store.js';
 import { credentialCommand } from '../../commands/credential.js';
@@ -31,14 +32,38 @@ test('replacement timestamps the credential after verification with the saved ad
   let clock = Date.parse('2026-01-01T00:01:00.000Z');
   const verifiedAt = clock + 3000;
   let verified;
-  const result = await replaceCredential({ id, runtime, secret: 'new fixture material' }, {
+  let enter, release;
+  const entered = new Promise(resolve => { enter = resolve; });
+  const verifyGate = new Promise(resolve => { release = resolve; });
+  const replacement = replaceCredential({ id, runtime, secret: 'new fixture material' }, {
     root, now: () => clock, observe: async () => ({ groups: [], groupsComplete: true }),
     runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], async verify(credential) {
       verified = { baseUrl: credential.baseUrl, secret: credential.secret };
+      enter();
+      await verifyGate;
       clock = verifiedAt;
       return { ok: true };
     } } }),
   });
+  await Promise.race([entered, replacement.then(result => assert.fail(JSON.stringify(result)))]);
+  const sampleAt = clock + 1000;
+  const group = path.join(root, 'activity-monitor/session-groups/origin');
+  fs.mkdirSync(group, { recursive: true });
+  const rollout = path.join(group, 'fixture.jsonl');
+  fs.writeFileSync(path.join(group, 'events.jsonl'), JSON.stringify({ v: 1, ts: sampleAt,
+    event: 'session_start', runtime, session_group: 'origin', run_id: 'old', session_id: 'old',
+    transcript_path: rollout, credential: id }) + '\n');
+  fs.writeFileSync(rollout, JSON.stringify({ timestamp: new Date(sampleAt).toISOString(), type: 'event_msg',
+    payload: { type: 'token_count', rate_limits: { primary: { window_minutes: 10080, used_percent: 40,
+      resets_at: 4102444800 } } } }) + '\n');
+  const read = () => readRecordedAccountUsage(runtime, { ZYLOS_DIR: root }, verifiedAt, [], { credential: id });
+  try {
+    assert.equal((await read()).recordedAt, sampleAt);
+  } finally {
+    release();
+  }
+  const result = await replacement;
+  assert.equal(await read(), null);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(verified, { baseUrl: old.baseUrl, secret: 'new fixture material' });
   const meta = readCredentialMeta(root, id);
@@ -62,7 +87,8 @@ function credentialFixture(t, runtime = 'codex') {
   fs.writeFileSync(config, '{}\n');
   const { db, store } = databaseFixture(t);
   const observe = async () => ({ groups: [], groupsComplete: true });
-  return { id, root, runtime, dir, config, meta, old, db, store, observe, database: async () => db };
+  return { id, root, runtime, dir, config, meta, old, db, store, observe, database: async () => db,
+    readQuotas: async () => new Map() };
 }
 
 for (const runtime of ['claude', 'codex', 'agy']) {
@@ -624,4 +650,20 @@ test('credential metadata distinguishes replacement in progress from a removed d
   fs.unlinkSync(path.join(f.dir, 'secret'));
   assert.throws(() => loadCredential(f.runtime, f.id, { root: f.root, adapter: { kinds: { 'api-key': {} } } }),
     { code: 'CREDENTIAL_UNAVAILABLE', reason: 'missing' });
+});
+
+test('list fills quota by credential and tolerates a failed quota scan', async t => {
+  const f = credentialFixture(t);
+  const b = 'fixture00002', dir = credentialDirectory(f.root, b);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ ...f.meta, id: b, name: 'Second' }));
+  const list = readQuotas => listCredentials({ runtime: f.runtime }, { ...f, readQuotas });
+  const failed = await list(() => { throw new Error('fixture scan failed'); });
+  assert.equal(failed.ok, true);
+  assert.deepEqual(failed.data.map(({ id, quota }) => [id, quota]), [['builtin', null], [f.id, null], [b, null]]);
+  const quota = usedPercent => ({ recordedAt: 123, live: true, fiveHour: { usedPercent, resetsAt: null }, sevenDay: null });
+  const expected = new Map([[f.id, quota(12)], [b, quota(40)]]);
+  const result = await list(async runtime => { assert.equal(runtime, f.runtime); return expected; });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data.map(({ id, quota }) => [id, quota]), [['builtin', null], ...expected]);
 });

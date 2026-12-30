@@ -18,8 +18,11 @@ The same rules apply to Origin in native single-session mode.
 
 `zylos runtime <name>` changes the instance default. Use `--yes` when the
 command lists affected running sessions. Only runs that inherit the default
-are eligible for an immediate restart. If an agent is asked in chat to switch
-its own session, it replies before triggering the restart.
+are eligible for an immediate restart. After saving, the CLI waits by default for
+starting sessions to become ready before requesting a restart. Programmatic callers
+such as Dashboard can use `--no-wait` to return pending restart checks immediately.
+If an agent is asked in chat to switch its own session, it replies before
+triggering the restart.
 
 Use `zylos group start --group <group>` in multi-session mode to start a
 non-Origin group in an installed channel. The group can start before it has
@@ -288,7 +291,9 @@ overrides and the default to it, then remove the old credential. The
 
 A session that is starting while a default changes or a key is replaced may
 start with the previous credential or key. Restart that session to apply the
-change. A Codex launch or health check that reaches the credential directory
+change. After replacing a key, quota displays and alerts can still reflect the
+previous account while its sessions run or their latest eligible samples remain.
+A Codex launch or health check that reaches the credential directory
 during replacement may have to retry once the directory becomes available.
 A Codex session that is starting while its key is replaced may start with
 either key. Both keys use the same saved address.

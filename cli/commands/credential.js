@@ -49,6 +49,15 @@ function parse(args) {
   return { action, input: { ...input, runtime } };
 }
 
+function quotaText(quota) {
+  const windows = [
+    ['5h', quota?.fiveHour], ['7d', quota?.sevenDay],
+  ].flatMap(([label, window]) => window ? [label + ' ' + window.usedPercent + '%'] : []);
+  if (windows.length) return windows.join(' · ');
+  const pools = quota?.pools?.filter(pool => pool.fiveHour || pool.sevenDay);
+  return pools?.length ? pools.map(pool => pool.label + ': ' + quotaText(pool)).join(' | ') : 'unknown';
+}
+
 export async function credentialCommand(args, { io = process, secretInput } = {}) {
   const json = args.includes('--json');
   const parsed = parse(args);
@@ -71,6 +80,14 @@ export async function credentialCommand(args, { io = process, secretInput } = {}
     }
   }
   if (json) io.stdout.write(JSON.stringify(result) + '\n');
+  else if (result.ok && parsed.action === 'list') {
+    io.stdout.write('Runtime\tID\tName\tKind\tDefault\tHealth\tUsers\tQuota\n');
+    for (const item of result.data) {
+      const fields = [item.runtime, item.id, item.name, item.kind, item.isDefault ? 'yes' : 'no',
+        item.health.state, item.users.count, quotaText(item.quota)];
+      io.stdout.write(fields.join('\t') + '\n');
+    }
+  }
   else if (result.ok) io.stdout.write(JSON.stringify(result.data) + '\n');
   else {
     io.stderr.write(`Error [${result.error.code}]: ${result.error.message}\n`);

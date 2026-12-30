@@ -19,6 +19,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
     checkAuth: 'required',
     remedy: 'required',
     credentialFiles: 'required',
+    protectedPaths: 'required',
     credentialKinds: 'optional',
     saveCredential: 'optional',
     saveBaseUrl: 'optional',
@@ -119,9 +120,11 @@ export const RUNTIME_CONTRACT = Object.freeze({
     noticeRules: 'optional',
   }) }),
   usage: Object.freeze({ required: false, members: Object.freeze({
-    accountQuota: 'optional', // Standard windows and optional named pools of the same windows.
+    // Standard windows and optional pools. readRecordedSamples returns the
+    // latest evidence per credential in a session group, including no-quota evidence.
+    accountQuota: 'optional',
     transcript: 'optional',
-    legacyAccountRecord: 'optional',
+    legacyAccountRecord: 'optional', // Takes { env, credential } for an empty credential bucket.
     healthQuota: 'optional', // Run-scoped observation with standard windows and optional named pools.
   }) }),
   switch: Object.freeze({ required: true, members: Object.freeze({

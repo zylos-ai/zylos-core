@@ -69,11 +69,11 @@ function fixture(t, { count = 1, statusError = false, modeError = false, overrid
   const reader = { readSessionState: async key => {
     observations.push(key);
     return live.get(key) ?? { identity: { present: false }, status: { valid: false, reason: 'not_running' }, usage: { valid: false } };
-  }, readAccountUsage: async (runtime, options) => {
-    assert.deepEqual(options, { allowRecorded: true });
+  }, readAccountUsageSnapshot: async runtime => {
     reads.push(runtime); if (runtime === 'codex') throw new Error('unreadable');
-    return { value: { seven_day: { used_percentage: 23 }, five_hour: { used_percentage: 99 } }, recordedAt: clock - 3600000, live: false };
-  } };
+    return { versions: new Map(), recorded: new Map([['builtin',
+      { value: { seven_day: { used_percentage: 23 }, five_hour: { used_percentage: 99 } }, recordedAt: clock - 3600000, live: false }]]) };
+  }, readCredentialVersions: async () => new Map() };
   const core = { groups: async options => {
     calls.push(['groups', options]);
     return c4Error ? { ok: false, reason: 'c4_groups_failed', detail: 'timeout', readAt: clock }
@@ -627,18 +627,16 @@ test('each session waits on its own credential and pending restarts compare the 
   assert.deepEqual(desired('telegram:off-gone'), [null, null, null]);
   assert.deepEqual(desired('telegram:run-b'), [Y, 'default', 'Default Y']);
   assert.deepEqual(desired('telegram:run-plain'), ['builtin', 'group', null]);
-  // A run without a credential field ran on the built-in login: run-old expects B, so a restart is pending, and the
-  // text names the credential only (the model is unchanged). run-b runs B but expects Y from the default.
-  const { pendingModel, pendingText } = await import('../public/js/wb/board.js');
-  const translate = (key, values) => key === 'wb.pending.credential' ? 'Credential → ' + values.name
-    : key === 'wb.pending.credentialDefault' ? 'Credential → default (' + values.name + ')' : key;
-  assert.equal(pendingModel(rows['telegram:run-old'].detail), true);
-  assert.equal(pendingText(rows['telegram:run-old'].detail, translate), 'Credential → Team B');
-  assert.equal(pendingText(rows['telegram:run-b'].detail, translate), 'Credential → default (Default Y)');
+  // A run without a credential field ran on the built-in login: run-old expects B, so a restart is pending although
+  // the model is unchanged. run-b runs B but expects Y from the default.
+  const { configStatus } = await import('../public/js/wb/detail-overview.js');
+  const pending = row => configStatus(row) === 'pending';
+  assert.equal(pending(rows['telegram:run-old'].detail), true);
+  assert.equal(pending(rows['telegram:run-b'].detail), true);
   const info = row => groupRuntimeInfo(row, { zylosDir: f.root, runtimeVersionRecord: () => ({ installed: null, update: null }) });
   assert.equal(info(rows['telegram:run-old'].detail).pendingRestart, true);
   // A run without a credential field that is expected on the built-in login has nothing pending.
-  assert.equal(pendingModel(rows['telegram:run-plain'].detail), false);
+  assert.equal(pending(rows['telegram:run-plain'].detail), false);
   assert.equal(info(rows['telegram:run-plain'].detail).pendingRestart, false);
 
   // The default moves to the credential run-b already runs on, and run-old's setting points at a gone credential: no
@@ -647,15 +645,15 @@ test('each session waits on its own credential and pending restarts compare the 
     defaultCredentials: { claude: B, codex: Z } };
   rows = await read();
   for (const key of ['telegram:run-b', 'telegram:run-old']) {
-    assert.equal(pendingModel(rows[key].detail), false, key);
+    assert.equal(pending(rows[key].detail), false, key);
     assert.equal(info(rows[key].detail).pendingRestart, false, key);
   }
   assert.equal(rows['telegram:run-old'].desired.credential, null);
 
-  // An unknown expected credential still shows a model difference.
+  // An unknown expected credential still lets a model difference count.
   overrides = { ...overrides, model: [{ sessionGroup: 'telegram:run-old', runtime: 'claude', model: 'claude-opus-x', effort: 'high' }] };
   rows = await read();
-  assert.equal(pendingText(rows['telegram:run-old'].detail, translate), 'claude-opus-x · high');
+  assert.equal(pending(rows['telegram:run-old'].detail), true);
 
   // Unreadable credential settings or store: every expected credential is unknown, and nothing waits on a guess.
   metaFails = true;
@@ -668,7 +666,7 @@ test('each session waits on its own credential and pending restarts compare the 
   overrides = { ...overrides, credential: null, defaultCredentials: null };
   rows = await read();
   assert.deepEqual(keys.map(key => rows[key].desired.credential), keys.map(() => null));
-  assert.equal(pendingModel(rows['telegram:run-b'].detail), false);
+  assert.equal(pending(rows['telegram:run-b'].detail), false);
 
   // An idle session still reports its own credential health, even when the engine default is healthy.
   overrides = { ...readableOverrides, defaultCredentials: { claude: Y, codex: Z } };
@@ -686,4 +684,26 @@ test('each session waits on its own credential and pending restarts compare the 
   const offline = rows['telegram:off-x'];
   assert.equal(offline.item.health, 'rate_limited');
   assert.equal(offline.detail.health, 'rate_limited');
+});
+
+// #2459: list items carry no presence, launchConfig or desired, so the board cannot tell that a running group will
+// change model on restart. The board row shows no pending note for any row, including the located row the board
+// builds from the group detail; the pending state stays on the detail configuration card.
+test('board rows show no pending note while the detail keeps the pending configuration', async t => {
+  const { renderRow } = await import('../public/js/wb/board.js');
+  const { configStatus } = await import('../public/js/wb/detail-overview.js');
+  const { createDocument } = await import('./fixtures/workbench-dom.js');
+  const f = fixture(t, { groupKeys: ['telegram:g0'] });
+  Object.assign(f.live.get('telegram:g0').identity, { runtime: 'agy', launchConfig: { runtime: 'agy', mode: 'default' } });
+  f.core.readOverrides = async () => ({ ok: true, data: { baseline: { runtime: 'claude' }, runtime: [], model: [] } });
+  const api = createGroupsApi({ workbench: f.service });
+  const detail = await api.detail('telegram:g0');
+  assert.equal(configStatus(detail), 'pending', 'the detail still reports the change that waits for a restart');
+  const listRow = (await api.list()).items.find(item => item.id === 'telegram:g0');
+  for (const [name, row] of [['list row', listRow], ['located row from detail', detail]]) {
+    const node = renderRow({ ...row, sessionGroup: 'telegram:g0' }, { document: createDocument(), level: 'technical' });
+    assert.ok(node.querySelectorAll('.wb-model').length === 1, `${name}: the model cell is rendered`);
+    assert.equal(node.querySelectorAll('.wb-pend').length, 0, `${name}: no pending note`);
+    assert.equal(node.textContent.includes('wb.pending'), false, `${name}: no pending text`);
+  }
 });
