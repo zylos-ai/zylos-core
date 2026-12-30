@@ -87,13 +87,29 @@ function recoverBackup(root, dir) {
   else fs.renameSync(backup, dir);
 }
 
-export function cleanupStaleCredentials(root) {
+export function commitReplace(root, id, temporaryDirectory) {
+  const directory = credentialDirectory(root, id);
+  const backup = directory + '.bak';
+  fs.renameSync(directory, backup);
+  try {
+    fs.renameSync(temporaryDirectory, directory);
+  } catch (error) {
+    fs.renameSync(backup, directory);
+    throw error;
+  }
+  return backup;
+}
+
+export function cleanupStaleCredentials(root, now = Date.now()) {
   const directory = credentialStoreRoot(root);
   for (const name of fs.readdirSync(directory)) {
     if (/^[a-z0-9]{12}\.bak$/.test(name)) {
       recoverBackup(root, path.join(directory, name.slice(0, -4)));
     } else if (/^\.(?:tmp|del)-[a-z0-9]{12}-[a-zA-Z0-9]+$/.test(name)) {
       removeStoreEntry(root, name);
+    } else {
+      const login = /^\.login-(\d+)-[a-f0-9]{8}$/.exec(name);
+      if (login && Number(login[1]) <= now) removeStoreEntry(root, name);
     }
   }
 }

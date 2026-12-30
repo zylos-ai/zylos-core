@@ -13,7 +13,7 @@ import { readRuntimeHealth } from '../session-state-reader.js';
 import { assertCredentialNotOverridden } from './override.js';
 import { resolveCredentialId } from './resolve.js';
 import {
-  cleanupStaleCredentials, credentialDirectory, credentialStoreRoot, isCredentialAddress, loadCredential, newCredentialId, readCredentialMeta, removeStoreEntry, withCredentialLock,
+  cleanupStaleCredentials, commitReplace, credentialDirectory, credentialStoreRoot, isCredentialAddress, loadCredential, newCredentialId, readCredentialMeta, removeStoreEntry, withCredentialLock,
 } from './store.js';
 
 const VERIFY_REASONS = new Set(['unauthorized', 'forbidden', 'rate_limited', 'server_error', 'network', 'timeout', 'bad_response', 'unavailable']);
@@ -346,15 +346,7 @@ export async function replaceCredential(input, {
       if (meta.runtime !== current.runtime) return fail('CREDENTIAL_RUNTIME_MISMATCH', 'Credential belongs to a different runtime');
       const next = { ...meta, last4: secret.length < 20 ? null : secret.slice(-4), rev: randomBytes(8).toString('hex') };
       return writeVerifiedDirectory(root, credentials, next, secret, temp => {
-        const dir = credentialDirectory(root, id);
-        const backup = dir + '.bak';
-        fs.renameSync(dir, backup);
-        try {
-          fs.renameSync(temp, dir);
-        } catch (error) {
-          fs.renameSync(backup, dir);
-          throw error;
-        }
+        const backup = commitReplace(root, id, temp);
         try {
           removeStoreEntry(root, backup);
         } catch {
