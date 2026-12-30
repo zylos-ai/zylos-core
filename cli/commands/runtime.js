@@ -22,7 +22,7 @@ import { promisify } from 'node:util';
 import { readZylosConfigOrThrow, readZylosConfigStrict, readSessionMode, updateZylosConfigLocked, ZYLOS_DIR } from '../lib/config.js';
 import { getRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from '../lib/runtime/index.js';
 import { assertNoUpgrade, upgradeErrorDetails, restartRejectedByUpgrade, SAVED_DURING_UPGRADE, UPDATED_DURING_UPGRADE } from '../lib/upgrade-block.js';
-import { observeRuntimeGroups, requestConfigRestart, restartObservedGroups } from '../lib/config-restart.js';
+import { configRestartMessage, observeRuntimeGroups, requestConfigRestart, restartAfterConfigSave, restartObservedGroups } from '../lib/config-restart.js';
 import { instructionPaths, isSplitInstructionsActive, buildInstructionFile, refreshSplitInstructions } from '../lib/runtime/instruction-builder.js';
 import { legacyUserInstructionPath } from '../lib/runtime/shared/instruction-paths.js';
 import { syncRuntimeHooks } from '../lib/sync-runtime-hooks.js';
@@ -68,7 +68,10 @@ export async function runtimeCommand(args, { execute = executeRuntimeSwitch, upg
         console.log(data.result === 'saved' ? `Baseline saved: ${data.previousBaseline} -> ${data.baseline}` : `Already on ${data.baseline} runtime.`);
         if (data.sessionMode === null) console.log('Sessions started after the first mode switch will use this baseline.');
       }
-      for (const group of data.groups) console.log(`  ${group.sessionGroup}: ${group.restart?.status ?? group.status}${group.restart?.reason ? ` (${group.restart.reason})` : ''}`);
+      for (const group of data.groups) {
+        if (!upgrading && data.result === 'saved' && group.restart) console.log(`  ${group.sessionGroup}: ${configRestartMessage(group.restart)}`);
+        else console.log(`  ${group.sessionGroup}: ${group.restart?.status ?? group.status}${group.restart?.reason ? ` (${group.restart.reason})` : ''}`);
+      }
       if (!data.groupsComplete) console.error('Group observation incomplete:', data.observationErrors.map(error => `${error.source}: ${error.message}`).join('; '));
       for (const warning of data.warnings ?? []) console.error(`Warning [${warning.code}]: ${warning.message}`);
     }
@@ -119,6 +122,7 @@ export function parseRuntimeFlags(flags) {
     hasApiKey: apiKeyIdx >= 0 || apiKeyStdin,
     hasSetupToken: setupTokenIdx >= 0 || setupTokenStdin,
     hasBaseUrl: baseUrlIdx >= 0,
+    noWait: flags.includes('--no-wait'),
     noValidate: flags.includes('--no-validate'),
     yes: flags.includes('--yes'),
   };
@@ -126,7 +130,7 @@ export function parseRuntimeFlags(flags) {
 
 export function validateRuntimeFlags(rt, parsed) {
   const valueFlags = new Set(['--save-apikey', '--save-setup-token', '--save-base-url']);
-  const switches = new Set(['--json', '--no-validate', '--yes', '--save-apikey-stdin', '--save-setup-token-stdin']);
+  const switches = new Set(['--json', '--no-wait', '--no-validate', '--yes', '--save-apikey-stdin', '--save-setup-token-stdin']);
   const seen = new Set();
   for (let index = 0; index < (parsed.flags || []).length; index++) {
     const flag = parsed.flags[index];
@@ -203,7 +207,7 @@ export async function runtimeHooksReady(target) {
 export async function executeRuntimeSwitch(target, flags, { read = readZylosConfigStrict, mode = readSessionMode,
   runtimeFor = getRuntime, prepareCli, credentials = applyCredentials, baseUrl = applyBaseUrl,
   hooksReady = runtimeHooksReady, write = updateZylosConfigLocked, observe = observeRuntimeGroups,
-  restart = requestConfigRestart, stdin = process.stdin, guard = assertNoUpgrade,
+  restart = requestConfigRestart, restartOptions = {}, stdin = process.stdin, guard = assertNoUpgrade,
 } = {}) {
   const credentialsSaved = [], warnings = [];
   // A failure after a save keeps the warnings collected so far (for example a
@@ -237,9 +241,9 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
   let previousBaseline = config.runtime ?? DEFAULT_RUNTIME;
   let baseline = previousBaseline, changed = false;
   let before, observedMode;
-  const observeFor = async (runtime, sessionMode) => {
+  const observeFor = async (runtime, sessionMode, afterSave = false) => {
     if (sessionMode === null) return { groups: [], groupsComplete: true, observationErrors: [] };
-    try { return await observe(runtime, sessionMode); }
+    try { return await observe(runtime, sessionMode, { afterSave }); }
     catch (error) { return { groups: [], groupsComplete: false, observationErrors: [{ source: 'session', sessionGroup: null, code: 'READ_FAILED', message: error.message }] }; }
   };
   const fullPath = previousBaseline !== target || parsed.hasApiKey || parsed.hasSetupToken || parsed.hasBaseUrl;
@@ -346,10 +350,12 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
   try { sessionMode = fullPath ? config.session_mode ?? null : mode().mode;
     if (![null, 'single', 'multi'].includes(sessionMode)) sessionMode = 'unreadable'; }
   catch { sessionMode = 'unreadable'; }
-  const observed = before ?? await observeFor(baseline, sessionMode);
-  if (changed && previousBaseline !== baseline && before) {
-    await restartObservedGroups(observed, {
-      restart, modeChanged: sessionMode !== observedMode, skipStartingRuntime: baseline,
+  const observedAt = (restartOptions.now ?? Date.now)();
+  const switched = changed && previousBaseline !== baseline;
+  const observed = await observeFor(baseline, sessionMode, switched);
+  if (switched && before) {
+    await restartAfterConfigSave(observed, sessionMode, {
+      ...restartOptions, restart, observedAt, noWait: parsed.noWait, mode, modeChanged: sessionMode !== observedMode,
     });
     if (restartRejectedByUpgrade(observed)) {
       return fail('UPGRADE_IN_PROGRESS', SAVED_DURING_UPGRADE, { persisted: [...credentialsSaved, 'runtime'] });
@@ -364,7 +370,7 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
       // The helper writes restart outcomes to the same rows returned in observed.groups.
       const repair = { groups: candidates };
-      await restartObservedGroups(repair, { restart, skipStartingRuntime: baseline });
+      await restartObservedGroups(repair, { restart });
       if (restartRejectedByUpgrade(repair)) {
         return fail('UPGRADE_IN_PROGRESS', 'Core upgrade is in progress. Some sessions may not have restarted. Retry after the upgrade finishes.');
       }
@@ -478,6 +484,10 @@ ${authenticationOptions.join('\n')}
 
 Credential input from stdin:
   Supply one value by pipe or file, up to 64 KiB including surrounding whitespace.
+
+Restart checks:
+  By default, the CLI waits for starting sessions to become ready before requesting a restart.
+  --no-wait returns pending restart checks to programmatic callers such as Dashboard.
 
 Validation:
   --no-validate skips only the switch-time auth probe. Use it for prepared,

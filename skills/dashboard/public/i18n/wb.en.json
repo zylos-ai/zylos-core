@@ -359,6 +359,7 @@
   "wb.settings.cannotList": "Cannot list the groups that will be interrupted",
   "wb.settings.interruptFollowers": "Switching interrupts {count} running groups that follow the default:",
   "wb.settings.restartModelFollowers": "{count} running groups that use this default model will restart immediately:",
+  "wb.settings.savedRestartWaiting": "{count} sessions are pending a check and will restart automatically if needed.",
   "wb.settings.savedRestartFailed": "{group}: immediate restart was unsuccessful ({reason}).",
   "wb.settings.savedRestartUnknown": "{group}: immediate restart could not be verified ({reason}).",
   "wb.settings.runtimeConfirmationRequired": "The default engine was not saved. Save again to check which sessions will restart.",
