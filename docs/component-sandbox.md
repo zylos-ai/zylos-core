@@ -237,7 +237,7 @@ zylos component exec lark -- lark-cli drive +download --file-token <token> --out
 - **Direct component commands**: Core generates an entry in its bin directory for valid commands declared by installed components in either mode. The entry checks the committed declarations before dispatch. If several components declare the name, the entry refuses to run and prints an explicit exec template for each provider without copying the arguments. Use `zylos component exec <name> -- <command>` to select a provider.
 - **Bridge**: the service sandbox listens on its own `exec.sock` (0600, no cross-component access; from #2043). Commands from `zylos component exec` run in the shared directory; C4 sends (`send.js`) use the same socket and run in the component directory, `/zylos/component`.
 
-### Scheduled tasks
+### 3.8 Scheduled tasks
 
 Components can declare periodic jobs in `SKILL.md`. Each schedule names a
 current component `bin` entry, with optional fixed arguments and timeout.
@@ -525,7 +525,7 @@ Each item gives: the problem, the impact, possible approaches and their costs, a
 **Problem**: the agent and components run under the same system account, so the agent can read component code and run it directly on the host without exec (by forgetting, or by being manipulated). The component itself can cause this: its own documentation can tell the agent to run one of its scripts by path. Code run this way has the agent's access, so for that run the sandbox does not apply.
 
 A hand-written scheduler task that calls a component script directly has the
-same access as a direct call by the agent. See [scheduled tasks](#scheduled-tasks)
+same access as a direct call by the agent. See [scheduled tasks](#38-scheduled-tasks)
 for the switch check.
 
 **Possible approaches**:

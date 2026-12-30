@@ -9,9 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- Switching a component to Sandbox now pauses existing scheduled script tasks that run that component's code directly on the host. The switch preview in the CLI and Dashboard lists them before you approve. They stay paused, including after switching back to Host, until you resume or replace them. While one of them is running, the switch is refused; retry after it finishes. [#2270](https://github.com/zylos-ai/zylos-core/issues/2270)
+
 - Component sandbox extra mounts can no longer include `~/zylos/.env`, runtime engine login directories, or a directory that contains one of them. After upgrading, components with such a mount fail to start and notify the owner. Remove the mount in Dashboard sandbox settings, save, and restart the component. If a component previously had such a mount, rotate the affected credentials.
 
 - Dashboard upgrades build a new index once, taking about two seconds per million events in testing. The database file grew by about 10% in testing.
+
+### Added
+
+- Components can declare periodic jobs under `schedules:` in `SKILL.md`. Core creates, updates and removes the scheduled tasks with the component's install, upgrade and uninstall, and each run follows the component's current mode: on the host in Host mode, inside its service in Sandbox mode. Install, upgrade and Sandbox switch previews list them. A failed run is recorded in the task history with its reason and does not wake the agent. See the component sandbox design (`docs/component-sandbox.md`, section 3.8). [#2270](https://github.com/zylos-ai/zylos-core/issues/2270)
 
 ### Changed
 
