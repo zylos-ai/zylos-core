@@ -392,7 +392,10 @@ export function renderOverview(root, row, data = {}, { document = root.ownerDocu
   cfg.append(element(document, 'b', configText(row, level, t)));
   if (status === 'pending') {
     const desired = row.desired;
-    cfg.append(element(document, 'span', t('wb.pending') + ' · ' + [runtimeName(desired?.runtime), desired?.model, visibleEffort(desired?.effort)].filter(Boolean).join(' · '), 'wb-config-pending wb-txt-warn'),
+    // Name the credential when it is part of what changes, so a pending line with the same model still says why.
+    const credential = row.launchConfig && desired && credentialDiffers(row.launchConfig, desired)
+      ? desired.credential === 'builtin' ? t('wb.cred.builtin') : desired.credentialName || desired.credential : null;
+    cfg.append(element(document, 'span', t('wb.pending') + ' · ' + [runtimeName(desired?.runtime), desired?.model, visibleEffort(desired?.effort), credential].filter(Boolean).join(' · '), 'wb-config-pending wb-txt-warn'),
       element(document, 'span', t('wb.config.running') + ' · ' + modelCell(row, t), 'wb-sub'));
   } else if (status === 'mismatch') {
     cfg.append(element(document, 'span', mismatchText(row.runtimeInfo, t), 'wb-config-mismatch wb-txt-warn'));
