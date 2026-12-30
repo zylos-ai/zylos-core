@@ -14,7 +14,6 @@ import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owne
 import { readZylosConfigOrThrow } from '../config.js';
 import { serviceEnvironmentSnapshot, serviceStartEnvironment, componentPm2Environment } from '../pm2.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
-import maintenance from '../upgrade-maintenance.cjs';
 import { commandDeclarations, commandEntryError, rebuildCommandEntries } from '../bin-entries.js';
 import { recordedSource, updateComponentRegistry } from '../components.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
@@ -26,7 +25,7 @@ import { componentProfilePath } from './policy.js';
 import { hashUpgradeProfile, readComponentProfile, validateComponentProfile, validateSandboxName } from './profile.js';
 import { ensurePrivateDirectory, readBootId, readProcStat, readSandboxRun, removeSandboxRun, verifySandboxRunIdentity } from './run-record.js';
 import { drainComponentRuns } from './upgrade-drain.js';
-import { reconcilePublicWebRoutes } from './profile-control.js';
+import { componentServiceMode, reconcilePublicWebRoutes } from './profile-control.js';
 
 const exec = promisify(execFile);
 const active = new Set();
@@ -118,16 +117,8 @@ export async function findService(root, service, name, runPm2 = (root, ...args) 
   const matches = JSON.parse(stdout).filter(row => row.name === service);
   if (!matches.length) return;
   const [match] = matches;
-  const args = Array.isArray(match.pm2_env?.args) ? match.pm2_env.args : [];
-  const runnerIndex = args[0] === '--disable-sigusr1' ? 1 : 0;
-  const script = args[runnerIndex];
-  const usesRunner = typeof script === 'string' && script.endsWith('/cli/lib/sandbox/runner.js');
-  const isSandbox = maintenance.sandboxRunnerComponent(args, root) === name;
-  const directory = path.join(root, '.claude/skills', name);
-  const executable = match.pm2_env?.pm_exec_path;
-  const isHost = !usesRunner && (match.pm2_env?.ZYLOS_COMPONENT === name ||
-    (typeof executable === 'string' && path.isAbsolute(executable) && path.resolve(executable).startsWith(directory + path.sep)));
-  if (matches.length !== 1 || !(sandbox && isSandbox || host && isHost)) {
+  const mode = componentServiceMode(root, name, match);
+  if (matches.length !== 1 || !(sandbox && mode === 'sandbox' || host && mode === 'host')) {
     throw new Error('PM2 service name belongs to another process: ' + service);
   }
   return match;

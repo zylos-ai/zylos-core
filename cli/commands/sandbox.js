@@ -161,6 +161,12 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
       }
       result = await approveSandboxUpgrade(root, name, value, decline);
     } else throw new Error(usage);
+    if ((action === 'enable' || action === 'disable') && result.status === 200 &&
+        !result.commandEntryError && result.alreadyInMode) {
+      result.reply = result.profile.enabled
+        ? 'Component is already running in the sandbox. It was not restarted.'
+        : 'Component is already running on Host. It was not restarted.';
+    }
     console.log(JSON.stringify(result, null, 2));
     if (result.commandEntryError || ![200, 202, 'idle', 'switched', 'restart_pending'].includes(result.status ?? result.gateway?.status ?? 200)) process.exitCode = 1;
   } catch (error) {

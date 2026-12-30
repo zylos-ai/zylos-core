@@ -47,7 +47,7 @@ for (const kind of ['question', 'control']) {
       if (state === 'old') {
         // Version 25 introduced these three tables; removing them reconstructs
         // the pre-answer layout while retaining the earlier question table.
-        f.db.exec('DROP TABLE chat_answers; DROP TABLE chat_answer_deliveries; DROP TABLE chat_question_controls; DELETE FROM schema_migrations WHERE version>24');
+        f.db.exec('DROP TABLE chat_answers; DROP TABLE chat_answer_deliveries; DROP TABLE chat_question_controls; DROP INDEX idx_events_group_run_type_agent; DELETE FROM schema_migrations WHERE version>24');
       } else if (state === 'newer') {
         f.db.prepare('INSERT INTO schema_migrations(version) VALUES(?)').run(TARGET_SCHEMA_VERSION + 1);
       } else f.db.exec('DROP INDEX idx_chat_answers_group');

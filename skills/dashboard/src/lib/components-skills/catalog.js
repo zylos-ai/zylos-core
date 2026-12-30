@@ -70,13 +70,17 @@ export function componentSource(record) {
   return { kind: 'github', repo: text(source.repo) || text(record?.repo) || null };
 }
 
-function serviceStatus(frontmatter, serviceName, processes) {
-  const proc = processes.find(item => item?.name === serviceName);
-  if (proc) {
-    const status = proc.pm2_env?.status;
-    return { status: status === 'online' ? 'online' : 'stopped' };
+export function hasServiceStatus(service) {
+  return Boolean(text(service?.status));
+}
+
+function serviceStatus(frontmatter, serviceName, processes, liveService) {
+  if (liveService?.name === serviceName && hasServiceStatus(liveService)) {
+    return liveService.status === 'online' ? 'online' : 'stopped';
   }
-  return { status: isObject(frontmatter?.lifecycle?.service) ? 'stopped' : 'none' };
+  const proc = processes.find(item => item?.name === serviceName);
+  if (proc) return proc.pm2_env?.status === 'online' ? 'online' : 'stopped';
+  return isObject(frontmatter?.lifecycle?.service) ? 'stopped' : 'none';
 }
 
 function parsed(parseSkillMd, dir) {
@@ -102,14 +106,14 @@ async function mapLimit(items, limit, work) {
 
 /**
  * Installed components with their service state, update information and local change count, plus PM2 services and
- * component data directories nobody owns. `localChanges(name)` resolves to a count of modified + deleted files, or
- * null when unknown.
+ * component data directories nobody owns. `readInfo(name)` returns the local change count and any service observation
+ * for that component.
  */
-export async function componentCatalog({ zylosDir, parseSkillMd, processes, localChanges, updateResult,
+export async function componentCatalog({ zylosDir, parseSkillMd, processes, readInfo, updateResult,
   components = readComponents(zylosDir) }) {
   const updates = isObject(updateResult?.components) ? updateResult.components : {};
   const names = Object.keys(components).sort();
-  const changes = await mapLimit(names, 4, name => localChanges(name).catch(() => null));
+  const info = await mapLimit(names, 4, name => readInfo(name).catch(() => null));
   const services = new Set();
   const items = names.map((name, index) => {
     const record = components[name];
@@ -119,7 +123,7 @@ export async function componentCatalog({ zylosDir, parseSkillMd, processes, loca
     services.add(serviceName);
     const version = text(record?.version) || null;
     const update = componentUpdate(version, updates[name]);
-    const service = serviceStatus(frontmatter, serviceName, processes);
+    const status = serviceStatus(frontmatter, serviceName, processes, info[index]?.service);
     return {
       name,
       summary: firstSentence(frontmatter.description),
@@ -127,8 +131,8 @@ export async function componentCatalog({ zylosDir, parseSkillMd, processes, loca
       latestVersion: update?.updateAvailable ? update.latest : null,
       updateAvailable: update?.updateAvailable ?? false,
       source: componentSource(record),
-      service: { name: service.status === 'none' ? null : serviceName, status: service.status },
-      localChanges: Number.isInteger(changes[index]) ? changes[index] : null,
+      service: { name: status === 'none' ? null : serviceName, status },
+      localChanges: info[index]?.localChanges ?? null,
     };
   });
   items.sort((a, b) => Number(b.updateAvailable) - Number(a.updateAvailable) || a.name.localeCompare(b.name));

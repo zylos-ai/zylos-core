@@ -85,7 +85,7 @@ test('setup keeps the legacy .env fallback and reports only the variable names',
   assert.doesNotMatch(result.stdout, /sample/);
 });
 
-test('setup updates an existing .env value and reports equal input without writing', t => {
+test('setup updates an existing .env value and skips equal and empty inputs', t => {
   const { root, run } = fixture(t, { configure: false });
   const file = path.join(root, '.env');
   fs.writeFileSync(file, 'EXAMPLE_VALUE=old-sample\nOTHER=keep\n');
@@ -93,13 +93,19 @@ test('setup updates an existing .env value and reports equal input without writi
   const updated = run(input);
   assert.equal(updated.status, 0, updated.stderr);
   assert.deepEqual(updated.output.env, { written: [], updated: ['EXAMPLE_VALUE'], unchanged: [] });
-  assert.equal(fs.readFileSync(file, 'utf8'), 'EXAMPLE_VALUE=new-sample\nOTHER=keep\n');
+  const expected = 'EXAMPLE_VALUE=new-sample\nOTHER=keep\n';
+  assert.equal(fs.readFileSync(file, 'utf8'), expected);
   assert.doesNotMatch(updated.stdout, /old-sample|new-sample/);
 
   const unchanged = run(input);
   assert.equal(unchanged.status, 0, unchanged.stderr);
   assert.deepEqual(unchanged.output.env, { written: [], updated: [], unchanged: ['EXAMPLE_VALUE'] });
   assert.doesNotMatch(unchanged.stdout, /old-sample|new-sample/);
+
+  const empty = run(JSON.stringify({ EXAMPLE_VALUE: '' }));
+  assert.equal(empty.status, 0, empty.stderr);
+  assert.deepEqual(empty.output.env, { written: [], updated: [], unchanged: ['EXAMPLE_VALUE'] });
+  assert.equal(fs.readFileSync(file, 'utf8'), expected);
 });
 
 test('an unrepresentable .env value fails setup while post-install still runs', t => {

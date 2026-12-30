@@ -30,6 +30,16 @@ Existing databases are **not converted during startup**. During hourly maintenan
 
 The automatic conversion is transactional at SQLite's file-rewrite boundary: a failed `VACUUM` leaves the original database usable, and maintenance logs the error. The attempt date is retained even on failure, so it retries on a later Sunday rather than every hourly tick in the same process. Keep normal database backups; for a planned manual conversion, take the backup below first.
 
+## SQLite Query Planner Statistics
+
+Dashboard checks planner statistics once in background startup and again after each hourly retention pass. Startup and hourly maintenance share one run slot. SQLite selects tables for refresh based on missing index statistics or a large change in estimated row count, roughly a factor of ten. Dashboard uses the same checks every hour.
+
+Dashboard runs a full `ANALYZE` one index at a time and yields to the event loop between steps. Tables without indexes, tables whose indexes are all partial, and `WITHOUT ROWID` tables are analyzed in a single table-wide step. Analyzing a partial index alone does not record the table's row count, so SQLite would keep selecting that table. For a `WITHOUT ROWID` table, the primary key statistics are stored under the table name, so analyzing its primary key as a separate index can leave duplicate entries. A full scan avoids distorted statistics from capping the number of rows sampled with `analysis_limit`. Each step can still hold the write lock and block the Dashboard while SQLite runs it. The existing `PRAGMA optimize` after the one-time Sunday database rewrite can also block independently.
+
+After a failed step, the same Dashboard process resumes the unfinished work on the next check. Progress is held in memory. If Dashboard restarts midway, some indexes may retain old statistics until SQLite selects the table again. Committed statistics persist in the database across restarts.
+
+SQLite can repeatedly select an empty table that has only partial indexes. Dashboard compares the stored statistics before and after analyzing each table, so it only retires the read workers if statistics changed or Sunday conversion succeeded. Each worker finishes its current request before retiring. The next queued read opens a connection with the updated statistics.
+
 ## WAL Checkpoint
 
 When the bundled SQLite is 3.51.3 or newer, every Dashboard write connection sets `wal_autocheckpoint=0` and `journal_size_limit` to 64 MiB. A worker thread runs `PRAGMA wal_checkpoint(PASSIVE)` on its own connection every 5 seconds, so in normal operation commits do not run checkpoints and their fsyncs. PASSIVE never waits for readers or writers. Hourly retention also requests its checkpoints through the worker. Three cases still checkpoint on the main thread: while one of the fallback conditions below holds, a commit on the main connection can run an automatic checkpoint; the one-time Sunday `auto_vacuum` conversion runs `wal_checkpoint(TRUNCATE)` after its `VACUUM`; and at shutdown, closing the database can checkpoint the WAL when no other connection has it open. With an older SQLite the worker stays off and write connections keep SQLite's default threshold of 1000 frames.

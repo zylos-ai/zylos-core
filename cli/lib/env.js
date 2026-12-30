@@ -131,7 +131,7 @@ function replaceEnvFile(file, content) {
 
 /**
  * Append new entries to the component section and replace changed entries in
- * place. Leave equal values and unrelated content as they are.
+ * place. Skip empty values and preserve equal values and unrelated content.
  *
  * @param {Map<string, string> | Record<string, string>} entries - Explicit configuration values
  * @param {string} componentName - Used as section comment header
@@ -155,10 +155,16 @@ export function writeEnvEntries(entries, componentName) {
   const unchanged = [];
 
   for (const [key, value] of pairs) {
+    if (/[\x00-\x1f\x7f-\x9f]/.test(value)) {
+      invalid.push(key);
+      continue;
+    }
     const cleanValue = value.trim();
-    const encoded = /[\x00-\x1f\x7f-\x9f]/.test(value)
-      ? null
-      : (cleanValue === '' ? "''" : credentialEnvValue(cleanValue));
+    if (cleanValue === '') {
+      unchanged.push(key);
+      continue;
+    }
+    const encoded = credentialEnvValue(cleanValue);
     if (encoded === null) {
       invalid.push(key);
     } else if (!expected.has(key)) {

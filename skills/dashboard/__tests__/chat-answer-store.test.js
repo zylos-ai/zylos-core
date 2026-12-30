@@ -105,6 +105,7 @@ test('answer schema upgrades the prior draft layout without changing questions, 
     INSERT INTO group_display_names(session_group,display_name,source) VALUES('dashboard:mine','Human title','human');
     CREATE TABLE user_answer_notes(note TEXT); INSERT INTO user_answer_notes VALUES('retained');
     DROP TABLE chat_answer_deliveries; DROP TABLE chat_answers; DROP TABLE chat_question_controls;
+    DROP INDEX idx_events_group_run_type_agent;
     DELETE FROM schema_migrations WHERE version>=25;`);
   const before = f.store.db.prepare('SELECT * FROM chat_questions WHERE c4_id=?').get(q.id);
   assert.equal(owner.inspectSchema(f.store.db).currentVersion, 24);

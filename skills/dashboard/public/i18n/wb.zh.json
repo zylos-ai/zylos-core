@@ -1669,6 +1669,7 @@
   "wb.cs.view.components": "已安装组件",
   "wb.cs.view.skills": "已有技能",
   "wb.cs.loading": "正在读取…",
+  "wb.cs.refreshFailed": "状态刷新失败，显示的可能不是最新状态。",
   "wb.cs.none": "无",
   "wb.cs.back": "返回组件列表",
   "wb.cs.todayAt": "今天 {time}",

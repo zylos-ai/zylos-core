@@ -2,10 +2,12 @@ import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
 import { configureWalWriter } from './wal-settings.js';
 import path from 'node:path';
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import { INVALIDATE_USAGE_SERIES, SUMMARY_GROUP, SUMMARY_HOUR, SUMMARY_TOOL, SUMMARY_TYPES } from './runtime-event-summary.js';
 import { inspectDatabase, migrateDatabase } from './schema.js';
+import { EVENT_AGENT_ID } from './runtime-event-agent.js';
 import { loadCoreModule } from './core-modules.js';
 
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
@@ -30,7 +32,15 @@ async function deleteRetentionBatches(statement, params, signal, afterDeletion) 
   return { changes };
 }
 
+function quoteIdentifier(name) {
+  return '"' + name.replaceAll('"', '""') + '"';
+}
+
 export class Store {
+  #pendingStatSteps = [];
+  // Keep the original rows until the final step, even across an hourly retry.
+  #statRowsBeforeTable;
+
   constructor(dbPath, schemaOptions) {
     const readonly = schemaOptions?.readonly === true;
     // History attribution and transcript discovery stay warm between imports.
@@ -593,8 +603,8 @@ export class Store {
       if (value === null) clauses.push(`${column} IS NULL`);
       else { clauses.push(`${column} = @${column}`); params[column] = value; }
     }
-    if (agentScope === 'main') clauses.push("COALESCE(json_extract(metadata, '$.agent_id'), '') = ''");
-    if (agentScope === 'child') clauses.push("COALESCE(json_extract(metadata, '$.agent_id'), '') != ''");
+    if (agentScope === 'main') clauses.push(`${EVENT_AGENT_ID} = ''`);
+    if (agentScope === 'child') clauses.push(`${EVENT_AGENT_ID} != ''`);
     if (Number.isSafeInteger(afterSeq) && afterSeq >= 0) {
       clauses.push('event_seq > @afterSeq'); params.afterSeq = afterSeq;
     }
@@ -606,7 +616,7 @@ export class Store {
     // a noisy sibling must not evict another child's most recent own tool.
     const selection = latestPerAgent && agentScope === 'child'
       ? `event_seq IN (SELECT event_seq FROM (
-          SELECT event_seq, ROW_NUMBER() OVER (PARTITION BY json_extract(metadata, '$.agent_id')
+          SELECT event_seq, ROW_NUMBER() OVER (PARTITION BY ${EVENT_AGENT_ID}
             ORDER BY julianday(timestamp) DESC, event_seq DESC) AS agent_rank
           FROM runtime_events WHERE ${clauses.join(' AND ')}
         ) WHERE agent_rank = 1)`
@@ -765,6 +775,80 @@ export class Store {
     } catch {
       return 0;
     }
+  }
+
+  #planStatSteps() {
+    const tableInfo = this.db.prepare(`
+      SELECT tables.wr FROM main.sqlite_schema AS schema
+      JOIN pragma_table_list AS tables ON tables.schema = 'main' AND tables.name = schema.name
+      WHERE schema.type = 'table' AND schema.name = ?
+    `);
+    const indexList = this.db.prepare("SELECT name, partial FROM pragma_index_list(?, 'main')");
+    const steps = [];
+    for (const { optimize } of this.db.pragma('main.optimize(0x10003)')) {
+      const identifier = /^ANALYZE "main"\."((?:[^"]|"")*)"$/.exec(optimize)?.[1];
+      const table = identifier?.replaceAll('""', '"');
+      const info = table === undefined ? undefined : tableInfo.get(table);
+      if (!info) {
+        process.stderr.write('[db.stats] Skipped an unrecognized table from SQLite optimize\n');
+        continue;
+      }
+      const indexes = info.wr ? [] : indexList.all(table);
+      if (indexes.every(index => index.partial === 1)) steps.push({ table, target: table });
+      else for (const { name } of indexes) steps.push({ table, target: name });
+    }
+    return steps;
+  }
+
+  #readPlannerStats(table) {
+    const stat1 = this.db.prepare("SELECT 1 FROM main.sqlite_schema WHERE name = 'sqlite_stat1' AND type = 'table'");
+    if (!stat1.get()) return [];
+    return this.db.prepare('SELECT tbl, idx, stat FROM main.sqlite_stat1 WHERE tbl = ? ORDER BY idx, stat').all(table);
+  }
+
+  async refreshPlannerStats({ signal } = {}) {
+    const startedAt = performance.now();
+    const analyzed = new Map();
+    let error;
+    const runPending = async () => {
+      while (this.#pendingStatSteps.length && !signal?.aborted) {
+        const { table, target } = this.#pendingStatSteps[0];
+        this.#statRowsBeforeTable ??= this.#readPlannerStats(table);
+        const stepStartedAt = performance.now();
+        this.db.exec(`ANALYZE "main".${quoteIdentifier(target)}`);
+        const ms = performance.now() - stepStartedAt;
+        this.#pendingStatSteps.shift();
+        const entry = analyzed.get(table) ?? { table, steps: 0, ms: 0, maxStepMs: 0, changed: false };
+        entry.steps++;
+        entry.ms += ms;
+        entry.maxStepMs = Math.max(entry.maxStepMs, ms);
+        analyzed.set(table, entry);
+        if (this.#pendingStatSteps[0]?.table !== table) {
+          const before = this.#statRowsBeforeTable;
+          this.#statRowsBeforeTable = undefined;
+          const after = this.#readPlannerStats(table);
+          entry.changed ||= !isDeepStrictEqual(before, after);
+        }
+        await yieldToEventLoop();
+      }
+    };
+    try {
+      if (this.#pendingStatSteps.length) await runPending();
+      if (!signal?.aborted) {
+        this.#pendingStatSteps = this.#planStatSteps();
+        await runPending();
+      }
+    } catch (cause) {
+      error = cause;
+    }
+    const tables = [...analyzed.values()];
+    const changed = tables.some(entry => entry.changed);
+    if (changed || error) {
+      const maxStepMs = tables.reduce((max, entry) => Math.max(max, entry.maxStepMs), 0);
+      const status = error ? `Refresh failed: ${error.message}` : 'Refreshed planner statistics';
+      process.stderr.write(`[db.stats] ${status} (${(performance.now() - startedAt).toFixed(1)}ms total, longest step ${maxStepMs.toFixed(1)}ms)\n`);
+    }
+    return { changed, analyzed: tables, pending: this.#pendingStatSteps.length, error };
   }
 
   vacuum() {
