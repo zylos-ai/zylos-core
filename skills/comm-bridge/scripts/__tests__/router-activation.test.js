@@ -153,3 +153,99 @@ test('activation rechecks the credential after claiming a launch', async t => {
     }
   }
 });
+
+test('Origin alerts on the fifth settled launch failure and resets on router-owned READY', async t => {
+  for (const failure of ['launch_error', 'timeout']) {
+    await t.test(failure, async t => {
+      const f = routerFixture(t);
+      f.add('system');
+      let failing = true;
+      const launch = f.deps.session.launch;
+      f.deps.session.launch = async input => {
+        if (!failing) return launch(input);
+        f.calls.push(['launch', input]);
+        if (failure === 'launch_error') {
+          throw Object.assign(Error('credential unavailable'), { code: 'CREDENTIAL_UNAVAILABLE' });
+        }
+        f.put('origin', { ready: false, runId: input.runId });
+      };
+      const notices = () => f.calls.filter(([kind, event]) => kind === 'alert' && event === 'continuation_start_failed');
+      const after = async ms => { f.advance(ms); await f.rounds(3); };
+      const failOnce = async () => {
+        const launches = calls(f, 'launch').length;
+        await after(60000);
+        assert.equal(calls(f, 'launch').length, launches + 1);
+        if (failure === 'timeout') {
+          assert.equal(f.scene.get('origin').ready, false);
+          const stops = calls(f, 'stop').length;
+          await after(1000);
+          assert.equal(calls(f, 'stop').length, stops + 1);
+        }
+        assert.equal(f.scene.has('origin'), false);
+      };
+
+      await f.create().initialize();
+      await f.rounds(3);
+      for (let streak = 0; streak < 2; streak++) {
+        for (let count = 1; count <= 5; count++) {
+          await failOnce();
+          assert.equal(notices().length, streak + Number(count === 5));
+        }
+        const [, , notice] = notices().at(-1);
+        assert.equal(notice.sessionGroup, 'origin');
+        assert.equal(notice.failures, 5);
+        assert.equal(notice.reason.kind, failure);
+        if (failure === 'launch_error') assert.equal(notice.reason.code, 'CREDENTIAL_UNAVAILABLE');
+        if (streak === 0) {
+          await failOnce();
+          assert.equal(notices().length, 1, 'continued failures are limited within the same alert window');
+          failing = false;
+          await after(60000);
+          const live = f.scene.get('origin');
+          assert.equal(live?.ready, true);
+          assert.equal(live.runId, calls(f, 'launch').at(-1)[1].runId);
+          await after(1800001);
+          f.scene.delete('origin');
+          f.db.recordRunEnd('origin', { runId: live.runId, reason: 'unexpected' });
+          f.add('system');
+          failing = true;
+          await f.rounds(3);
+        }
+      }
+    });
+  }
+});
+
+test('ordinary inbound launch failures trigger delivery backoff without a restart alert', async t => {
+  const f = routerFixture(t, { poolSize: 1 });
+  const group = 'a';
+  f.put('origin');
+  const row = f.add(group);
+  f.deps.session.launch = async input => {
+    f.calls.push(['launch', input]);
+    throw Object.assign(Error('injected launch failure'), { code: 'START_FAILED' });
+  };
+  const alerts = event => calls(f, 'alert').filter(([, name]) => name === event);
+  const runIds = new Set();
+
+  await f.create().initialize();
+  for (const [index, delay] of [0, 60000, 300000, 1500000, 3600000].entries()) {
+    f.advance(delay);
+    await f.rounds(3);
+    const launches = calls(f, 'launch');
+    assert.equal(launches.length, index + 1);
+    const [, input] = launches.at(-1);
+    assert.equal(input.sessionGroup, group);
+    assert.equal(runIds.has(input.runId), false);
+    runIds.add(input.runId);
+    assert.equal(f.row(row.id).status, 'pending');
+    assert.equal(f.router.state.activations.has(group), false);
+    assert.equal(alerts('continuation_start_failed').length, 0);
+    assert.equal(alerts('delivery_backoff').length, Number(index >= 1));
+  }
+
+  const [, , notice] = alerts('delivery_backoff')[0];
+  assert.equal(notice.sessionGroup, group);
+  assert.equal(notice.failures, 2);
+  assert.equal(notice.reason.code, 'START_FAILED');
+});
