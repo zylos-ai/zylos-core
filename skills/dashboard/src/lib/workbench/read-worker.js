@@ -32,7 +32,13 @@ if (lane === 'realtime') {
 parentPort.on('message', async ({ id, operation, options }) => {
   let result;
   try {
-    result = { value: await operations[operation](options) };
+    const value = await operations[operation](options);
+    if (operation === 'snapshot') {
+      const { counts, ...snapshot } = value;
+      result = { value: snapshot, counts };
+    } else {
+      result = { value };
+    }
   } catch (error) {
     result = error?.code === 'invalid_range' ? { invalidRange: true } : { unavailable: true };
   }

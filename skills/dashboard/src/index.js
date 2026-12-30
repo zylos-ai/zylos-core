@@ -1091,6 +1091,7 @@ async function handleApi(req, res, pathname, url, history) {
         event_loop: eventLoopMonitor.snapshot(),
         threadpool: threadpoolWatchdog.snapshot(),
         checkpoint: checkpoints.snapshot(),
+        snapshot_events: workbenchReads.getSnapshotCounts(),
         source: stateEngine.getSourceHealth()
       } : {})
     });
