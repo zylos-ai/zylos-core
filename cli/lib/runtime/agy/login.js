@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { runtimeExecutable } from '../session-command.js';
+import { ZYLOS_DIR } from '../../config.js';
+import { env as runtimeEnv } from './models.js';
+import { launchEnvironment, runtimeExecutable } from '../session-command.js';
 import { credentialUnavailable } from '../../credentials/store.js';
 import { agyConfigurationPaths } from './hooks.js';
 
@@ -102,13 +104,13 @@ export const login = Object.freeze({
 });
 
 export async function accountIdentity(credential, {
-  accountContext, env = process.env, signal, execFile: run = execute,
+  accountContext, env, root = ZYLOS_DIR, signal, execFile: run = execute,
 } = {}) {
-  const childEnv = { ...(accountContext?.env ?? env), ...fileTokenEnv };
-  delete childEnv.GEMINI_API_KEY;
-  delete childEnv.GOOGLE_GEMINI_BASE_URL;
-  const dir = accountContext?.dir ?? credential.dir;
   try {
+    const childEnv = { ...(accountContext?.env ?? env ?? launchEnvironment(root, process.env, { runtimeEnv })), ...fileTokenEnv };
+    delete childEnv.GEMINI_API_KEY;
+    delete childEnv.GOOGLE_GEMINI_BASE_URL;
+    const dir = accountContext?.dir ?? credential.dir;
     const { stdout, stderr } = await run(runtimeExecutable('agy', childEnv), ['--gemini_dir', dir, 'login', '--status'], {
       env: childEnv, encoding: 'utf8', signal, timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024,
     });

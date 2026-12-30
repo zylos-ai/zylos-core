@@ -153,7 +153,7 @@ export function createLoginOperations({
     const { credentials, dir, replaceId, runtime, name, abort } = session;
     const deadline = now() + FINALIZE_BUDGET_MS;
     const timeout = schedule(() => abort.abort(), FINALIZE_BUDGET_MS);
-    const ctx = { signal: abort.signal };
+    const ctx = { signal: abort.signal, env: session.env };
     const checkBudget = () => {
       if (abort.signal.aborted || now() >= deadline) throw Object.assign(new Error(), { code: 'LOGIN_EXPIRED' });
     };
@@ -272,8 +272,9 @@ export function createLoginOperations({
         session.dir = path.join(credentialStoreRoot(root), '.login-' + session.dirDeadline + '-' + randomBytes(4).toString('hex'));
         fs.mkdirSync(session.dir, { mode: 0o700 });
       });
-      const env = launchEnvironment(root);
+      const env = launchEnvironment(root, process.env, { runtimeEnv: adapter.launch?.env });
       for (const key of credentials.envKeys) delete env[key];
+      session.env = env;
       const signal = session.abort.signal;
       const spawn = (command, args, options) => {
         const { handle, untrack } = spawnLogin(command, args, options, { root, dir: session.dir, signal, spawnProcess });

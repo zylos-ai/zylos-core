@@ -13,13 +13,13 @@ function contextMatches(accountContext, cwd) {
   }
 }
 
-export async function checkAccount(adapter, credential, { accountContext, cwd, signal } = {}) {
+export async function checkAccount(adapter, credential, { accountContext, cwd, root, signal } = {}) {
   const readAccount = adapter.credentials?.accountIdentity;
   if (!credential || credential.builtin || credential.kind !== 'login' || typeof readAccount !== 'function') return;
   const unverified = () => credentialUnavailable('account_unverified');
   if (!credential.meta.account || (cwd !== undefined && !contextMatches(accountContext, cwd))) throw unverified();
   let result;
-  try { result = await readAccount(credential, { accountContext, signal }); }
+  try { result = await readAccount(credential, { accountContext, root, signal }); }
   catch { throw unverified(); }
   if (!result?.ok) throw unverified();
   if (result.account !== credential.meta.account) throw credentialUnavailable('account_mismatch');

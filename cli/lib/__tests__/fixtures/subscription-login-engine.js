@@ -10,6 +10,7 @@ if (mode === 'success') {
   const reader = createInterface({ input: process.stdin });
   process.on('SIGTERM', () => {
     setTimeout(() => {
+      fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, 'last-write'), 'fixture');
       reader.close();
       process.exit(0);

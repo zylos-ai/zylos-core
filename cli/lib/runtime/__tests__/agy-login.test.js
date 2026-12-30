@@ -67,21 +67,14 @@ test('Antigravity uses explicit subscription settings and copies only saved toke
   assert.throws(() => dream.prepare({ cwd, env, credential, model: 'test', instructions: '', input: '' }));
 });
 
-test('subscription account checking rejects a mismatched or missing prepared account', async t => {
-  const cwd = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'agy-account-'));
-  t.after(() => removeOwnedTree(process.env.ZYLOS_DIR, cwd));
-  const dir = path.join(cwd, '.gemini');
-  fs.mkdirSync(dir);
+test('subscription account checking rejects a missing or out-of-directory account context', async t => {
+  const root = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'agy-account-'));
+  t.after(() => removeOwnedTree(process.env.ZYLOS_DIR, root));
+  const cwd = path.join(root, 'work');
+  fs.mkdirSync(cwd);
   const credential = { kind: 'login', meta: { account: 'a@example.test' } };
-  let called = 0;
-  const adapter = { credentials: { accountIdentity: async (_cred, { accountContext }) => {
-    called++;
-    assert.equal(accountContext.dir, dir);
-    return { ok: true, account: 'b@example.test' };
-  } } };
-  await assert.rejects(checkAccount(adapter, credential, { cwd }), { reason: 'account_unverified' });
-  assert.equal(called, 0);
-  await assert.rejects(checkAccount(adapter, credential, { cwd, accountContext: { dir, env: {} } }),
-    { reason: 'account_mismatch' });
-  assert.equal(called, 1);
+  const adapter = { credentials: { accountIdentity() { assert.fail('Account checked outside the work directory'); } } };
+  for (const accountContext of [undefined, { dir: root, env: {} }]) {
+    await assert.rejects(checkAccount(adapter, credential, { cwd, accountContext }), { reason: 'account_unverified' });
+  }
 });

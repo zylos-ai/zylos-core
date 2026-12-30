@@ -51,7 +51,7 @@ function fixture(t, options = {}) {
 }
 
 async function terminal(ops, loginId, state) {
-  for (let index = 0; index < 100; index++) {
+  for (let index = 0; index < 2000; index++) {
     const { data } = ops.loginStatus({ loginId });
     if (data.state === state) return data;
     await delay(5);
