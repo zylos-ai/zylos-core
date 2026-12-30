@@ -193,7 +193,7 @@ export function downloadCoreToTemp(version, branch) {
       removeOwnedTree(base, tempDir);
       return { success: false, error: branchResult.error };
     }
-    return { success: true, tempDir };
+    return { success: true, tempDir, commit: branchResult.commit ?? null };
   }
 
   const result = downloadArchive(REPO, version, tempDir);

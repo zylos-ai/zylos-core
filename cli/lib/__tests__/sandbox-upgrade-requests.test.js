@@ -825,3 +825,12 @@ test('a Sandbox upgrade refuses incompatible Core before npm and cleans staging'
   assert.equal(compatible.effects.installs, 1);
   assert.equal(compatible.effects.commits, 1);
 });
+
+test('sandbox upgrade rejects malformed staged frontmatter before installing or committing', async t => {
+  const { jobs, status, effects, live } = fixture(t, { after: 'description: [\n' });
+  jobs.request(name);
+  const rejected = await status('failed');
+  assert.equal(rejected.failure, 'SANDBOX_SOURCE_INVALID');
+  assert.deepEqual(effects, { installs: 0, commits: 0 });
+  assert.match(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8'), /version: 1.0.0/);
+});

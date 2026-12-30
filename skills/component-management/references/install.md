@@ -26,6 +26,8 @@ If `defaultMode` is `sandbox`, also preview the sandbox install:
 
 Offer the sandbox as the default choice and Host as the alternative. If `defaultMode` is `host`, offer Host only. The `install.reason` field gives the reason the sandbox is unavailable.
 
+If the Sandbox preview returns `SANDBOX_SOURCE_INVALID`, offer only the Host installation option.
+
 Show one approval card with the component name, version, source, installation mode, and permission choices for each mode offered. Show a third-party warning when `isThirdParty` is true. When `deliveredVia` is present, show its file path and the checksum status (**Verified** or **NOT VERIFIED**). Use each preview's `items` and default all selectable items to checked. Label Host Dashboard items with `hostDefault: true` as **Enabled by default** and lock them. Show Host items with `enforced: false` as unrestricted by the installer and omit checkboxes for them. Identify sensitive Dashboard actions and prominently flag a standalone wildcard `*` as access to all public domains. Include this sentence on the card.
 
 > After approval, the agent can also use these permissions through this component.
@@ -86,7 +88,7 @@ printf '%s' '{"API_KEY":"<value>"}' | zylos component setup <name> --json
 zylos component setup <name> --json < /dev/null
 ```
 
-Replace `<name>` with the component name. Use the first example to send a JSON object with the values collected in Step 3. Supply actual secrets through a secure input source. Use the second example when there are no values to pass. Core runs the hooks in the component's current mode and writes legacy configuration values when the component has no configure hook. Passing a value for a key that already exists in `.env` replaces it. Omitted keys keep their existing values. If configuration fails, Core still runs the post-install hook. Report either failure before continuing to the service step. Running setup again reruns the hooks.
+Replace `<name>` with the component name. Use the first example to send a JSON object with the values collected in Step 3. Supply actual secrets through a secure input source. Use the second example when there are no values to pass. Core runs the hooks in the component's current mode and writes legacy configuration values when the component has no configure hook. In this Core `.env` fallback, passing a nonempty value for an existing key replaces it. Core skips omitted keys and keys passed an empty or space-only value, preserving existing values and leaving missing keys unset. Values containing control characters still cause setup to report an error. If configuration fails, Core still runs the post-install hook. Report either failure before continuing to the service step. Running setup again reruns the hooks.
 
 ### Step 6: Start Service and Guide User
 

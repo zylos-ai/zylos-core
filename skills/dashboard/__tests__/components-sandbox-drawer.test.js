@@ -32,8 +32,9 @@ function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deni
   const posts = [];
   const dialogs = [];
   const reads = [];
+  const changed = [];
   const ui = createSandboxUi({
-    document, t,
+    document, t, processChanged: name => changed.push(name),
     call: async target => (target.startsWith('/api/sandbox/components/') ? (reads.push(target), readAnswer(await detailAnswer())) :
       { ok: true, status: 200, body: { items: target === '/api/sandbox/denied' ? deniedItems : [] } }),
     put: async (target, body) => {
@@ -64,7 +65,7 @@ function drawer(detail, { saveAnswer, t = key => key, allowDialogs = false, deni
     node.textContent.includes(`wb.cs.sbx.api.${action}`));
   const checkbox = row => allNodes(row).find(node => node.tagName === 'INPUT');
   const text = () => nodes().map(node => node.text).join('\n');
-  return { ui, puts, posts, reads, nodes, apiRow, checkbox, text, dialogs, document };
+  return { ui, puts, posts, reads, changed, nodes, apiRow, checkbox, text, dialogs, document };
 }
 
 const hostDetail = (overrides = {}) => ({
@@ -595,6 +596,20 @@ async function confirmSwitch(f) {
   return dialog;
 }
 
+test('a restart answered after the page left (or switched machine) does not tell the page anything', async () => {
+  // The page tests cover restarts that succeed, fail, or finish after another component opened; only this drawer test
+  // closes the visit while the restart is pending.
+  const late = deferred();
+  const left = drawer(hostDetail({ profile: { ...defaultProfile('openmax'), enabled: true }, isolation: { state: 'pending_restart' } }),
+    { postAnswer: () => late.promise });
+  await left.ui.openComponent('openmax');
+  buttonNamed(left.nodes(), 'wb.cs.sbx.action.restart').dispatch('click');
+  left.ui.reset();
+  late.resolve({ ok: true, status: 200, body: {} });
+  await tick();
+  assert.deepEqual(left.changed, []);
+});
+
 test('operationView maps each recorded switch state to what the drawer shows', () => {
   const cases = [
     [operation('running', { phase: 'pending' }), true, 'preparing'],
@@ -713,6 +728,7 @@ test('an accepted switch is followed through its steps until it ends in the sand
   t.mock.timers.tick(SWITCH_POLL_MS);
   await tick();
   assert.equal(opLine(f).dataset.switchOp, 'switching');
+  assert.deepEqual(f.changed, [], 'a running switch does not tell the page its process changed');
 
   change(f.nodes().find(el => el.dataset?.grantControl === 'memory.list'), true);
   assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.save.undo').disabled, false, 'an edit made during the switch');
@@ -724,11 +740,13 @@ test('an accepted switch is followed through its steps until it ends in the sand
   assert.ok(f.text().includes('wb.cs.sbx.op.switched'));
   assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.unassign'));
   assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.save.undo').disabled, true, 'the draft restarts from the profile the switch saved');
+  assert.deepEqual(f.changed, ['openmax'], 'the end of the watched switch tells the page once');
 
   const done = f.reads.length;
   t.mock.timers.tick(SWITCH_POLL_MS * 3);
   await tick();
   assert.equal(f.reads.length, done, 'polling stops once the switch has ended');
+  assert.deepEqual(f.changed, ['openmax']);
 });
 
 test('a drawer opened on a switch started elsewhere shows it, polls it and unlocks when it fails', async t => {
@@ -811,7 +829,9 @@ test('a refused switch shows its reason in both locales and keeps the dialog ope
     [400, 'unknown_item'], [409, 'operation_in_progress'], [409, 'UPGRADE_IN_PROGRESS'], [409, 'UPGRADE_IN_PROGRESS', { phase: 'install' }, 'wb.cs.sbx.err.core_upgrading'],
     [409, 'UPGRADE_IN_PROGRESS', { phase: 'restart', waiting: 2 }, 'wb.cs.sbx.err.core_upgrading'],
     [503, 'UPGRADE_STATE_UNREADABLE', {}, 'result.upgrade_state_unreadable'],
-    [502, 'switch_start_failed']];
+    [502, 'switch_start_failed'],
+    // An unexpected server error arrives as the generic 500 body; its English message must not reach the dialog.
+    [500, 'internal_error', { message: 'Request failed' }]];
   for (const lang of ['en', 'zh']) {
     // Real messages: an error code is shown by its own text only when the page has a translation for it.
     const messages = Object.assign(
@@ -830,6 +850,7 @@ test('a refused switch shows its reason in both locales and keeps the dialog ope
       dialog.ok.dispatch('click');
       await tick();
       assert.equal(dialog.result.textContent, messages[key], `${lang} ${key}`);
+      assert.notEqual(dialog.result.textContent, body.error?.message, `${lang} ${key} shows its own text, not the server message`);
       assert.equal(dialog.closed, false);
       assert.equal(dialog.ok.disabled, false);
       assert.ok(buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']));
@@ -974,6 +995,7 @@ test('a switch Core reports as already over when it accepts it is read again and
     await tick();
     assert.equal(f.reads.length, reads + 1, `${key}: the detail is read at once, without waiting for a poll`);
     assert.equal(opLine(f)?.dataset.switchOp, key, `${key}: the drawer that started it shows the result`);
+    assert.deepEqual(f.changed, ['openmax'], `${key}: the reread result tells the page its process changed`);
     if (key !== 'failed') {
       assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.unassign'), `${key}: the drawer shows the sandbox profile`);
       assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign'), undefined, key);
@@ -996,18 +1018,21 @@ test('a switch Core reports as already over keeps being read when that read fail
     await confirmSwitch(f);
     await tick();
     assert.equal(f.reads.length, reads + 1, 'the detail is read at once');
+    assert.deepEqual(f.changed, [], 'a failed read does not tell the page its process changed');
     const assign = buttonNamed(f.nodes(), 'wb.cs.sbx.action.switching');
     assert.ok(assign?.disabled, 'the stale host profile cannot be acted on');
     current = sandboxedDetail({ operation: operation('switched') });
     t.mock.timers.tick(SWITCH_POLL_MS);
     await tick();
     assert.equal(f.reads.length, reads + 2, 'the failed read is retried');
+    assert.deepEqual(f.changed, ['openmax'], 'the successful retry tells the page once');
     assert.equal(opLine(f)?.dataset.switchOp, 'switched');
     assert.ok(buttonNamed(f.nodes(), 'wb.cs.sbx.action.unassign'), 'the drawer shows the sandbox profile');
     assert.equal(buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign'), undefined);
     t.mock.timers.tick(SWITCH_POLL_MS * 2);
     await tick();
     assert.equal(f.reads.length, reads + 2, 'nothing is polled after a successful read');
+    assert.deepEqual(f.changed, ['openmax'], 'and only once');
   }
 });
 
