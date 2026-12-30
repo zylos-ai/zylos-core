@@ -40,6 +40,8 @@ export const RUNTIME_CONTRACT = Object.freeze({
     launch: 'required',
     background: 'optional',
     overrideWarnings: 'required',
+    login: 'optional',
+    accountIdentity: 'optional',
   }) }),
   launch: Object.freeze({ required: true, members: Object.freeze({
     prepare: 'required',

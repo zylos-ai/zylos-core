@@ -62,6 +62,8 @@ function launch(credential) {
 }
 
 export const credentials = Object.freeze({
+  login: UNSUPPORTED,
+  accountIdentity: UNSUPPORTED,
   kinds: Object.freeze({ 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' } }),
   envKeys: Object.freeze(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']),
   launch,

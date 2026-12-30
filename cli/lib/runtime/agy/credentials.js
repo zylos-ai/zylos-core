@@ -8,6 +8,8 @@ function launch(credential) {
 }
 
 export const credentials = Object.freeze({
+  login: UNSUPPORTED,
+  accountIdentity: UNSUPPORTED,
   kinds: Object.freeze({ 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' } }),
   envKeys: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL']),
   launch,
