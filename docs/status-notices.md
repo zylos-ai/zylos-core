@@ -180,8 +180,9 @@ Retries in unavailable/recovering use exponential backoff (1m, 5m, 25m, then
 verifies responsiveness. Failed or expired pending probes still run their
 existing failure handling, including API-error fast scanning while waiting.
 
-During conversation delivery backoff, changing the configured credential or
-replacing a saved credential allows one immediate retry when the target's
+During conversation delivery backoff, changing the configured credential,
+replacing a saved credential, or signing in again with a saved credential
+allows one immediate retry when the target's
 health permits it. Signing in again with the built-in login follows the
 scheduled backoff. Starting the group from Dashboard or with `zylos group start`
 without a credential change leaves the retry on its backoff schedule. The CLI

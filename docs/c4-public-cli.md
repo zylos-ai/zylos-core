@@ -261,6 +261,31 @@ Enter the key or token at the hidden prompt, or provide it on stdin. Add
 `--base-url <url>` when the credential kind accepts a custom address.
 Use `zylos credential list [<runtime>]` to find the credential ID.
 
+Use `zylos credential add <runtime> --name <name> --login` to save a subscription
+login, or `zylos credential add <runtime> --replace <id> --login` to sign in
+again with the same ID. To confirm affected session restarts, repeat the
+replacement with `--yes`. For Codex, first enable device code login in
+ChatGPT security settings. The device code expires after 15 minutes.
+Antigravity displays a Google sign-in link and reads one authorization code
+from stdin. The link expires after five minutes. Start again if the link
+expires or the CLI or Dashboard restarts during sign-in. With `--json`, the
+link and device code appear on stderr and stdout contains the final result.
+
+A session that survives credential replacement can write its old login back
+or cause the new credential to be marked as signed out. A launch may use that
+old login before the next account check detects the mismatch. Manually restart
+any sessions still running with the old login. If a session already restored
+the old files, sign in again.
+
+Antigravity uses an undocumented file storage setting. A future CLI may stop
+honoring it. Zylos checks the account before launching and starts only when
+the account matches. If a saved login reports `CREDENTIAL_UNAVAILABLE` after
+sign-out or an account change, sign in again with `--replace <id> --login`.
+Antigravity also needs network access to check an existing login. During an
+outage sessions wait for their next retry and background tasks fail. Queued
+messages remain pending and resume on a successful retry after the network
+recovers.
+
 Set the default with `zylos credential default <runtime> <id|builtin>`.
 Set a group override with
 `zylos group credential set --group <group> --runtime <runtime> --credential <id|builtin>`.
