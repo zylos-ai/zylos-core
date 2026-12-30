@@ -1,7 +1,7 @@
 import { findRuntime, getRuntime } from './runtime/index.js';
 import { runtimesWith } from './runtime/descriptors.js';
 import path from 'node:path';
-import { credentialOf } from './runtime-credential.js';
+import { BUILTIN_CREDENTIAL, credentialOf, liveCredential } from './runtime-credential.js';
 import { openReadStore } from './c4-read-store.js';
 import { zylosRoot } from './session-group-paths.js';
 import { groupRunDir, tmuxNameForGroup } from './session-group-paths.js';
@@ -10,7 +10,9 @@ import { isIdentityError, tmuxError } from './runtime/tmux-protocol.js';
 import { observeSessionTarget, readProcessTree as defaultReadProcessTree, resetProcessTreeConfirmation } from './runtime/session-target.js';
 import { observeSessionTargets } from './runtime/session-batch-observation.js';
 import { readJsonSample, sampleResult, sameIdentity } from './session-usage-reader.js';
-import { readRecordedAccountUsage } from './recorded-account-usage.js';
+import { projectCredentialQuotas, readLiveAccountUsageByCredential, readRecordedAccountUsage,
+  readRecordedAccountUsageByCredential } from './recorded-account-usage.js';
+import { readCredentialVersions } from './credentials/store.js';
 
 const publicIdentity = value => Object.fromEntries(['present','tmuxName','runId','createdAt','runtime','launchConfig','ready','sessionId'].map(key => [key, value[key]]));
 const absent = group => ({ present: false, tmuxName: tmuxNameForGroup(group ?? 'origin'), runId: null, createdAt: null,
@@ -150,30 +152,47 @@ export function createSessionReader({ open = openTmuxConnection, observe = obser
       const candidates = [];
       for (const [sessionGroup, identity] of first) {
         if (!identity.ready || identity.runtime !== runtime) continue;
+        const credential = liveCredential(identity);
+        if (credential === null) continue;
         const sample = accountQuota.readLiveSample({ sessionGroup, identity, env });
-        candidates.push({ sessionGroup, identity, sample });
+        if (sample) candidates.push({ sessionGroup, identity, sample: { ...sample, credential } });
       }
       if (!candidates.length) return samples;
       const last = await read();
       for (const { sessionGroup, identity, sample } of candidates) {
         if (!sameIdentity(identity, last.get(sessionGroup))) continue;
-        if (sample) samples.push(sample);
+        samples.push(sample);
       }
     } finally { await connection.close(); }
     samples.sort((a, b) => b.mtime - a.mtime);
     return samples;
   }
-  async function readAccountUsage(runtime, options) {
+  function quotaVersions(runtime) {
+    return readCredentialVersions(runtime, { root: zylosRoot(env) });
+  }
+  async function readLiveAccountUsage(runtime) {
+    const versions = quotaVersions(runtime);
+    return readLiveAccountUsageByCredential(await readAccountSamples(runtime), versions);
+  }
+  async function readAccountUsage(runtime, { allowRecorded, credential = BUILTIN_CREDENTIAL } = {}) {
+    if (!allowRecorded) return (await readLiveAccountUsage(runtime)).get(credential) ?? null;
+    const versions = quotaVersions(runtime);
     const samples = await readAccountSamples(runtime);
-    if (!options?.allowRecorded) return samples[0]?.value ?? null;
-    return readRecordedAccountUsage(runtime, env, now(), samples);
+    return readRecordedAccountUsage(runtime, env, now(), samples, { credential, versions });
   }
   /** Dashboard shares one identity-validated scan for both selection policies. */
   async function readAccountUsageSnapshot(runtime) {
+    const versions = quotaVersions(runtime);
     const samples = await readAccountSamples(runtime);
-    return { live: samples[0]?.value ?? null,
-      recorded: await readRecordedAccountUsage(runtime, env, now(), samples) };
+    return { live: readLiveAccountUsageByCredential(samples, versions),
+      recorded: await readRecordedAccountUsageByCredential(runtime, env, now(), samples, { versions }), versions };
+  }
+  async function readCredentialQuotas(runtime) {
+    if (!runtimesWith('accountQuota').includes(runtime)) return new Map();
+    const { recorded } = await readAccountUsageSnapshot(runtime);
+    return projectCredentialQuotas(recorded, now());
   }
   return { readLiveIdentity, readSessionState, readLiveIdentities, readSessionTargets, readSessionStates,
-    resolveTargetRuntime, resolveHealthTarget, readAccountUsage, readAccountUsageSnapshot };
+    resolveTargetRuntime, resolveHealthTarget, readAccountUsage, readAccountUsageSnapshot,
+    readCredentialQuotas, readLiveAccountUsage };
 }

@@ -21,7 +21,8 @@ for (const json of [false, true]) {
     const root = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'credential-command-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const { db } = databaseFixture(t);
-    dependencies = { root, database: () => db, observe: () => ({ groups: [], groupsComplete: true }) };
+    dependencies = { root, database: () => db, observe: () => ({ groups: [], groupsComplete: true }),
+      readQuotas: async () => new Map() };
     t.mock.method(globalThis, 'fetch', async () => ({ status: 200 }));
     const address = 'https://fixture.invalid/private-path?key=fixture-query';
     const secrets = ['first fixture key material', 'short replacement'];
@@ -33,13 +34,17 @@ for (const json of [false, true]) {
         assert.equal((stdout + stderr).includes(value), false);
       }
       assert.equal(code, 0, stderr || stdout);
-      return json ? JSON.parse(stdout).data : JSON.parse(stdout);
+      if (json) return JSON.parse(stdout).data;
+      if (args[0] === 'list') return stdout;
+      return JSON.parse(stdout);
     };
     const { id } = await capture(['add', 'codex', '--name', 'Fixture', '--kind', 'api-key', '--base-url', address], secrets[0]);
     await capture(['default', 'codex', id]);
     await capture(['add', 'codex', '--replace', id], secrets[1]);
     const list = await capture(['list', 'codex']);
-    assert.equal(list.find(item => item.id === id).last4, null);
+    if (json) {
+      assert.equal(list.find(item => item.id === id).last4, null);
+    }
     await capture(['default', 'codex', 'builtin']);
     await capture(['remove', 'codex', id]);
   });

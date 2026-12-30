@@ -68,11 +68,11 @@ function fixture(t, { count = 1, statusError = false, modeError = false, overrid
   const reader = { readSessionState: async key => {
     observations.push(key);
     return live.get(key) ?? { identity: { present: false }, status: { valid: false, reason: 'not_running' }, usage: { valid: false } };
-  }, readAccountUsage: async (runtime, options) => {
-    assert.deepEqual(options, { allowRecorded: true });
+  }, readAccountUsageSnapshot: async runtime => {
     reads.push(runtime); if (runtime === 'codex') throw new Error('unreadable');
-    return { value: { seven_day: { used_percentage: 23 }, five_hour: { used_percentage: 99 } }, recordedAt: clock - 3600000, live: false };
-  } };
+    return { versions: new Map(), recorded: new Map([['builtin',
+      { value: { seven_day: { used_percentage: 23 }, five_hour: { used_percentage: 99 } }, recordedAt: clock - 3600000, live: false }]]) };
+  }, readCredentialVersions: async () => new Map() };
   const core = { groups: async options => {
     calls.push(['groups', options]);
     return c4Error ? { ok: false, reason: 'c4_groups_failed', detail: 'timeout', readAt: clock }

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { UNSUPPORTED } from '../contract.js';
-import { readCodexSampleForIdentity, readRecordedCodexSample } from './rollout.js';
+import { readCodexSampleForIdentity, readRecordedCodexSamples } from './rollout.js';
 
 export const usage = Object.freeze({
   transcript: Object.freeze({
@@ -15,10 +15,9 @@ export const usage = Object.freeze({
       if (!found?.sample.rateLimits) return null;
       return { value: found.sample.rateLimits, mtime: found.mtime, recordedAt: found.sample.capturedAt };
     },
-    readRecordedSample({ sessionGroup, env, now }) {
-      const found = readRecordedCodexSample({ sessionGroup, env, now, includeWithoutQuota: true });
-      if (!found) return null;
-      return { value: found.sample.rateLimits, recordedAt: found.sample.capturedAt };
+    readRecordedSamples({ sessionGroup, env }) {
+      return readRecordedCodexSamples({ sessionGroup, env }).map(({ sample, credential }) =>
+        ({ value: sample.rateLimits, recordedAt: sample.capturedAt, credential }));
     },
     stateFile: 'usage-codex.json',
     alertStateFile: 'usage-codex-alert-state.json',

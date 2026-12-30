@@ -288,7 +288,9 @@ overrides and the default to it, then remove the old credential. The
 
 A session that is starting while a default changes or a key is replaced may
 start with the previous credential or key. Restart that session to apply the
-change. A Codex launch or health check that reaches the credential directory
+change. After replacing a key, quota displays and alerts can still reflect the
+previous account while its sessions run or their latest eligible samples remain.
+A Codex launch or health check that reaches the credential directory
 during replacement may have to retry once the directory becomes available.
 A Codex session that is starting while its key is replaced may start with
 either key. Both keys use the same saved address.
