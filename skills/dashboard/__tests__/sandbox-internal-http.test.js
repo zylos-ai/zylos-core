@@ -12,7 +12,7 @@ import { hashApiKey, hashPassword } from '../src/lib/auth.js';
 import { componentAccess } from '../../../cli/commands/component-access.js';
 import { StateEngine } from '../src/lib/state-engine.js';
 import { EventLoopMonitor } from '../src/lib/event-loop-monitor.js';
-import { SseHub } from '../src/lib/sse.js';
+import { publicationKey, SseHub } from '../src/lib/sse.js';
 import { VersionChecker } from '../src/lib/version-checker.js';
 import { defaultProfile } from '../public/js/wb/sandbox-profile.js';
 import { createGroupActions } from '../src/lib/workbench/group-actions.js';
@@ -100,6 +100,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     StateEngine: class extends StateEngine { constructor(...args) { super(...args); engine = this; } },
   } });
   t.mock.module('../src/lib/sse.js', { namedExports: {
+    publicationKey,
     SseHub: class extends SseHub { constructor(...args) { super(...args); hub = this; } },
   } });
   const snapshot = {
