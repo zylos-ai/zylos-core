@@ -10,7 +10,7 @@ await runOwnerNotice(async text => {
   const message = componentNotice(component.name, text);
   if (!message) return 'INVALID_ARGS';
   const { readZylosConfigOrThrow } = await loadCoreModule('config.js');
-  if (!await notifyOwner(message, { readConfig: readZylosConfigOrThrow, reportUnknown: true })) {
+  if (!await notifyOwner(message, { readConfig: readZylosConfigOrThrow, reportUnknown: true, audience: 'user' })) {
     return 'OWNER_NOTICE_SEND_FAILED';
   }
 });

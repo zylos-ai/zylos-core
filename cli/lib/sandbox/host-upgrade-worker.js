@@ -28,7 +28,7 @@ function logNoticeFailure(message) {
 
 export async function notifyHostUpgradeApproval({ name, current, latest, items }, {
   execute = promisify(execFile),
-  owner = message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, reportUnknown: true, log: logNoticeFailure }),
+  owner = message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, reportUnknown: true, log: logNoticeFailure, audience: 'user' }),
 } = {}) {
   const transition = `${formatUpgradeField(current)} → ${formatUpgradeField(latest)}`;
   const prompt = [

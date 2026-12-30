@@ -3,6 +3,21 @@
 Complete scenario and bilingual-message reference:
 [Current notice behavior](current-notice-behavior.md).
 
+## System alert destinations
+
+User alerts go to the configured `alert_target`. They include repeated session
+failures, messages queued while a runtime is unavailable, router delivery
+alerts, component owner notices, and requests for component upgrade approval
+or instance settings. If the destination is unset or sending definitely fails,
+Core uses Dashboard Origin. If delivery is unconfirmed, Core stops sending.
+
+Operational alerts go to Dashboard Origin by default. Set
+`zylos config set ops_alerts_to_target true` to use the same destination and
+fallback as user alerts. Use `zylos config get ops_alerts_to_target` to read the
+stored value and `zylos config unset ops_alerts_to_target` to restore the default.
+An absent or invalid value uses the default. Core treats an unspecified or
+unrecognized alert audience as operational.
+
 ## Failure replies
 
 For an eligible current-runtime StopFailure, AM stores health and a pending

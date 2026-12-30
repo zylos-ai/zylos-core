@@ -11,8 +11,13 @@ import { startSupervisor } from '../supervisor-main.js';
 // scenes/database/sender; no live tmux/PM2/network. Stop before owned-file cleanup.
 test('fresh non-Origin auth backlog alerts immediately, once per outage, and after recovery', {timeout:5000}, async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'origin-alert-entry-'));
-  const oldestAt=1795226404, now=oldestAt*1000, messages=[];
+  const oldestAt=1795226404, messages=[];
+  let now = oldestAt * 1000;
+  let usedBytes = 2 * 1024 ** 3;
   let pending=false;
+  let opsToTarget = false;
+  const destinations = { target: { channel: 'telegram', endpoint: 'owner' }, origin: { channel: 'dashboard', endpoint: 'origin' } };
+
   let service;
   t.after(async()=>{try{await service?.stop();}finally{fs.rmSync(root,{recursive:true,force:true});}});
   const db={getModeTransition:()=>null,listDrainFences:()=>[],getDrainFence:()=>null,
@@ -26,8 +31,8 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
     observeGroup:async()=>({present:false}),listRuns:async()=>[],readRun:async()=>null};
   service=await startSupervisor({env:{...process.env,HOME:root,ZYLOS_DIR:root,PM2_HOME:path.join(root,'.pm2')},
     db,scenes,now:()=>now,readMode:()=>({mode:'multi',keyPresent:true}),
-    readConfig:()=>({session_mode:'multi',runtime:'claude',session_pool_size:2,statusNotices:{timeZone:'Asia/Singapore'}}),
-    readMemoryInputs:async()=>({source:'host',limitBytes:8*1024**3,usedBytes:2*1024**3}),
+    readConfig:()=>({session_mode:'multi',runtime:'claude',session_pool_size:2,alert_target:'telegram:owner',ops_alerts_to_target:opsToTarget,statusNotices:{timeZone:'Asia/Singapore'}}),
+    readMemoryInputs:async()=>({source:'host',limitBytes:8*1024**3,usedBytes}),
     legacyStatus:{tick(){},close(){}},machineTasks:{tick(){},stop(){}},
     sendAlert:async(target,message)=>{messages.push({target,message});return true;},
     log:()=>{},loopOptions:{schedule:()=>1,cancel(){}}});
@@ -38,7 +43,7 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
   pending=true;
   await service.supervisor.loop.tick();
   assert.equal(messages.length,1);
-  assert.deepEqual(messages[0].target,{channel:'dashboard',endpoint:'origin'});
+  assert.deepEqual(messages[0].target, destinations.target);
   assert.equal(messages[0].message, [
     '[Zylos] Claude 登录失效，最早一条待处理消息从 2026-11-21 10:00 Asia/Singapore 起排队。请重新登录 Claude，恢复后会继续投递。',
     '[Zylos] Claude sign-in has failed. The oldest message has been queued since 2026-11-21 10:00 Asia/Singapore. Sign in to Claude again to resume delivery.',
@@ -51,5 +56,26 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
   store.write({...store.read(),health:'auth_failed'});
   await service.supervisor.loop.tick();
   assert.deepEqual(messages,[messages[0],messages[0]]);
+
+  const { startupAlert } = service.supervisor.loop.deps;
+  await startupAlert({ event: 'repeated_unexpected_run_end', sessionGroup: 'telegram:waiting', count: 3 });
+  for (const status of ['no_slot', 'retained', 'deleted', 'unexpected']) {
+    await startupAlert({ event: 'run_ending_reconciliation_failed', status });
+  }
+  await startupAlert({ event: 'startup_configuration_unreadable' });
+  usedBytes = 8 * 1024 ** 3;
+  for (let round = 0; round < 2; round++) {
+    now += 10000;
+    await service.supervisor.loop.tick();
+  }
+  opsToTarget = true;
+  await service.supervisor.loop.tick();
+  await startupAlert({ event: 'restart_requests_unreadable' });
+  await service.stop();
+  const { target, origin } = destinations;
+  assert.deepEqual(messages.map(({ target: destination }) => destination), [
+    target, target, target, origin, target, target, origin, target, origin, target,
+  ]);
+
 });
 

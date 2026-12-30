@@ -1,4 +1,5 @@
 import { assertComponentCoreVersion } from '../component-core-version.js';
+import { readZylosConfigOrThrow } from '../config.js';
 import { assertHostProvider, PROVIDER_HOST_MESSAGE } from '../providers.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,6 +21,8 @@ import { syncSessionShards } from '../sync-session-shards.js';
 import { readSandboxRun } from './run-record.js';
 import { renderProgramNotice } from '../../../skills/comm-bridge/scripts/notice-language.js';
 
+import { notifyOwner as notifyConfiguredOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+
 const approvalMinutes = 30;
 const approvalLifetime = approvalMinutes * 60_000;
 const maxActiveUpgrades = 8;
@@ -31,7 +34,11 @@ const approvalReasons = {
   script_hooks: { en: 'The upgrade includes hooks that run code.', zh: '升级包含会执行代码的钩子。' },
 };
 
-export async function notifyComponentUpgradeApproval(preview, { execute, notifyOwner }) {
+export async function notifyComponentUpgradeApproval(preview, { execute,
+  notifyOwner = message => notifyConfiguredOwner(message, {
+    readConfig: readZylosConfigOrThrow, log: console.error, audience: 'user',
+  }),
+}) {
   const { name, current, latest, opId, approval: { reasons, items } } = preview;
   const describeReasons = locale => reasons.map(reason => approvalReasons[reason][locale]).join(' ');
   const transition = `${formatUpgradeField(current)} → ${formatUpgradeField(latest)}`;

@@ -12,7 +12,7 @@ export async function notifySettingsRequest(record, { zylosDir, readConfig,
   enqueue = prompt => execute(process.execPath, [
     receiveScript, '--no-reply', '--priority', '2', '--json', '--content', prompt,
   ], { env: systemSendEnvironment({ ...process.env, ZYLOS_DIR: zylosDir }), timeout: 30_000 }),
-  alert = message => notifyOwner(message, { readConfig, log: console.error }) } = {}) {
+  alert = message => notifyOwner(message, { readConfig, log: console.error, audience: 'user' }) } = {}) {
   const { component, key, from, value, reason, requestId, expiresAt } = record;
   const effect = key === 'tz'
     ? 'Approval saves the time zone and restarts the scheduler, activity monitor and message dispatcher when running. Existing sessions adopt it after their next restart.'

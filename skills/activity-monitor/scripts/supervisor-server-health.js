@@ -8,9 +8,10 @@ export const DEFAULT_ALERT_DESTINATION = Object.freeze({ channel: 'dashboard', e
  * Alert periodically until tmux observations succeed; do not terminate it.
  */
 export class SupervisorServerHealth {
-  constructor({ now = Date.now, readAlertTarget = () => null, sendAlert,
+  constructor({ now = Date.now, readAlertTarget = () => null,
+    readOpsToTarget = () => false, sendAlert,
     log = () => {} } = {}) {
-    Object.assign(this, { now, readAlertTarget, sendAlert, log });
+    Object.assign(this, { now, readAlertTarget, readOpsToTarget, sendAlert, log });
     this.episodes = new Map();
   }
   observeSuccess({ socketKey = 'default' } = {}) {
@@ -22,10 +23,16 @@ export class SupervisorServerHealth {
     if (!this.episodes.has(socketKey)) this.episodes.set(socketKey, { since: this.now(), lastAlert: null });
     return { status: 'unavailable' };
   }
-  /** Uses Dashboard Origin when the configured destination is absent or its send definitely fails. */
-  async notify(message, { reportUnknown = false } = {}) {
+  /** Routes system notices by audience and falls back to Origin after a definite failure. */
+  async notify(message, { reportUnknown = false, audience = 'ops' } = {}) {
+    let useTarget = audience === 'user';
+    if (!useTarget) {
+      try { useTarget = (await this.readOpsToTarget()) === true; } catch { /* Origin is the default. */ }
+    }
     let target;
-    try { target = await this.readAlertTarget(); } catch { target = null; }
+    if (useTarget) {
+      try { target = await this.readAlertTarget(); } catch { /* Use Origin. */ }
+    }
     const valid = target && typeof target.channel === 'string' && target.channel && typeof target.endpoint === 'string' && target.endpoint;
     const isOrigin = target?.channel === DEFAULT_ALERT_DESTINATION.channel &&
       target.endpoint === DEFAULT_ALERT_DESTINATION.endpoint;
@@ -55,7 +62,7 @@ export class SupervisorServerHealth {
       await this.notify(renderProgramNotice({
         zh: `已连续 ${seconds} 秒无法观测 tmux，会话状态仍待确认。`,
         en: `tmux observation has been unavailable for ${seconds} seconds. Sessions remain unconfirmed.`,
-      }, { legacy: ['en'] }));
+      }, { legacy: ['en'] }), { audience: 'ops' });
     }
     return { status: 'unavailable' };
   }

@@ -23,15 +23,15 @@ function useAlertTarget(value) {
   sends.length = 0;
 }
 
-test('the sandbox runner default alert goes to the configured alert_target', async () => {
+test('the sandbox runner default alert goes to Dashboard Origin by default', async () => {
   useAlertTarget('telegram:owner-chat');
   await assert.rejects(runComponentSandbox({ root: ZYLOS_DIR, name: 'demo', id: 'demo-run', staging: 'demo-staging', command: 'true' }, {
     probe: () => ({ ok: false, code: 'SANDBOX_UNSUPPORTED', stderr: 'sandbox unsupported' }),
   }), /sandbox unsupported/);
-  assert.deepEqual(sends, [['telegram', 'owner-chat']]);
+  assert.deepEqual(sends, [['dashboard', 'origin']]);
 });
 
-test('the upgrade transaction default alert goes to the configured alert_target', { timeout: 10_000 }, async () => {
+test('the upgrade transaction default alert goes to Dashboard Origin by default', { timeout: 10_000 }, async () => {
   useAlertTarget('telegram:owner-chat');
   const directory = path.join(ZYLOS_DIR, 'sandbox', 'upgrades');
   fs.mkdirSync(directory, { recursive: true });
@@ -41,5 +41,5 @@ test('the upgrade transaction default alert goes to the configured alert_target'
   await recoverComponentUpgrades(ZYLOS_DIR, { admission: () => { throw new Error('admission unavailable'); } });
   await sent;
   delivered = null;
-  assert.deepEqual(sends, [['telegram', 'owner-chat']]);
+  assert.deepEqual(sends, [['dashboard', 'origin']]);
 });
