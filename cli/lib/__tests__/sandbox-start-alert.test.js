@@ -239,3 +239,104 @@ for (const mode of ['staging', 'helper', 'hook', 'upgrade', 'upgrade-failure', '
     assert.deepEqual(rows(), before);
   });
 }
+
+function installNoticeComponent(t, name, type) {
+  const dir = path.join(root, '.claude/skills', name);
+  fs.mkdirSync(dir, { recursive: true });
+  if (type) fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ntype: ${type}\n---\n`);
+  const registry = path.join(root, '.zylos/components.json');
+  fs.mkdirSync(path.dirname(registry), { recursive: true });
+  fs.writeFileSync(registry, JSON.stringify({ [name]: { skillDir: dir } }));
+  t.after(() => fs.unlinkSync(registry));
+}
+
+test('a channel startup notice uses its own cooldown, which a successful start clears', linuxOnly, async t => {
+  const name = 'test-channel';
+  installNoticeComponent(t, name, 'communication');
+  const sent = [];
+  const userAlert = text => { sent.push(text); return true; };
+  const ops = [];
+  const alert = text => { ops.push(text); return true; };
+  await assert.rejects(failStartup(name, alert, { userAlert }), originalError);
+  await assert.rejects(failStartup(name, alert, { userAlert, stderr: 'new error' }), { code: reason, message: 'new error' });
+  assert.deepEqual(ops, [message(name), message(name, 'new error')]);
+  const notice = 'test-channel 组件没能启动，通过它收发的消息暂时不可用。\n' +
+    'The test-channel component could not start. Sending and receiving messages through it is temporarily unavailable.';
+  assert.deepEqual(sent, [notice]);
+  assert.ok(rows().some(row => row.cooldown_key === key(name, null)));
+  const restarted = await handshake(t, name, 'channel-failure');
+  assert.equal(restarted.failure, 'channel-failure');
+  assert.deepEqual(restarted.sent, [message(name, 'channel-failure')]);
+  const result = await handshake(t, name);
+  assert.equal(result.exitCode, 2, result.failure || result.errors);
+  assert.equal(rows().some(row => row.cooldown_key === key(name, null)), false);
+  await assert.rejects(failStartup(name, alert, { userAlert }), originalError);
+  assert.deepEqual(sent, [notice, notice]);
+});
+
+for (const [label, result, expected] of [
+  ['unknown', () => { throw Object.assign(new Error('delivery uncertain'), { code: 'OWNER_NOTICE_SEND_UNKNOWN' }); }, 1],
+  ['definitely failed', () => false, 2],
+]) {
+  test(`channel cooldown reflects ${label} user alert delivery`, async t => {
+    const name = 'channel-' + expected;
+    installNoticeComponent(t, name, 'communication');
+    const userAlert = t.mock.fn(result);
+    for (const stderr of ['test failure', 'other error']) {
+      await assert.rejects(failStartup(name, () => false, { userAlert, stderr }), { code: reason, message: stderr });
+    }
+    assert.equal(userAlert.mock.callCount(), expected);
+    assert.equal(rows().some(row => row.cooldown_key === key(name, null)), expected === 1);
+  });
+}
+
+test('regular startup is the only role that can emit a channel notice', async t => {
+  const name = 'channel-temporary';
+  installNoticeComponent(t, name, 'communication');
+  const userAlert = t.mock.fn();
+  for (const options of [{ role: 'helper' }, { staging: 'install' }, { hook: { entry: 'hook.js' } }]) {
+    await assert.rejects(failStartup(name, () => false, { userAlert, options }), originalError);
+  }
+  const previous = process.env.ZYLOS_SYSTEM_SEND;
+  process.env.ZYLOS_SYSTEM_SEND = '1';
+  try { await assert.rejects(failStartup(name, undefined, { userAlert }), originalError); }
+  finally {
+    if (previous === undefined) delete process.env.ZYLOS_SYSTEM_SEND;
+    else process.env.ZYLOS_SYSTEM_SEND = previous;
+  }
+  assert.equal(userAlert.mock.callCount(), 0);
+});
+
+test('cancelling a regular channel startup skips the channel notice', linuxOnly, async t => {
+  const name = 'channel-cancelled';
+  const result = await handshake(t, name, 'channel-cancelled');
+  assert.equal(result.failure, 'channel-cancelled');
+  assert.deepEqual(result.sent, [message(name, 'channel-cancelled')]);
+});
+
+for (const type of ['service', undefined]) {
+  test(`channel notice skips ${type ?? 'missing SKILL.md'}`, async t => {
+    const name = 'channel-without-type';
+    installNoticeComponent(t, name, type);
+    const userAlert = t.mock.fn();
+    await assert.rejects(failStartup(name, () => false, { userAlert }), originalError);
+    assert.equal(userAlert.mock.callCount(), 0);
+  });
+}
+
+for (const operation of ['reported', 'record']) {
+  test(`channel cooldown ${operation} failure preserves original startup error`, async t => {
+    const name = 'channel-db-' + operation;
+    installNoticeComponent(t, name, 'communication');
+    t.mock.method(console, 'error', () => {});
+    const userAlert = t.mock.fn(() => true);
+    const startAlerts = { reported: () => false, record: () => null };
+    startAlerts[operation] = (component, text) => {
+      assert.equal(component, name);
+      if (text === null) throw new Error('test database error');
+      return false;
+    };
+    await assert.rejects(failStartup(name, () => false, { userAlert, startAlerts }), originalError);
+    assert.equal(userAlert.mock.callCount(), operation === 'reported' ? 0 : 1);
+  });
+}

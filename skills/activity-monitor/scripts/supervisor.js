@@ -14,6 +14,7 @@ import { SupervisorRunEndings } from './supervisor-run-endings.js';
 import { SessionActivity } from './session-activity.js';
 import { publishSessionStatus } from './status-writer.js';
 import { createSupervisorConnectionHandler } from './router-socket.js';
+import { renderProgramNotice } from '../../comm-bridge/scripts/notice-language.js';
 import { PENDING_MAX_AGE_SECONDS } from '../../comm-bridge/scripts/c4-config.js';
 import { isTmuxDirectoryError } from '../../comm-bridge/scripts/tmux-client-args.js';
 import { cleanupOutboundMedia } from '../../comm-bridge/scripts/c4-outbound-media.js';
@@ -26,6 +27,10 @@ const { RUN_FILES, assertSessionGroup, groupRunDir, sessionGroupRunRoot, supervi
 
 export const AUTH_DEMAND_RETRY_MS = 60000;
 
+export function pendingBacklogAge(maxAge) {
+  return maxAge > 600 ? maxAge - 300 : Math.floor(maxAge / 2);
+}
+
 /** Compose observation, runtime health and the single lifecycle queue. */
 export function createSupervisor(deps) {
   const { db, scenes, readConfiguration, readMode, prepareReferenceReorg, prompts, now=Date.now, log=()=>{} }=deps;
@@ -33,6 +38,41 @@ export function createSupervisor(deps) {
   let observer,router,admission,lifecycle,modeSwitch,globalMemoryHandover,loop,stopping=false,stopPromise,roundContext;
   const authChecks=new Set(),authFlights=new Map(),authRetryAt=new Map();
   const startupAuthChecks=new Set();
+  let pendingBacklogNotified = false;
+  async function alertOnPendingBacklog() {
+    if (!deps.notifyPendingBacklog) return;
+    const age = pendingBacklogAge(PENDING_MAX_AGE_SECONDS);
+    let groups;
+    try {
+      groups = await db.listOldPendingInboundGroups(Math.floor(now() / 1000) - age, { externalOnly: true });
+    } catch (error) {
+      log({ phase: 'pending-backlog-query', error: error.code ?? error.message });
+      return;
+    }
+    if (groups.length === 0) {
+      pendingBacklogNotified = false;
+      return;
+    }
+    if (pendingBacklogNotified) return;
+    pendingBacklogNotified = true;
+    const count = groups.reduce((total, group) => total + group.count, 0);
+    const earliest = groups.reduce((oldest, group) => Math.min(oldest, group.oldestAt), Infinity);
+    const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .format(earliest * 1000);
+    const minutes = Number((age / 60).toFixed(2));
+    const message = renderProgramNotice({
+      zh: `目前有 ${count} 条消息已排队超过 ${minutes} 分钟，最早于 ${time} 收到。请勿重复发送。`,
+      en: `${count} ${count === 1 ? 'message has' : 'messages have'} been queued for more than ${minutes} minutes. The oldest arrived at ${time}. Please do not resend.`,
+    });
+    try {
+      if (await deps.notifyPendingBacklog(message, { audience: 'user' })) return;
+    } catch (error) {
+      log({ phase: 'pending-backlog-notice', error: error.code ?? error.message });
+      return;
+    }
+    log({ phase: 'pending-backlog-notice', error: 'NOTICE_DELIVERY_UNCONFIRMED' });
+  }
+
   const runtimeBacklogAlerted = new Set();
   async function alertOnRuntimeBacklog() {
     const blocked = new Map();
@@ -304,7 +344,10 @@ export function createSupervisor(deps) {
     updateCapacity:context=>deps.updateCapacity?.(context),
     reconcileRunEndings:async context=>{await lifecycle.pruneInterrupts(); return endings.advance(context);},
     reconciliationReadFailed:error=>endings.reportReadFailure(error),
-    afterRound:()=>deps.afterRound?.({health,lifecycle,admission,context:roundContext}),
+    afterRound:async()=>{
+      await alertOnPendingBacklog();
+      await deps.afterRound?.({health,lifecycle,admission,context:roundContext});
+    },
     preparePublication: typeof scenes.readIdentities === 'function' ? async context=>{
       context.publicationIdentities = new Map();
       context.publicationActivities = new Map();

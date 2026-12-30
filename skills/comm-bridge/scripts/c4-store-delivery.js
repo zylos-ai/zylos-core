@@ -177,12 +177,16 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
     countRunningConversations: group => { requireGroup(group); return read(c => get(c, "SELECT count(*) AS n FROM conversations WHERE session_group=? AND direction='in' AND status='running'", group).n); },
     countGlobalRunningConversations: () => read(c => get(c, "SELECT count(*) AS n FROM conversations WHERE direction='in' AND status='running'").n),
     hasOutboundAfter: (group, id) => { requireGroup(group); return read(c => !!get(c, "SELECT 1 FROM conversations WHERE session_group=? AND id>? AND direction='out' LIMIT 1", group, id)); },
-    listOldPendingInboundGroups: cutoff => read(c => all(c, `
-      SELECT session_group AS sessionGroup, MIN(unixepoch(timestamp)) AS oldestAt
+    listOldPendingInboundGroups: (cutoff, { externalOnly = false } = {}) => read(c => all(c, `
+      SELECT session_group AS sessionGroup, MIN(unixepoch(timestamp)) AS oldestAt${externalOnly ? ', COUNT(*) AS count' : ''}
       FROM conversations
-      WHERE direction='in' AND status='pending'
+      WHERE direction='in' AND status='pending'${externalOnly ? `
+        AND endpoint_id IS NOT NULL AND trim(endpoint_id) <> ''
+        AND channel NOT IN ('internal','system','control','scheduler','void')
+        AND ${pastCutoff} AND unixepoch(timestamp) <= ?
+      ` : ''}
       GROUP BY session_group
-      HAVING oldestAt <= ?
+      ${externalOnly ? '' : 'HAVING oldestAt <= ?'}
     `, cutoff)),
     getLastActivity: group => { requireGroup(group); return read(c => { const head = get(c, 'SELECT head_id FROM group_heads WHERE session_group=?', group); return head ? get(c, 'SELECT id,timestamp AS ts FROM conversations WHERE id=?', head.head_id) ?? null : null; }); },
     markStatusNoticeSuppressed: (id, { sessionGroup, channel, endpointId, health, reason }) => write(c => {

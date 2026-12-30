@@ -13,7 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard upgrades build a new index once, taking about two seconds per million events in testing. The database file grew by about 10% in testing.
 
+### Added
+
+- Owners receive a summary when messages have been waiting to be delivered for more than 25 minutes by default. Owners also receive a notice when an installed chat channel fails to start.
+
 ### Changed
+
+- Session and delivery alerts explain how messages are affected and when the owner needs to act.
 
 - Component commands start faster.
 
