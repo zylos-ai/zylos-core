@@ -37,7 +37,7 @@ export function sendOwnerAlert(target, message, { env = process.env, signal, tim
   });
 }
 
-export async function notifyOwner(message, { readConfig, sendAlert = sendOwnerAlert, log = console.error, reportUnknown, audience } = {}) {
+export async function notifyOwner(message, { readConfig, sendAlert = sendOwnerAlert, log, reportUnknown, audience } = {}) {
   const [{ SupervisorServerHealth }, { parseServerAlertTarget }] = await Promise.all([
     import('../../activity-monitor/scripts/supervisor-server-health.js'),
     import('../../activity-monitor/scripts/supervisor-server-observation.js'),
@@ -46,7 +46,7 @@ export async function notifyOwner(message, { readConfig, sendAlert = sendOwnerAl
     readAlertTarget: () => parseServerAlertTarget(readConfig()?.alert_target),
     readOpsToTarget: () => readConfig()?.ops_alerts_to_target === true,
     sendAlert,
-    log,
+    log: log ?? (entry => { if (typeof entry === 'string') console.error(entry); }),
   });
   return guard.notify(message, { reportUnknown, audience });
 }
