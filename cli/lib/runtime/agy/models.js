@@ -39,7 +39,7 @@ export function modelId(model, effort) {
 }
 
 export function settingsArgs(root, apiKey, { forceSubscription = false, orchestrator } = {}) {
-  const settings = providerSettings({ trustedWorkspaces: [root], agentMode: "" }, apiKey);
+  const settings = providerSettings({ trustedWorkspaces: [root], agentMode: '' }, apiKey);
   if (orchestrator !== undefined) settings.orchestrator = orchestrator;
   if (forceSubscription && !apiKey) settings.modelProvider = '';
   return ['--settings', JSON.stringify(settings)];
