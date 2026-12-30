@@ -342,7 +342,7 @@ export async function replaceCredential(input, {
       return fail('CREDENTIAL_RUNTIME_MISMATCH', 'Credential belongs to a different runtime');
     }
     const { credentials } = await runtimeFor(current.runtime);
-    if (credentials.kinds[current.kind]?.input !== 'secret') return invalid('Unsupported credential kind');
+    if (current.kind === 'login') return invalid('Unsupported credential kind');
     const observeChange = () => observeCredentialChange(root, observe, classifyCredentialUse(id, current.runtime), readIdentity);
     const before = await observeChange();
     const needed = confirmation(before);
