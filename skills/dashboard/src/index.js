@@ -48,7 +48,7 @@ import {
 } from './lib/config.js';
 import { projectEventTimestamps } from './lib/wire-time.js';
 import { isRetiredApiPath } from './lib/api-routes.js';
-import { readJsonBody, sendHtml, sendJson, sendCommandJson, sendText, serveStatic } from './lib/http.js';
+import { logInternalError, readJsonBody, sendHtml, sendJson, sendCommandJson, sendText, serveStatic } from './lib/http.js';
 import { Store } from './lib/store.js';
 import { Sanitizer } from './lib/sanitizer.js';
 import { CoreLogImporter } from './lib/core-log-importer.js';
@@ -976,6 +976,7 @@ const checkReadiness = createReadinessCheck();
 const readInstancePayload = createInstancePayloadReader({ refreshDashboardState, scheduleTz, buildInstancePayload });
 
 function scheduleFailure(res, error) {
+  if (error.statusCode == null) logInternalError(res, error);
   sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
 }
 
@@ -1179,6 +1180,7 @@ async function handleApi(req, res, pathname, url, history) {
         sortMessage: key => c4Reader.getGroupSortMessage(key),
         badges: keys => groupBadges(groupBacklog, keys) }));
     } catch (error) {
+      if (error.statusCode == null) logInternalError(res, error);
       sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
     }
     return true;
@@ -1188,6 +1190,7 @@ async function handleApi(req, res, pathname, url, history) {
     try {
       sendJson(res, 200, await readBacklogPage(memoryBacklog, url.searchParams));
     } catch (error) {
+      if (error.statusCode == null) logInternalError(res, error);
       sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
     }
     return true;
@@ -1253,6 +1256,7 @@ async function handleApi(req, res, pathname, url, history) {
       if (value === undefined) return false;
       sendJson(res, 200, value);
     } catch (error) {
+      if (error.statusCode == null) logInternalError(res, error);
       sendJson(res, error.statusCode ?? 500, error.statusCode ? listErrorBody(error) : { error: 'internal_error' });
     }
     return true;
@@ -1819,6 +1823,7 @@ export function createServer() {
           (error.status === 413 && error.message === 'payload_too_large')) {
           sendJson(res, error.status, { error: error.message });
         } else {
+          logInternalError(res, error);
           sendJson(res, 500, { error: 'internal_error' });
         }
       }
@@ -1836,6 +1841,7 @@ export function createServer() {
           (error.status === 413 && error.message === 'payload_too_large')) {
           sendJson(res, error.status, { error: error.message });
         } else {
+          logInternalError(res, error);
           sendJson(res, 500, { error: 'internal_error' });
         }
       }

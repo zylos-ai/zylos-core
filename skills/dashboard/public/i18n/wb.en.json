@@ -2126,6 +2126,7 @@
   "wb.cs.sbx.err.denied_unreadable": "The denied request list could not be read.",
   "wb.cs.sbx.err.restart_failed": "The restart did not finish.",
   "wb.cs.sbx.err.probe_failed": "The sandbox support check did not finish.",
+  "wb.cs.sbx.err.internal_error": "The action did not finish because of an unexpected error. Try again; if it fails again, check the Dashboard log for the cause.",
   "wb.cs.sbx.err.unknown_component": "This component is not installed.",
   "wb.cs.sbx.err.no_profile": "This component has no sandbox profile.",
   "wb.cs.sbx.err.not_grantable": "This request crosses a fixed sandbox boundary and cannot be granted.",

@@ -356,6 +356,36 @@ test('the internal socket is owner-only, replaces a stale socket and refuses a l
   await assert.rejects(listenSandboxInternal(root, handler), { code: 'unsafe_directory' });
 });
 
+test('the owner socket logs a rejected request once and sends the generic response', { timeout: 5000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sbx-int-'));
+  const log = t.mock.method(console, 'error', () => {});
+  let server;
+  t.after(async () => {
+    if (server?.listening) await new Promise(resolve => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  server = await listenSandboxInternal(root, async () => {
+    throw Object.assign(new Error('owner socket handler failed'), { code: 'EIO' });
+  });
+  const socketPath = path.join(root, 'sandbox', INTERNAL_SOCKET);
+  const result = await new Promise((resolve, reject) => {
+    http.get({ socketPath, path: '/api/instance?q=fixture', signal: AbortSignal.timeout(3000) }, async res => {
+      try {
+        let body = '';
+        for await (const chunk of res) body += chunk;
+        resolve({ status: res.statusCode, body: JSON.parse(body) });
+      } catch (error) {
+        reject(error);
+      }
+    }).on('error', reject);
+  });
+  assert.deepEqual(result, { status: 500,
+    body: { ok: false, error: { code: 'internal_error', message: 'Request failed' } } });
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    ['[http] internal_error method=GET path=/api/instance code=EIO error=owner socket handler failed'],
+  ]);
+});
+
 // The host component socket: the caller names itself, a stub stands in for Core's lookup and the gateway pre-checks.
 function hostHarness({ grants = { openmax: [{ action: 'instance.read' }] }, resolve, admit = async () => null } = {}) {
   const calls = [], tracked = [], logs = [];

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { jsonResponse, sendJson } from '../http.js';
+import { jsonResponse, logInternalError, sendJson } from '../http.js';
 
 test('JSON failures retain diagnostics and map command rejection status', () => {
   const cases = [
@@ -64,4 +64,26 @@ test('upgrade guard codes map to conflict and unavailable', () => {
     assert.equal(result.status, status);
     assert.deepEqual(result.body.error, { code, message: 'fixture', persisted: [], ...details });
   }
+});
+
+test('internal HTTP diagnostics use request metadata and a bounded single-line cause', t => {
+  const log = t.mock.method(console, 'error', () => {});
+  const req = { method: 'POST', url: '/api/raw?token=fixture' };
+  const error = Object.assign(new Error('  failure\r\nwith\u2028details  '), { code: 'E.IO-2' });
+  logInternalError({ req }, error);
+  logInternalError({ req, apiPath: '/api/projected' }, error);
+  logInternalError({}, Object.assign(new Error('界'.repeat(501)), { code: 'invalid code' }));
+  logInternalError({}, 'non-Error value');
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    ['[http] internal_error method=POST path=/api/raw code=E.IO-2 error=failure with details'],
+    ['[http] internal_error method=POST path=/api/projected code=E.IO-2 error=failure with details'],
+    ['[http] internal_error method=- path=- code=- error=' + '界'.repeat(500)],
+    ['[http] internal_error method=- path=- code=- error=non-Error value'],
+  ]);
+});
+
+test('an unavailable logger does not interrupt HTTP error handling', t => {
+  const log = t.mock.method(console, 'error', () => { throw new Error('log unavailable'); });
+  assert.doesNotThrow(() => logInternalError({}, new Error('fixture failure')));
+  assert.equal(log.mock.callCount(), 1);
 });
