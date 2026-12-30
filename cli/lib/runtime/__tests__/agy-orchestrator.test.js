@@ -69,7 +69,7 @@ test('session launches map role variants to native labels in one settings argume
       assert.equal(args[args.indexOf('--model') + 1], 'gemini-pro-orchestrator-neon');
       assert.equal(args.filter(arg => arg === '--settings').length, 1);
       assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), {
-        trustedWorkspaces: [root], modelProvider: 'gemini', orchestrator,
+        trustedWorkspaces: [root], agentMode: '', modelProvider: 'gemini', orchestrator,
       });
     }
   }
