@@ -44,10 +44,12 @@ test('first-reply naming accepts longer English titles and rejects titles over t
 test('Antigravity naming passes the same complete model ID as default dreaming', async () => {
   const { getRuntime } = await import('../../../../../cli/lib/runtime/index.js');
   const runtime = await getRuntime('agy');
+  const account = await import('../../../../../cli/lib/credentials/account.js');
   let args;
   const modules = {
     'runtime/index.js': { getRuntime: async () => ({ ...runtime, identity: { findExecutable: () => 'test-runtime' } }) },
     'runtime/session-command.js': { launchEnvironment: () => ({ GEMINI_API_KEY: 'fixture-key' }), backgroundCredential: () => ({ builtin: true }) },
+    'credentials/account.js': account,
     'model-call-usage.js': { recordCallUsage },
     'runtime/run-model.js': { runModel: async (_command, prepared) => {
       args = prepared.args;

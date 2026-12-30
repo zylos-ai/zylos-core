@@ -72,13 +72,29 @@ test('a waiting login returns its link and cancellation waits for the child befo
 
 test('a completed login saves a credential and renewal keeps its ID and changes its revision', async t => {
   const notifications = [];
-  const f = fixture(t, { mode: 'success', operations: { notify: async (...args) => {
-    notifications.push(args);
-    return true;
-  } } });
+  let selected;
+  const observe = async (_baseline, _mode, { identity }) => {
+    await identity('origin');
+    return { groupsComplete: true, groups: [{ sessionGroup: 'origin', status: 'restart_needed',
+      liveRuntime: runtime, inherits: true, runId: 'fixture-run' }] };
+  };
+  const f = fixture(t, { mode: 'success', operations: {
+    observe, readIdentity: async () => ({ launchConfig: { credential: selected } }),
+    restart: async () => ({ status: 'accepted' }),
+    notify: async (...args) => {
+      notifications.push(args);
+      return true;
+    },
+  } });
   const created = await f.ops.startLogin({ runtime, name: 'Test' });
   const initial = await terminal(f.ops, created.data.loginId, 'succeeded');
   const old = readCredentialMeta(f.root, initial.credentialId);
+  selected = old.id;
+  const originalEngine = f.handle();
+  const refused = await f.ops.startLogin({ runtime, replaceId: old.id });
+  assert.equal(refused.error.code, 'CONFIRMATION_REQUIRED');
+  assert.deepEqual(refused.error.affected, [{ sessionGroup: 'origin', runId: 'fixture-run' }]);
+  assert.equal(f.handle(), originalEngine);
   fs.writeFileSync(path.join(f.store, old.id, 'old-only'), 'fixture');
   const restarted = await f.ops.startLogin({ runtime, replaceId: old.id, confirmed: true });
   const renewed = await terminal(f.ops, restarted.data.loginId, 'succeeded');
@@ -118,5 +134,28 @@ test('authorization codes cannot inject lines or escape through captured child o
   assert.equal(status.error.code, 'LOGIN_FAILED');
   assert.doesNotMatch(JSON.stringify([status, submitted, f.logs]), /fixture-input|CHILD_OUTPUT_SENTINEL/);
   await f.ops.cancelLogin(data);
+  assert.deepEqual(fs.readdirSync(f.store), ['.lock']);
+});
+
+test('expired login ends the child and removes its temporary directory', { timeout: 3000 }, async t => {
+  let now = Date.now();
+  const timers = new Map();
+  const f = fixture(t, { operations: {
+    now: () => now,
+    schedule(callback, duration) {
+      const timer = { at: now + duration };
+      timers.set(timer, callback);
+      return timer;
+    },
+    unschedule: timer => timers.delete(timer),
+  } });
+  const { data } = await f.ops.startLogin({ runtime, name: 'Expiry' });
+  assert.equal(f.ops.loginStatus(data).data.state, 'waiting');
+  now = data.expiresAt + 1;
+  for (const [timer, callback] of [...timers]) {
+    if (timer.at <= now && timers.delete(timer)) await callback();
+  }
+  assert.equal(f.ops.loginStatus(data).data.state, 'expired');
+  assert.equal(f.handle().exited, true);
   assert.deepEqual(fs.readdirSync(f.store), ['.lock']);
 });

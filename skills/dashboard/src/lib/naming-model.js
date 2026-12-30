@@ -46,7 +46,7 @@ export function createNamingModel({ root, sanitizer, loadCore = loadCoreModule }
       const callSignal = signal ? AbortSignal.any([signal, expiration]) : expiration;
       const prepared = await runtime.dream.prepare({ instructions, input, tools: false, cwd, root, env, model, effort, signal: callSignal, credential });
       if (typeof runtime.credentials?.accountIdentity === 'function') {
-        const { checkAccount } = await loadCoreModule('credentials/account.js');
+        const { checkAccount } = await loadCore('credentials/account.js');
         try {
           await checkAccount(runtime, credential, { cwd, accountContext: prepared.accountContext, signal: callSignal });
         } catch (error) {
