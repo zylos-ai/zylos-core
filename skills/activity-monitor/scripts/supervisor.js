@@ -14,7 +14,7 @@ import { SupervisorRunEndings } from './supervisor-run-endings.js';
 import { SessionActivity } from './session-activity.js';
 import { publishSessionStatus } from './status-writer.js';
 import { createSupervisorConnectionHandler } from './router-socket.js';
-import { renderProgramNotice } from '../../comm-bridge/scripts/notice-language.js';
+import { messageForStatus } from '../../comm-bridge/scripts/status-notice-templates.js';
 import { PENDING_MAX_AGE_SECONDS } from '../../comm-bridge/scripts/c4-config.js';
 import { isTmuxDirectoryError } from '../../comm-bridge/scripts/tmux-client-args.js';
 import { cleanupOutboundMedia } from '../../comm-bridge/scripts/c4-outbound-media.js';
@@ -57,14 +57,11 @@ export function createSupervisor(deps) {
     pendingBacklogNotified = true;
     const count = groups.reduce((total, group) => total + group.count, 0);
     const earliest = groups.reduce((oldest, group) => Math.min(oldest, group.oldestAt), Infinity);
-    const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-      .format(earliest * 1000);
     const minutes = Number((age / 60).toFixed(2));
-    const message = renderProgramNotice({
-      zh: `目前有 ${count} 条消息已排队超过 ${minutes} 分钟，最早于 ${time} 收到。请勿重复发送。`,
-      en: `${count} ${count === 1 ? 'message has' : 'messages have'} been queued for more than ${minutes} minutes. The oldest arrived at ${time}. Please do not resend.`,
-    });
     try {
+      const message = messageForStatus({
+        context: 'repeated_failure', noticeCode: 'pending_backlog', count, minutes, oldestAt: earliest * 1000,
+      }, configuration?.statusNotices ?? {});
       if (await deps.notifyPendingBacklog(message, { audience: 'user' })) return;
     } catch (error) {
       log({ phase: 'pending-backlog-notice', error: error.code ?? error.message });

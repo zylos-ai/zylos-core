@@ -60,3 +60,15 @@ test('supervisor user templates explain each recovery path', () => {
   assert.match(SUPERVISOR_USER_NOTICES.run_ending_deleted.zh, /不会自动继续.*发一条新消息/);
   assert.match(SUPERVISOR_USER_NOTICES.run_ending_deleted.en, /will not resume automatically.*Send a new message/);
 });
+
+test('pending backlog notice supports a localized template override and configured time zone', () => {
+  const input = { context: 'repeated_failure', noticeCode: 'pending_backlog',
+    count: 1, minutes: 25, oldestAt: Date.parse('2026-01-01T02:05:00Z') };
+  const config = { timeZone: 'America/Los_Angeles', templates: { repeated_failure: {
+    pending_backlog: { zh: '{count} 条消息等了 {minutes} 分钟。最早一条收到于 {oldestAt}。' },
+  } } };
+  assert.equal(messageForStatus(input, config, 'zh'),
+    '[Zylos] 1 条消息等了 25 分钟。最早一条收到于 2025-12-31 18:05 America/Los_Angeles。');
+  assert.equal(messageForStatus(input, config, 'en'),
+    '[Zylos] 1 message has been queued for more than 25 minutes. The oldest arrived at 2025-12-31 18:05 America/Los_Angeles. Please do not resend.');
+});

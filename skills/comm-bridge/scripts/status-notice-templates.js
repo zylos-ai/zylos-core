@@ -45,6 +45,10 @@ const REPEATED_FAILURE_TEMPLATES = {
     zh: '会话组 {group} 正被挡住（原因 {reason}），从 {oldestAt} 起有 {count} 条消息还没处理，请检查这个组。',
     en: 'Session group {group} is blocked (reason {reason}) and has had {count} unprocessed messages since {oldestAt}. Please check this group.',
   },
+  pending_backlog: {
+    zh: '目前有 {count} 条消息已排队超过 {minutes} 分钟，最早于 {oldestAt} 收到。请勿重复发送。',
+    en: '{count} {messageVerb} been queued for more than {minutes} minutes. The oldest arrived at {oldestAt}. Please do not resend.',
+  },
   runtime_backlog: {
     zh: '暂时无法处理消息。最早一条待处理消息从 {oldestAt} 起排队。恢复后会自动继续，无需重发。',
     en: 'Messages cannot be processed right now. The oldest waiting message has been queued since {oldestAt}. Delivery will resume automatically after recovery. There is no need to resend it.',
@@ -128,7 +132,7 @@ function formatResetTime(resetAt, requestedZone) {
 }
 
 // Configuration is trusted operator input. Runtime error text is never rendered.
-export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPools, group, count, others, runtime, oldestAt, context = 'inbound' } = {}, config, language) {
+export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPools, group, count, others, runtime, oldestAt, minutes, context = 'inbound' } = {}, config, language) {
   if (language === undefined || config === undefined) {
     const current = readNoticeConfig();
     if (config === undefined) config = current.statusNotices;
@@ -160,9 +164,13 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
         const override = config.templates?.repeated_failure?.[id]?.[locale];
         const text = validText(override, 2000) ? override.trim() : REPEATED_FAILURE_TEMPLATES[id][locale];
         if (!text) return undefined;
-        return text.replace(/\{(group|conversation|count|reason|others|code|seconds|runtime|oldestAt)\}/g, (token, key) => values[key] === undefined ? token : String(values[key]));
+        return text.replace(/\{(group|conversation|count|reason|others|code|seconds|runtime|oldestAt|minutes|messageVerb)\}/g, (token, key) => values[key] === undefined ? token : String(values[key]));
       };
       const values = { group, conversation: conversationLabel(group, locale), count, others, runtime, oldestAt: oldestText };
+      if (noticeCode === 'pending_backlog') {
+        values.minutes = minutes;
+        values.messageVerb = count === 1 ? 'message has' : 'messages have';
+      }
       if (noticeCode === 'group_fence_backlog') values.reason = reason;
       if (noticeCode === 'could_not_receive') values.code = /^[A-Z][A-Z0-9_]{0,59}$/.test(reason?.code ?? '') ? reason.code : 'unknown';
       if (noticeCode === 'could_not_restart') {

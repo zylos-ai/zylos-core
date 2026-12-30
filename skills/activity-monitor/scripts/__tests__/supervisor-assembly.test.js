@@ -251,9 +251,12 @@ test('overdue external messages produce one owner notice per backlog episode', a
   const attempts = [];
   const { supervisor } = fixture(t, {
     now: () => (oldestAt + age + 50) * 1000,
+    readConfiguration: async () => ({ mode: 'multi', runtime: 'claude', capacity: 2,
+      statusNotices: { timeZone: 'America/Los_Angeles' } }),
     database: { listOldPendingInboundGroups: store.listOldPendingInboundGroups },
     notifyPendingBacklog: (message, options) => { attempts.push({ message, options }); return true; },
   });
+  await supervisor.loop.deps.readConfiguration();
   function enqueue({ group = 'telegram:topic', channel = 'telegram', status = 'pending', endpoint = 'reply', at = oldestAt } = {}) {
     const row = store.insertConversation('in', 'test-channel', 'endpoint', 'test');
     db.prepare("UPDATE conversations SET session_group=?, channel=?, endpoint_id=?, status=?, timestamp=datetime(?, 'unixepoch') WHERE id=?")
@@ -281,7 +284,7 @@ test('overdue external messages produce one owner notice per backlog episode', a
   const pending = [enqueue(), enqueue({ group: '' }), enqueue({ at: oldestAt + 1 })];
   await round();
   assert.deepEqual(attempts.map(item => item.options), [{ audience: 'user' }]);
-  assert.match(attempts[0].message, new RegExp(`3 messages have been queued for more than ${age / 60} minutes.*10:05`));
+  assert.match(attempts[0].message, new RegExp(`3 messages have been queued for more than ${age / 60} minutes.*2025-12-31 18:05 America/Los_Angeles`));
   await round();
   assert.equal(attempts.length, 1);
   for (const id of pending) db.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(id);
