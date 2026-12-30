@@ -7,6 +7,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import { INVALIDATE_USAGE_SERIES, SUMMARY_GROUP, SUMMARY_HOUR, SUMMARY_TOOL, SUMMARY_TYPES } from './runtime-event-summary.js';
 import { inspectDatabase, migrateDatabase } from './schema.js';
+import { EVENT_AGENT_ID } from './runtime-event-agent.js';
 import { loadCoreModule } from './core-modules.js';
 
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
@@ -602,8 +603,8 @@ export class Store {
       if (value === null) clauses.push(`${column} IS NULL`);
       else { clauses.push(`${column} = @${column}`); params[column] = value; }
     }
-    if (agentScope === 'main') clauses.push("COALESCE(json_extract(metadata, '$.agent_id'), '') = ''");
-    if (agentScope === 'child') clauses.push("COALESCE(json_extract(metadata, '$.agent_id'), '') != ''");
+    if (agentScope === 'main') clauses.push(`${EVENT_AGENT_ID} = ''`);
+    if (agentScope === 'child') clauses.push(`${EVENT_AGENT_ID} != ''`);
     if (Number.isSafeInteger(afterSeq) && afterSeq >= 0) {
       clauses.push('event_seq > @afterSeq'); params.afterSeq = afterSeq;
     }
@@ -615,7 +616,7 @@ export class Store {
     // a noisy sibling must not evict another child's most recent own tool.
     const selection = latestPerAgent && agentScope === 'child'
       ? `event_seq IN (SELECT event_seq FROM (
-          SELECT event_seq, ROW_NUMBER() OVER (PARTITION BY json_extract(metadata, '$.agent_id')
+          SELECT event_seq, ROW_NUMBER() OVER (PARTITION BY ${EVENT_AGENT_ID}
             ORDER BY julianday(timestamp) DESC, event_seq DESC) AS agent_rank
           FROM runtime_events WHERE ${clauses.join(' AND ')}
         ) WHERE agent_rank = 1)`

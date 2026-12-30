@@ -1,3 +1,4 @@
+import { EVENT_AGENT_ID } from './runtime-event-agent.js';
 import { SUMMARY_GROUP, SUMMARY_HOUR, SUMMARY_TOOL, SUMMARY_TYPES } from './runtime-event-summary.js';
 import { migrateUsageTranscriptRuntime, runtimeConstraint } from './usage-transcript-migration.js';
 
@@ -86,7 +87,24 @@ CREATE INDEX IF NOT EXISTS idx_snapshots_latest ON state_snapshots(runtime, sess
 `;
 
 // Shared by the service and the side-effect-free schema owner.
-export const TARGET_SCHEMA_VERSION = 34;
+export const TARGET_SCHEMA_VERSION = 35;
+
+const EVENT_AGENT_INDEX = 'idx_events_group_run_type_agent';
+const EVENT_AGENT_INDEX_KEYS = `session_group, run_id, event_type, ${EVENT_AGENT_ID}, timestamp, event_seq`;
+
+function verifyEventAgentIndex(db) {
+  const index = db.pragma('index_list(runtime_events)').find(item => item.name === EVENT_AGENT_INDEX);
+  const columns = db.pragma(`index_info(${EVENT_AGENT_INDEX})`).map(column => column.name);
+  const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?").pluck().get(EVENT_AGENT_INDEX);
+  // SQLite omits IF NOT EXISTS in stored DDL. Normalize whitespace outside string literals.
+  const sqlTokens = value => value?.match(/'(?:[^']|'')*'|[a-zA-Z_][a-zA-Z_0-9]*|[^\s]/g)?.join(' ');
+  const expected = `CREATE INDEX ${EVENT_AGENT_INDEX} ON runtime_events (${EVENT_AGENT_INDEX_KEYS})`;
+  if (!index || index.unique || index.partial
+      || columns.join(',') !== 'session_group,run_id,event_type,,timestamp,event_seq'
+      || sqlTokens(sql) !== sqlTokens(expected)) {
+    throw new Error('Unsupported Dashboard event agent index');
+  }
+}
 
 export function inspectDatabase(db) {
   const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
@@ -181,6 +199,7 @@ export function inspectDatabase(db) {
     const groupColumns = db.pragma('index_info(idx_events_group_seq)').map(column => column.name);
     const group = db.pragma('index_list(runtime_events)').find(index => index.name === 'idx_events_group_seq');
     if (!group || group.unique || group.partial || groupColumns.join(',') !== 'session_group,event_seq') throw new Error('Unsupported Dashboard event group index');
+    verifyEventAgentIndex(db);
     const runColumns = db.pragma('index_info(idx_events_group_run_seq)').map(column => column.name);
     const run = db.pragma('index_list(runtime_events)').find(index => index.name === 'idx_events_group_run_seq');
     if (!run || run.unique || run.partial || runColumns.join(',') !== 'session_group,run_id,event_seq') throw new Error('Unsupported Dashboard event run index');
@@ -693,6 +712,13 @@ export function migrateDatabase(db, { conversationHighwater = () => 0 } = {}) {
           GROUP BY 1, 2, 3, 4;
           INSERT INTO schema_migrations(version) VALUES(34);
         `);
+      }).immediate();
+    }
+    if (currentVersion < 35) {
+      db.transaction(() => {
+        db.exec(`CREATE INDEX IF NOT EXISTS ${EVENT_AGENT_INDEX} ON runtime_events (${EVENT_AGENT_INDEX_KEYS})`);
+        verifyEventAgentIndex(db);
+        db.exec('INSERT INTO schema_migrations(version) VALUES(35)');
       }).immediate();
     }
 }

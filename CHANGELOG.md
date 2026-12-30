@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Component sandbox extra mounts can no longer include `~/zylos/.env`, runtime engine login directories, or a directory that contains one of them. After upgrading, components with such a mount fail to start and notify the owner. Remove the mount in Dashboard sandbox settings, save, and restart the component. If a component previously had such a mount, rotate the affected credentials.
 
+- Dashboard upgrades build a new index once, taking about one second per million events in testing.
+
 ### Changed
 
 - Component commands start faster.
@@ -28,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On phone-width screens, Dashboard's conversation header shows restricted states such as Authentication required in the warning color instead of grey, as on desktop.
 - When Core saves `zylos component setup` values to `.env`, an empty value no longer clears an existing key, and empty values are not written.
 - Dashboard now keeps SQLite's query planner statistics up to date, checking after startup and every hour, so long-running instances with a large event history read less data each time the workbench refreshes.
+- Dashboard workbench refreshes read less event data when groups are busy.
 
 ## [1.4.0-beta.1] - 2026-12-29
 
