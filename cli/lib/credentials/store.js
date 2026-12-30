@@ -186,7 +186,7 @@ export function loadCredential(runtime, id, { root = ZYLOS_DIR, adapter } = {}) 
     let secret;
     try {
       raw = fs.readFileSync(metaFile, 'utf8');
-      try { secret = typeof adapter.store === 'function' ? null : fs.readFileSync(path.join(dir, 'secret'), 'utf8'); }
+      try { secret = parseMeta(raw, id).kind === 'login' || typeof adapter.store === 'function' ? null : fs.readFileSync(path.join(dir, 'secret'), 'utf8'); }
       catch (error) {
         if (error.code !== 'ENOENT') throw error;
         if (raw === fs.readFileSync(metaFile, 'utf8')) {
