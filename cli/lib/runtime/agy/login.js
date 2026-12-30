@@ -113,7 +113,7 @@ export async function accountIdentity(credential, {
     const { stdout, stderr } = await run(runtimeExecutable('agy', childEnv), ['--gemini_dir', dir, 'login', '--status'], {
       env: childEnv, encoding: 'utf8', signal, timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024,
     });
-    const match = /^Signed in as ([^\s@]+@[^\s@]+)\r?$/m.exec(stdout + '\n' + stderr);
+    const match = /^Signed in as ([^\s@]+@[^\s@]+?)\.?(?=\s|$)/m.exec(stdout + '\n' + stderr);
     if (match) return { ok: true, account: match[1] };
   } catch (error) {
     if (error.code === 1 && /^Error: not signed in\b/m.test([error.stdout, error.stderr].join('\n'))) {

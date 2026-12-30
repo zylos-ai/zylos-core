@@ -5,8 +5,8 @@ case "$4" in
   --status)
     printf 'status%s%s\n' "${HTTPS_PROXY:+:$HTTPS_PROXY}" "${GEMINI_API_KEY:+:key}" >> "$AGY_FIXTURE_LOG"
     case "$AGY_FIXTURE_STATUS" in
-      mismatch) printf 'Signed in as other@example.test\n' ;;
-      match) printf 'Signed in as saved@example.test\n' ;;
+      mismatch) printf 'Signed in as other@example.test (Google OAuth).\n' ;;
+      match) printf 'Signed in as saved@example.test (Google OAuth).\n' ;;
     esac
     ;;
   --no-browser)
