@@ -256,6 +256,9 @@ with the selected mode.
 - `RESULT_UNKNOWN` means execution disconnected before Core could confirm the
   exit. The next scheduled run proceeds at its normal time.
 
+The scheduler records these failures in task history without retaining the
+output tail or waking an agent.
+
 When switching from Host to Sandbox, the preview lists matching legacy script
 tasks for the owner to approve and pause. Matching is best-effort and checks
 direct references to component code or data and calls to its declared command

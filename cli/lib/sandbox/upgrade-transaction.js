@@ -512,6 +512,7 @@ export async function commitComponentUpgrade(root, name, {
       previousServiceName, serviceName, wasRunning, oldRegistration, newRegistration,
     };
     publishJson(paths.file, record);
+    recovery.published = true;
     return record;
   });
   active.add(paths.file);

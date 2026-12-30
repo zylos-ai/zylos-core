@@ -131,7 +131,6 @@ export function formatC4Reply(type, data) {
         }
         r += `\nRecommendation: ${evaluation.recommendation}`;
       }
-      for (const line of formatComponentSchedules(schedules ?? [])) console.log(line);
       const upgradeTarget = formatUpgradeTarget(component, sourceTarget, { branch, beta, forReply: true });
       r += `\n\nReply "upgrade ${upgradeTarget} confirm" to proceed.`;
       return r;
@@ -855,6 +854,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
         console.log(`\n${heading('Changelog:')}\n${changelog}`);
       }
 
+      for (const line of formatComponentSchedules(schedules ?? [])) console.log(line);
       const upgradeTarget = formatUpgradeTarget(component, sourceTarget, { branch, beta });
       console.log(`\n${dim(`Run "zylos upgrade ${upgradeTarget} --yes" to upgrade.`)}`);
     } else {

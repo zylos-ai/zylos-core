@@ -606,3 +606,30 @@ test('switch rechecks the scheduler set and in-flight tasks immediately before p
     assert.equal(withScheduleDatabase(f.root, db => db.prepare("SELECT status FROM tasks WHERE id='reviewed'").get().status), 'pending');
   }
 });
+
+test('failed switch restores tasks before transaction publication and preserves pauses after failed rollback', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  for (const published of [false, true]) {
+    const f = fixture(t);
+    f.options.install = async () => {};
+    withScheduleDatabase(f.root, db => db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,next_run_at,created_at,updated_at)
+      VALUES('legacy','legacy','','interval',?,1,1,1)`).run('node ' + f.live + '/main.js'), { create: true });
+    const status = () => withScheduleDatabase(f.root, db => db.prepare("SELECT status FROM tasks WHERE id='legacy'").get().status);
+    f.options.commit = async (root, name, { checkEligibility, recovery }) => {
+      const { withComponentAdmission } = await import('../sandbox/admission.js');
+      withComponentAdmission(root, name, checkEligibility);
+      assert.equal(status(), 'paused');
+      if (published) {
+        recovery.published = true;
+        recovery.rollback = 'failed';
+      }
+      throw new Error('switch interrupted');
+    };
+    await assert.rejects(f.execute(f.preview().approvalDigest, []), error => {
+      assert.equal(error.message, 'switch interrupted');
+      assert.deepEqual(error.pausedTasks, published ? ['legacy'] : undefined);
+      return true;
+    });
+    assert.equal(status(), published ? 'paused' : 'pending');
+  }
+});

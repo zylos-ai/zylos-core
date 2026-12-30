@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { accessSync, constants as fsConstants, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, realpathSync, statSync } from 'node:fs';
 import { constants } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import { parseSkillMd } from './skill.js';
 import { EXEC_UNAVAILABLE, UPGRADE_BLOCKED_EXIT } from './sandbox/exit-codes.js';
 import { componentSandboxSelected } from './sandbox/component-sandbox-selection.js';
 import { validateSandboxName } from './sandbox/profile-storage.js';
-import { operationIsInProgress, read as readOperation } from './sandbox/component-operation.js';
+import { recordPath } from './sandbox/component-operation-path.js';
 import { readExecResult, writeExecResult } from './sandbox/exec-result.js';
 import { componentShareDirectory } from './sandbox/share.js';
 
@@ -93,7 +93,8 @@ export async function componentExec(root, invocation) {
     }
     directory = componentShareDirectory(root, name);
     sandbox = componentSandboxSelected(root, name);
-    if (!sandbox) {
+    if (!sandbox && existsSync(recordPath(root, name))) {
+      const { operationIsInProgress, read: readOperation } = await import('./sandbox/component-operation.js');
       const operation = readOperation(root, name);
       if (operation?.kind === 'switch' && operationIsInProgress(operation)) {
         report('upgrade');

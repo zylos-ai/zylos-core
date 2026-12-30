@@ -181,7 +181,7 @@ export async function executeSandboxSwitch(root, name, approval, declines = [], 
     error.code ||= 'sandbox_switch_failed';
     error.rollback = recovery.rollback;
     if (pausedTasks?.ids.length) {
-      if (recovery.rollback === 'succeeded') {
+      if (recovery.rollback === 'succeeded' || !recovery.published) {
         try { resumeSwitchSchedules(root, pausedTasks); }
         catch { error.pausedTasks = pausedTasks.ids; }
       } else {

@@ -1310,3 +1310,42 @@ test('a failed Host rollback restart stops the service with Host ownership check
   assert.equal(abandonmentAlerts(f).length, 1);
   assert.ok(!fs.existsSync(f.receipt));
 });
+
+test('restart receipt recovery reconciles committed schedules and keeps the rolled-back schedules', async t => {
+  const { reconcileComponentSchedules, withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  for (const rollback of [false, true]) {
+    const f = fixture(t);
+    const registry = path.join(f.root, '.zylos/components.json');
+    fs.writeFileSync(registry, JSON.stringify({ demo: { version: '1' } }));
+    f.options.version = '2';
+    const writeDeclaration = (dir, id) => fs.writeFileSync(path.join(dir, 'SKILL.md'),
+      `---\nbin: { rollup: version }\nschedules:\n  - { id: ${id}, every: 1h, run: rollup }\n---\n`);
+    writeDeclaration(f.live, 'old');
+    writeDeclaration(f.staged, 'new');
+    reconcileComponentSchedules(f.root, f.name, [{ id: 'old', intervalSeconds: 3600 }]);
+    const scheduleIds = () => withScheduleDatabase(f.root, db => db.prepare(
+      'SELECT owner_schedule_id FROM tasks WHERE owner_component = ? ORDER BY owner_schedule_id',
+    ).all(f.name).map(row => row.owner_schedule_id));
+    if (rollback) {
+      f.options.serviceScript = 'service.js';
+      f.deps.spawnRun = () => ({});
+      f.deps.probe = async () => { throw new Error('new service failed'); };
+    }
+    const unlink = fs.unlinkSync;
+    const interrupted = t.mock.method(fs, 'unlinkSync', file => {
+      if (file === f.marker) throw new Error('interrupted before removing admission marker');
+      return unlink(file);
+    });
+    try {
+      await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps));
+    } finally {
+      interrupted.mock.restore();
+    }
+    assert.equal(fs.existsSync(f.receipt), true);
+    assert.equal(JSON.parse(fs.readFileSync(f.receipt, 'utf8')).phase, rollback ? 'restoring' : 'publishing');
+    assert.deepEqual(scheduleIds(), ['old']);
+    await recoverComponentUpgrades(f.root, f.deps);
+    assert.equal(fs.existsSync(f.receipt), false);
+    assert.deepEqual(scheduleIds(), [rollback ? 'old' : 'new']);
+  }
+});

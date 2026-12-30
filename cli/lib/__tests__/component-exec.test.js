@@ -300,3 +300,39 @@ test('Host exec refuses an active sandbox switch and allows a finished switch or
   begin(f.root, name, { kind: 'upgrade', opId: 'upgrade-test', phase: 'preparing' });
   assert.equal(run(f, args).stdout, 'started\n');
 });
+
+test('structured sandbox execution distinguishes rejection from a disconnected command', { timeout: 8000 }, async t => {
+  const f = fixture(t, { sandbox: true });
+  declareBin(f, 'run.sh');
+  fs.writeFileSync(path.join(f.skillDir, 'run.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  let disconnect = false;
+  await executionSocket(t, f, async socket => {
+    await readFrames(socket).next();
+    if (!disconnect) {
+      await writeFrame(socket, frame.rejected, { message: 'Service refused the command' });
+    } else {
+      await writeFrame(socket, frame.started);
+      socket.end();
+    }
+  });
+  for (const expected of ['refused', 'unknown']) {
+    const child = spawn(process.execPath, [cli, 'component', 'exec', '--declared', '--schedule-result',
+      'sample', '--', 'demo-cli'], {
+      env: f.env, stdio: ['ignore', 'ignore', 'ignore', 'pipe'], timeout: 3500, killSignal: 'SIGKILL',
+    });
+    const closed = once(child, 'close');
+    t.after(async () => {
+      child.kill('SIGKILL');
+      await closed;
+    });
+    let result = '';
+    child.stdio[3].setEncoding('utf8').on('data', chunk => {
+      if (result.length <= 128) result += chunk;
+    });
+    const [code, signal] = await closed;
+    assert.equal(signal, null);
+    assert.equal(code, expected === 'refused' ? 69 : 137);
+    assert.equal(result, JSON.stringify({ source: expected }) + '\n');
+    disconnect = true;
+  }
+});
