@@ -60,7 +60,7 @@ import { StateEngine } from './lib/state-engine.js';
 import { createMetricMaintenance } from './lib/metric-maintenance.js';
 import { createCheckpointService } from './lib/checkpoint-service.js';
 import { EventLoopMonitor } from './lib/event-loop-monitor.js';
-import { SseHub } from './lib/sse.js';
+import { publicationKey, SseHub } from './lib/sse.js';
 import { FleetPoller, stateToFleetRecord, fleetStateFromObjects } from './lib/fleet-poller.js';
 import { buildSafeFleetPayload } from './lib/fleet-payload.js';
 import { fleetPage, fleetSummary, pageFleetRows, reorderFleetAgents } from './lib/fleet-list.js';
@@ -317,10 +317,6 @@ const sse = new SseHub(15_000, { onClientCountChange: count => coreState.setWatc
 const scheduleHistoryBroadcast = createCoalescedBroadcast(() => eventLoopMonitor.runTask('history.broadcast', () => sse.broadcast('history_changed', {})));
 let fleetPollerReady = false; // fleetPoller is declared later (TDZ guard)
 
-const volatilePublicationFields = new Set(['readAt', 'sampledAt', 'sampled_at', 'updated_at', 'duration', 'waitSeconds', 'idleSeconds', 'lastIdleSeconds']);
-function publicationKey(value) {
-  return JSON.stringify(value, (key, item) => volatilePublicationFields.has(key) ? undefined : item);
-}
 let lastInstancePublication = null, lastGroupsPublication = null;
 async function broadcastFleetState() {
   if (sse.clients.size === 0) return;
@@ -1098,6 +1094,7 @@ async function handleApi(req, res, pathname, url, history) {
         event_loop: eventLoopMonitor.snapshot(),
         threadpool: threadpoolWatchdog.snapshot(),
         checkpoint: checkpoints.snapshot(),
+        snapshot_events: workbenchReads.getSnapshotCounts(),
         source: stateEngine.getSourceHealth()
       } : {})
     });
