@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks';
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 
-function settleByDeadline(promise, deadline, onTimeout) {
+export function settleByDeadline(promise, deadline, onTimeout) {
   return new Promise((resolve) => {
     const remaining = Math.max(0, deadline - performance.now());
     const timeout = setTimeout(() => {

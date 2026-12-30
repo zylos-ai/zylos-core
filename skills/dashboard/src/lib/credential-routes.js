@@ -2,6 +2,7 @@ import { CREDENTIAL_ID as ID, CREDENTIAL_ROUTES, normalizePath } from '../../pub
 import { hasPermission, scopeRefusal } from './api-key-scope.js';
 import { isSameOriginRequest } from './request-origin.js';
 import { readJsonBody, sendJson } from './http.js';
+import { isoTimestamp } from './wire-time.js';
 import { listErrorBody, listFailure } from './list-query.js';
 
 /*
@@ -15,6 +16,9 @@ const KINDS = new Set(['api-key', 'setup-token', 'auth-token', 'login']);
 const BASE_URL_POLICIES = new Set(['none', 'optional', 'required']);
 const INPUTS = new Set(['secret', 'login']);
 const HEALTH_STATES = new Set(['ok', 'rate_limited', 'auth_failed', 'unknown']);
+const LOGIN_ID = /^[a-f0-9]{32}$/;
+const PENDING_LOGIN_STATES = new Set(['waiting', 'verifying']);
+const LOGIN_STATES = new Set([...PENDING_LOGIN_STATES, 'succeeded', 'failed', 'cancelled', 'expired']);
 const BASE_HOST = /^https?:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$|^https?:\/\/\[[0-9A-Fa-f:.]+\](?::\d{1,5})?$/;
 
 // Error codes a caller may see, with the wording shown for each. Anything else is CREDENTIAL_ERROR.
@@ -32,13 +36,18 @@ const ERRORS = Object.freeze({
   CREDENTIAL_OVERRIDDEN: [409, "The engine's own settings override this credential, so it would not take effect; nothing was changed"],
   // Core also answers this for any failure it does not name, so the change may or may not have been made.
   CREDENTIAL_UNAVAILABLE: [503, 'Credential storage or running sessions could not be read; reload to see what changed'],
+  LOGIN_FAILED: [422, 'Subscription sign-in failed'],
+  LOGIN_EXPIRED: [410, 'The sign-in session expired'],
+  LOGIN_NOT_FOUND: [404, 'The sign-in session does not exist'],
   CREDENTIAL_ERROR: [500, 'The credential operation failed'],
 });
 const NOT_FOUND = [404, 'Not found'];
 
+const knownError = code => typeof code === 'string' && Object.hasOwn(ERRORS, code) ? code : 'CREDENTIAL_ERROR';
+
 /** The error body for a code: an unknown code becomes CREDENTIAL_ERROR, and the wording is always ours. */
 export function credentialError(code, extra = {}) {
-  const known = typeof code === 'string' && Object.hasOwn(ERRORS, code) ? code : 'CREDENTIAL_ERROR';
+  const known = knownError(code);
   return { status: ERRORS[known][0], body: { ok: false, error: { code: known, message: ERRORS[known][1], ...extra } } };
 }
 
@@ -193,13 +202,19 @@ function matchRoute(method, pathname) {
   if (CREDENTIAL_ROUTES.defaults.test(pathname)) return method === 'PUT' ? { name: 'setDefault' } : null;
   const item = CREDENTIAL_ROUTES.item.exec(pathname);
   if (item) return method === 'PUT' ? { name: 'replace', id: item[1] } : method === 'DELETE' ? { name: 'remove', id: item[1] } : null;
+  if (CREDENTIAL_ROUTES.logins.test(pathname) && method === 'POST') return { name: 'startLogin' };
+  const login = CREDENTIAL_ROUTES.login.exec(pathname);
+  if (login && method === 'GET') return { name: 'loginStatus', id: login[1] };
+  if (login && method === 'DELETE') return { name: 'cancelLogin', id: login[1] };
+  const code = CREDENTIAL_ROUTES.code.exec(pathname);
+  if (code && method === 'POST') return { name: 'submitLoginCode', id: code[1] };
   return null;
 }
 
-/** Whether a path belongs to these routes at all (sign-in routes arrive with their own PR). */
+/** Whether a path belongs to the credential handler. */
 export function isCredentialPath(pathname) {
   pathname = normalizePath(pathname);
-  return CREDENTIAL_ROUTES.list.test(pathname) || CREDENTIAL_ROUTES.defaults.test(pathname) || CREDENTIAL_ROUTES.item.test(pathname);
+  return Object.values(CREDENTIAL_ROUTES).some(pattern => pattern.test(pathname));
 }
 
 async function call(fn, args) {
@@ -212,7 +227,7 @@ async function call(fn, args) {
  * is only loaded once a request needs it); `runtimes` is the supported engine list and `displayNames()` returns, once
  * per request, a lookup from session group to display name or null.
  */
-export async function handleCredentialRoutes(req, res, url, { auth, credentials, runtimes, displayNames = () => () => null }) {
+export async function handleCredentialRoutes(req, res, url, { auth, credentials, runtimes, logins, displayNames = () => () => null }) {
   const pathname = normalizePath(url.pathname);
   if (!isCredentialPath(pathname)) return false;
   const context = auth.resolveAuthContext(req);
@@ -229,24 +244,24 @@ export async function handleCredentialRoutes(req, res, url, { auth, credentials,
     sendJson(res, 400, listErrorBody(listFailure(400, 'invalid_parameter', 'The credential list takes no parameters', param)));
     return true;
   }
-  if (route.name !== 'list' && context.kind === 'cookie' && !isSameOriginRequest(req)) {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && context.kind === 'cookie' && !isSameOriginRequest(req)) {
     sendJson(res, 403, { error: 'same_origin_required' }); return true;
   }
   let body = {};
-  if (route.name !== 'list' && route.name !== 'remove') {
+  if (req.method === 'POST' || req.method === 'PUT') {
     try { body = await readJsonBody(req, CREDENTIAL_BODY_LIMIT); }
     catch (error) {
       const response = credentialError(error.status === 413 ? 'PAYLOAD_TOO_LARGE' : 'INVALID_JSON');
       sendJson(res, response.status, response.body); return true;
     }
   }
-  const submitted = [body?.secret];
+  const submitted = route.name === 'submitLoginCode' ? [body?.code] : [body?.secret];
   let response;
   try {
     const module = typeof credentials === 'function' ? await credentials() : credentials;
     const lookup = displayNames();
     const displayName = key => typeof lookup === 'function' ? lookup(key) : null;
-    response = await run(route, body, { credentials: module, runtimes, displayName });
+    response = await run(route, body, { credentials: module, runtimes, displayName, logins });
   } catch {
     response = credentialError('CREDENTIAL_ERROR');
   }
@@ -256,7 +271,65 @@ export async function handleCredentialRoutes(req, res, url, { auth, credentials,
   return true;
 }
 
-async function run(route, body, { credentials, runtimes, displayName }) {
+function projectLoginTime(data) {
+  const expiresAt = Number.isSafeInteger(data.expiresAt) && data.expiresAt > 0 ? isoTimestamp(data.expiresAt) : null;
+  if (!expiresAt || typeof data.needsCode !== 'boolean') throw new Error();
+  return { expiresAt, needsCode: data.needsCode };
+}
+
+function projectLoginLink({ url, userCode }) {
+  if (typeof url !== 'string' || !url.startsWith('https://') ||
+      (userCode !== undefined && str(userCode, 16) === null)) throw new Error();
+  return { url, ...(userCode !== undefined && { userCode }) };
+}
+
+async function cancelLoginQuietly(cancelLogin, loginId) {
+  let code;
+  try {
+    const result = await call(cancelLogin, { loginId });
+    if (result?.ok === true) return;
+    code = knownError(result?.error?.code);
+  } catch {
+    code = 'CREDENTIAL_ERROR';
+  }
+  console.error(`[credentials] cancelLogin code=${code}`);
+}
+
+function finishLoginWrite(result) {
+  return result?.ok === true ? { status: 200, body: { ok: true } } : credentialError(result?.error?.code);
+}
+
+export function createDashboardLoginTracker(loadCredentials) {
+  const ids = new Set();
+  let closing = false;
+  return {
+    add(loginId) {
+      if (closing) return false;
+      // Core's exit hook cleans up any older sessions that fall out of this bounded history.
+      if (ids.size >= 1024) ids.delete(ids.values().next().value);
+      ids.add(loginId);
+      return true;
+    },
+    delete(loginId) { ids.delete(loginId); },
+    async close(deadline) {
+      closing = true;
+      if (!ids.size) return;
+      let credentials;
+      try { credentials = await loadCredentials(); }
+      catch {
+        console.error('[credentials] cancelLogin code=CREDENTIAL_ERROR');
+        return;
+      }
+      for (const loginId of ids) {
+        if (performance.now() >= deadline) break;
+        ids.delete(loginId);
+        await cancelLoginQuietly(credentials?.cancelLogin, loginId);
+      }
+    },
+  };
+}
+
+async function run(route, body, { credentials, runtimes, displayName, logins }) {
   const invalid = () => credentialError('INVALID_ARGUMENT');
   const outcome = async (fn, args, project) => {
     const result = await call(fn, args);
@@ -291,6 +364,60 @@ async function run(route, body, { credentials, runtimes, displayName }) {
       if (!only(body, ['runtime', 'id', 'confirmed'], ['runtime', 'id']) || !runtimes.includes(body.runtime) || !id(body.id) ||
           !optionalBoolean(body, 'confirmed')) return invalid();
       return outcome(credentials?.setDefaultCredential, body, data => ({ restart: projectRestart(data.restart, displayName) }));
+    case 'startLogin': {
+      const replace = Object.hasOwn(body ?? {}, 'replaceId');
+      if (!runtimes.includes(body?.runtime) || (replace
+        ? !only(body, ['runtime', 'replaceId', 'confirmed'], ['runtime', 'replaceId']) ||
+          !id(body.replaceId) || body.replaceId === 'builtin' || !optionalBoolean(body, 'confirmed')
+        : !only(body, ['runtime', 'name'], ['runtime', 'name']) ||
+          !str(body.name, 64) || !body.name.trim())) return invalid();
+      const result = await call(credentials?.startLogin, body);
+      if (result?.ok !== true) return result?.error?.code === 'CONFIRMATION_REQUIRED'
+        ? credentialError('CONFIRMATION_REQUIRED', { affected: projectAffected(result.error, displayName) })
+        : credentialError(result?.error?.code);
+      const data = result.data;
+      const loginId = data?.loginId;
+      try {
+        if (typeof loginId !== 'string' || !LOGIN_ID.test(loginId)) throw new Error();
+        const projected = { loginId, ...projectLoginTime(data), ...projectLoginLink(data) };
+        if (logins && !logins.add(loginId)) throw new Error();
+        return { status: 200, body: { ok: true, ...projected } };
+      } catch {
+        if (typeof loginId === 'string' && loginId) await cancelLoginQuietly(credentials?.cancelLogin, loginId);
+        return credentialError('CREDENTIAL_ERROR');
+      }
+    }
+    case 'loginStatus': {
+      if (!LOGIN_ID.test(route.id)) return invalid();
+      const result = await call(credentials?.loginStatus, { loginId: route.id });
+      if (result?.ok !== true) {
+        if (result?.error?.code === 'LOGIN_NOT_FOUND') logins?.delete(route.id);
+        return credentialError(result?.error?.code);
+      }
+      const data = result.data;
+      if (!LOGIN_STATES.has(data?.state)) return credentialError('CREDENTIAL_ERROR');
+      const pending = PENDING_LOGIN_STATES.has(data.state);
+      if (!pending) logins?.delete(route.id);
+      const projected = { state: data.state, ...projectLoginTime(data) };
+      if (pending) Object.assign(projected, projectLoginLink(data));
+      if (data.state === 'succeeded') {
+        projected.credentialId = id(data.credentialId);
+        if (!projected.credentialId) return credentialError('CREDENTIAL_ERROR');
+        if (data.restart != null) projected.restart = projectRestart(data.restart, displayName);
+      }
+      if (data.state === 'failed') projected.error = { code: knownError(data.error?.code) };
+      return { status: 200, body: { ok: true, ...projected } };
+    }
+    case 'cancelLogin': {
+      if (!LOGIN_ID.test(route.id)) return invalid();
+      const result = await call(credentials?.cancelLogin, { loginId: route.id });
+      if (result?.ok === true || result?.error?.code === 'LOGIN_NOT_FOUND') logins?.delete(route.id);
+      return finishLoginWrite(result);
+    }
+    case 'submitLoginCode':
+      if (!LOGIN_ID.test(route.id) || !only(body, ['code'], ['code']) || !str(body.code, 4096) ||
+        !body.code.trim() || /[\r\n]/.test(body.code)) return invalid();
+      return finishLoginWrite(await call(credentials?.submitLoginCode, { loginId: route.id, code: body.code }));
     default:
       return credentialError('CREDENTIAL_ERROR');
   }
