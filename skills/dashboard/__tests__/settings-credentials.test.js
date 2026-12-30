@@ -61,8 +61,8 @@ const rowOf = (root, id) => allNodes(root).find(node => node.tagName === 'TR' &&
 
 const engines = {
   claude: { kinds: [{ kind: 'api-key', baseUrl: 'optional', input: 'secret' }, { kind: 'auth-token', baseUrl: 'required', input: 'secret' },
-    { kind: 'setup-token', baseUrl: 'none', input: 'secret' }, { kind: 'login', baseUrl: 'none', input: 'login' }] },
-  codex: { kinds: [{ kind: 'api-key', baseUrl: 'optional', input: 'secret' }] },
+    { kind: 'setup-token', baseUrl: 'none', input: 'secret' }] },
+  codex: { kinds: [{ kind: 'api-key', baseUrl: 'optional', input: 'secret' }, { kind: 'login', baseUrl: 'none', input: 'login' }] },
 };
 const credential = (over = {}) => ({ id: 'abcdefabcdef', runtime: 'claude', name: 'Team key', kind: 'api-key',
   baseHost: 'https://api.example.com', last4: 'wxyz', builtin: false, isDefault: false, health: { state: 'ok', until: null },
@@ -116,7 +116,7 @@ test('adding: the types and address follow the engine, the key leaves with the d
     const kind = allNodes(box).find(node => node.tagName === 'SELECT');
     const save = buttons(box, 'wb.cred.add')[0];
     const field = control => allNodes(box).find(node => node.tagName === 'LABEL' && node.contains(control));
-    // Only typed secrets are offered; a subscription login is not.
+    // The types are the engine's own: this one offers no sign-in.
     assert.deepEqual(kind.children.map(node => node.value), ['api-key', 'auth-token', 'setup-token']);
     assert.equal(secret.type, 'password');
     assert.equal(secret.autocomplete, 'new-password');

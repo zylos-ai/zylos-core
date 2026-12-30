@@ -506,8 +506,22 @@ be changed, and takes only the new key. A change that restarts session groups
 asks first and names them, with the red button; groups whose state could not be
 read are named as ones that may restart, and when the running sessions could not
 all be read the question says some groups may restart. Delete asks with the red button.
-A change's result, including which groups restarted, shows in the card. Verify
-both languages and themes at 1280 px and 390 px, including the dialog.
+A change's result, including which groups restarted, shows in the card.
+Where the engine offers it, the type list in Add has 订阅登录 (subscription
+sign-in): it hides the address and key fields, keeps only the name, and the
+primary button reads 开始登录. A login credential's row has 重新登录 (sign in
+again) instead of Replace; it asks first with the restart list, like Replace.
+Starting turns the dialog into the sign-in panel in the same box: a status line
+while the link is prepared, then numbered steps with the link (opens in a new
+tab, wraps anywhere), the device code in the monospace title size with Copy, or
+the authorization-code password field with a note that the code works once, and a
+countdown in muted text. After the code is sent or the engine reports back, the
+panel shows only 正在验证登录…. A countdown that reaches zero reads 正在确认状态…,
+not expired; a failed poll shows 连接中断，正在重试 in warning text. A failure
+shows its fixed text in warning colour with 重新开始; a taken name brings the
+name form back with the error under it. Cancel, Escape and a click outside
+cancel the sign-in. Verify both languages and themes at 1280 px and 390 px,
+including the dialog and the sign-in panel.
 
 ### Session hosting in Settings
 

@@ -1667,6 +1667,22 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .wb-cred-fixed { color: var(--text); font-size: var(--fs-body-sm); overflow-wrap: anywhere; }
 .wb-cred-form > .wb-note { margin: 0; }
 .wb-cred-form > .wb-modal-acts { margin-top: 4px; }
+.wb-cred-form[hidden] { display: none; }
+.wb-cred-login { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wb-cred-login-msg { margin: 0; color: var(--text); font-size: var(--fs-body-sm); }
+.wb-cred-login > .wb-note, .wb-cred-login-hint { margin: 0; }
+.wb-cred-login-msg[hidden], .wb-cred-login > .wb-note[hidden] { display: none; }
+.wb-cred-login-steps { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wb-cred-login-steps:empty { display: none; }
+.wb-cred-login-step { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wb-cred-login-step .wb-input { width: 100%; height: var(--wb-control-large); }
+.wb-cred-login-step .wb-note { margin: 0; color: var(--text-muted); font-size: var(--fs-caption); }
+.wb-cred-login-link { font-size: var(--fs-body-sm); overflow-wrap: anywhere; word-break: break-all; }
+.wb-cred-login-coderow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.wb-cred-login-code { min-width: 0; color: var(--text); font-family: "JetBrains Mono", ui-monospace, monospace; font-size: var(--fs-title); line-height: var(--lh-title); letter-spacing: 0.08em; overflow-wrap: anywhere; }
+.wb-cred-login-coderow .wb-btn { display: inline-flex; align-items: center; gap: 4px; }
+.wb-cred-login-countdown { margin: 0; font-variant-numeric: tabular-nums; }
+.wb-cred-login > .wb-modal-acts { margin-top: 4px; }
 .wb-self-machine { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .wb-self-machine[hidden] { display: none; }
 /* A card another machine opened here cannot change: the lock line sits between its header and its content. */
