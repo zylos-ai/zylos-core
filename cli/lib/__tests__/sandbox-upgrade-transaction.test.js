@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { assertComponentAdmission } from '../sandbox/admission.js';
+import { runUpgradeEntry } from '../upgrade-entry.js';
 import { previewComponentProfile, readComponentProfile } from '../sandbox/profile.js';
 import { sandboxSocketDir, writeSandboxRun } from '../sandbox/run-record.js';
 import { drainComponentRuns } from '../sandbox/upgrade-drain.js';
@@ -917,7 +918,7 @@ test('a failure during registry publication rolls the switch back and rebuilds t
   assert.equal(fs.existsSync(f.marker), false);
 });
 
-test('gateway recovery leaves a Host rollback pending when PM2 holds a sandbox runner', async t => {
+async function failedHostRollbackRestart(t, wallNow = Date.now) {
   const f = switchWithHostCommands(t);
   const service = 'zylos-demo';
   Object.assign(f.options, {
@@ -926,11 +927,16 @@ test('gateway recovery leaves a Host rollback pending when PM2 holds a sandbox r
   });
   Object.assign(f.deps, {
     findService: async () => ({ name: service, pid: 20, pm2_env: { status: 'online', DEPLOYED: 'host' } }),
-    spawnRun: () => ({}), probe: async () => {},
+    spawnRun: () => ({}), probe: async () => {}, wallNow, log: () => {},
     deleteHostService: async () => { throw Error('Interrupted after deleting Host'); },
     startHostService: async () => { throw Error('Interrupted before restarting Host'); },
   });
   await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /recovery is pending/);
+  return { f, service };
+}
+
+test('gateway recovery leaves a Host rollback pending when PM2 holds a sandbox runner', async t => {
+  const { f, service } = await failedHostRollbackRestart(t);
   const receipt = fs.readFileSync(f.receipt, 'utf8');
   const row = { name: service, pm2_env: {
     args: ['/fixture/cli/lib/sandbox/runner.js', JSON.stringify({ name: f.name, root: f.root, role: 'service' })],
@@ -976,4 +982,331 @@ test('interrupted publishing rebuilds Host entries and restores registration dur
   assert.equal(fs.lstatSync(f.foreign).isSymbolicLink(), true);
   assert.deepEqual(JSON.parse(fs.readFileSync(f.registry)), f.original);
   assert.equal(fs.existsSync(f.marker), false);
+});
+
+const firstFailure = 1_800_000_000_000;
+const deadline = firstFailure + 600_000;
+const restartError = new Error('PM2 restart failed');
+const readReceipt = f => JSON.parse(fs.readFileSync(f.receipt, 'utf8'));
+const abandonmentAlerts = f => f.events.filter(event => event.includes('Restart retries have stopped'));
+
+async function failedRestart(t, overrides = {}) {
+  const f = fixture(t);
+  f.options.serviceScript = 'service.js';
+  f.wallTime = firstFailure;
+  Object.assign(f.deps, {
+    spawnRun: () => ({}), probe: async () => {},
+    reconcile: async () => ({ success: true, action: 'skipped' }),
+    wallNow: () => f.wallTime,
+    startService: async () => { f.events.push('restart failed'); throw restartError; },
+    ...overrides,
+  });
+  const stop = f.deps.stopService;
+  f.deps.stopService = async (...args) => {
+    // Commit stops the old service before publishing the restart receipt.
+    if (fs.existsSync(f.receipt)) f.events.push('stop after restart failure');
+    await stop(...args);
+  };
+  f.result = await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+  return f;
+}
+
+async function coreUpgradeAt(f) {
+  const input = {
+    schemaVersion: 1, fromVersion: '0.9.3', zylosDir: f.root,
+    installedRoot: path.join(f.root, 'installed'), tempDir: path.join(f.root, 'target'),
+  };
+  let began = false;
+  const result = await runUpgradeEntry(input, {
+    maintenance: { discover: () => ({ candidates: [], diagnostics: [], marker: null }) },
+    inspect: () => ({ zylosDir: f.root }),
+    resolveNpm: () => '/fixture/npm-cli.js',
+    validateNpmPrefix: () => {},
+    begin: () => { began = true; throw new Error('Reached begin'); },
+  });
+  return { began, result };
+}
+
+test('restart retries through 9:59 and abandons after a failed attempt at 10:00', async t => {
+  const f = await failedRestart(t);
+  assert.equal(f.result.status, 'restart_pending');
+  assert.equal(readReceipt(f).restartFailedAt, firstFailure);
+  assert.equal(f.events.filter(event => event === 'restart failed').length, 1);
+  assert.ok(!f.events.includes('stop after restart failure'));
+  const { previousDir, profileBackup } = readReceipt(f);
+  assert.ok(fs.existsSync(previousDir));
+  assert.ok(fs.existsSync(profileBackup));
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /upgrade restart is pending/);
+
+  f.events.length = 0;
+  const firstReceipt = fs.readFileSync(f.receipt, 'utf8');
+  f.wallTime = deadline - 1_000;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(f.events.filter(event => event === 'restart failed').length, 1);
+  assert.equal(fs.readFileSync(f.receipt, 'utf8'), firstReceipt);
+  assert.ok(!f.events.includes('stop after restart failure'));
+  assert.deepEqual(abandonmentAlerts(f), []);
+  const blocked = await coreUpgradeAt(f);
+  assert.equal(blocked.result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
+  assert.equal(blocked.began, false);
+
+  f.events.length = 0;
+  const { renameSync, unlinkSync } = fs;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    const result = renameSync(from, to);
+    if (to === f.receipt) {
+      assert.equal(readReceipt(f).restartService, null);
+      assert.equal(readReceipt(f).restartAbandonedAt, deadline);
+      f.events.push('receipt rewritten');
+    }
+    return result;
+  });
+  t.mock.method(fs, 'unlinkSync', file => {
+    const result = unlinkSync(file);
+    if (file === profileBackup) f.events.push('cleanup');
+    if (file === f.receipt) f.events.push('receipt deleted');
+    return result;
+  });
+  f.wallTime = deadline;
+  await recoverComponentUpgrades(f.root, f.deps);
+  const [alert] = abandonmentAlerts(f);
+  assert.match(alert, /Component demo service zylos-demo.*10 minutes/);
+  assert.match(alert, /stopped or has no PM2 entry/);
+  assert.match(alert, /restart record is cleared.*retry Core and component upgrades/);
+  assert.match(alert, /pm2 logs zylos-demo.*pm2 start ~\/zylos\/pm2\/ecosystem\.config\.cjs --only zylos-demo/);
+  assert.deepEqual(f.events, [
+    'restart failed', 'stop after restart failure', 'stop', alert, 'receipt rewritten', 'cleanup', 'receipt deleted',
+  ]);
+  assert.ok(!fs.existsSync(f.receipt));
+  assert.ok(!fs.existsSync(previousDir));
+  assert.ok(!fs.existsSync(profileBackup));
+  assert.equal((await coreUpgradeAt(f)).began, true);
+
+  fs.mkdirSync(f.staged);
+  f.options.checkEligibility = () => { throw new Error('Reached eligibility gate'); };
+  await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /Reached eligibility gate/);
+});
+
+test('restart succeeds at 10:00 without abandoning', async t => {
+  const f = await failedRestart(t);
+  assert.equal(f.result.status, 'restart_pending');
+  f.events.length = 0;
+  f.wallTime = deadline;
+  f.deps.startService = async () => { f.events.push('restart succeeded'); };
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(f.events, ['restart succeeded']);
+  assert.ok(!fs.existsSync(f.receipt));
+});
+
+test('restart recovery with fresh dependencies uses the persisted deadline', async t => {
+  const f = await failedRestart(t);
+  let recoveryTime = deadline - 1_000;
+  const deps = { ...f.deps, wallNow: () => recoveryTime };
+  f.events.length = 0;
+  await recoverComponentUpgrades(f.root, deps);
+  assert.equal(readReceipt(f).restartFailedAt, firstFailure);
+  assert.ok(!f.events.includes('stop after restart failure'));
+  assert.deepEqual(abandonmentAlerts(f), []);
+  recoveryTime = deadline;
+  await recoverComponentUpgrades(f.root, deps);
+  assert.equal(f.events.filter(event => event === 'restart failed').length, 2);
+  assert.equal(f.events.filter(event => event === 'stop after restart failure').length, 1);
+  assert.equal(abandonmentAlerts(f).length, 1);
+  assert.ok(!fs.existsSync(f.receipt));
+});
+
+test('restart abandonment clears the receipt when stopping the service fails', async t => {
+  const f = await failedRestart(t);
+  f.wallTime = deadline;
+  f.deps.stopService = async () => { throw new Error('PM2 refused stop'); };
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(abandonmentAlerts(f).length, 1);
+  assert.match(abandonmentAlerts(f)[0], /Could not stop zylos-demo: PM2 refused stop.*Check the service state in PM2/);
+  assert.ok(!fs.existsSync(f.receipt));
+});
+
+test('restart abandonment tolerates a missing PM2 service entry', async t => {
+  const f = await failedRestart(t);
+  const pm2 = path.join(f.root, 'fixture-pm2.mjs');
+  const calls = path.join(f.root, 'pm2-calls');
+  fs.writeFileSync(pm2, [
+    '#!' + process.execPath,
+    'import fs from "node:fs";',
+    'fs.appendFileSync(' + JSON.stringify(calls) + ', process.argv[2] + "\\n");',
+    'if (process.argv[2] === "jlist") console.log("[]"); else process.exitCode = 2;',
+  ].join('\n'), { mode: 0o700 });
+  selectPm2Fixture(pm2);
+  t.after(() => selectPm2Fixture(path.join(f.root, 'missing-pm2')));
+  delete f.deps.findService;
+  delete f.deps.stopService;
+  f.wallTime = deadline;
+
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(fs.readFileSync(calls, 'utf8'), 'jlist\njlist\n');
+  assert.equal(abandonmentAlerts(f).length, 1);
+  assert.match(abandonmentAlerts(f)[0], /stopped or has no PM2 entry/);
+  assert.ok(!fs.existsSync(f.receipt));
+});
+
+test('a first failure timestamp write error preserves the restart error and starts a fresh interval', async t => {
+  const { renameSync } = fs;
+  const rename = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to.endsWith('.restart') && Object.hasOwn(JSON.parse(fs.readFileSync(from)), 'restartFailedAt')) {
+      throw new Error('injected failure before rename');
+    }
+    return renameSync(from, to);
+  });
+  const logs = [];
+  const f = await failedRestart(t, { log: message => logs.push(message) });
+  rename.mock.restore();
+  assert.equal(f.result.status, 'restart_pending');
+  assert.match(f.events.at(-1), /restart or cleanup is pending.*PM2 restart failed/);
+  assert.match(logs.at(-1), /Could not record the first restart failure.*injected failure before rename/);
+  assert.ok(!Object.hasOwn(readReceipt(f), 'restartFailedAt'));
+
+  f.wallTime = deadline;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(readReceipt(f).restartFailedAt, deadline);
+  f.wallTime = deadline + 599_000;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.ok(fs.existsSync(f.receipt));
+  assert.ok(!f.events.includes('stop after restart failure'));
+  f.wallTime = deadline + 600_000;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(abandonmentAlerts(f).length, 1);
+  assert.ok(!fs.existsSync(f.receipt));
+});
+
+test('a failed abandonment write retries the stop and alert while the original receipt remains', async t => {
+  const f = await failedRestart(t);
+  const original = fs.readFileSync(f.receipt, 'utf8');
+  const { renameSync } = fs;
+  const rename = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === f.receipt) throw new Error('injected abandonment failure before rename');
+    return renameSync(from, to);
+  });
+  f.wallTime = deadline;
+  await recoverComponentUpgrades(f.root, f.deps);
+  rename.mock.restore();
+  assert.equal(fs.readFileSync(f.receipt, 'utf8'), original);
+  assert.equal(abandonmentAlerts(f).length, 1);
+  assert.equal(f.events.filter(event => event === 'stop after restart failure').length, 1);
+  assert.match(f.events.at(-1), /injected abandonment failure before rename/);
+
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(abandonmentAlerts(f).length, 2);
+  assert.equal(f.events.filter(event => event === 'stop after restart failure').length, 2);
+  assert.ok(!fs.existsSync(f.receipt));
+});
+
+test('cleanup failure after abandonment retries only cleanup', async t => {
+  const f = await failedRestart(t);
+  const { previousDir } = readReceipt(f);
+  const { rmdirSync } = fs;
+  const remove = t.mock.method(fs, 'rmdirSync', file => {
+    if (file === previousDir) throw new Error('injected cleanup failure');
+    return rmdirSync(file);
+  });
+  f.wallTime = deadline;
+  await recoverComponentUpgrades(f.root, f.deps);
+  remove.mock.restore();
+  assert.equal(readReceipt(f).restartService, null);
+  assert.equal(readReceipt(f).restartAbandonedAt, deadline);
+  assert.equal(abandonmentAlerts(f).length, 1);
+  assert.match((await coreUpgradeAt(f)).result.error, /sandbox upgrade cleanup pending/);
+
+  f.events.length = 0;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(f.events, []);
+  assert.ok(!fs.existsSync(f.receipt));
+  assert.ok(!fs.existsSync(previousDir));
+});
+
+test('abandoning a rollback restart persists the null service through a notice retry', async t => {
+  const f = await abandonedUpgrade(t);
+  let now = firstFailure;
+  let starts = 0;
+  let notices = 0;
+  Object.assign(f.deps, {
+    wallNow: () => now,
+    startService: async () => { starts++; throw restartError; },
+    notifyFailure: async notice => {
+      assert.equal(readReceipt(f).rollbackNotice, 'ready');
+      assert.equal(readReceipt(f).restartService, null);
+      assert.equal(readReceipt(f).restartAbandonedAt, deadline);
+      assert.ok(!fs.existsSync(readReceipt(f).profileBackup));
+      assert.deepEqual(notice, recoveryNotice);
+      if (++notices === 1) throw new Error('notice delivery failed');
+    },
+  });
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(readReceipt(f).rollbackNotice, 'pending');
+  assert.equal(readReceipt(f).restartFailedAt, firstFailure);
+  assert.equal(notices, 0);
+
+  now = deadline;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(starts, 2);
+  assert.equal(notices, 1);
+  assert.equal(readReceipt(f).rollbackNotice, 'ready');
+  assert.equal(abandonmentAlerts(f).length, 1);
+
+  f.events.length = 0;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(f.events, []);
+  assert.equal(starts, 2);
+  assert.equal(notices, 2);
+  assert.ok(!fs.existsSync(f.receipt));
+});
+
+test('a PM2 query failure counts toward the Host rollback restart deadline', async t => {
+  let now = firstFailure;
+  const { renameSync } = fs;
+  const rename = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to.endsWith('.restart') && Object.hasOwn(JSON.parse(fs.readFileSync(from)), 'restartFailedAt')) {
+      throw new Error('injected failure before rename');
+    }
+    return renameSync(from, to);
+  });
+  const { f } = await failedHostRollbackRestart(t, () => now);
+  rename.mock.restore();
+  assert.ok(!Object.hasOwn(readReceipt(f), 'restartFailedAt'));
+  f.events.length = 0;
+  let queries = 0;
+  f.deps.findService = async () => { queries++; throw new Error('PM2 query failed'); };
+  f.deps.startHostService = async () => { f.events.push('unexpected Host restart'); };
+
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(readReceipt(f).restartFailedAt, firstFailure);
+  assert.match(f.events.at(-1), /PM2 query failed/);
+  now = deadline - 1_000;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(readReceipt(f).restartFailedAt, firstFailure);
+  assert.deepEqual(abandonmentAlerts(f), []);
+  assert.ok(!f.events.includes('stop'));
+
+  now = deadline;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(queries, 3);
+  assert.ok(!f.events.includes('unexpected Host restart'));
+  assert.equal(f.events.filter(event => event === 'stop').length, 1);
+  assert.equal(abandonmentAlerts(f).length, 1);
+  assert.ok(!fs.existsSync(f.receipt));
+});
+
+test('a failed Host rollback restart stops the service with Host ownership checks', async t => {
+  let now = firstFailure;
+  const { f, service } = await failedHostRollbackRestart(t, () => now);
+  assert.equal(readReceipt(f).restartFailedAt, firstFailure);
+  now = deadline;
+  const stops = [];
+  let attempts = 0;
+  f.deps.stopService = async (...args) => stops.push(args);
+  f.deps.startHostService = async () => { attempts++; throw restartError; };
+
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(attempts, 1);
+  assert.deepEqual(stops, [[f.root, service, f.name, { host: true }]]);
+  assert.equal(abandonmentAlerts(f).length, 1);
+  assert.ok(!fs.existsSync(f.receipt));
 });
