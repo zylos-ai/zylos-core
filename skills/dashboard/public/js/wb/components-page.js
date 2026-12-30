@@ -48,9 +48,15 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   now = () => Date.now(), sandbox = () => false }) {
   const node = (tag, text, cls) => element(document, tag, text, cls);
   const button = (text, cls = 'wb-btn') => { const el = node('button', text, cls); el.type = 'button'; return el; };
-  let active = false, generation = 0, view = 'components', componentTab = 'owned', skillTab = 'core', query = '';
+  // `generation` counts page visits (bumped by close()); `listRequest` counts list reads, so a newer list read drops an
+  // older one without also dropping a sandbox probe still pending for this visit.
+  let active = false, generation = 0, listRequest = 0, view = 'components', componentTab = 'owned', skillTab = 'core', query = '';
   let list = null, listError = null, skills = null, skillsError = null, checking = false, checkError = null;
   let selected = null, detail = null, detailError = null, detailGeneration = 0;
+  // A background read that failed keeps what is shown and only says the status could not be refreshed.
+  let listRefreshFailed = false, detailRefreshFailed = false;
+  // The drawer's service pill and 「服务」 section while a detail is shown, so a background read can swap just those.
+  let shownService = null;
   const expanded = new Set();
   let dialog = null;
 
@@ -157,6 +163,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     if (checkError) parts.push(status(checkError, 'cs-status cs-error'));
     const failed = list?.updates?.failed ?? [];
     if (failed.length) parts.push(status(t('wb.cs.components.checkFailed', { names: failed.join(', ') }), 'cs-status cs-warn'));
+    if (listRefreshFailed && list) parts.push(status(t('wb.cs.refreshFailed'), 'cs-status cs-warn cs-refresh-failed'));
     if (listError) { parts.push(status(listError, 'cs-status cs-error')); componentsSection.replaceChildren(...parts); return; }
     if (!list) { parts.push(status(t('wb.cs.loading'))); componentsSection.replaceChildren(...parts); return; }
     const entries = [['owned', t('wb.cs.tab.owned'), items.length]];
@@ -277,9 +284,42 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   }
 
   // ─── Detail ───
+  function detailSection(key, rows) {
+    const el = node('section', undefined, 'wb-detail-section');
+    el.append(node('h3', t(key)));
+    const kv = node('dl', undefined, 'cs-kv');
+    for (const [label, value, cls] of rows) kv.append(node('dt', t(label)), node('dd', value ?? t('wb.cs.none'), cls));
+    el.append(kv); return el;
+  }
+  function detailServiceSection() {
+    // uptimeSince is the ISO start time of an online service (docs/api.md); only a string is parsed, so null or a
+    // number never turns into a date.
+    const since = detail.service?.status === 'online' && typeof detail.service.uptimeSince === 'string'
+      ? Date.parse(detail.service.uptimeSince) : NaN;
+    const uptime = Number.isFinite(since) ? formatDuration(now() - since, t) : null;
+    const el = detailSection('wb.cs.detail.service', [['wb.cs.detail.serviceName', detail.service?.name ?? null, detail.service?.name ? 'wb-mono' : ''],
+      ['wb.cs.detail.uptime', uptime ?? (detail.service?.status === 'stopped' ? t('wb.cs.service.stopped') : null)]]);
+    if (detailRefreshFailed) el.append(status(t('wb.cs.refreshFailed'), 'cs-status cs-warn cs-refresh-failed'));
+    return el;
+  }
+  // A background read changes only the service state: swap the header pill and the 「服务」 section in place, so the rest
+  // of the drawer (a sandbox entry still being typed, focus, scroll) stays as it is. Anything else rebuilds the drawer.
+  function renderService() {
+    const shown = shownService;
+    const state = detail?.service?.status;
+    if (!shown || shown.name !== selected || !detail || detailError || !state || !shown.pill.parentNode || !shown.section.parentNode) {
+      renderSide(); return;
+    }
+    const pill = servicePill(state), section = detailServiceSection();
+    shown.pill.parentNode.insertBefore(pill, shown.pill); shown.pill.remove();
+    shown.section.parentNode.insertBefore(section, shown.section); shown.section.remove();
+    shownService = { name: selected, pill, section };
+  }
+
   function renderSide() {
     side.hidden = !selected;
     page.classList.toggle('cs-has-side', Boolean(selected));
+    shownService = null;
     if (!selected) { side.replaceChildren(); return; }
     const item = list?.items?.find(row => row.name === selected) ?? null;
     const header = node('div', undefined, 'wb-detail-header');
@@ -292,7 +332,8 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     side.setAttribute('aria-labelledby', heading.id);
     top.append(back, heading);
     const svcStatus = detail?.service?.status ?? item?.service?.status;
-    if (svcStatus) top.append(servicePill(svcStatus));
+    const pill = svcStatus ? servicePill(svcStatus) : null;
+    if (pill) top.append(pill);
     top.append(close);
     const meta = node('div', undefined, 'wb-detail-meta');
     const version = detail?.version ?? item?.version;
@@ -313,28 +354,17 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     if (detailError) body.append(status(detailError, 'cs-status cs-error cs-side-status'));
     else if (!detail) body.append(status(t('wb.cs.loading'), 'cs-status cs-side-status'));
     else {
-      const section = (key, rows) => {
-        const el = node('section', undefined, 'wb-detail-section');
-        el.append(node('h3', t(key)));
-        const kv = node('dl', undefined, 'cs-kv');
-        for (const [label, value, cls] of rows) kv.append(node('dt', t(label)), node('dd', value ?? t('wb.cs.none'), cls));
-        el.append(kv); return el;
-      };
       const changes = detail.changes;
       const changeText = changes && (changes.modified || changes.added || changes.deleted)
         ? t('wb.cs.changes.detail', { modified: changes.modified, added: changes.added, deleted: changes.deleted }) : t('wb.cs.changes.none');
-      // uptimeSince is the ISO start time of an online service (docs/api.md); only a string is parsed, so null or a
-      // number never turns into a date.
-      const since = detail.service?.status === 'online' && typeof detail.service.uptimeSince === 'string'
-        ? Date.parse(detail.service.uptimeSince) : NaN;
-      const uptime = Number.isFinite(since) ? formatDuration(now() - since, t) : null;
+      const serviceSection = detailServiceSection();
+      if (pill) shownService = { name: selected, pill, section: serviceSection };
       body.append(
-        section('wb.cs.detail.install', [['wb.cs.detail.installedAt', dateTime(detail.installedAt)], ['wb.cs.detail.upgradedAt', dateTime(detail.upgradedAt)]]),
-        section('wb.cs.detail.deps', [['wb.cs.detail.dependencies', detail.dependencies?.length ? detail.dependencies.join(', ') : null],
+        detailSection('wb.cs.detail.install', [['wb.cs.detail.installedAt', dateTime(detail.installedAt)], ['wb.cs.detail.upgradedAt', dateTime(detail.upgradedAt)]]),
+        detailSection('wb.cs.detail.deps', [['wb.cs.detail.dependencies', detail.dependencies?.length ? detail.dependencies.join(', ') : null],
           ['wb.cs.detail.dependents', detail.dependents?.length ? detail.dependents.join(', ') : null]]),
-        section('wb.cs.detail.service', [['wb.cs.detail.serviceName', detail.service?.name ?? null, detail.service?.name ? 'wb-mono' : ''],
-          ['wb.cs.detail.uptime', uptime ?? (detail.service?.status === 'stopped' ? t('wb.cs.service.stopped') : null)]]),
-        section('wb.cs.detail.dirs', [['wb.cs.detail.skillDir', detail.skillDir, 'wb-mono'], ['wb.cs.detail.dataDir', detail.dataDir, 'wb-mono'],
+        serviceSection,
+        detailSection('wb.cs.detail.dirs', [['wb.cs.detail.skillDir', detail.skillDir, 'wb-mono'], ['wb.cs.detail.dataDir', detail.dataDir, 'wb-mono'],
           ['wb.cs.detail.changes', changeText]]));
       const sandboxSection = sandboxOn ? sandboxUi.drawerSection(selected, detail.dataDir ?? null) : null;
       if (sandboxSection) body.append(sandboxSection);
@@ -358,23 +388,25 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   }
 
   async function openDetail(name) {
-    selected = name; detail = null; detailError = null;
+    selected = name; detail = null; detailError = null; detailRefreshFailed = false;
     if (sandboxOn) sandboxUi.openComponent(name);
     render();
     side.querySelector('.cs-side-close, .cs-side-back')?.focus?.();
     await loadDetail(name);
   }
-  async function loadDetail(name) {
+  // In the background (after a sandbox action changed the process) a failure keeps the detail already shown.
+  async function loadDetail(name, { background = false } = {}) {
     const current = ++detailGeneration;
     const answer = await call(`/api/components/${encoded(name)}`);
     if (current !== detailGeneration || selected !== name) return;
-    if (answer.ok) { detail = answer.body; detailError = null; }
+    if (answer.ok) { detail = answer.body; detailError = null; detailRefreshFailed = false; }
+    else if (background && detail) detailRefreshFailed = true;
     else detailError = componentErrorText(answer.body, t);
-    renderSide();
+    if (background) renderService(); else renderSide();
   }
   function closeDetail() {
     const name = selected;
-    selected = null; detail = null; detailError = null; detailGeneration += 1;
+    selected = null; detail = null; detailError = null; detailRefreshFailed = false; detailGeneration += 1;
     sandboxUi.closeComponent();
     render();
     root.querySelector(`.cs-row[data-component="${CSS.escape(name ?? '')}"]`)?.focus?.();
@@ -536,13 +568,22 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   }
 
   // ─── Loading ───
-  async function loadList() {
-    const current = ++generation;
+  // In the background a failure keeps the list already shown; without one it is shown like a first load's failure.
+  async function loadList({ background = false } = {}) {
+    const visit = generation, current = ++listRequest;
     const answer = await call('/api/components');
-    if (!active || current !== generation) return;
-    if (answer.ok) { list = answer.body; listError = null; }
+    if (!active || visit !== generation || current !== listRequest) return;
+    if (answer.ok) { list = answer.body; listError = null; listRefreshFailed = false; }
+    else if (background && list) listRefreshFailed = true;
     else { listError = componentErrorText(answer.body, t); }
-    render();
+    // An open detail draws its own service state; rebuilding its drawer would drop what the owner is typing there.
+    render({ side: !(background && detail) });
+  }
+  // A sandbox action may have replaced the component's process: read the list and, while it is open, its detail again.
+  function processChanged(name) {
+    if (!active) return;
+    loadList({ background: true });
+    if (selected === name) loadDetail(name, { background: true });
   }
   async function loadSkills() {
     const answer = await call('/api/skills');
@@ -562,7 +603,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     if (answer.ok) await Promise.all([loadList(), selected && loadDetail(selected)]);
   }
 
-  function render() {
+  function render({ side: drawer = true } = {}) {
     title.textContent = t('wb.nav.components');
     seg.setAttribute('aria-label', t('wb.cs.view'));
     if (!sandboxOn && view === 'denied') view = 'components';
@@ -586,12 +627,12 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
       if (!networkSection.hidden) sandboxUi.renderNetworkErrors(networkSection);
     }
     else renderSkills();
-    renderSide();
+    if (drawer) renderSide();
   }
 
   const sandboxUi = createSandboxUi({ document, t, call, post, put, modal, closeDialog,
-    rerender: () => { if (active) render(); }, renderSide: () => { if (active) renderSide(); },
-    unavailable: () => { if (!sandboxOn) return; sandboxOn = false; if (active) render(); } });
+    rerender: options => { if (active) render(options); }, renderSide: () => { if (active) renderSide(); },
+    unavailable: () => { if (!sandboxOn) return; sandboxOn = false; if (active) render(); }, processChanged });
 
   // Another machine shows the sandbox controls only after its list answers; an older Dashboard (404) or a non-admin
   // registered key (403) leaves the page exactly as it was without them.
@@ -627,7 +668,7 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
     close() {
       if (!active) return;
       active = false; generation += 1; detailGeneration += 1;
-      selected = null; detail = null; detailError = null;
+      selected = null; detail = null; detailError = null; detailRefreshFailed = false; listRefreshFailed = false;
       closeDialog();
       sandboxUi.reset();
       side.hidden = true;

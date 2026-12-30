@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { Worker } from 'node:worker_threads';
 import Database from '../../comm-bridge/scripts/sqlite-driver.js';
 import { C4Reader } from '../src/lib/c4-reader.js';
 import { Store } from '../src/lib/store.js';
@@ -133,4 +134,34 @@ test('reports worker preserves C4 mixed-format counts at millisecond and second 
   })();
   assert.notEqual(reader.messageDeletionVersion(), version);
   assert.deepEqual((await cached(options)).totals.messages, { in: 4, out: 0 });
+});
+
+test('workbench reader recycle replaces both production worker lanes', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-read-lanes-'));
+  const dbPath = path.join(root, 'dashboard.db');
+  const store = new Store(dbPath);
+  const readers = createWorkbenchReadWorkers(dbPath, root);
+  t.after(() => {
+    readers.close();
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const ids = new Map();
+  const postMessage = Worker.prototype.postMessage;
+  t.mock.method(Worker.prototype, 'postMessage', function (message) {
+    ids.set(message.operation, this.threadId);
+    return postMessage.call(this, message);
+  });
+  const readBoth = () => Promise.all([
+    readers.readEvents({ at: Date.UTC(2026, 5, 7), requests: [] }),
+    readers.report('usagePricing', {}),
+  ]);
+  await readBoth();
+  const before = new Map(ids);
+  assert.ok(before.get('snapshot') > 0);
+  assert.ok(before.get('usagePricing') > 0);
+  readers.recycle();
+  await readBoth();
+  assert.notEqual(ids.get('snapshot'), before.get('snapshot'));
+  assert.notEqual(ids.get('usagePricing'), before.get('usagePricing'));
 });

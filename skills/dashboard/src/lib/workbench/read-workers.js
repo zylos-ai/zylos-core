@@ -20,6 +20,10 @@ export function createWorkbenchReadWorkers(dbPath, zylosDir) {
   return {
     readEvents: options => request(realtime, 'snapshot', options),
     report: (operation, options) => request(reports, operation, options),
+    recycle() {
+      realtime.recycle();
+      reports.recycle();
+    },
     close() {
       realtime.close();
       reports.close();

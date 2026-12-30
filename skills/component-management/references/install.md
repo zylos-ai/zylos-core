@@ -88,7 +88,7 @@ printf '%s' '{"API_KEY":"<value>"}' | zylos component setup <name> --json
 zylos component setup <name> --json < /dev/null
 ```
 
-Replace `<name>` with the component name. Use the first example to send a JSON object with the values collected in Step 3. Supply actual secrets through a secure input source. Use the second example when there are no values to pass. Core runs the hooks in the component's current mode and writes legacy configuration values when the component has no configure hook. Passing a value for a key that already exists in `.env` replaces it. Omitted keys keep their existing values. If configuration fails, Core still runs the post-install hook. Report either failure before continuing to the service step. Running setup again reruns the hooks.
+Replace `<name>` with the component name. Use the first example to send a JSON object with the values collected in Step 3. Supply actual secrets through a secure input source. Use the second example when there are no values to pass. Core runs the hooks in the component's current mode and writes legacy configuration values when the component has no configure hook. In this Core `.env` fallback, passing a nonempty value for an existing key replaces it. Core skips omitted keys and keys passed an empty or space-only value, preserving existing values and leaving missing keys unset. Values containing control characters still cause setup to report an error. If configuration fails, Core still runs the post-install hook. Report either failure before continuing to the service step. Running setup again reruns the hooks.
 
 ### Step 6: Start Service and Guide User
 

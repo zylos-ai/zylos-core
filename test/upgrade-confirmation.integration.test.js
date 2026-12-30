@@ -73,14 +73,27 @@ function fixture(t) {
   return { run, calls, env };
 }
 
-test('Host check omits approval metadata when the update cannot be downloaded', async t => {
+test('Host check omits approval metadata when a release update cannot be downloaded', async t => {
   const f = fixture(t);
-  const result = await f.run(['sample', '--check', '--json', '--branch', 'fixture'], { downloadFails: true });
+  const result = await f.run(['sample', '--check', '--json'], { downloadFails: true });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(f.calls().includes('download\n'));
   const output = JSON.parse(result.stdout);
   assert.equal(output.hasUpdate, true);
   for (const key of ['items', 'approvalRequired', 'approvalDigest']) assert.equal(Object.hasOwn(output, key), false);
+});
+
+test('Host branch check reports download failure without update or approval metadata', async t => {
+  const f = fixture(t);
+  const result = await f.run(['sample', '--check', '--json', '--branch', 'fixture'], { downloadFails: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(f.calls().includes('download\n'));
+  const output = JSON.parse(result.stdout);
+  assert.equal(output.success, false);
+  assert.equal(output.error, 'download_failed');
+  for (const key of ['hasUpdate', 'items', 'approvalRequired', 'approvalDigest']) {
+    assert.equal(Object.hasOwn(output, key), false);
+  }
 });
 
 // These two names come from the package containing the CLI under test.
