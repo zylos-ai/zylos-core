@@ -94,7 +94,7 @@ test('builtin launch retains the recorded default snapshots and argv', async t =
     claude: ['--disallowedTools=AskUserQuestion,EnterPlanMode,ExitPlanMode,Artifact,ReportFindings,Workflow'],
     codex: ['-c', 'tools.experimental_request_user_input.enabled=false', '-c', 'features.goals=false',
       '-c', 'features.apps=false', '-c', 'project_doc_max_bytes=65536', buildKickPrompt()],
-    agy: ['--settings', JSON.stringify({ trustedWorkspaces: [root] }), '-i', buildKickPrompt()],
+    agy: ['--settings', JSON.stringify({ trustedWorkspaces: [root], agentMode: '' }), '-i', buildKickPrompt()],
   };
   for (const [id, args] of Object.entries(cases)) {
     const adapter = await getRuntime(id);

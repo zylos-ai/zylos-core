@@ -2155,7 +2155,7 @@ async function runInit(args, opts, existingConfig, guard) {
     }
 
     if (!quiet) {
-      if (!authentication.authenticated) {
+      if (!authentication.authenticated && authentication.unauthenticatedBox?.length) {
         // Yellow warning box — same treatment regardless of whether a credential
         // was attempted or not. Auth is required; Next steps without it is misleading.
         console.log('');
@@ -2167,7 +2167,7 @@ async function runInit(args, opts, existingConfig, guard) {
         console.log(yellow('  │                                                        │'));
         console.log(yellow('  └────────────────────────────────────────────────────────┘'));
         console.log('');
-      } else {
+      } else if (authentication.authenticated) {
         console.log(`\n${heading('Next steps:')}`);
         console.log(`  ${bold('zylos add telegram')}    ${dim('# Add Telegram bot')}`);
         console.log(`  ${bold('zylos add lark')}        ${dim('# Add Lark bot')}`);
