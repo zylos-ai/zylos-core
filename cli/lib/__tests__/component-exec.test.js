@@ -284,3 +284,19 @@ test('Host exec forwards SIGTERM and waits for the child to exit', { timeout: 50
   assert.equal(signaled.status, 128 + os.constants.signals.SIGTERM);
   assert.equal(signaled.stderr, 'zylos-exec: If the command uses files, put them in ' + f.share + ' and pass only their filenames.\n');
 });
+
+test('Host exec refuses an active sandbox switch and allows a finished switch or an upgrade', async t => {
+  const { begin, advance } = await import('../sandbox/component-operation.js');
+  const f = fixture(t);
+  const name = 'sample';
+  const args = [name, '--', process.execPath, '-e', 'console.log("started")'];
+  begin(f.root, name, { kind: 'switch', opId: 'switch-test', phase: 'preparing' });
+  const blocked = run(f, args);
+  assert.equal(blocked.status, UPGRADE_BLOCKED_EXIT);
+  assert.equal(blocked.stdout, '');
+  assert.match(blocked.stderr, /switching to sandbox mode/);
+  advance(f.root, name, 'switch-test', { phase: 'failed', rollback: 'succeeded' });
+  assert.equal(run(f, args).stdout, 'started\n');
+  begin(f.root, name, { kind: 'upgrade', opId: 'upgrade-test', phase: 'preparing' });
+  assert.equal(run(f, args).stdout, 'started\n');
+});

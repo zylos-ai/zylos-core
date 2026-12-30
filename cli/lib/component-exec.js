@@ -10,6 +10,8 @@ import { parseSkillMd } from './skill.js';
 import { EXEC_UNAVAILABLE, UPGRADE_BLOCKED_EXIT } from './sandbox/exit-codes.js';
 import { componentSandboxSelected } from './sandbox/component-sandbox-selection.js';
 import { validateSandboxName } from './sandbox/profile-storage.js';
+import { operationIsInProgress, read as readOperation } from './sandbox/component-operation.js';
+import { readExecResult, writeExecResult } from './sandbox/exec-result.js';
 import { componentShareDirectory } from './sandbox/share.js';
 
 export const componentExecUsage = 'zylos component exec <name> -- <command> [args...]';
@@ -44,7 +46,9 @@ function findHostCommand(root, directory, command, registry) {
 
 export async function componentExec(root, invocation) {
   const declared = invocation[0] === '--declared';
-  let [name, separator, command, ...args] = declared ? invocation.slice(1) : invocation;
+  const structured = declared && invocation[1] === '--schedule-result';
+  const report = structured ? writeExecResult : () => {};
+  let [name, separator, command, ...args] = declared ? invocation.slice(structured ? 2 : 1) : invocation;
   root = path.resolve(root);
   let directory, sandbox, executable, options;
   try {
@@ -60,6 +64,7 @@ export async function componentExec(root, invocation) {
       const blocked = failures.filter(({ claimed }) => claimed.includes(command));
       if (blocked.length) {
         const issues = blocked.map(({ component, reason }) => 'Could not read SKILL.md for ' + component + ' (' + reason + ')');
+        report('refused');
         const status = fail(issues.join('. '));
         if (providers.length) {
           console.error(collisionMessage(command, providers.map(provider => provider.component),
@@ -68,6 +73,7 @@ export async function componentExec(root, invocation) {
         return status;
       }
       if (providers.length > 1) {
+        report('refused');
         console.error(collisionMessage(command, providers.map(provider => provider.component)));
         return 125;
       }
@@ -87,10 +93,17 @@ export async function componentExec(root, invocation) {
     }
     directory = componentShareDirectory(root, name);
     sandbox = componentSandboxSelected(root, name);
+    if (!sandbox) {
+      const operation = readOperation(root, name);
+      if (operation?.kind === 'switch' && operationIsInProgress(operation)) {
+        report('upgrade');
+        return fail('Component is switching to sandbox mode. Try again later.', UPGRADE_BLOCKED_EXIT);
+      }
+    }
     let argv0 = command;
     if (target) {
       try { makeBinExecutable(target); }
-      catch (error) { return fail(error.message, 126); }
+      catch (error) { report('refused'); return fail(error.message, 126); }
       argv0 = sandbox ? '/zylos/component/' + path.relative(realpathSync(skillDir), target) : target;
     } else if (!sandbox) {
       argv0 = findHostCommand(root, directory, command, components);
@@ -101,18 +114,21 @@ export async function componentExec(root, invocation) {
         fileURLToPath(new URL('./sandbox/service-exec.js', import.meta.url)),
         JSON.stringify({ root, name, command: argv0, args, workdir: 'share' }),
       ];
-      options = { stdio: 'inherit', shell: false };
+      if (structured) args.push('--schedule-result');
+      options = { stdio: structured ? ['inherit', 'inherit', 'inherit', 'pipe'] : 'inherit', shell: false };
     } else {
       executable = argv0;
       options = { cwd: directory, env: { ...process.env, PWD: directory }, stdio: 'inherit', shell: false };
     }
   } catch (error) {
+    report('refused');
     if (directory && sandbox === false) printHostShareHint(directory);
     return fail(error.message, error.exitCode);
   }
 
   try {
     const child = spawn(executable, args, options);
+    const result = structured && sandbox ? readExecResult(child.stdio[3]) : null;
     const handlers = ['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => [signal, () => child.kill(signal)]);
     for (const [signal, handler] of handlers) process.on(signal, handler);
     try {
@@ -120,6 +136,7 @@ export async function componentExec(root, invocation) {
         child.once('error', reject);
         child.once('exit', (code, signal) => resolve([code, signal]));
       });
+      report(result ? (await result ?? 'unknown') : 'job');
       if (!sandbox && (signal || code !== 0)) printHostShareHint(directory);
       if (signal) return 128 + constants.signals[signal];
       if (sandbox && code !== 0 && code !== EXEC_UNAVAILABLE && code !== UPGRADE_BLOCKED_EXIT) {
@@ -130,6 +147,7 @@ export async function componentExec(root, invocation) {
       for (const [signal, handler] of handlers) process.off(signal, handler);
     }
   } catch (error) {
+    report('refused');
     if (!sandbox) printHostShareHint(directory);
     return fail(error.message, error.code === 'ENOENT' ? 127 : 126);
   }

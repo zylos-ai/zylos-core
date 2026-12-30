@@ -559,3 +559,50 @@ test('the CLI leaves the last operation untouched when the component is already 
     assert.deepEqual(f.events, []);
   }
 });
+
+test('switch previews and pauses legacy schedules, keeping already paused tasks unchanged', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const f = fixture(t);
+  f.seed({ ...defaultProfile(name), network: { ...defaultProfile(name).network, allowDomains: ['existing.example.com'] } });
+  withScheduleDatabase(f.root, db => {
+    const insert = db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,status,next_run_at,created_at,updated_at)
+      VALUES (?,?,'','interval',?,?,1,1,1)`);
+    insert.run('one', 'absolute', 'node ' + f.live + '/main.js', 'pending');
+    insert.run('two', 'tilde', 'node ~/zylos/.claude/skills/demo/main.js', 'pending');
+    insert.run('three', 'variable', 'node "$ZYLOS_DIR/components/demo/data"', 'paused');
+    insert.run('four', 'other', 'node ~/zylos/.claude/skills/demolition/main.js', 'pending');
+  }, { create: true });
+  const plan = f.preview();
+  assert.deepEqual(plan.legacySchedules.map(task => task.id), ['one', 'three', 'two']);
+  const result = await f.execute(plan.approvalDigest, []);
+  assert.deepEqual(result.pausedTasks, ['one', 'two']);
+  withScheduleDatabase(f.root, db => {
+    const rows = db.prepare('SELECT id,status,updated_at FROM tasks ORDER BY id').all();
+    assert.deepEqual(rows.map(({ id, status }) => [id, status]), [
+      ['four', 'pending'], ['one', 'paused'], ['three', 'paused'], ['two', 'paused'],
+    ]);
+    assert.equal(rows[2].updated_at, 1);
+  });
+});
+
+test('switch rechecks the scheduler set and in-flight tasks immediately before pausing', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  for (const [status, code] of [['pending', 'approval_mismatch'], ['running', 'SCHEDULE_RUNNING']]) {
+    const f = fixture(t);
+    f.seed({ ...defaultProfile(name), network: { ...defaultProfile(name).network, allowDomains: ['existing.example.com'] } });
+    const command = 'node ' + f.live + '/main.js';
+    const insert = (id, status) => withScheduleDatabase(f.root, db => {
+      db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,status,next_run_at,created_at,updated_at)
+        VALUES (?,?,'','interval',?,?,1,1,1)`).run(id, id, command, status);
+    }, { create: true });
+    insert('reviewed', 'pending');
+    const plan = f.preview();
+    const baseInstall = f.options.install;
+    f.options.install = async options => {
+      await baseInstall(options);
+      insert('new', status);
+    };
+    await assert.rejects(f.execute(plan.approvalDigest, []), { code });
+    assert.equal(withScheduleDatabase(f.root, db => db.prepare("SELECT status FROM tasks WHERE id='reviewed'").get().status), 'pending');
+  }
+});

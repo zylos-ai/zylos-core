@@ -957,6 +957,7 @@ for (const corrupt of [false, true]) {
 }
 
 function switchHarness(t, lifecycle = {}) {
+  const tasksDigest = 'preview-tasks-digest';
   const requested = [{ id: 'domain:api.example.com' }, { id: 'domain:*' }];
   const ids = requested.map(item => item.id);
   const endpoint = '/api/sandbox/components/pages';
@@ -966,13 +967,13 @@ function switchHarness(t, lifecycle = {}) {
       if (declines.some(id => !ids.includes(id))) {
         throw Object.assign(new Error('Unknown decline'), { code: 'invalid_decline' });
       }
-      return { eligible: true, reason: null, items: requested, approvalDigest: 'approved-digest' };
+      return { eligible: true, reason: null, items: requested, approvalDigest: 'approved-digest', tasksDigest };
     },
     componentOperations: async () => operations,
     ...lifecycle,
   } });
-  const confirm = (input = { items: ids }, base = endpoint) => serve(request('POST', base + '/switch', owner, input));
-  return { confirm, detail: () => serve(request('GET', endpoint, owner)), seed, calls, ids, zylosDir };
+  const confirm = (input = { items: ids, tasksDigest }, base = endpoint) => serve(request('POST', base + '/switch', owner, input));
+  return { confirm, detail: () => serve(request('GET', endpoint, owner)), seed, calls, ids, zylosDir, tasksDigest };
 }
 
 test('switch validates the complete permission set before reserving an operation', async t => {
@@ -1046,7 +1047,7 @@ test('switch detail includes an upstream proxy warning only for eligible Host co
 
 test('switch starts a worker and returns the public operation after it is claimed', async t => {
   let input, root;
-  const { confirm, detail, ids, seed, calls } = switchHarness(t, {
+  const { confirm, detail, ids, seed, calls, tasksDigest } = switchHarness(t, {
     componentOperations: async () => ({
       ...operations,
       begin(dir, name, request) {
@@ -1058,7 +1059,7 @@ test('switch starts a worker and returns the public operation after it is claime
     launchSwitchWorker: async (name, opId) => { operations.claim(root, name, opId); },
   });
   assert.equal((await detail()).body.operation, null);
-  const accepted = await confirm({ items: [...ids].reverse(), decline: ['domain:*'] });
+  const accepted = await confirm({ items: [...ids].reverse(), decline: ['domain:*'], tasksDigest });
   assert.equal(accepted.status, 202);
   assert.equal(accepted.body.ok, true);
   const acceptedOpId = input.opId;
@@ -1169,4 +1170,24 @@ test('component detail reports no requested inference quota for an undeclared re
   const res = await serve(request('GET', '/api/sandbox/components/pages', owner));
   assert.equal(res.status, 200);
   assert.deepEqual(res.body.inferQuota, { effective: { rpm: 30, concurrency: 2 }, source: 'default', requested: null });
+});
+
+test('switch requires approval of the task list from the detail response', async t => {
+  let tasksDigest = 'first-preview';
+  let workers = 0;
+  const { confirm, detail, zylosDir } = switchHarness(t, {
+    previewSwitch: async () => ({ eligible: true, items: [], tasksDigest, approvalDigest: 'full-digest' }),
+    launchSwitchWorker: (name, opId) => { workers++; operations.claim(zylosDir, name, opId); },
+  });
+  const initial = (await detail()).body.switch.tasksDigest;
+  for (const stale of [undefined, initial, 'preview-with-new-task']) {
+    tasksDigest = stale === initial ? 'preview-with-new-task' : 'preview-with-updated-task';
+    const rejected = await confirm(stale === undefined ? { items: [] } : { items: [], tasksDigest: stale });
+    assert.equal(rejected.status, 409);
+    assert.equal(rejected.body.error.code, 'switch_tasks_changed');
+    assert.equal(operations.readRecord(zylosDir, 'pages'), null);
+  }
+  assert.equal(workers, 0);
+  assert.equal((await confirm({ items: [], tasksDigest })).status, 202);
+  assert.equal(workers, 1);
 });

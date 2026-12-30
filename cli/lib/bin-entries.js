@@ -38,7 +38,7 @@ export function hostRegistrationCommands(directory) {
   return skillCommands(skill);
 }
 
-function skillCommands(skill) {
+export function skillCommands(skill) {
   if (!skill) return undefined;
   const bins = skill.frontmatter.bin;
   if (bins === undefined) return {};
@@ -113,6 +113,17 @@ function generatedEntry(file, name, stat) {
   if (!providers?.every(validIdentifier) ||
       text !== entryContent(name, [...new Set(providers)].sort())) return null;
   return text;
+}
+
+export function verifiedCommandEntry(root, name, component, registry) {
+  if (!eligible(name)) return false;
+  const { commands, failures } = commandProviders(root, registry, name);
+  const providers = commands.get(name) ?? [];
+  if (providers.length !== 1 || providers[0].component !== component ||
+      failures.some(({ claimed }) => claimed.includes(name))) return false;
+  const file = path.join(root, 'bin', name);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  return !!(stat?.mode & 0o111) && generatedEntry(file, name, stat) === entryContent(name, [component]);
 }
 
 function legacyEntry(binDir, file, name, registry, stat) {

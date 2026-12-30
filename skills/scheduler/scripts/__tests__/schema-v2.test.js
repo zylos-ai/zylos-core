@@ -16,8 +16,9 @@ const snapshot = db => ({ layout: db.prepare('SELECT * FROM sqlite_master ORDER 
 function verify(db, before) {
   assert.equal(db.pragma('user_version', { simple: true }), owner.SUPPORTED_SCHEMA_VERSION);
   const rows = db.prepare('SELECT * FROM tasks ORDER BY id').all();
-  assert.deepEqual(rows.map(({ session_component, session_group_name, command, timeout_seconds, ...row }) => row), before.rows);
+  assert.deepEqual(rows.map(({ session_component, session_group_name, command, timeout_seconds, owner_component, owner_schedule_id, ...row }) => row), before.rows);
   assert.ok(rows.every(row => row.session_component === null && row.session_group_name === null));
+  assert.ok(rows.every(row => row.owner_component === null && row.owner_schedule_id === null));
 }
 for (const name of ['scheduler-v0.1.0.sql', 'scheduler-v0.9.0-v1.sql']) test(`${name} preserves bytes, no inferred group, repeat entry is inert`, t => {
   const db = seed(t, name);
@@ -27,4 +28,17 @@ for (const name of ['scheduler-v0.1.0.sql', 'scheduler-v0.9.0-v1.sql']) test(`${
   migrateDatabase(db, counted, { strict: false }); verify(db, before);
   const done = snapshot(db); guardDatabase(db, counted); guardDatabase(db, counted);
   assert.equal(calls, 1); assert.deepEqual(snapshot(db), done);
+});
+
+test('new database enforces uniqueness only for declared schedules', t => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  guardDatabase(db, owner);
+  const insert = db.prepare(`INSERT INTO tasks(id,name,prompt,type,next_run_at,created_at,updated_at,owner_component,owner_schedule_id)
+    VALUES(?,'task','','one-time',1,1,1,?,?)`);
+  insert.run('user-one', null, null);
+  insert.run('user-two', null, null);
+  insert.run('declared-one', 'demo', 'daily');
+  insert.run('declared-other', 'other', 'daily');
+  assert.throws(() => insert.run('declared-two', 'demo', 'daily'), { code: 'SQLITE_CONSTRAINT_UNIQUE' });
 });

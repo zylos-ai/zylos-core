@@ -9,13 +9,13 @@ const ZYLOS_DIR = process.env.ZYLOS_DIR || path.join(os.homedir(), 'zylos');
 
 /** Run a shell command in its own process group and retain a bounded output tail. */
 export function runScript(command, timeoutSeconds, {
-  taskId, signal, spawnChild = spawn, killGroup = process.kill,
+  taskId, signal, ownedSchedule = false, spawnChild = spawn, killGroup = process.kill,
 } = {}) {
   return new Promise(resolve => {
     if (signal?.aborted) return resolve({ interrupted: true });
     const child = spawnChild('/bin/sh', ['-c', command], {
-      cwd: ZYLOS_DIR, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ZYLOS_DIR, ZYLOS_SCHEDULER_TASK_ID: taskId },
+      cwd: ZYLOS_DIR, detached: true, stdio: ['ignore', 'pipe', 'pipe', ...(ownedSchedule ? ['pipe'] : [])],
+      env: { ...process.env, ZYLOS_DIR, ZYLOS_SCHEDULER_TASK_ID: taskId, ZYLOS_SCHEDULE_RESULT: ownedSchedule ? '1' : undefined },
     });
     let tail = Buffer.alloc(0);
     let timeout;
@@ -23,6 +23,10 @@ export function runScript(command, timeoutSeconds, {
     let interrupted = false;
     let timedOut = false;
     let launchError;
+    let scheduleResult = '';
+    child.stdio?.[3]?.setEncoding('utf8').on('data', chunk => {
+      if (scheduleResult.length <= 64) scheduleResult += chunk;
+    });
 
     const capture = chunk => {
       tail = chunk.length >= OUTPUT_BYTES
@@ -40,7 +44,7 @@ export function runScript(command, timeoutSeconds, {
     const finish = result => {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', stop);
-      resolve({ ...result, interrupted, timedOut, output: tail.toString('utf8') });
+      resolve({ ...result, ...(ownedSchedule && { scheduleResult: scheduleResult.trim() }), interrupted, timedOut, output: tail.toString('utf8') });
     };
     const sendSignal = name => {
       if (!child.pid) return;

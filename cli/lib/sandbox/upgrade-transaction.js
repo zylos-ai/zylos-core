@@ -1,3 +1,6 @@
+import { componentScheduleDeclarations } from '../component-schedule-declarations.js';
+import { reconcileComponentSchedules } from '../component-schedule-tasks.js';
+import { parseSkillMd } from '../skill.js';
 import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -382,6 +385,9 @@ function unlinkIfPresent(file) {
 async function finishReceipt(root, paths, txn, deps, serviceSnapshot) {
   let caddy;
   if (txn.rollbackNotice !== 'ready') {
+    if (!txn.kind && !txn.rollbackNotice && txn.phase === 'publishing') {
+      reconcileComponentSchedules(root, txn.name, componentScheduleDeclarations(parseSkillMd(paths.liveDir)));
+    }
     caddy = await finishRestart(root, paths, txn, deps, serviceSnapshot);
     if (txn.rollbackNotice === 'pending') {
       // Once the restart and cleanup complete, a retry only has to send the notice.

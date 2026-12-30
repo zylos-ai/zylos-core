@@ -124,7 +124,7 @@ async function dispatchScript(db, task, historyId, marker, dependencies) {
   const run = dependencies.runScript ?? runScript;
   let outcome;
   try {
-    outcome = await run(task.command, timeout, { ...dependencies, taskId: task.id });
+    outcome = await run(task.command, timeout, { ...dependencies, taskId: task.id, ownedSchedule: task.owner_component != null });
   } catch (launchError) {
     outcome = { launchError };
   }
@@ -148,6 +148,10 @@ async function dispatchScript(db, task, historyId, marker, dependencies) {
   } else if (outcome.code === 0) {
     status = 'success';
     error = null;
+  } else if (task.owner_component != null) {
+    error = ['EXEC_UNAVAILABLE', 'UPGRADE_IN_PROGRESS', 'COMMAND_FAILED', 'RESULT_UNKNOWN'].includes(outcome.scheduleResult)
+      ? outcome.scheduleResult : 'RESULT_UNKNOWN';
+    detail = error;
   } else if (outcome.exitSignal) {
     error = `SIGNAL_${outcome.exitSignal}`;
     detail = `terminated by ${outcome.exitSignal}`;
@@ -156,7 +160,7 @@ async function dispatchScript(db, task, historyId, marker, dependencies) {
     detail = `exit code ${outcome.code}`;
   }
 
-  if (detail) {
+  if (detail && task.owner_component == null) {
     const message = [
       marker,
       `Script task: ${task.name} (${task.id})`,

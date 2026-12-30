@@ -1,3 +1,5 @@
+import { componentScheduleDeclarations, formatComponentSchedules } from '../lib/component-schedule-declarations.js';
+import { reconcileComponentSchedules } from '../lib/component-schedule-tasks.js';
 import { formatInferenceQuotaHint, inferenceQuotaHint } from './component-access.js';
 import { assertHostProvider, readProvides, registerProvider } from '../lib/providers.js';
 import { toolPath } from '../../skills/comm-bridge/scripts/tool-paths.js';
@@ -605,6 +607,7 @@ async function addStagedComponent(resolved, {
     const approvalInputs = [artifactSha256, sourceTreeSha256, targetProfileHash];
     if (skillTargetSha256 !== null) approvalInputs.push(skillTargetSha256);
     const approvalDigest = createHash('sha256').update(JSON.stringify(approvalInputs)).digest('hex');
+    const schedules = componentScheduleDeclarations(staged.skill).map(schedule => ({ ...schedule, mode }));
     const automaticHost = autoRouted && !sandbox;
     if (checkOnly || (!approval && !automaticHost && !skipConfirm)) {
       const message = 'Review the installation preview and pass its digest with --approve to confirm the selected permissions.';
@@ -614,16 +617,17 @@ async function addStagedComponent(resolved, {
         description: staged.skill?.frontmatter?.description || regInfo.description || null,
         type: staged.skillContent === null ? 'ai' : 'declarative', repo: resolved.repo, source: resolved.source,
         deliveredVia: resolved.deliveredVia || null, isThirdParty: Boolean(resolved.isThirdParty),
-        ...preview, items, install, artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest,
+        ...preview, ...(schedules.length && { schedules }), items, install, artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest,
       };
       const previewOnly = checkOnly || jsonOutput || !process.stdin.isTTY;
       if (jsonOutput) console.log(JSON.stringify({
         action: sandbox ? 'add_sandbox_preview' : 'add_check', component: name,
         success: true, approvalRequired: true, ...metadata,
-        reply: [componentPreviewReply(resolved, metadata), installPermissionSummary(items, declines, sandbox), message].join('\n\n'),
+        reply: [componentPreviewReply(resolved, metadata), ...formatComponentSchedules(schedules), installPermissionSummary(items, declines, sandbox), message].join('\n\n'),
       }, null, 2));
       else {
         printComponentInfo(resolved, metadata);
+        for (const line of formatComponentSchedules(schedules)) console.log(line);
         console.log(installPermissionSummary(items, declines, sandbox));
         if (previewOnly) {
           console.log('Approval digest: ' + approvalDigest);
@@ -787,6 +791,7 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
 
   const skill = parseSkillMd(skillDir);
   const fm = skill?.frontmatter || {};
+  const schedules = componentScheduleDeclarations(skill);
   const lifecycle = fm.lifecycle || {};
   const config = fm.config || {};
   const hooks = lifecycle.hooks || {};
@@ -869,6 +874,17 @@ async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, b
   let entryError;
   try { rebuildCommandEntries(ZYLOS_DIR); }
   catch (cause) { entryError = cause; }
+  if (schedules.length) {
+    try {
+      withHostInstallAdmission(resolved.name, () => {
+        assertComponentAdmission(ZYLOS_DIR, resolved.name);
+        if (Object.hasOwn(loadComponents(), resolved.name)) reconcileComponentSchedules(ZYLOS_DIR, resolved.name, schedules);
+      });
+    } catch (cause) {
+      entryError ??= Object.assign(new Error('Component installed, but its scheduled tasks could not be created: ' + cause.message),
+        { code: 'SCHEDULE_RECONCILE_FAILED' });
+    }
+  }
   const commands = !staged && !entryError ? Object.keys(componentEntry.commandBins) : [];
   if (!jsonOutput) {
     for (const command of commands) console.log(`  ${success(`CLI command: ${bold(command)}`)}`);

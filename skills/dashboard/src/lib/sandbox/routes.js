@@ -76,6 +76,7 @@ const FAILURES = {
   operation_in_progress: 'A component operation is already in progress.',
   UPGRADE_STATE_UNREADABLE: 'Cannot verify Core upgrade state. Retry when the state is readable.',
   bin_conflict: 'A host command with the same name already exists.',
+  switch_tasks_changed: 'The scheduled tasks changed. Review the switch preview again.',
   switch_items_changed: 'The sandbox permissions changed. Review them again.',
   switch_start_failed: 'The sandbox switch worker did not start.',
   unknown_item: 'A declined item is not available for this switch.',
@@ -482,9 +483,9 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     if (route === 'switch') {
       const input = await body(req, res);
       if (!input) return true;
-      const { items, decline = [] } = input;
+      const { items, decline = [], tasksDigest } = input;
       const ids = value => Array.isArray(value) && value.every(id => typeof id === 'string');
-      if (Object.keys(input).some(key => !['items', 'decline'].includes(key)) || !ids(items) || !ids(decline)) {
+      if (Object.keys(input).some(key => !['items', 'decline', 'tasksDigest'].includes(key)) || !ids(items) || !ids(decline)) {
         sendJson(res, 400, { error: 'invalid_request' });
         return true;
       }
@@ -513,6 +514,10 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       const expected = new Set(preview.items.map(item => item.id));
       if (accepted.size !== expected.size || [...accepted].some(id => !expected.has(id))) {
         fail(res, 409, 'switch_items_changed');
+        return true;
+      }
+      if (typeof tasksDigest !== 'string' || tasksDigest !== preview.tasksDigest) {
+        fail(res, 409, 'switch_tasks_changed');
         return true;
       }
       const operations = await componentOperations();

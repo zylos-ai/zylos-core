@@ -19,6 +19,10 @@ if (args[0] === 'component' && args[1] === 'exec') {
     console.error(error);
     process.exitCode = 1;
   }
+} else if (args[0] === 'component' && args[1] === 'schedule-run') {
+  const { ZYLOS_DIR } = await import('./lib/config.js');
+  const { runComponentSchedule } = await import('./lib/component-schedule-run.js');
+  process.exitCode = await runComponentSchedule(ZYLOS_DIR, args.slice(2));
 } else {
   await import('./main.js');
 }

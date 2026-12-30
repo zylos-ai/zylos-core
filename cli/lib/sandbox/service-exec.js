@@ -1,3 +1,4 @@
+import { writeExecResult } from './exec-result.js';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -84,7 +85,7 @@ async function runLegacy(options) {
   }
 }
 
-async function forward(socket, request, { stdin, stdout, stderr, unknown }) {
+async function forward(socket, request, { stdin, stdout, stderr, unknown, report }) {
   const stop = () => socket.destroy();
   const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'];
   for (const signal of signals) process.on(signal, stop);
@@ -96,6 +97,7 @@ async function forward(socket, request, { stdin, stdout, stderr, unknown }) {
       if (!input && type === frame.stopping) return undefined;
       if (!input && type === frame.rejected) {
         refused(String(JSON.parse(data).message).replace(/[\r\n]+/g, ' '));
+        report('refused');
         return EXEC_UNAVAILABLE;
       }
       if (!input && type === frame.started) {
@@ -108,6 +110,7 @@ async function forward(socket, request, { stdin, stdout, stderr, unknown }) {
         if (!(Number.isInteger(code) && code >= 0 && code <= 255 || code === null && Object.hasOwn(constants.signals, signal))) {
           throw new Error('Invalid execution exit status');
         }
+        report('job');
         return exitStatus(code, signal);
       } else throw new Error('Unexpected execution response');
     }
@@ -118,6 +121,7 @@ async function forward(socket, request, { stdin, stdout, stderr, unknown }) {
     if (input) stdin.destroy();
     for (const signal of signals) process.off(signal, stop);
   }
+  report('unknown');
   return unknown();
 }
 
@@ -127,6 +131,7 @@ async function connectAndForward(socketPath, remaining, request, streams) {
   try { await once(socket, 'connect', { signal: AbortSignal.timeout(Math.max(1, Math.ceil(remaining))) }); }
   catch {
     socket.destroy();
+    streams.report('refused');
     refused('Could not connect to the service execution socket');
     return EXEC_UNAVAILABLE;
   }
@@ -135,7 +140,7 @@ async function connectAndForward(socketPath, remaining, request, streams) {
 
 export async function runServiceExec(options, {
   verify = verifySandboxRunIdentity, stopped = serviceStopped, wait = sleep, now = () => performance.now(),
-  legacy = runLegacy, stdin = process.stdin, stdout = process.stdout, stderr = process.stderr, unknown = interrupted,
+  legacy = runLegacy, stdin = process.stdin, stdout = process.stdout, stderr = process.stderr, unknown = interrupted, report = () => {},
 } = {}) {
   const { root, name, command, args, workdir = 'component' } = options;
   const deadline = now() + 10000;
@@ -151,24 +156,30 @@ export async function runServiceExec(options, {
         const socketFile = await fs.lstat(socketPath).catch(error => {
           if (!missing(error)) throw error;
         });
-        if (!socketFile && (await verify(record)).status === 'live') return await legacy(options);
+        if (!socketFile && (await verify(record)).status === 'live') {
+          report('refused');
+          return await legacy(options);
+        }
         if (socketFile && (!socketFile.isSocket() || (socketFile.mode & 0o777) !== 0o600 || socketFile.uid !== process.getuid())) {
+          report('refused');
           refused('Invalid service execution socket');
           return EXEC_UNAVAILABLE;
         }
         if (socketFile) {
           const result = await connectAndForward(socketPath, deadline - now(),
-            { argv: [command, ...args], workdir }, { stdin, stdout, stderr, unknown });
+            { argv: [command, ...args], workdir }, { stdin, stdout, stderr, unknown, report });
           if (result !== undefined) return result;
           stoppedRun = record.id;
         }
       }
       if (await stopped(root, name)) {
+        report('refused');
         refused('Component service is not running');
         return EXEC_UNAVAILABLE;
       }
       const remaining = deadline - now();
       if (remaining <= 0) {
+        report('refused');
         refused('Component service was not ready within 10 seconds');
         return EXEC_UNAVAILABLE;
       }
@@ -176,13 +187,16 @@ export async function runServiceExec(options, {
     }
   } catch (error) {
     refused(error.message.replace(/[\r\n]+/g, ' '));
+    report(error.code === UPGRADE_IN_PROGRESS ? 'upgrade' : 'refused');
     return error.code === UPGRADE_IN_PROGRESS ? UPGRADE_BLOCKED_EXIT : EXEC_UNAVAILABLE;
   }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    process.exitCode = await runServiceExec(JSON.parse(process.argv[2]));
+    const options = JSON.parse(process.argv[2]);
+    const result = process.argv[3] === '--schedule-result';
+    process.exitCode = await runServiceExec(options, result ? { report: writeExecResult } : undefined);
   } catch (error) {
     refused(error.message.replace(/[\r\n]+/g, ' '));
     process.exitCode = EXEC_UNAVAILABLE;
