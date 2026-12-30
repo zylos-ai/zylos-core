@@ -374,8 +374,9 @@ export async function startSandboxGateway({
     if (!['admitted', 'running'].includes(record.state) || identity.status !== 'live' || identity.runner !== 'verified') {
       throw rpcError(403, 'SANDBOX_RUN_UNVERIFIED');
     }
-    if (runs.has(id)) return;
-    if (runs.size >= limits.runs) throw rpcError(429, 'SANDBOX_RUN_LIMIT');
+    const registered = runs.has(id);
+    if (registered && recovering) return;
+    if (!registered && runs.size >= limits.runs) throw rpcError(429, 'SANDBOX_RUN_LIMIT');
     const component = componentOf(record);
     let profile, staging;
     const cached = profiles.get(component);
@@ -396,6 +397,8 @@ export async function startSandboxGateway({
         throw rpcError(403, 'SANDBOX_PROFILE_CHANGED');
       }
     }
+    // A run recovered at startup must still pass the normal profile checks.
+    if (registered) return;
     const dir = sandboxSocketDir(root, id);
     await privateDirectory(path.dirname(dir));
     await privateDirectory(dir);
