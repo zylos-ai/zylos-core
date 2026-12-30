@@ -5,8 +5,8 @@ const { dbPath, lane, zylosDir } = workerData;
 const store = new Store(dbPath, { readonly: true });
 let operations;
 if (lane === 'realtime') {
-  const { readSnapshotEvents } = await import('./snapshot-events.js');
-  operations = { snapshot: store.db.transaction(options => readSnapshotEvents(store, options)) };
+  const { createSnapshotEventReader } = await import('./snapshot-events.js');
+  operations = { snapshot: createSnapshotEventReader(store) };
 } else {
   const { C4Reader } = await import('../c4-reader.js');
   const { usageSummary, usageCostSummary, usagePricing } = await import('./usage-api.js');
@@ -32,7 +32,13 @@ if (lane === 'realtime') {
 parentPort.on('message', async ({ id, operation, options }) => {
   let result;
   try {
-    result = { value: await operations[operation](options) };
+    const value = await operations[operation](options);
+    if (operation === 'snapshot') {
+      const { counts, ...snapshot } = value;
+      result = { value: snapshot, counts };
+    } else {
+      result = { value };
+    }
   } catch (error) {
     result = error?.code === 'invalid_range' ? { invalidRange: true } : { unavailable: true };
   }

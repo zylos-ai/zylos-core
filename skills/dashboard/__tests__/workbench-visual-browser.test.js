@@ -1,8 +1,8 @@
 // Boundary: real Chromium rendering the Dashboard's public/ files from the fixture server: measured control
 // geometry against visual-design.md sections 5.4 and 8.2 (conversation layout and shared controls),
-// plus the Overview live line on failed reads.
-// Run when: the top bar, Overview, Conversations, the Scheduled tasks timeline or shared control CSS change,
-// or section 8.2 changes.
+// plus the Overview live line on failed reads and the Components page view switcher on phones and desktop.
+// Run when: the top bar, Overview, Conversations, the Scheduled tasks timeline, the Components page view switcher
+// or shared control CSS change, or section 8.2 changes.
 // Skip when: none of the above changed.
 // Running it: the default Node runner collects this file, but every case is skipped unless ZYLOS_CHAT_INTEGRATION=1;
 // it then needs ZYLOS_CHAT_BROWSER_MODULE (the Playwright module) and ZYLOS_CHAT_BROWSER_BIN (the Chromium binary).
@@ -37,7 +37,7 @@ async function openPage(t, width, { failGroupRead = () => false, seed, fixtureRo
     args: ['--no-sandbox', '--disable-background-networking', '--disable-component-update', '--no-first-run'],
   });
   sandbox.addCleanup(() => browser.close());
-  const phone = width === 390;
+  const phone = width <= 760;
   const page = await browser.newPage({
     viewport: { width, height: 844 }, locale: 'en-US', timezoneId: 'UTC', isMobile: phone, hasTouch: phone,
     serviceWorkers: 'block',
@@ -638,3 +638,76 @@ for (const width of [1292, 390]) {
       { order: ['Cancel', 'Save'], cancelFirstOnScreen: true, saveFocused: true });
   });
 }
+
+// Components page view switcher. A local Dashboard answers the sandbox reads, which shows Denied requests; the
+// fixture server does not, so they are answered here as on a local instance.
+const SANDBOX_READS = {
+  '/api/sandbox/support': { status: 'supported', executable: 'bwrap' },
+  '/api/sandbox/components': { items: [] },
+  '/api/sandbox/denied': { items: [] },
+  '/api/sandbox/network-errors': { items: [], nextCursor: null },
+};
+const serveSandboxReads = (route, url) => (route.request().method() === 'GET' && Object.hasOwn(SANDBOX_READS, url.pathname)
+  ? route.fulfill({ json: SANDBOX_READS[url.pathname] }) : route.continue());
+const SWITCHER_LABELS = {
+  components: ['wb.cs.view.components', 'wb.cs.view.componentsShort'],
+  denied: ['wb.cs.sbx.view.denied', 'wb.cs.sbx.view.deniedShort'],
+  skills: ['wb.cs.view.skills', 'wb.cs.view.skills'],
+};
+
+async function openViewSwitcher(t, width) {
+  const page = await openPage(t, width, { fixtureRoute: serveSandboxReads });
+  await page.locator('#wb-board .wb-row').first().waitFor();
+  await openDashboardTab(page, 'components');
+  // Measure once every count has loaded and the fonts are ready, not the loading state.
+  for (const view of Object.keys(SWITCHER_LABELS)) await page.locator(`.cs-view-seg button[data-cs-view="${view}"] .wb-n:not(:empty)`).waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  return page;
+}
+
+const readSwitcher = page => page.evaluate(() => {
+  const seg = document.querySelector('.cs-view-seg');
+  const edges = node => { const { left, right } = node.getBoundingClientRect(); return { left, right }; };
+  return {
+    innerWidth, scrollWidth: document.documentElement.scrollWidth, seg: edges(seg),
+    buttons: [...seg.querySelectorAll('button[data-cs-view]')].map(button => ({
+      view: button.dataset.csView, shown: !button.hidden && button.getBoundingClientRect().width > 0, ...edges(button),
+      // Only labels that render with a width; the count is not a label.
+      labels: [...button.querySelectorAll(':scope > span:not(.wb-n)')].filter(span => span.getBoundingClientRect().width > 0)
+        .map(span => ({ text: span.textContent, scrollWidth: span.scrollWidth, clientWidth: span.clientWidth })),
+    })),
+  };
+});
+
+// 390 px is the phone width of section 6; 360 px is a narrower common phone. English needs the most room.
+for (const width of [360, 390]) {
+  test(`Components view switcher fits a ${width}px phone`, options, async t => {
+    const page = await openViewSwitcher(t, width);
+    const got = await readSwitcher(page);
+    const where = `at ${width}px`;
+    // The set width, not innerWidth alone: an emulated phone widens innerWidth along with the page.
+    assert.deepEqual({ innerWidth: got.innerWidth, scrollWidth: got.scrollWidth }, { innerWidth: width, scrollWidth: width },
+      `${where}: the page must not grow wider than the screen`);
+    assert.ok(got.seg.left >= 0 && got.seg.right <= width, `${where}: switcher inside the screen ${JSON.stringify(got.seg)}`);
+    for (const button of got.buttons) {
+      assert.ok(button.shown, `${where}: ${button.view} is shown`);
+      assert.ok(button.left >= got.seg.left && button.right <= got.seg.right, `${where}: ${button.view} inside the switcher`);
+      // Phones show the short label, and only one label per button.
+      assert.deepEqual(button.labels.map(label => label.text), [en[SWITCHER_LABELS[button.view][1]]], `${where}: ${button.view} label`);
+      for (const label of button.labels) {
+        assert.ok(label.scrollWidth <= label.clientWidth, `${where}: "${label.text}" is cut off (${label.scrollWidth} > ${label.clientWidth})`);
+      }
+    }
+    // The hidden full label is not part of the name a screen reader announces.
+    const tree = await page.locator('.cs-view-seg').ariaSnapshot();
+    for (const view of ['components', 'denied']) assert.ok(!tree.includes(en[SWITCHER_LABELS[view][0]]), `${where}: ${tree}`);
+  });
+}
+
+test('Components view switcher keeps the full labels on desktop', options, async t => {
+  const page = await openViewSwitcher(t, 1292);
+  const got = await readSwitcher(page);
+  assert.deepEqual(got.buttons.map(button => button.labels.map(label => label.text)),
+    Object.values(SWITCHER_LABELS).map(([full]) => [en[full]]));
+  for (const label of got.buttons.flatMap(button => button.labels)) assert.ok(label.scrollWidth <= label.clientWidth, label.text);
+});
