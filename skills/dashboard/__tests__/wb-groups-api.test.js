@@ -532,3 +532,25 @@ test('group detail projects default model state into the header and configuratio
     assert.equal(Object.hasOwn(list.items.find(item => item.id === id), 'launchDefault'), false);
   });
 });
+
+// #2459: list items carry no presence, launchConfig or desired, so the board cannot tell that a running group will
+// change model on restart. The board row shows no pending note for any row, including the located row the board
+// builds from the group detail; the pending state stays on the detail configuration card.
+test('board rows show no pending note while the detail keeps the pending configuration', async t => {
+  const { renderRow } = await import('../public/js/wb/board.js');
+  const { configStatus } = await import('../public/js/wb/detail-overview.js');
+  const { createDocument } = await import('./fixtures/workbench-dom.js');
+  const f = fixture(t, { groupKeys: ['telegram:g0'] });
+  Object.assign(f.live.get('telegram:g0').identity, { runtime: 'agy', launchConfig: { runtime: 'agy', mode: 'default' } });
+  f.core.readOverrides = async () => ({ ok: true, data: { baseline: { runtime: 'claude' }, runtime: [], model: [] } });
+  const api = createGroupsApi({ workbench: f.service });
+  const detail = await api.detail('telegram:g0');
+  assert.equal(configStatus(detail), 'pending', 'the detail still reports the change that waits for a restart');
+  const listRow = (await api.list()).items.find(item => item.id === 'telegram:g0');
+  for (const [name, row] of [['list row', listRow], ['located row from detail', detail]]) {
+    const node = renderRow({ ...row, sessionGroup: 'telegram:g0' }, { document: createDocument(), level: 'technical' });
+    assert.ok(node.querySelectorAll('.wb-model').length === 1, `${name}: the model cell is rendered`);
+    assert.equal(node.querySelectorAll('.wb-pend').length, 0, `${name}: no pending note`);
+    assert.equal(node.textContent.includes('wb.pending'), false, `${name}: no pending text`);
+  }
+});

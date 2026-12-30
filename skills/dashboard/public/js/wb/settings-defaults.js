@@ -104,7 +104,7 @@ export function modelSaveConfirmation(changes, t = key => key, metadata = {}, pa
   })].join('\n');
 }
 export async function restartFailures(data, getName, t) {
-  const failed = (data?.groups ?? []).filter(group => group.restart && group.restart.status !== 'accepted');
+  const failed = (data?.groups ?? []).filter(group => group.restart && !['accepted', 'waiting'].includes(group.restart.status));
   const messages = await Promise.all(failed.map(async group =>
     t(group.restart.status === 'unknown' ? 'wb.settings.savedRestartUnknown' : 'wb.settings.savedRestartFailed',
       { group: await getName(group.sessionGroup), reason: group.restart.reason })));
@@ -276,7 +276,8 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         ...result?.messageParams, value: runtimeName(baselineRuntime),
       });
       const failures = await restartFailures(result?.data, resultName, t);
-      feedback.show([saved, ...failures].join('\n'), failures.length === 0);
+      const waiting = result?.data?.waiting;
+      feedback.show([saved, ...(waiting ? [t('wb.settings.savedRestartWaiting', { count: waiting })] : []), ...failures].join('\n'), failures.length === 0);
     } catch (error) {
       if (error.code === 'operation_in_progress') feedback?.show(error.message, null);
       else if (error.code === 'result_unknown' && feedback) await checkSwitch(runtime, feedback);
@@ -753,6 +754,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     savingModels = true;
     refreshLocks();
     const applied = [], failures = [], notices = [];
+    let waiting = 0;
     let feedback;
     const report = () => {
       const left = pending.filter(change => !applied.includes(change));
@@ -765,6 +767,12 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         ...(applied.some(change => change.action === 'set-threshold') ? [t('wb.settings.thresholdNextRotation')] : []),
       ].join(' ');
     };
+    const messages = () => [
+      report(),
+      ...(waiting ? [t('wb.settings.savedRestartWaiting', { count: waiting })] : []),
+      ...notices,
+      ...failures,
+    ];
     try {
       const modelChanges = pending.filter(change => change.action === 'switch-model');
       const current = Object.fromEntries(await Promise.all(modelChanges.map(async change =>
@@ -786,6 +794,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
         const accepted = await execute(change.action, body, { confirmed: true });
         if (accepted === false) break;
         applied.push(change);
+        waiting += accepted?.data?.waiting ?? 0;
         if (change.action === 'switch-model') failures.push(...await restartFailures(accepted?.data, resultName, t));
         if (change.action === 'set-threshold') {
           const assessment = accepted?.assessment;
@@ -808,9 +817,9 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
           }
         }
       }
-      feedback.show([report(), ...notices, ...failures].join('\n'), applied.length === pending.length && failures.length === 0);
+      feedback.show(messages().join('\n'), applied.length === pending.length && failures.length === 0);
     } catch (error) {
-      feedback?.show([...((applied.length || failures.length) ? [report(), ...notices, ...failures] : []), error.message].join('\n'), false);
+      feedback?.show([...((applied.length || failures.length) ? messages() : []), error.message].join('\n'), false);
     } finally {
       if (applied.length) {
         metadata = Object.fromEntries(Object.entries(rows).map(([runtime, row]) => [runtime, row.meta]));

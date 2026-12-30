@@ -14,7 +14,7 @@ import { componentProfilePath } from '../lib/sandbox/policy.js';
 import { reloadSandboxGateway, requestSandboxUpgrade } from '../lib/sandbox/gateway-client.js';
 import { previewComponentProfile, readCaddySandboxProfile, readComponentProfile } from '../lib/sandbox/profile.js';
 import { addedPermissions, describePermissionItems, formatPermissionItems, selectPermissionItems } from '../lib/sandbox/permission-items.js';
-import { hashComponentSourceTree } from '../lib/sandbox/staging.js';
+import { hashComponentSourceTree, readHostSkill, resolveHostSkillTarget } from '../lib/sandbox/staging.js';
 import { grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { authorizeHostUpgrade } from '../lib/sandbox/host-upgrade-request.js';
 import { componentNodeCommand, componentSandboxSelected } from '../lib/sandbox/component-command.js';
@@ -39,7 +39,7 @@ import {
 } from '../lib/self-upgrade.js';
 import { detectChanges } from '../lib/manifest.js';
 import { parseSkillMd } from '../lib/skill.js';
-import { commandDeclarations, commandEntryError, rebuildCommandEntries } from '../lib/bin-entries.js';
+import { commandEntryError, hostRegistrationCommands, rebuildCommandEntries } from '../lib/bin-entries.js';
 import { removeCaddyRoutes, checkCaddyRouteMarkers } from '../lib/caddy.js';
 import { acquireLock, releaseLock } from '../lib/lock.js';
 import { fetchRawFile } from '../lib/github.js';
@@ -594,11 +594,11 @@ function reportComponentFailure(action, component, failure, jsonOutput) {
 }
 
 function hostUpgradePermissions(component, skillDir, tempDir, declines) {
-  const next = tempDir && previewComponentProfile(ZYLOS_DIR, component, tempDir, parseSkillMd(tempDir, { strict: true }));
+  const next = tempDir && previewComponentProfile(ZYLOS_DIR, component, tempDir, readHostSkill(tempDir).skill);
   let previous;
   if (next) {
     let installedSkill = null;
-    try { installedSkill = parseSkillMd(skillDir, { strict: true }); }
+    try { installedSkill = readHostSkill(skillDir).skill; }
     catch { /* A broken installed manifest is treated as having no declarations. */ }
     previous = previewComponentProfile(ZYLOS_DIR, component, skillDir, installedSkill);
   }
@@ -609,7 +609,7 @@ function hostUpgradePermissions(component, skillDir, tempDir, declines) {
 
 function hostUpgradeApprovalDigest(tempDir, { items, selected }) {
   return createHash('sha256')
-    .update(JSON.stringify([hashComponentSourceTree(tempDir), items, selected.map(item => item.id)]))
+    .update(JSON.stringify([hashComponentSourceTree(tempDir, { hostRules: true }), items, selected.map(item => item.id)]))
     .digest('hex');
 }
 
@@ -683,6 +683,14 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
       }
       if (dlResult.success) {
         tempDir = dlResult.tempDir;
+        if (!sandbox) {
+          try {
+            resolveHostSkillTarget(tempDir, tempDir, { allowExternal: false });
+          } catch (error) {
+            cleanupTemp(tempDir);
+            return failCheck({ error: error.code ?? 'permission_preview_failed', message: error.message });
+          }
+        }
         try {
           assertComponentCoreVersion(tempDir);
         } catch (error) {
@@ -923,6 +931,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
     }
     tempDir = dlResult.tempDir;
     try {
+      resolveHostSkillTarget(tempDir, tempDir, { allowExternal: false });
       assertComponentCoreVersion(tempDir);
     } catch (error) {
       return reportComponentFailure('upgrade', component, {
@@ -1079,7 +1088,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
         // An earlier file delivery no longer describes the installed bytes.
         delete components[component].deliveredVia;
 
-        components[component].commandBins = commandDeclarations(skillDir) ?? {};
+        components[component].commandBins = hostRegistrationCommands(skillDir) ?? {};
         updateComponentRegistry({ set: { [component]: components[component] } });
       }
 

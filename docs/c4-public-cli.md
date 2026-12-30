@@ -18,8 +18,11 @@ The same rules apply to Origin in native single-session mode.
 
 `zylos runtime <name>` changes the instance default. Use `--yes` when the
 command lists affected running sessions. Only runs that inherit the default
-are eligible for an immediate restart. If an agent is asked in chat to switch
-its own session, it replies before triggering the restart.
+are eligible for an immediate restart. After saving, the CLI waits by default for
+starting sessions to become ready before requesting a restart. Programmatic callers
+such as Dashboard can use `--no-wait` to return pending restart checks immediately.
+If an agent is asked in chat to switch its own session, it replies before
+triggering the restart.
 
 Use `zylos group start --group <group>` in multi-session mode to start a
 non-Origin group in an installed channel. The group can start before it has
