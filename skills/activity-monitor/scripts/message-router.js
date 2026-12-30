@@ -6,7 +6,7 @@ import { messageForStatus } from '../../comm-bridge/scripts/status-notice-templa
 import { runtimeRoot } from './runtime-generation.js';
 import { normalizeHealth, recoveryEligibility } from './runtime-health.js';
 const { assertSessionGroup } = await loadCoreModule('session-group-paths.js');
-const { RUNTIME, healthTarget, healthFileName } = await loadCoreModule('runtime-credential.js');
+const { RUNTIME, healthTarget, healthFileName, recordCredential } = await loadCoreModule('runtime-credential.js');
 
 export const PROBE_CACHE_TTL_MS = 30000;
 export const ROUTE_PROBE_TIMEOUT_MS = 25000;
@@ -15,7 +15,7 @@ const runtimeValid = runtime => typeof runtime === 'string' && RUNTIME.test(runt
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 export const validAuthCompletedRequest = request => object(request) && request.version === 1
   && request.type === 'auth_completed' && typeof request.requestId === 'string' && request.requestId.length > 0
-  && runtimeValid(request.runtime) && request.runtime !== 'unknown';
+  && runtimeValid(request.runtime) && request.runtime !== 'unknown' && recordCredential(request) !== null;
 export function validRouteRequest(request) {
   if (!object(request) || request.version !== 2 || request.type !== 'route'
       || typeof request.requestId !== 'string' || !request.requestId || typeof request.noReply !== 'boolean'
@@ -55,7 +55,7 @@ export class MessageRouter {
     if (!validAuthCompletedRequest(request)) {
       throw Object.assign(new Error('Invalid authentication notification'), { code: 'invalid_request' });
     }
-    if (!await this.getModeTransition()) await this.recoverRuntime({ ...request, noReply: false }, healthTarget(request.runtime));
+    if (!await this.getModeTransition()) await this.recoverRuntime({ ...request, noReply: false }, healthTarget(request.runtime, request.credential));
   }
   async recoverRuntime(request, target) {
     const { runtime } = target;

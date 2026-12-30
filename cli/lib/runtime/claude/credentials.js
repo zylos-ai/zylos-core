@@ -25,6 +25,8 @@ function overrideWarnings(credential) {
 }
 
 export const credentials = Object.freeze({
+  login: UNSUPPORTED,
+  accountIdentity: UNSUPPORTED,
   kinds: Object.freeze({
     'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' },
     'setup-token': { kind: 'setup-token', baseUrl: 'none', input: 'secret' },

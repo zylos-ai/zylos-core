@@ -65,12 +65,13 @@ function acquireCredentialLock(root, waitMs) {
   }
 }
 
-export async function withCredentialLock(root, operation) {
-  const deadline = performance.now() + LOCK_WAIT_MS;
+export async function withCredentialLock(root, operation, { waitMs = LOCK_WAIT_MS, signal } = {}) {
+  signal?.throwIfAborted();
+  const deadline = performance.now() + waitMs;
   let fd = acquireCredentialLock(root, 0);
   while (fd === null) {
     if (performance.now() >= deadline) throw credentialUnavailable('lock busy');
-    await delay(25);
+    await delay(25, undefined, { signal });
     fd = acquireCredentialLock(root, 0);
   }
   try {
@@ -87,13 +88,29 @@ function recoverBackup(root, dir) {
   else fs.renameSync(backup, dir);
 }
 
-export function cleanupStaleCredentials(root) {
+export function commitReplace(root, id, temporaryDirectory) {
+  const directory = credentialDirectory(root, id);
+  const backup = directory + '.bak';
+  fs.renameSync(directory, backup);
+  try {
+    fs.renameSync(temporaryDirectory, directory);
+  } catch (error) {
+    fs.renameSync(backup, directory);
+    throw error;
+  }
+  return backup;
+}
+
+export function cleanupStaleCredentials(root, now = Date.now()) {
   const directory = credentialStoreRoot(root);
   for (const name of fs.readdirSync(directory)) {
     if (/^[a-z0-9]{12}\.bak$/.test(name)) {
       recoverBackup(root, path.join(directory, name.slice(0, -4)));
     } else if (/^\.(?:tmp|del)-[a-z0-9]{12}-[a-zA-Z0-9]+$/.test(name)) {
       removeStoreEntry(root, name);
+    } else {
+      const login = /^\.login-(\d+)-[a-f0-9]{8}$/.exec(name);
+      if (login && Number(login[1]) <= now) removeStoreEntry(root, name);
     }
   }
 }
@@ -169,7 +186,7 @@ export function loadCredential(runtime, id, { root = ZYLOS_DIR, adapter } = {}) 
     let secret;
     try {
       raw = fs.readFileSync(metaFile, 'utf8');
-      try { secret = typeof adapter.store === 'function' ? null : fs.readFileSync(path.join(dir, 'secret'), 'utf8'); }
+      try { secret = parseMeta(raw, id).kind === 'login' || typeof adapter.store === 'function' ? null : fs.readFileSync(path.join(dir, 'secret'), 'utf8'); }
       catch (error) {
         if (error.code !== 'ENOENT') throw error;
         if (raw === fs.readFileSync(metaFile, 'utf8')) {

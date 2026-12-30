@@ -66,6 +66,15 @@ export async function createDreamModel(root, config, { loadCore = loadCoreModule
           ...(toolStats ? { ZYLOS_MEMORY_DREAM_TOOL_STATS: toolStats } : {}),
         },
       });
+      if (typeof runtime.credentials?.accountIdentity === 'function') {
+        const { checkAccount } = await loadCore('credentials/account.js');
+        try {
+          await checkAccount(runtime, credential, { cwd, accountContext: prepared.accountContext, signal });
+        } catch (error) {
+          console.warn(error.code, error.reason, credential?.id);
+          throw error;
+        }
+      }
       const diagnosticEnv = { ...prepared.env, ZYLOS_MEMORY_DREAM_TOKEN: token };
       let stdout;
       try {

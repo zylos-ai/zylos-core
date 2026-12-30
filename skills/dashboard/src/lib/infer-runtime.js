@@ -66,7 +66,7 @@ export function createRuntimeInfer({
     if (cached?.key === key && cached.expiresAt > now()) return cached.promise;
     const record = { key, expiresAt: Infinity };
     record.promise = Promise.resolve()
-      .then(() => runtime.infer.localSignIn({ executable, env }))
+      .then(() => runtime.infer.localSignIn({ executable, env, credential }))
       .catch(() => 'unknown')
       .finally(() => { record.expiresAt = now() + 60_000; });
     signInCache.set(runtime.id, record);
@@ -171,6 +171,15 @@ export function createRuntimeInfer({
         const prepared = await plan.runtime.infer.prepare({
           system, messages, cwd, env: plan.env, model, effort, signal: budget, credential: plan.credential,
         });
+        if (typeof plan.runtime.credentials?.accountIdentity === 'function') {
+          const { checkAccount } = await loadCore('credentials/account.js');
+          try {
+            await checkAccount(plan.runtime, plan.credential, { cwd, accountContext: prepared.accountContext, signal: budget });
+          } catch (error) {
+            log('[infer]', error.code, error.reason, plan.credential?.id);
+            throw error;
+          }
+        }
         const stdout = await runModel(plan.executable, prepared, {
           cwd, timeout: remaining(), signal: budget, outputLimit: 4 * 1024 * 1024, label: 'Runtime inference',
         });

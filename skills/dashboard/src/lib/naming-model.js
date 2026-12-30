@@ -45,6 +45,15 @@ export function createNamingModel({ root, sanitizer, loadCore = loadCoreModule }
       const expiration = AbortSignal.timeout(timeLeft);
       const callSignal = signal ? AbortSignal.any([signal, expiration]) : expiration;
       const prepared = await runtime.dream.prepare({ instructions, input, tools: false, cwd, root, env, model, effort, signal: callSignal, credential });
+      if (typeof runtime.credentials?.accountIdentity === 'function') {
+        const { checkAccount } = await loadCore('credentials/account.js');
+        try {
+          await checkAccount(runtime, credential, { cwd, accountContext: prepared.accountContext, signal: callSignal });
+        } catch (error) {
+          console.warn(error.code, error.reason, credential?.id);
+          throw error;
+        }
+      }
       const timeout = deadline - Date.now();
       if (timeout <= 0) return null;
       const stdout = await runModel(command, prepared, {
