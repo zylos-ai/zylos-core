@@ -181,12 +181,14 @@ If the user asked for a branch or a beta build, add the flag to the check
 (`zylos upgrade --self --check --branch <b> --json`, or
 `zylos upgrade --self --check --beta --json`) and keep the same `--branch <b>`
 or `--beta` on every later command in this upgrade, Step 3 included. Without it,
-Step 3 installs the stable release instead of the build the check showed.
+Step 3 checks the stable channel again instead of installing the build the check
+showed.
 
 The CLI checks for updates and prepares analysis metadata. JSON output includes:
 - `current`, `latest`, `hasUpdate` — version info. With `--branch`, `latest` is
-  the branch's version and `hasUpdate` is `true` whenever the branch downloads,
-  even if the versions match.
+  the version in the downloaded branch's `package.json` and `hasUpdate` is
+  `true` whenever the branch check succeeds, even if the versions match (the
+  check fails if the branch cannot be downloaded or its version cannot be read).
 - `branch`, `latestCommit` — only with `--branch`: the branch name and the commit
   the downloaded branch was made from (`null` when it cannot be read)
 - `changelog` — filtered changelog text
@@ -208,7 +210,7 @@ The CLI checks for updates and prepares analysis metadata. JSON output includes:
 
 **All information must be presented BEFORE asking for confirmation.** No surprises after execution.
 
-1. **Analyze changes**: Read changelog from JSON + fetch commit history via `gh api`, synthesize change summary. After a `--branch` check, compare `v<current>` with the branch, not with `v<latest>` (see [C4 mode Step 1](#step-1--user-requests))
+1. **Analyze changes**: Read changelog from JSON + fetch commit history via `gh api`, synthesize change summary. After a `--branch` check, compare `v<current>` with the checked commit (`v<current>...<latestCommit>`, or `v<current>...<b>` when `latestCommit` is `null`), not with `v<latest>` (see [C4 mode Step 1](#step-1--user-requests))
 2. **Analyze templates**: Compare template changes with local files:
    - **New files** (not in local): list them, explain what they add
    - **Changed files** (local exists but differs from new template): show differences, let user decide (use new version / keep current)
@@ -400,6 +402,10 @@ Smart merge will handle modifications automatically.
 Reply "upgrade zylos confirm" to proceed.
 ```
 
+This example is for the stable channel. After a `--branch` or `--beta` check,
+end with the CLI's matching confirmation instead (`upgrade zylos --branch '<b>'
+confirm` or `upgrade zylos beta confirm`).
+
 If already at the latest version and `pendingMigrations` is present, reply with
 the databases instead (no changelog or template analysis):
 
@@ -413,9 +419,11 @@ Services stop during the migration and restart afterwards.
 Reply "upgrade zylos confirm" to proceed.
 ```
 
-After "upgrade zylos confirm", run `zylos upgrade --self --yes --json` (add
-`--beta` if the check used it) and continue with Step 2 below (there are no
-templates to deploy).
+The CLI's own `reply` here only names the generic migration command, so this
+confirmation comes from this guide: if the check used `--beta`, ask for
+`upgrade zylos beta confirm` instead. After the confirmation, run
+`zylos upgrade --self --yes --json` (add `--beta` if the check used it) and
+continue with Step 2 below (there are no templates to deploy).
 
 If already up to date and there is no `pendingMigrations`, reply:
 `zylos-core is up to date (v0.1.0)`
