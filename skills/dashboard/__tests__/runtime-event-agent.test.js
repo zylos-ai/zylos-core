@@ -154,7 +154,8 @@ test('a newer main agent event wins over an older malformed row', t => {
   insertRaw(store.db, 'older-malformed', 1, '{broken');
   insertRaw(store.db, 'newer-main', 2, '{}');
 
-  const rows = store.queryEvents({ agentScope: 'main', order: 'desc', limit: 1 });
+  // Sorting by source time makes SQLite evaluate both candidates before applying LIMIT.
+  const rows = store.queryEvents({ agentScope: 'main', sourceTime: true, order: 'desc', limit: 1 });
   assert.deepEqual(rows.map(row => row.id), ['newer-main']);
 });
 
