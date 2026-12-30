@@ -480,6 +480,33 @@ While a switch runs, whether it was started from this page, another browser or t
 Component attribution appears below the key name and wraps within the name
 column, including long component names. The scope badge stays in its own column and displays “No permissions” when a custom key has no recognized permissions.
 
+### Engine credentials in Settings
+
+The AI settings show one card, 「<engine> 的凭证」 with the key icon, under the
+engine card; it follows the engine chosen there. It uses the settings card, the
+API-key table, button and input families: the name with a 「默认」 badge and,
+in muted details under it, the type, address (host name only) and the key's
+last four characters after ••••; then state, quota (five-hour and seven-day use
+as percentages, or unknown), the number of session groups using it, and actions. The name
+cell takes the width the other cells leave, but never less than 10em: a long name ends in an ellipsis and
+the details wrap. State and use may wrap, each keeping 9em so they take at most two lines and a column never shrinks to one
+character per line; quota and actions stay on one line, and a table wider than the
+card scrolls sideways with the fade hint. On phones each credential stacks: name and details, then state and use on
+one line, then quota on its own line, labelled because the header is hidden, then the actions. The local login has no Replace or Delete and a note says it is
+managed with zylos auth. The first load shows placeholder bars of the table's
+height; a failed first load says the list could not be loaded, with Retry, and a failed refresh
+keeps the list with one line above it and Retry (section 5.3). Add credential
+sits in the card header and, like every action, shows only where the page may
+write. Add and Replace share one dialog: the key field is a password field that
+is never saved by the page and is emptied when the dialog closes; Replace shows
+the name, type and address as plain text with the note that the address cannot
+be changed, and takes only the new key. A change that restarts session groups
+asks first and names them, with the red button; groups whose state could not be
+read are named as ones that may restart, and when the running sessions could not
+all be read the question says some groups may restart. Delete asks with the red button.
+A change's result, including which groups restarted, shows in the card. Verify
+both languages and themes at 1280 px and 390 px, including the dialog.
+
 ### Session hosting in Settings
 
 Session hosting uses the existing settings card, button and input families, in

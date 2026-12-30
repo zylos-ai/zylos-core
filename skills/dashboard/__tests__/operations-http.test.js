@@ -107,7 +107,8 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
     ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
     if (name === 'config-store.js') return { readConfigStrict: () => ({ state: 'ok', config: { session_mode: mode, runtime: 'claude' } }) };
     if (name === 'cgroup-cpu.js') return import('../../../cli/lib/cgroup-cpu.js');
-    if (name === 'config.js') return { readSessionMode: () => ({ mode, keyPresent: mode !== null }) };
+    if (name === 'config.js') return { readSessionMode: () => ({ mode, keyPresent: mode !== null }),
+      readZylosConfigStrict: () => ({ state: 'ok', config: { session_mode: mode, runtime: 'claude' } }) };
     if (name === 'status-view.js') return { collectStatus: options => collectStatus({ ...options,
       configIssue: () => null, resolveRoot: () => root, requests: () => ({}), facts: () => ({ originNeed: null }),
     }) };
@@ -135,7 +136,7 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
     } };
     assert.fail(`Unexpected Core module: ${name}`);
   } } });
-  const snapshot = () => ({ readAt: Date.now(), mode, view: mode, listKnown: true,
+  const snapshotValue = () => ({ readAt: Date.now(), mode, view: mode, listKnown: true,
     sources: {}, instance: { pool: { used: 4, capacity: 4 }, runtimeHealth: { claude: { health: 'rate_limited', cooldownUntil: Math.floor(Date.now() / 1000) + 60 } } },
     rows: [{ sessionGroup: mode === 'multi' ? 'origin' : null,
       presence: scenario === 'starting' || scenario === 'unknown' ? scenario : running ? 'running' : 'not_running',
@@ -148,6 +149,11 @@ test('operations HTTP contracts retain observations and scoped Origin actions in
       ...(scenario === 'failed' ? { wait: { kind: 'start_failed', count30m: 1, lastAt: Date.now() - 1000, reasonCode: 'launch_failed' } } : {}),
     }],
   });
+  // The list flags read the session's health target and its record from the snapshot's internal evidence.
+  const snapshot = () => Object.defineProperty(snapshotValue(), 'groupEvidence', { value: {
+    healthTargets: new Map([[mode === 'multi' ? 'origin' : null, { runtime: 'claude', credential: 'builtin', credentialName: null }]]),
+    credentialHealth: { claude: { source: 'record', health: 'rate_limited', cooldownUntil: Math.floor(Date.now() / 1000) + 60 } },
+  } });
   const { createGroupSnapshot } = await import('../src/lib/workbench/group-snapshot.js');
   const observations = () => new Map([[mode === 'multi' ? 'origin' : null, {
     identity: { present: running, ready: true, runtime: 'claude',

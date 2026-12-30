@@ -1643,6 +1643,30 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .wb-once p { margin: 0; }
 .wb-once code { display: block; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--wb-line-strong); border-radius: 6px; background: var(--wb-panel); color: var(--text); font-family: "JetBrains Mono", ui-monospace, monospace; font-size: var(--fs-body-sm); word-break: break-all; }
 .wb-self-name { color: var(--text); font-size: var(--fs-body); }
+/* Engine credentials in the AI settings: same table as the keys, a first-load placeholder of its height, one dialog for add and replace. */
+.wb-cred-placeholder { height: 36px; margin-bottom: 8px; border-radius: 8px; background: var(--c-fill); }
+.wb-cred-failure { margin: 0 0 8px; }
+.wb-cred-table { min-width: 520px; }
+/* Name, then type · address · key under it; the name cell takes only the width the other cells leave (max-width: 0 keeps a long
+   name from widening the table), a long name ends in an ellipsis, the facts line wraps, the other cells stay on one line. */
+.wb-ktable.wb-cred-table td:first-child { width: 100%; min-width: 10em; max-width: 0; white-space: normal; }
+.wb-ktable.wb-cred-table td:first-child b { max-width: 100%; white-space: nowrap; }
+.wb-cred-table td:first-child .wb-default-badge { min-height: 20px; margin-left: 6px; vertical-align: middle; }
+.wb-cred-facts { margin-top: 2px; color: var(--text-muted); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.wb-cred-key { font-family: "JetBrains Mono", ui-monospace, monospace; }
+.wb-ktable.wb-cred-table td.wb-cred-quota, .wb-ktable.wb-cred-table td.wb-cred-acts { white-space: nowrap; }
+.wb-ktable.wb-cred-table td.wb-cred-state { min-width: 9em; white-space: normal; }
+.wb-ktable.wb-cred-table td.wb-cred-users { min-width: 9em; white-space: normal; }
+.wb-modal.wb-cred-dialog { width: min(480px, 100%); max-height: min(86dvh, 720px); overflow-y: auto; }
+.wb-cred-form { display: flex; flex-direction: column; gap: 12px; }
+.wb-cred-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wb-cred-field[hidden] { display: none; }
+.wb-cred-field .wb-input { width: 100%; height: var(--wb-control-large); }
+.wb-cred-field .wb-select-wrap { width: 100%; }
+.wb-cred-field .wb-note { color: var(--text-muted); font-size: var(--fs-caption); }
+.wb-cred-fixed { color: var(--text); font-size: var(--fs-body-sm); overflow-wrap: anywhere; }
+.wb-cred-form > .wb-note { margin: 0; }
+.wb-cred-form > .wb-modal-acts { margin-top: 4px; }
 .wb-self-machine { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .wb-self-machine[hidden] { display: none; }
 /* A card another machine opened here cannot change: the lock line sits between its header and its content. */
@@ -1913,6 +1937,27 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   .wb-ktable th, .wb-ktable td { padding-left: 5px; padding-right: 5px; }
   .wb-ktable td:nth-child(1) b { max-width: 7.5em; }
   .wb-k-acts { flex-wrap: wrap; row-gap: 4px; }
+  /* Engine credentials stack per row instead: name and facts, then state and use, then quota, then the actions. */
+  .wb-cred-table { min-width: 0; }
+  .wb-cred-table thead { display: none; }
+  .wb-cred-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name name" "state users" "quota quota" "acts acts";
+    gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--wb-line); }
+  .wb-cred-table tr:last-child { border-bottom: 0; }
+  .wb-ktable.wb-cred-table td { display: block; padding: 0; border: 0; }
+  /* As specific as the desktop name rule, so the stacked name gets the row's full width back. */
+  .wb-ktable.wb-cred-table td:first-child, .wb-ktable.wb-cred-table td.wb-cred-state, .wb-ktable.wb-cred-table td.wb-cred-users { width: auto; min-width: 0; max-width: none; }
+  .wb-ktable.wb-cred-table td:first-child { grid-area: name; }
+  .wb-cred-table td.wb-cred-state { grid-area: state; }
+  .wb-cred-table td.wb-cred-users { grid-area: users; }
+  .wb-cred-table td.wb-cred-quota { grid-area: quota; color: var(--text-muted); }
+  /* The header is hidden here, so the quota line names itself. */
+  .wb-cred-table td.wb-cred-quota::before { content: attr(data-label) " "; }
+  .wb-cred-table td.wb-cred-acts { grid-area: acts; }
+  .wb-ktable.wb-cred-table td:first-child b { max-width: calc(100% - 5em); }
+  .wb-cred-table td.wb-cred-users { color: var(--text-muted); text-align: right; }
+  /* State and use share a line; a long state wraps in its own column instead of running into the use count. */
+  .wb-ktable.wb-cred-table td.wb-cred-state { white-space: normal; overflow-wrap: anywhere; }
+  .wb-cred-table td.wb-cred-acts:not(:has(button)) { display: none; }
   .wb-page-h.agent-fleet-head { align-items: flex-start; }
 }
 

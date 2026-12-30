@@ -8,6 +8,7 @@ import { knownGroupTotal, modelFollowerFilter, readSettingsGroups, runtimeFollow
 import { mountPagedList } from './paged-list.js';
 import { renderModelRole } from './group-model-role.js';
 import { renderDream } from './settings-dream.js';
+import { mountCredentials } from './settings-credentials.js';
 
 export function runtimeNotFound(snapshot, runtime) {
   return runtimeInstallPolicy(runtime) === 'whenUsed' && snapshot?.instance?.versions?.[runtime]?.installed === null;
@@ -125,9 +126,9 @@ export function runtimeSaveConfirmation(runtime, page, t = key => key) {
 
 export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}, sessionRoot, document = root.ownerDocument,
   t = key => key, read, recheck, checkRuntimeAuth, execute, confirm = async () => false, writable = () => true, onGroup = () => {}, version = () => {},
-  operation = () => instance?.operation_in_progress ?? null, onInstance = () => {} } = {}) {
+  operation = () => instance?.operation_in_progress ?? null, onInstance = () => {}, credentialRequest } = {}) {
   root.replaceChildren();
-  let baselineRuntime = instance?.default_runtime ?? null, destroyed = false, dream = null;
+  let baselineRuntime = instance?.default_runtime ?? null, destroyed = false, dream = null, credentials = null;
   const loadedNames = new Map();
   function remember(row) {
     if (row.displayName != null) loadedNames.set(row.id, row.displayName);
@@ -368,6 +369,9 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   const modelSettings = element(document, 'div', undefined, 'wb-engine-models');
   engine.card.append(line, operationNote, loginNote, installNote, recheckResult, engineVersion, split, modelSettings);
   root.append(engine.card);
+  // ─── The chosen engine's credentials ───
+  credentials = credentialRequest ? mountCredentials(root, { document, t, request: credentialRequest, confirm,
+    writable: () => !destroyed && writable(), runtime: view }) : null;
   async function checkUnrecordedRuntimes() {
     if (!checkRuntimeAuth || !writable()) return;
     const runtimes = SUPPORTED_RUNTIMES.filter(unrecorded);
@@ -722,6 +726,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   select.addEventListener('change', () => {
     if (select.disabled) return;
     view = select.value;
+    credentials?.setRuntime(view);
     redrawEngine();
     rows[view]?.showCustom();
     redrawModels();
@@ -837,6 +842,8 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
     operationNote.textContent = runtimeOperationText(current, t);
     for (const { node, lock: fn } of controls) node.disabled = fn();
     dream?.refresh();
+    // The credential card follows write access only: Core serializes credential changes with runtime operations itself.
+    credentials?.refreshLocks();
   }
   // The server's newest instance data. With nothing in progress, its default runtime is the current one.
   function applyInstance(next) {
@@ -857,7 +864,7 @@ export function renderDefaults(root, { instance, groupCounts = {}, metadata = {}
   redrawEngine(); rows[view]?.showCustom(); redrawModels();
   for (const row of Object.values(rows)) void row.checkSavedModel();
   return {
-    destroy() { destroyed = true; engineFeedback.reset(); modelFeedback.reset(); },
+    destroy() { destroyed = true; engineFeedback.reset(); modelFeedback.reset(); credentials?.destroy(); },
     refreshLocks, selectedRuntime, refreshVersion: drawVersion, applyInstance,
   };
 }

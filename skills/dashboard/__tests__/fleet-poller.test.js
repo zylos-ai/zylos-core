@@ -56,6 +56,27 @@ test('Fleet records carry the conversation summary from the peer API', async () 
   assert.deepEqual(poller.getAgentRecord('peer').chat, summary);
 });
 
+test('Fleet uses engine health only when the remote session has no health field', async () => {
+  const rows = [
+    { id: 'legacy', runtime: 'claude', state: { kind: 'idle' } },
+    { id: 'unreadable', runtime: 'claude', state: { kind: 'idle' }, health: null },
+  ];
+  const instance = { session_mode: { sessionMode: 'multi' }, runtimeHealth: { claude: { health: 'auth_failed' } } };
+  const poller = new FleetPoller({
+    fleet: { agents: [{ name: 'peer', base_url: 'https://peer.example.test', read_api_key: 'fixture-key' }] }
+  }, {
+    fetch: async url => url.endsWith('/api/auth/token')
+      ? Response.json({ token: 'fixture-token', ttl_seconds: 3600 })
+      : objectResponse(url, { idle: rows.length, rows, instance }),
+  });
+
+  await poller.pollOnce();
+  const summary = poller.getAgentRecord('peer').group_summary;
+  assert.equal(summary.counts.error, 1);
+  assert.equal(summary.counts.idle, 1);
+  assert.deepEqual(summary.problems.map(row => [row.sessionGroup, row.reason]), [['legacy', 'auth_failed']]);
+});
+
 // --- Fleet identity color and rate limits ---
 
 // Injected transport and clock: no listener, real fetch, probe loop or subprocess.

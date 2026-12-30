@@ -6,6 +6,7 @@ import { validNamespace } from '../../../../comm-bridge/scripts/c4-session-group
 import { Sanitizer } from '../sanitizer.js';
 import { localizedGroupPreview, redactQuerySecrets } from './group-merge.js';
 import { STALE_STATUS_DISPLAY_MS } from './group-state.js';
+import { sessionHealthReading } from './session-credential.js';
 
 const STATES = ['working', 'idle', 'starting', 'stopping', 'unknown'];
 const FLAGS = ['queued', 'blocked', 'waitingSlot', 'startFailed', 'unreadable', 'noResponse'];
@@ -68,14 +69,15 @@ export function projectGroup(row, snapshot) {
     waitSeconds: Number.isFinite(atMillis(pending.oldestAt)) ? Math.max(0, (now - atMillis(pending.oldestAt)) / 1000) : null };
   if (row.queue?.known === false) errors.push(row.queue.reason ?? 'queue_summary_failed');
   const runtime = row.presence === 'starting' ? null : row.target?.runtime ?? row.live?.runtime ?? null;
-  const healthRuntime = row.presence === 'starting' ? row.live?.runtime ?? null : runtime;
-  const health = snapshot.instance?.runtimeHealth?.[healthRuntime];
+  // The same health target as the waiting reason: the credential this session runs, starts or would start with.
+  const { target, record: health } = sessionHealthReading(row, snapshot);
   if (kind === 'working' || flags.queued) {
     if (['auth_failed', 'rate_limited', 'recovering'].includes(health?.health)) flags.blocked = {
-      reason: health.health === 'auth_failed' ? 'auth_failed' : 'rate_limited', runtime: healthRuntime,
+      reason: health.health === 'auth_failed' ? 'auth_failed' : 'rate_limited', runtime: target.runtime,
+      credential: target.credential, credentialName: target.credentialName ?? null,
       recoveryAt: Number.isFinite(health.cooldownUntil) && health.cooldownUntil * 1000 > now ? iso(health.cooldownUntil * 1000) : null,
     };
-    else if (health?.source === 'unreadable' || (healthRuntime !== null && health && health.health == null)) errors.push('runtime_health_unreadable');
+    else if (health?.source === 'unreadable' || (target?.runtime !== undefined && health && health.health == null)) errors.push('runtime_health_unreadable');
   }
   const pool = snapshot.instance?.pool, evidence = snapshot.groupEvidence;
   const position = evidence?.positions?.get(row.sessionGroup) ?? (row.wait?.kind === 'pool_wait' ? row.wait.position : null);
@@ -109,7 +111,7 @@ export function projectGroup(row, snapshot) {
       || savedModel;
   return { ...row, id, channel: row.c4?.componentName ?? (id === 'origin' ? null : id.split(':')[0]),
     displayName: row.name?.displayName ?? row.name?.effectiveName ?? fallbackName(id, row.c4?.componentName),
-    runtime, model: row.model ?? (typeof row.target?.model === 'object' ? row.target.model?.model : null),
+    runtime, health: health?.health ?? null, model: row.model ?? (typeof row.target?.model === 'object' ? row.target.model?.model : null),
     state: { kind, since: iso(since), ...(stale ? { stale: true, sampledAt: status.sampledAt } : {}),
       ...(kind === 'unknown' && status?.reason === 'stale' && Number.isFinite(status.sampledAt) && ['busy', 'idle'].includes(status.lastState)
         ? { sampledAt: status.sampledAt, lastState: status.lastState } : {}) }, duration, flags, side: kind === 'offline' ? 'offline' : 'running', runtimeOverridden, modelOverridden,
@@ -127,7 +129,7 @@ export function projectCurrentAction(row) {
  * to detail, even when a caller already has the complete collected snapshot. */
 export function projectListRow(row) {
   const common = { id: row.id, displayName: row.displayName, channel: row.channel,
-    lastActivityAt: row.lastActivityAt, flags: row.flags,
+    lastActivityAt: row.lastActivityAt, flags: row.flags, health: row.health ?? null,
     runtimeOverridden: row.runtimeOverridden, modelOverridden: row.modelOverridden };
   const custom = row.modelObserved ? null : row.customModel;
   return row.side === 'offline' ? { ...common, ...(row.runtimeOverridden && { runtime: row.runtime }) } : { ...common,

@@ -102,21 +102,34 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
   t.mock.module('../src/lib/sse.js', { namedExports: {
     SseHub: class extends SseHub { constructor(...args) { super(...args); hub = this; } },
   } });
+  // The own-channel group runs on credential B; each path a credential can appear in carries B.
+  const CRED_B = 'credbsentnl1';
   const snapshot = {
     readAt: Date.now(), listKnown: true, instance: { pool: { used: 2, capacity: 4 } },
     rows: [
       { sessionGroup: 'telegram:own', c4: { componentName: 'telegram' }, presence: 'running',
-        live: { status: { valid: true, state: 'idle' } } },
+        live: { status: { valid: true, state: 'idle' }, runId: 'run-1', credential: CRED_B },
+        launchConfig: { runtime: 'claude', mode: 'default', credential: CRED_B },
+        target: { runtime: 'claude', credential: CRED_B },
+        desired: { mode: 'inherit', credential: CRED_B, credentialName: CRED_B, credentialSource: 'group' },
+        wait: { kind: 'fixture', credential: CRED_B, credentialName: CRED_B },
+        // A queued message on a failing B puts flags.blocked (with B) on the list item too.
+        queue: { known: true, pending: { count: 1, oldestAt: Date.now() / 1000 - 5 }, running: { count: 0 } } },
       { sessionGroup: 'openmax:foreign', c4: { componentName: 'openmax' }, presence: 'running',
         live: { status: { valid: true, state: 'busy' } }, working: { on: true } },
     ],
+    groupEvidence: { healthTargets: new Map([['telegram:own', { runtime: 'claude', credential: CRED_B, credentialName: CRED_B }]]),
+      credentialHealth: { ['claude.' + CRED_B]: { source: 'record', health: 'auth_failed', cooldownUntil: null } } },
   };
   let current = snapshot;
   t.mock.module('../src/lib/workbench/group-snapshot.js', { namedExports: {
     createGroupSnapshot: () => ({ getSnapshot: async () => current, getCachedSnapshot: () => current }),
   } });
   t.mock.module('../src/lib/workbench/group-config.js', { namedExports: {
-    createGroupConfig: () => ({ submit: async (key, body) => {
+    createGroupConfig: () => ({ get: async () => ({ runtime: { ok: true, data: { resolved: { runtime: 'claude' } } }, model: null,
+      credential: { configured: CRED_B, resolved: { id: CRED_B, source: 'group' }, running: CRED_B, options: [{ id: CRED_B, name: CRED_B, kind: 'api-key' }] },
+      credentialError: { code: 'CREDENTIAL_ERROR', message: CRED_B } }),
+    submit: async (key, body) => {
       writes.push(['config', key, body]);
       return { ok: true };
     } }),
@@ -324,6 +337,74 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assertInstanceView(body);
   });
 
+  // A component reads groups and the instance without any engine credential metadata. The expected paths are
+  // listed here on their own, not taken from CREDENTIAL_PATHS. The list item carries B in flags.blocked, so the list
+  // scan tests a real removal.
+  await t.test('a component reads groups and the instance without credential metadata', async () => {
+    const paths = [['config', 'credential'], ['config', 'credentialError'], ['launchConfig', 'credential'], ['target', 'credential'],
+      ['live', 'credential'], ['desired', 'credential'], ['desired', 'credentialName'], ['desired', 'credentialSource'],
+      ['wait', 'credential'], ['wait', 'credentialName']];
+    const at = (value, path) => path.reduce((node, key) => node?.[key], value);
+    const deepScan = (value, label) => {
+      const text = JSON.stringify(value);
+      assert.equal(text.includes(CRED_B), false, label);
+      assert.equal(/"credential[^"]*":/i.test(text), false, label);
+    };
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const token = 'zylos_st_' + '5'.repeat(64);
+    const key = engine.store.insertApiKey({ name: 'fixture-read', scope: 'read', keyHash: hashApiKey('zylos_ak_' + '6'.repeat(64)) });
+    engine.store.insertApiSession({ apiKeyId: Number(key.lastInsertRowid), scope: 'read',
+      tokenHash: createHash('sha256').update(token).digest('hex'), createdAt: Date.now(), expiresAt: Date.now() + 60000 });
+    const ordinary = async route => {
+      const res = await fetch(origin + route, { signal: AbortSignal.timeout(3000), headers: { Authorization: 'Bearer ' + token } });
+      assert.equal(res.status, 200, route);
+      return res.json();
+    };
+    const assertOrdinary = async () => {
+      const detail = await ordinary('/api/groups/telegram%3Aown?include=config');
+      // Each path is present (carrying B, or the fixture's source), so the component assertions below test a real removal.
+      for (const path of paths) {
+        const value = JSON.stringify(at(detail, path) ?? null);
+        assert.equal(path.at(-1) === 'credentialSource' ? value === '"group"' : value.includes(CRED_B), true, path.join('.'));
+      }
+      const item = (await ordinary('/api/groups')).items.find(row => row.id === 'telegram:own');
+      assert.deepEqual([item.flags.blocked.credential, item.flags.blocked.credentialName], [CRED_B, CRED_B]);
+    };
+    await assertOrdinary();
+
+    const reads = trusted('groups.read');
+    for (const route of ['/api/groups/telegram%3Aown', '/api/groups/telegram%3Aown?include=config']) {
+      const { status, body } = await internalJson(route, reads);
+      assert.equal(status, 200, route);
+      assert.equal(body.id, 'telegram:own', route);
+      assert.equal(body.launchConfig.runtime, 'claude', route);
+      assert.equal(body.live.runId, 'run-1', route);
+      assert.equal(body.desired.mode, 'inherit', route);
+      assert.equal(body.wait.kind, 'fixture', route);
+      for (const path of paths) {
+        if (path[0] === 'config' && !route.includes('config')) continue;
+        assert.equal(Object.hasOwn(at(body, path.slice(0, -1)), path.at(-1)), false, route + ' ' + path.join('.'));
+      }
+      if (route.includes('config')) assert.equal(body.config.runtime.data.resolved.runtime, 'claude');
+      deepScan(body, route);
+    }
+    const list = await internalJson('/api/groups', reads);
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.body.items.map(item => item.id), ['telegram:own']);
+    deepScan(list.body, 'list');
+
+    const instance = await internalJson('/api/instance', trusted('instance.read'));
+    assert.equal(instance.status, 200);
+    deepScan(instance.body, 'instance');
+    const events = await streamEvents('/api/stream', trusted('instance.read'), 1, () => {
+      hub.broadcast('instance', { agent: { name: 'credential fixture' }, credentialHealth: { [CRED_B]: { status: 'ok' } }, defaultCredentials: { claude: CRED_B } });
+    }, (name, data) => name === 'instance' && data.agent?.name === 'credential fixture');
+    deepScan(events, 'stream');
+
+    // The shared snapshot row is untouched: the ordinary view still shows B.
+    await assertOrdinary();
+  });
+
   await t.test('Dashboard checks group ownership and validates writes before submitting any action', async () => {
     const headers = trusted('groups.control');
     const suffix = '/actions/interrupt';
@@ -489,8 +570,8 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     const reads = trusted('groups.read');
     try {
       writeConfig(JSON.stringify({ session_mode: 'single' }));
-      // The fixture's pending queue is a queued flag in the instance counts; the metrics view leaves flags out.
-      assert.equal((await internalJson('/api/groups/counts', counts)).body.running.flags.queued, 1);
+      // Origin's and telegram:own's pending queues are queued flags in the instance counts; the metrics view leaves flags out.
+      assert.equal((await internalJson('/api/groups/counts', counts)).body.running.flags.queued, 2);
       // S1: the counts grant reads the metrics view, also in the form openmax sends (?include=).
       for (const route of ['/api/groups/origin', '/api/groups/origin?include=']) {
         const { status, body } = await internalJson(route, counts);

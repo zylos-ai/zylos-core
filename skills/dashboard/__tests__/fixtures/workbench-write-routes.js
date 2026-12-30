@@ -21,4 +21,11 @@ export const workbenchWriteRoutes = [
   { method: 'DELETE', path: '/api/schedules/task-fixture', body: null },
   { method: 'POST', path: '/api/schedules/task-fixture/actions/pause', body: null },
   { method: 'POST', path: '/api/schedules/task-fixture/actions/resume', body: null },
+  { method: 'POST', path: '/api/instance/credentials', body: '{"runtime":"claude","name":"Team","kind":"api-key","secret":"fixture-secret"}' },
+  { method: 'PUT', path: '/api/instance/credentials/default', body: '{"runtime":"claude","id":"abcdefghijkl"}' },
+  { method: 'PUT', path: '/api/instance/credentials/abcdefghijkl', body: '{"secret":"fixture-secret"}' },
+  { method: 'DELETE', path: '/api/instance/credentials/abcdefghijkl', body: null },
+  { method: 'POST', path: '/api/instance/credential-logins', body: '{"runtime":"codex"}' },
+  { method: 'DELETE', path: '/api/instance/credential-logins/login-fixture', body: null },
+  { method: 'POST', path: '/api/instance/credential-logins/login-fixture/code', body: '{"code":"fixture-code"}' },
 ];

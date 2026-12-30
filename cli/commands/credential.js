@@ -92,7 +92,7 @@ export async function credentialCommand(args, { io = process, secretInput } = {}
   else {
     io.stderr.write(`Error [${result.error.code}]: ${result.error.message}\n`);
     if (result.error.code === 'CONFIRMATION_REQUIRED') {
-      if (result.error.affected) io.stderr.write(JSON.stringify(result.error.affected) + '\n');
+      if (result.error.affected?.length) io.stderr.write(JSON.stringify(result.error.affected) + '\n');
       io.stderr.write('Repeat with --yes to confirm the change and session restarts.\n');
     }
   }

@@ -52,6 +52,22 @@ export const SANDBOX_ORIGIN_METRICS = Object.freeze({ path: '/api/groups/origin'
 export const SANDBOX_GROUP_CONTROL_ROUTE = /^\/api\/groups\/([^/]+)\/actions\/(restart|chop-chop|interrupt)$/;
 export const SETTINGS_REQUEST_BODY_LIMIT = 4096;
 
+/** An engine credential id as Core names it: the engine's own login, or a generated 12-character id. */
+export const CREDENTIAL_ID = /^(?:builtin|[a-z0-9]{12})$/;
+
+/**
+ * Engine credential routes, shared by the permission table, their handler and the Fleet write allowlist so the three
+ * always agree on which method and path pair is which operation. `default` is the set-default endpoint, never an id.
+ */
+export const CREDENTIAL_ROUTES = Object.freeze({
+  list: /^\/api\/instance\/credentials$/,
+  defaults: /^\/api\/instance\/credentials\/default$/,
+  item: /^\/api\/instance\/credentials\/(?!default$)([^/]+)$/,
+  logins: /^\/api\/instance\/credential-logins$/,
+  login: /^\/api\/instance\/credential-logins\/([^/]+)$/,
+  code: /^\/api\/instance\/credential-logins\/([^/]+)\/code$/,
+});
+
 /**
  * Which permission a custom key needs for each request: [methods, path pattern, permission]. HEAD and OPTIONS are
  * looked up as GET. A request that matches no row is refused to every custom key, so a new route stays closed to
@@ -63,6 +79,15 @@ export const ROUTE_PERMISSIONS = [
   [['POST'], /^\/api\/instance\/settings\/requests$/, 'instance.settings.request', 'settingsRequestCreate'],
   [['GET'], /^\/api\/instance\/settings\/requests\/([^/]+)$/, 'instance.settings.request', 'settingsRequestStatus'],
   [['GET'], /^\/api\/instance\/resources$/, 'instance.read', 'resources'],
+  // Credential routes carry no component handler: a component never reads or changes engine credentials.
+  [['GET'], CREDENTIAL_ROUTES.list, 'instance.read'],
+  [['POST'], CREDENTIAL_ROUTES.list, 'instance.settings'],
+  [['PUT'], CREDENTIAL_ROUTES.defaults, 'instance.settings'],
+  [['PUT', 'DELETE'], CREDENTIAL_ROUTES.item, 'instance.settings'],
+  // Sign-in reads expose a sign-in link and device code, so even GET needs settings (read keys are refused too).
+  [['POST'], CREDENTIAL_ROUTES.logins, 'instance.settings'],
+  [['GET', 'DELETE'], CREDENTIAL_ROUTES.login, 'instance.settings'],
+  [['POST'], CREDENTIAL_ROUTES.code, 'instance.settings'],
   [['GET'], /^\/api\/instance\/(?:runtime-options|core-update|avatar)$/, 'instance.read'],
   [['GET'], /^\/api\/health$/, 'instance.read', 'health'],
   [['GET'], /^\/api\/health\/ready$/, 'instance.read', 'healthReady'],

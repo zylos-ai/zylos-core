@@ -1,6 +1,6 @@
 import { readGroupPages } from './group-data.js';
 
-// A blocked runtime puts the conversation header in its restricted (amber) state.
+// A blocked credential puts the conversation header in its restricted (amber) state.
 const RESTRICTED_HEALTH = ['auth_failed', 'unavailable', 'down', 'rate_limited', 'recovering'];
 
 /**
@@ -8,11 +8,12 @@ const RESTRICTED_HEALTH = ['auth_failed', 'unavailable', 'down', 'rate_limited',
  * 'working', 'idle', 'waiting' (queued, gray), 'stuck' (restricted, amber),
  * 'offline', or null when the state cannot be read.
  */
-export function listPresence(row, health = {}, { offline = false } = {}) {
+export function listPresence(row, { offline = false } = {}) {
   const kind = offline ? 'offline' : row?.state?.kind;
   if (!kind || kind === 'unknown') return null;
   const flags = row.flags ?? {};
-  const status = row.runtime == null ? null : health?.[row.runtime]?.health;
+  // The health of the credential the session runs or would start with (the row's own reading).
+  const status = row.health;
   if (RESTRICTED_HEALTH.includes(status) || flags.blocked || kind === 'stopping' || (offline && flags.startFailed)) return 'stuck';
   if (offline || (kind === 'idle' && flags.queued)) return 'waiting';
   if (kind === 'working' || kind === 'starting') return 'working';
@@ -22,13 +23,12 @@ export function listPresence(row, health = {}, { offline = false } = {}) {
 /**
  * Every group's presence for the conversation list: the running groups, the
  * offline groups with queued messages (the only offline groups the header shows
- * as waiting or restricted) and the instance's runtime health. A group missing
+ * as waiting or restricted), each with its own credential health. A group missing
  * from complete lists is offline; a listed group maps to null when its state cannot
  * be read. In single-session mode only Origin is a group.
  */
 export async function readListPresence(read) {
   const instance = await read('/api/instance');
-  const health = instance?.runtimeHealth ?? {};
   const groups = new Map();
   let known = true;
   for (const [side, flag] of [['running', undefined], ['offline', 'queued']]) {
@@ -37,7 +37,7 @@ export async function readListPresence(read) {
     for (const row of page.rows) {
       if (typeof row.sessionGroup !== 'string') continue;
       // A listed group whose state cannot be read shows none, not offline.
-      groups.set(row.sessionGroup, listPresence(row, health, { offline: side === 'offline' }));
+      groups.set(row.sessionGroup, listPresence(row, { offline: side === 'offline' }));
     }
   }
   const multi = instance?.session_mode?.sessionMode === 'multi';

@@ -30,7 +30,9 @@ export function createCoreReads({ zylosDir, loadCoreModule = defaultLoadCoreModu
     // The complete runtime override catalog, then the baseline and model overrides of the listed groups, the groups
     // with a runtime override and Origin, in bounded batches.
     const readOverrides = groupKeys => read('override_list_failed', store => {
-      const data = { baseline: null, runtime: [], model: [] };
+      // `credential` and `defaultCredentials` stay null when Core's answer lacks them, so only the credential part
+      // becomes unknown and the engine and model settings still show.
+      const data = { baseline: null, runtime: [], model: [], credential: [], defaultCredentials: null };
       let after = null;
       do {
         const page = listOverrides({ store, after: after ?? undefined });
@@ -48,7 +50,15 @@ export function createCoreReads({ zylosDir, loadCoreModule = defaultLoadCoreModu
         if (!batch?.baseline || !Array.isArray(batch.model)) throw invalidResult();
         data.baseline ??= batch.baseline;
         data.model.push(...batch.model);
+        const rows = batch.credential, defaults = batch.defaultCredentials;
+        if (data.credential && Array.isArray(rows) && rows.every(row => typeof row?.sessionGroup === 'string' &&
+            typeof row.runtime === 'string' && typeof row.credentialId === 'string') &&
+            defaults && typeof defaults === 'object' && !Array.isArray(defaults)) {
+          data.credential.push(...rows);
+          data.defaultCredentials ??= defaults;
+        } else data.credential = null;
       }
+      if (data.credential === null) data.defaultCredentials = null;
       return data;
     });
     return { groups, groupQueues, readOverrides };

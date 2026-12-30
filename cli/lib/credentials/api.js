@@ -299,6 +299,11 @@ function confirmation(observed) {
     .map(({ sessionGroup, runId }) => ({ sessionGroup, ...(runId && { runId }) }));
   if (!affected.length && observed.groupsComplete) return null;
   const groups = observed.groups.map(({ sessionGroup, status }) => ({ sessionGroup, status }));
+  if (observed.observationErrors?.some(error => error.source === 'tmux')) {
+    return fail('CONFIRMATION_REQUIRED',
+      'Running sessions could not all be read, so some session groups may restart. Confirm the credential change.',
+      { affected: [], groups });
+  }
   return fail('CONFIRMATION_REQUIRED', 'Confirm the credential change and session restarts', { affected, groups });
 }
 

@@ -351,6 +351,7 @@ export function fleetStateFromObjects(instance, counts, usage, running) {
     state: { kind: ({ working: 'busy', starting: 'waiting', stopping: 'waiting' }[row.state?.kind] ?? row.state?.kind) },
     noResponse: row.flags?.noResponse && Number.isFinite(Date.parse(row.flags.noResponse.since)) ? { since: Date.parse(row.flags.noResponse.since) } : null,
     flags: row.flags,
+    ...(Object.hasOwn(row, 'health') && { health: row.health }),
   }));
   return { agent: instance.agent, session_mode: mode,
     state: !['single', 'multi'].includes(mode) || counts.listKnown === false ? 'UNKNOWN' : states.working > 0 ? 'BUSY' : states.unknown > 0 ? 'UNKNOWN' : 'IDLE',
