@@ -132,9 +132,6 @@ const SETTINGS_NAME = 'upstreams.json';
 const CACHE_NAME = 'upstreams-cache.json';
 const LOCK_NAME = 'upstreams-cache.lock';
 const RECOVERY_NAME = `${LOCK_NAME}.recovery`;
-const UUID_PATTERN = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
-const ATOMIC_JSON_TEMP = new RegExp(`^(.+)\\.[1-9][0-9]*\\.${UUID_PATTERN}\\.tmp$`);
-const LOCK_OWNER_TEMP = new RegExp(`^(.+)\\.${UUID_PATTERN}\\.owner$`);
 
 function configPaths(zylosDir) {
   const dir = path.join(zylosDir, '.zylos');
@@ -142,13 +139,6 @@ function configPaths(zylosDir) {
     lock: path.join(dir, LOCK_NAME), recovery: path.join(dir, RECOVERY_NAME) };
 }
 
-export function isUpstreamConfigFile(name) {
-  if ([SETTINGS_NAME, CACHE_NAME, LOCK_NAME, RECOVERY_NAME].includes(name)) return true;
-  const jsonTarget = ATOMIC_JSON_TEMP.exec(name)?.[1];
-  if (jsonTarget === SETTINGS_NAME || jsonTarget === CACHE_NAME) return true;
-  const lockTarget = LOCK_OWNER_TEMP.exec(name)?.[1];
-  return lockTarget === LOCK_NAME || lockTarget === RECOVERY_NAME;
-}
 function settingsValue(value, allowHttp) {
   if (value && Object.hasOwn(value, 'overrides')) throw new Error('Upstream settings overrides are not supported; select a local profile with --upstream-config instead');
   keys(value, ['schemaVersion', 'source', 'trust'], 'local settings');

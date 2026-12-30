@@ -13,7 +13,7 @@ import { finalizeWebConsoleRemoval } from '../lib/web-console-finalize.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { deployUpgradeBootstrap } from '../lib/upgrade-protection.js';
 import { upgradeFailureMessage } from '../lib/upgrade-admission.js';
-import { githubUrl, isUpstreamConfigFile } from '../lib/upstreams.js';
+import { githubUrl } from '../lib/upstreams.js';
 import { githubRequestSync } from '../lib/github-http.js';
 import { isOfficialClaudeBaseUrl, isPrintableAsciiCredential } from '../lib/init-api-auth.js';
 import { readZone1970Table } from '../lib/zone1970.js';
@@ -516,23 +516,14 @@ function ensureBinInPath() {
 export function detectInstallState() {
   if (!fs.existsSync(ZYLOS_DIR)) return 'fresh';
 
-  const markers = [CONFIG_DIR, SKILLS_DIR, COMPONENTS_FILE];
-  const existing = markers.filter((m) => fs.existsSync(m));
-  const configMarker = existing.indexOf(CONFIG_DIR);
-  if (configMarker !== -1) {
-    // Preparing a remote upstream profile can create this directory before init.
-    try {
-      const entries = fs.readdirSync(CONFIG_DIR, { withFileTypes: true });
-      if (entries.length > 0 && entries.every(entry => entry.isFile() && isUpstreamConfigFile(entry.name))) {
-        existing.splice(configMarker, 1);
-      }
-    } catch {
-      // Preserve the existing marker when its contents cannot be inspected.
-    }
+  const hasSkills = fs.existsSync(SKILLS_DIR);
+  const hasComponents = fs.existsSync(COMPONENTS_FILE);
+  if (hasSkills && hasComponents) return 'complete';
+  if (!hasSkills && !hasComponents
+      && !fs.existsSync(path.join(ZYLOS_DIR, 'AGENTS.md'))
+      && !fs.existsSync(path.join(ZYLOS_DIR, 'CLAUDE.md'))) {
+    return 'fresh';
   }
-
-  if (existing.length === 0) return 'fresh';
-  if (existing.length === markers.length) return 'complete';
   return 'incomplete';
 }
 
