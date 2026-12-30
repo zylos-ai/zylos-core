@@ -103,13 +103,17 @@ test('ignores another component’s running schedule whose ID matches an unverif
 
 test('new declared schedules inherit the workspace timezone and existing schedules keep theirs', t => {
   const { root, read } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2030-01-01T00:00:00Z') });
   const envFile = path.join(root, '.env');
   const cron = '0 8 * * *';
   fs.writeFileSync(envFile, 'TZ=Pacific/Honolulu\n');
   reconcileComponentSchedules(root, 'demo', [{ id: 'first', cron }]);
   fs.writeFileSync(envFile, 'TZ=Europe/Paris\n');
   reconcileComponentSchedules(root, 'demo', [{ id: 'first', cron: '0 9 * * *' }, { id: 'second', cron }]);
-  assert.deepEqual(read().map(row => [row.owner_schedule_id, row.timezone]), [
+  const rows = read();
+  assert.deepEqual(rows.map(row => [row.owner_schedule_id, row.timezone]), [
     ['first', 'Pacific/Honolulu'], ['second', 'Europe/Paris'],
   ]);
+  // Honolulu is UTC−10, so 09:00 local is 19:00 UTC.
+  assert.equal(rows[0].next_run_at, Date.parse('2030-01-01T19:00:00Z') / 1000);
 });
