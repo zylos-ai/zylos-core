@@ -85,3 +85,18 @@ test('only a verified generated entry is exempt from pause and it is included in
     assert.equal(inspect().affected.length, 1);
   }, { create: true });
 });
+
+test('ignores another component’s running schedule whose ID matches an unverified bin', t => {
+  const { root } = fixture(t);
+  const directory = path.join(root, '.claude/skills/demo');
+  const registry = { demo: { commandBins: { rollup: 'run.sh' } } };
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'SKILL.md'), '---\nbin: { rollup: run.sh }\n---\n');
+  fs.writeFileSync(path.join(directory, 'run.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  reconcileComponentSchedules(root, 'other', [{ id: 'rollup', intervalSeconds: 60 }]);
+  withScheduleDatabase(root, db => {
+    db.prepare("UPDATE tasks SET status = 'running' WHERE owner_component = ?").run('other');
+    const inspect = switchScheduleMatches(root, 'demo', directory, registry, registry.demo.commandBins);
+    assert.deepEqual(inspect(db), { affected: [], running: [] });
+  });
+});

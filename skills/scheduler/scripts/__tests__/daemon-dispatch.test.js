@@ -522,3 +522,20 @@ test('declared schedule failures record fd 3 results in history without waking a
     assert.equal(read().task.status, 'pending');
   }
 });
+
+test('only a declared schedule child receives the result environment and descriptor', async () => {
+  const { runScript } = await import('../script-runner.js');
+  const command = [
+    'if [ "${ZYLOS_SCHEDULE_RESULT+x}" = x ]; then printf "%s" "$ZYLOS_SCHEDULE_RESULT"; else printf "unset"; fi',
+    'if ( : >&3 ) 2>/dev/null; then printf "COMMAND_FAILED\\n" >&3; else printf ":closed"; fi',
+  ].join('\n');
+  const declared = await runScript(command, 2, { taskId: 'declared', ownedSchedule: true });
+  assert.equal(declared.code, 0);
+  assert.equal(declared.output, '1');
+  assert.equal(declared.scheduleResult, 'COMMAND_FAILED');
+
+  const ordinary = await runScript(command, 2, { taskId: 'ordinary' });
+  assert.equal(ordinary.code, 0);
+  assert.equal(ordinary.output, 'unset:closed');
+  assert.equal(ordinary.scheduleResult, undefined);
+});

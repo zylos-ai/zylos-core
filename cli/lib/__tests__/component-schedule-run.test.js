@@ -66,3 +66,20 @@ test('refuses a schedule while the component is switching', t => {
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /UPGRADE_IN_PROGRESS/);
 });
+
+test('refuses a declared schedule during a Host upgrade before calling exec', async t => {
+  const { acquireLock, releaseLock } = await import('../lock.js');
+  const { runComponentSchedule } = await import('../component-schedule-run.js');
+  const f = fixture(t);
+  f.register('demo');
+  f.prepare('demo');
+  assert.equal(acquireLock('demo').success, true);
+  t.after(() => releaseLock('demo'));
+  const labels = [];
+  const code = await runComponentSchedule(f.root, ['demo', 'daily'], {
+    spawnChild: () => assert.fail('An active upgrade must block exec'),
+    report: label => labels.push(label),
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(labels, ['UPGRADE_IN_PROGRESS']);
+});

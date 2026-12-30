@@ -58,7 +58,7 @@ const installed = path.join(root, '.claude', 'skills', name);
 const componentsFile = path.join(root, '.zylos', 'components.json');
 const names = ['market-template-1', 'market-template-2', 'market-template-3', 'market-template-4'];
 
-function source(version, { shardNames = [], packageJson = false, component = name, bins = {} } = {}) {
+function source(version, { shardNames = [], packageJson = false, component = name, bins = {}, schedules = [] } = {}) {
   const directory = fs.mkdtempSync(path.join(process.env.TMPDIR, 'source-'));
   const shards = shardNames.map((name, index) => ({ name, order: 60 + index, entry: 'context.mjs' }));
   const lines = [
@@ -66,6 +66,7 @@ function source(version, { shardNames = [], packageJson = false, component = nam
     'lifecycle:', '  hooks:', '    post-install: install.mjs', '    post-upgrade: upgrade.mjs',
     '    pre-uninstall: uninstall.mjs',
     ...(Object.keys(bins).length ? ['bin: ' + JSON.stringify(bins)] : []),
+    ...(schedules.length ? ['schedules: ' + JSON.stringify(schedules)] : []),
     ...(shards.length ? ['c4:', '  session_start_shards: ' + JSON.stringify(shards)] : []),
     '---', '',
   ];
@@ -451,3 +452,54 @@ for (const valid of [false, true]) {
     }
   });
 }
+
+test('Host CLI upgrade adds, removes and changes declared scheduler rows', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const log = t.mock.method(console, 'log', () => {});
+  const component = 'schedule-upgrade-fixture';
+  const options = { syncRuntimeHooks: () => ({}) };
+  const run = 'upgrade-rollup';
+  const bins = { [run]: 'rollup.mjs' };
+  const read = () => withScheduleDatabase(root, db => db.prepare(`
+    SELECT owner_schedule_id AS id, interval_seconds AS seconds, timeout_seconds AS timeout
+    FROM tasks WHERE owner_component = ? ORDER BY owner_schedule_id
+  `).all(component));
+  const oldSource = source('1.0.0', { component, bins, schedules: [
+    { id: 'keep', every: '1m', run }, { id: 'remove', every: '1m', run },
+  ] });
+  await addComponent([oldSource, '--host', '--yes'], undefined, options);
+  assert.deepEqual(read(), [{ id: 'keep', seconds: 60, timeout: null }, { id: 'remove', seconds: 60, timeout: null }]);
+
+  const newSource = source('2.0.0', { component, bins, schedules: [
+    { id: 'keep', every: '2m', timeout: '1m', run }, { id: 'add', every: '3m', run },
+  ] });
+  await upgradeComponent([newSource, '--json', '--yes', '--skip-eval'], undefined, options);
+  const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(result.success, true, result.message);
+  assert.deepEqual(read(), [{ id: 'add', seconds: 180, timeout: null }, { id: 'keep', seconds: 120, timeout: 60 }]);
+});
+
+test('Host CLI uninstall removes schedules by component ownership', async t => {
+  const { reconcileComponentSchedules, withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const log = t.mock.method(console, 'log', () => {});
+  const component = 'schedule-uninstall-fixture';
+  const other = 'schedule-other-owner';
+  const options = { syncRuntimeHooks: () => ({}) };
+  const run = 'uninstall-rollup';
+  const componentSource = source('1.0.0', {
+    component, bins: { [run]: 'rollup.mjs' }, schedules: [{ id: 'daily', every: '1m', run }],
+  });
+  await addComponent([componentSource, '--host', '--yes'], undefined, options);
+  reconcileComponentSchedules(root, other, [{ id: 'daily', intervalSeconds: 180 }]);
+  const read = () => withScheduleDatabase(root, db => db.prepare(
+    'SELECT * FROM tasks WHERE owner_component IN (?, ?) ORDER BY owner_component',
+  ).all(component, other));
+  const before = read();
+  assert.equal(before.length, 2);
+  const retained = before.find(task => task.owner_component === other);
+
+  await uninstallComponent([component, '--json', '--yes'], options);
+  const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+  assert.equal(result.success, true, result.message);
+  assert.deepEqual(read(), [retained]);
+});

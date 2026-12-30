@@ -633,3 +633,42 @@ test('failed switch restores tasks before transaction publication and preserves 
     assert.equal(status(), published ? 'paused' : 'pending');
   }
 });
+
+test('refuses the switch while a declared schedule owned by the component is running', async t => {
+  const { reconcileComponentSchedules, withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const f = fixture(t);
+  f.options.install = async () => {};
+  reconcileComponentSchedules(f.root, name, [{ id: 'daily', intervalSeconds: 60 }]);
+  withScheduleDatabase(f.root, db => {
+    db.prepare("UPDATE tasks SET status = 'running' WHERE owner_component = ?").run(name);
+  });
+  const plan = f.preview();
+  assert.deepEqual(plan.legacySchedules, []);
+  await assert.rejects(f.execute(plan.approvalDigest, []), { code: 'SCHEDULE_RUNNING' });
+  assert.equal(f.events.includes('stop'), false);
+});
+
+test('the CLI rejects a reviewed digest when a legacy schedule is added before approval', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const f = fixture(t);
+  f.options.install = async () => {};
+  const cli = { root: f.root, previewSwitch: f.options.preview, executeSwitch: executeSandboxSwitch };
+  cli.executeSwitch = (root, component, approval, declines) =>
+    executeSandboxSwitch(root, component, approval, declines, f.options);
+  const log = t.mock.method(console, 'log', () => {});
+  const previousExitCode = process.exitCode;
+  try {
+    await sandboxCommand(['enable', name], cli);
+    const { approvalDigest } = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+    assert.match(approvalDigest, /^[a-f0-9]{64}$/);
+    withScheduleDatabase(f.root, db => db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,next_run_at,created_at,updated_at)
+      VALUES('legacy','legacy','','interval',?,1,1,1)`).run('node ' + f.live + '/main.js'), { create: true });
+    await sandboxCommand(['enable', name, '--approve', approvalDigest], cli);
+    assert.equal(process.exitCode, 1);
+    assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).error, 'approval_mismatch');
+    assert.equal(withScheduleDatabase(f.root, db =>
+      db.prepare("SELECT status FROM tasks WHERE id = 'legacy'").get().status), 'pending');
+  } finally {
+    process.exitCode = previousExitCode;
+  }
+});
