@@ -15,7 +15,7 @@ import { removeOwnedTree } from '../../../../skills/comm-bridge/scripts/remove-o
 assertIsolatedTestHome();
 const stem = 'antigravity-oauth-token';
 
-test('Antigravity uses explicit subscription settings and copies only saved token files', async t => {
+test('Antigravity uses subscription settings, copies only saved token files and marks onboarding complete', async t => {
   const root = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'agy-login-'));
   t.after(() => removeOwnedTree(process.env.ZYLOS_DIR, root));
   const credential = { id: 'fixture00001', kind: 'login', dir: path.join(root, 'saved') };

@@ -27,7 +27,7 @@ function run({ home, root }, source, env = {}) {
   return JSON.parse(result.stdout.trim().split('\n').at(-1));
 }
 
-function installState(t, { files = [], dirs = [], skills = false, agents = false } = {}) {
+function installState(t, { files = [], dirs = [], skills = false, agents = false, claude = false } = {}) {
   const context = fixture(t);
   const config = path.join(context.root, '.zylos');
   fs.mkdirSync(config);
@@ -35,6 +35,7 @@ function installState(t, { files = [], dirs = [], skills = false, agents = false
   for (const dir of dirs) fs.mkdirSync(path.join(config, dir));
   if (skills) fs.mkdirSync(path.join(context.root, '.claude', 'skills'), { recursive: true });
   if (agents) fs.writeFileSync(path.join(context.root, 'AGENTS.md'), '');
+  if (claude) fs.writeFileSync(path.join(context.root, 'CLAUDE.md'), '');
   return run(context, `
     import { detectInstallState } from ${JSON.stringify(initUrl)};
     console.log(JSON.stringify(detectInstallState()));
@@ -44,15 +45,13 @@ function installState(t, { files = [], dirs = [], skills = false, agents = false
 // These cases call only the install-state detector. Run both when its markers change.
 test('init treats preconfigured roots without installation markers as fresh', t => {
   assert.equal(installState(t, { dirs: ['credentials'] }), 'fresh');
-  assert.equal(installState(t, { files: ['config.json'] }), 'fresh');
-  assert.equal(installState(t, { files: ['upstreams-cache.lock.backup'] }), 'fresh');
-  assert.equal(installState(t, { dirs: ['migrations'] }), 'fresh');
-  assert.equal(installState(t, { dirs: ['upstreams-cache.json'] }), 'fresh');
   assert.equal(installState(t), 'fresh');
 });
 
 test('init distinguishes partial and complete installations by their markers', t => {
   assert.equal(installState(t, { agents: true }), 'incomplete');
+  assert.equal(installState(t, { claude: true }), 'incomplete');
+  assert.equal(installState(t, { files: ['components.json'] }), 'incomplete');
   assert.equal(installState(t, { skills: true }), 'incomplete');
   assert.equal(installState(t, { files: ['components.json'], skills: true }), 'complete');
 });

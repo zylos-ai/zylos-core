@@ -71,6 +71,7 @@ function parseDeviceLogin(stdout) {
 const login = Object.freeze({
   verificationOrigins: Object.freeze(['https://auth.openai.com']),
   ttlMs: 15 * 60_000,
+  userCodeHint: 'In ChatGPT security settings, enable device code login.',
   async start({ dir, env, spawn }) {
     const handle = spawn(runtimeExecutable('codex', env), [...fileStorageArgs, 'login', '--device-auth'], {
       env: { ...env, CODEX_HOME: dir }, parse: parseDeviceLogin,

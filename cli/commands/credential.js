@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promptSecret } from '../lib/prompts.js';
 import { addCredential, listCredentials, removeCredential, replaceCredential, setDefaultCredential, startLogin, submitLoginCode, loginStatus, cancelLogin } from '../lib/credentials/api.js';
+import { getRuntime } from '../lib/runtime/index.js';
 
 const usage = 'Usage: zylos credential <add|list|remove|default> [runtime] [options]';
 
@@ -66,7 +67,7 @@ function quotaText(quota) {
   return pools?.length ? pools.map(pool => pool.label + ': ' + quotaText(pool)).join(' | ') : 'unknown';
 }
 
-async function loginCommand(input, io) {
+async function loginCommand(input, io, { startLogin, submitLoginCode, loginStatus, cancelLogin }, runtimeFor) {
   const abort = new AbortController();
   let loginId;
   let reader;
@@ -87,7 +88,11 @@ async function loginCommand(input, io) {
     if (!start.ok) return start;
     const { url, userCode, needsCode, expiresAt } = start.data;
     io.stderr.write(`Open ${url} (expires in ${Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000))} seconds).\n`);
-    if (userCode) io.stderr.write(`In ChatGPT security settings, enable device code login. Device code ${userCode}\n`);
+    if (userCode) {
+      const hint = (await runtimeFor(input.runtime)).credentials?.login?.userCodeHint;
+      const prefix = typeof hint === 'string' && hint ? hint + ' ' : '';
+      io.stderr.write(`${prefix}Device code ${userCode}\n`);
+    }
     if (needsCode) {
       if (io.stdin.isTTY) io.stderr.write('Authorization code: ');
       reader = createInterface({ input: io.stdin, terminal: false });
@@ -122,7 +127,11 @@ async function loginCommand(input, io) {
   return { ...failed, interrupted: true };
 }
 
-export async function credentialCommand(args, { io = process, secretInput } = {}) {
+export async function credentialCommand(args, {
+  io = process, secretInput,
+  loginOps = { startLogin, submitLoginCode, loginStatus, cancelLogin },
+  runtimeFor = getRuntime,
+} = {}) {
   const json = args.includes('--json');
   const parsed = parse(args);
   let result;
@@ -132,7 +141,7 @@ export async function credentialCommand(args, { io = process, secretInput } = {}
     if (action === 'list') result = await listCredentials(input);
     else if (action === 'remove') result = await removeCredential(input);
     else if (action === 'default') result = await setDefaultCredential(input);
-    else if (input.login) result = await loginCommand(input, io);
+    else if (input.login) result = await loginCommand(input, io, loginOps, runtimeFor);
     else {
       try {
         input.secret = secretInput ? await secretInput()
