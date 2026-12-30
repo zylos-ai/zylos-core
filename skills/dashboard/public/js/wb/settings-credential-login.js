@@ -10,12 +10,12 @@ import { copyText, element, icon } from './plain-text.js';
  * the field is emptied once the code is sent and when the panel closes.
  */
 
-export const LOGINS = '/api/instance/credential-logins';
+const LOGINS = '/api/instance/credential-logins';
 const POLL_MS = 2000;
 const CODE_LIMIT = 4096;
 
 /** Minutes and seconds left until `expiresAt`, or null once it has passed or is not a time. */
-export function remainingText(expiresAt, now = Date.now()) {
+function remainingText(expiresAt, now = Date.now()) {
   const at = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
   if (!Number.isFinite(at) || at <= now) return null;
   const seconds = Math.ceil((at - now) / 1000);
@@ -29,7 +29,7 @@ const optional = (t, key) => { const text = t(key); return text && text !== key 
  * What the panel shows for a failed sign-in, and what it offers next: `restart` (start again), `rename` (back to the
  * name), `close` (close, read the list again and say why on the card), or `stay` (keep the panel as it is).
  */
-export function loginFailure(code, { engine, needsCode = false, submitted = false } = {}, t = key => key) {
+function loginFailure(code, { engine, needsCode = false, submitted = false } = {}, t = key => key) {
   switch (code) {
     case 'LOGIN_FAILED': {
       const hint = optional(t, 'wb.cred.login.failedHint.' + engine);
