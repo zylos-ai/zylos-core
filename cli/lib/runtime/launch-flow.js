@@ -5,6 +5,7 @@ import { connection as openConnection, dependencies } from './session-ops.js';
 import { adapterError, runtimeExecutable, runtimeHelpAsync, effectiveLaunchConfig, launchEnvironment, shellQuote, writeSessionLaunchScript } from './session-command.js';
 import { applyUpgradePrompt, discoverUpgradeContext } from './upgrade-context.js';
 import { credentialUnavailable, loadCredential } from '../credentials/store.js';
+import { checkAccount } from '../credentials/account.js';
 import { credentialOf } from '../runtime-credential.js';
 import { ZYLOS_DIR } from '../config.js';
 import { isTmuxDirectoryError } from './tmux-client-args.js';
@@ -142,6 +143,7 @@ export async function launchSession({runtime,sessionGroup,runId,launchConfig,ses
     credential = loadCredential(runtime, credentialOf(launchConfig), {
       root: options.root || ZYLOS_DIR, adapter: impl.credentials,
     });
+    await checkAccount(impl, credential);
   } catch (error) {
     const failure = error.code === 'CREDENTIAL_UNAVAILABLE' ? error : credentialUnavailable('corrupt');
     failure.launchTiming = preflightTiming();
