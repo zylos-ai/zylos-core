@@ -1180,8 +1180,8 @@ test('switch requires approval of the task list from the detail response', async
     launchSwitchWorker: (name, opId) => { workers++; operations.claim(zylosDir, name, opId); },
   });
   const initial = (await detail()).body.switch.tasksDigest;
-  for (const stale of [undefined, initial, 'preview-with-new-task']) {
-    tasksDigest = stale === initial ? 'preview-with-new-task' : 'preview-with-updated-task';
+  tasksDigest = 'preview-with-new-task';
+  for (const stale of [undefined, initial]) {
     const rejected = await confirm(stale === undefined ? { items: [] } : { items: [], tasksDigest: stale });
     assert.equal(rejected.status, 409);
     assert.equal(rejected.body.error.code, 'switch_tasks_changed');

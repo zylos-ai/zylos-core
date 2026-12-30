@@ -100,3 +100,16 @@ test('ignores another component’s running schedule whose ID matches an unverif
     assert.deepEqual(inspect(db), { affected: [], running: [] });
   });
 });
+
+test('new declared schedules inherit the workspace timezone and existing schedules keep theirs', t => {
+  const { root, read } = fixture(t);
+  const envFile = path.join(root, '.env');
+  const cron = '0 8 * * *';
+  fs.writeFileSync(envFile, 'TZ=Pacific/Honolulu\n');
+  reconcileComponentSchedules(root, 'demo', [{ id: 'first', cron }]);
+  fs.writeFileSync(envFile, 'TZ=Europe/Paris\n');
+  reconcileComponentSchedules(root, 'demo', [{ id: 'first', cron: '0 9 * * *' }, { id: 'second', cron }]);
+  assert.deepEqual(read().map(row => [row.owner_schedule_id, row.timezone]), [
+    ['first', 'Pacific/Honolulu'], ['second', 'Europe/Paris'],
+  ]);
+});

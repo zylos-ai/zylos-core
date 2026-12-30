@@ -132,7 +132,7 @@ describe('zylos add command entry publication', () => {
   });
 });
 
-it('creates declared schedules only after installation registers the component', async () => {
+it('creates declared schedules after approved installation and not during preview', async () => {
   const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
   const fixture = makeFixture('scheduled-skill', [
     'bin:', '  scheduled-rollup: run.sh', 'schedules:', '  - id: daily',

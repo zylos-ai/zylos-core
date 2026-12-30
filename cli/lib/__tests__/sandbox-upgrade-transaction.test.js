@@ -1372,3 +1372,18 @@ test('the upgrade coordinator marks publication only after writing its transacti
   assert.equal(afterRecovery.published, true);
   assert.equal(afterRecovery.rollback, 'failed');
 });
+
+test('a failed schedule reconciliation alerts the owner and completes the committed upgrade', async t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.root, '.zylos/components.json'), JSON.stringify({ demo: { version: '1' } }));
+  f.options.version = '2';
+  f.options.serviceName = 'zylos-demo';
+  const scheduler = path.join(f.root, 'scheduler');
+  fs.mkdirSync(scheduler);
+  fs.writeFileSync(path.join(scheduler, 'scheduler.db'), 'invalid SQLite database');
+  const result = await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+  assert.equal(result.status, 'upgraded');
+  assert.equal(f.events.at(-1), 'start');
+  assert.ok(f.events.some(event => event.includes('scheduled tasks could not be reconciled')));
+  assert.equal(fs.existsSync(f.receipt), false);
+});

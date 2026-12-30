@@ -271,8 +271,10 @@ The switch records the pending tasks it intends to pause before a scheduler
 transaction verifies and pauses them. A confirmed rollback resumes only tasks
 still paused with the switch's timestamp. An owner edit in the same second
 can share that timestamp, so a rollback can resume that task in Host mode.
-An interrupted switch or unclear rollback leaves the tasks paused for the
-owner to review. Switching back to Host preserves those pauses.
+After an interrupted switch, recovery applies the same rule once it confirms
+the return to Host mode. If rollback is unclear or resuming the tasks fails,
+the tasks stay paused and the owner receives their IDs. Switching back to Host
+after a successful switch preserves those pauses.
 
 
 ## 4 Files and Mounts

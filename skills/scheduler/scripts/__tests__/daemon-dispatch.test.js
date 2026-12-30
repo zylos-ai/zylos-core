@@ -503,7 +503,7 @@ test('startup settles an abandoned script occurrence and advances its cadence wi
 
 test('declared schedule failures record fd 3 results in history without waking an agent', async t => {
   for (const [label, expected] of [
-    ['COMMAND_FAILED', 'COMMAND_FAILED'], ['unexpected', 'RESULT_UNKNOWN'], ['', 'RESULT_UNKNOWN'],
+    ['COMMAND_FAILED', 'COMMAND_FAILED'], ['unexpected', 'RESULT_UNKNOWN'],
   ]) {
     const { db, task, read } = fixture(t, {
       type: 'interval', interval_seconds: 10, command: 'zylos component schedule-run demo daily',

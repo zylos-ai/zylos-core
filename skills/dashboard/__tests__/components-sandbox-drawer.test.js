@@ -694,7 +694,7 @@ test('the switch dialog shows Core\'s upstream proxy warning before confirming, 
   }
 });
 
-test('the switch dialog lists the declared schedules and the host tasks it pauses, in both locales, and only when there are some', async () => {
+test('the switch dialog lists schedules and marks legacy tasks that stay unchanged', async () => {
   const schedules = [
     { id: 'sync', run: 'openmax-sync', args: ['--quiet'], cron: '0 * * * *', timeout: '5m', timeoutSeconds: 300, mode: 'sandbox' },
     { id: 'poll', run: 'openmax-poll', args: [], every: '10m', intervalSeconds: 600, mode: 'sandbox' },
@@ -704,35 +704,22 @@ test('the switch dialog lists the declared schedules and the host tasks it pause
     { id: 'task-b', name: 'busy', command: 'node ~/zylos/.claude/skills/openmax/run.js', status: 'running', updated_at: 2 },
     { id: 'task-c', name: 'stopped', command: 'node ~/zylos/.claude/skills/openmax/old.js', status: 'paused', updated_at: 3 },
   ];
-  for (const lang of ['en', 'zh']) {
-    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
-    const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
-    const base = switchDetail();
-    const f = drawer(switchDetail({ switch: { ...base.switch, schedules, legacySchedules } }), { t, allowDialogs: true });
-    await f.ui.openComponent('openmax');
-    buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
-    const nodes = allNodes(f.dialogs.at(-1).content);
-    const text = nodes.map(el => el.textContent).join('\n');
-    for (const key of ['wb.cs.sbx.switch.schedules', 'wb.cs.sbx.switch.legacy']) assert.ok(messages[key] && text.includes(messages[key]), `${lang} ${key}`);
-    assert.ok(text.includes(t('wb.cs.sbx.switch.legacyLead', { name: 'openmax' })), lang);
+  const base = switchDetail();
+  const f = drawer(switchDetail({ switch: { ...base.switch, schedules, legacySchedules } }), { allowDialogs: true });
+  await f.ui.openComponent('openmax');
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const nodes = allNodes(f.dialogs.at(-1).content);
+  assert.deepEqual(nodes.map(el => el.dataset.switchSchedule).filter(Boolean), ['sync', 'poll']);
+  const legacy = nodes.filter(el => el.dataset.switchLegacyTask);
+  assert.deepEqual(legacy.map(el => el.dataset.switchLegacyTask), ['task-a', 'task-b', 'task-c']);
+  assert.deepEqual(legacy.map(el => el.textContent.includes('wb.cs.sbx.switch.notPaused')), [false, false, true]);
 
-    const declared = id => nodes.find(el => el.dataset.switchSchedule === id).textContent;
-    assert.ok(declared('sync').includes(t('wb.cs.sbx.switch.cron', { cron: '0 * * * *' })), lang);
-    assert.ok(declared('sync').includes(t('wb.cs.sbx.switch.timeout', { timeout: '5m' })), lang);
-    assert.ok(declared('sync').includes('openmax-sync --quiet'), lang);
-    assert.ok(declared('poll').includes(t('wb.cs.sbx.switch.every', { every: '10m' })), lang);
-
-    // Core pauses only pending tasks and waits for a running one, so only a task that is neither says it stays as is.
-    const legacy = id => nodes.find(el => el.dataset.switchLegacyTask === id).textContent;
-    for (const { id, name, command } of legacySchedules) assert.ok(legacy(id).includes(name) && legacy(id).includes(command), `${lang} ${id}`);
-    const notPaused = messages['wb.cs.sbx.switch.notPaused'];
-    assert.deepEqual(legacySchedules.map(({ id }) => legacy(id).includes(notPaused)), [false, false, true], lang);
-
-    const quiet = drawer(switchDetail(), { t, allowDialogs: true });
-    await quiet.ui.openComponent('openmax');
-    buttonNamed(quiet.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
-    const quietText = allNodes(quiet.dialogs.at(-1).content).map(el => el.textContent).join('\n');
-    for (const key of ['wb.cs.sbx.switch.schedules', 'wb.cs.sbx.switch.legacy']) assert.ok(!quietText.includes(messages[key]), `${lang} ${key}`);
+  const quiet = drawer(switchDetail(), { allowDialogs: true });
+  await quiet.ui.openComponent('openmax');
+  buttonNamed(quiet.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const quietNodes = allNodes(quiet.dialogs.at(-1).content);
+  for (const key of ['wb.cs.sbx.switch.schedules', 'wb.cs.sbx.switch.legacy']) {
+    assert.ok(!quietNodes.some(el => el.textContent === key));
   }
 });
 

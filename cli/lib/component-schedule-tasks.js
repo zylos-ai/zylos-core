@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { readWorkspaceTimezone } from './env.js';
 import Database from '../../skills/comm-bridge/scripts/sqlite-driver.js';
 import { assertCoreDatabaseAvailable, guardDatabase } from '../../skills/comm-bridge/scripts/sqlite-schema.js';
-import { getDefaultTimezone, getNextRun } from '../../skills/scheduler/scripts/cron-utils.js';
+import { getNextRun } from '../../skills/scheduler/scripts/cron-utils.js';
 import { generateId, now } from '../../skills/scheduler/scripts/database.js';
 import * as schema from '../../skills/scheduler/scripts/schema.js';
 import { validIdentifier } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
@@ -43,12 +44,13 @@ export function reconcileComponentSchedules(root, name, schedules) {
         UPDATE tasks SET command = ?, type = ?, cron_expression = ?, interval_seconds = ?,
           timeout_seconds = ?, next_run_at = ?, updated_at = ? WHERE id = ?
       `);
+      let workspaceTimezone;
       for (const { id, cron = null, intervalSeconds = null, timeoutSeconds = null } of schedules) {
         const task = byId.get(id);
         byId.delete(id);
         const type = cron === null ? 'interval' : 'recurring';
         const command = 'zylos component schedule-run ' + name + ' ' + id;
-        const timezone = task?.timezone ?? getDefaultTimezone();
+        const timezone = task ? task.timezone : (workspaceTimezone ??= readWorkspaceTimezone(root));
         const changedTiming = task?.type !== type || task.cron_expression !== cron ||
           task.interval_seconds !== intervalSeconds;
         const next = changedTiming

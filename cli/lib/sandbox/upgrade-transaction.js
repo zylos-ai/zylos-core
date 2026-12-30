@@ -20,7 +20,8 @@ import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-sy
 import { commandDeclarations, commandEntryError, rebuildCommandEntries } from '../bin-entries.js';
 import { recordedSource, updateComponentRegistry } from '../components.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
-import { advance as advanceComponentOperation } from './component-operation.js';
+import { resumeSwitchSchedules } from './switch-schedules.js';
+import { advance as advanceComponentOperation, readRecord as readComponentOperation } from './component-operation.js';
 import { componentSandboxCommand } from './component-command.js';
 import { reloadSandboxGateway } from './gateway-client.js';
 import { sandboxGatewayRequest } from './gateway.js';
@@ -420,12 +421,36 @@ async function finishReceipt(root, paths, txn, deps, serviceSnapshot) {
   let caddy;
   if (txn.rollbackNotice !== 'ready') {
     if (!txn.kind && !txn.rollbackNotice && txn.phase === 'publishing') {
-      reconcileComponentSchedules(root, txn.name, componentScheduleDeclarations(parseSkillMd(paths.liveDir)));
+      try {
+        reconcileComponentSchedules(root, txn.name, componentScheduleDeclarations(parseSkillMd(paths.liveDir)));
+      } catch (error) {
+        deps.alert('Component ' + txn.name + ' was upgraded, but scheduled tasks could not be reconciled: ' + error.message);
+      }
     }
     caddy = await finishRestart(root, paths, txn, deps, serviceSnapshot);
     if (txn.rollbackNotice === 'pending') {
       // Once the restart and cleanup complete, a retry only has to send the notice.
-      txn = { ...txn, rollbackNotice: 'ready' };
+      let remainingPausedTasks;
+      if (txn.kind === 'switch') {
+        let paused;
+        try {
+          const operation = readComponentOperation(root, txn.name);
+          if (operation?.opId === txn.opId) paused = operation.pausedTasks;
+          if (paused?.ids.length) resumeSwitchSchedules(root, paused);
+        } catch {
+          remainingPausedTasks = paused?.ids;
+          deps.log('Could not restore scheduled tasks for the interrupted switch of ' + txn.name);
+        }
+        try {
+          deps.advanceComponentOperation(root, txn.name, txn.opId, {
+            phase: 'failed', failure: 'SANDBOX_SWITCH_INTERRUPTED', rollback: 'succeeded',
+            remainingPausedTasks,
+          }, deps.admission);
+        } catch {
+          deps.log('Could not record interrupted sandbox switch for ' + txn.name);
+        }
+      }
+      txn = { ...txn, rollbackNotice: 'ready', remainingPausedTasks };
       publishJson(paths.receipt, txn);
     }
   }
@@ -443,6 +468,7 @@ async function finishReceipt(root, paths, txn, deps, serviceSnapshot) {
       name: txn.name, current, latest: txn.newRegistration?.version ?? '?',
       code: txn.kind === 'switch' ? 'SANDBOX_SWITCH_INTERRUPTED' : 'UPGRADE_INTERRUPTED',
       rollback: 'succeeded', restoredVersion: current,
+      ...(txn.remainingPausedTasks?.length && { pausedTasks: txn.remainingPausedTasks }),
     });
     // A crash after delivery but before this acknowledgement can repeat the notice.
     acknowledge();
@@ -645,15 +671,6 @@ export async function recoverComponentUpgrades(root, overrides) {
       if (exists(receipt)) {
         const { txn, paths } = readTransaction(root, name, receipt);
         if (txn.ownerPid !== process.pid && deps.ownerIsLive(txn)) continue;
-        if (txn.kind === 'switch' && txn.rollbackNotice) {
-          try {
-            deps.advanceComponentOperation(root, name, txn.opId, {
-              phase: 'failed', failure: 'SANDBOX_SWITCH_INTERRUPTED', rollback: 'succeeded',
-            }, deps.admission);
-          } catch {
-            deps.log('Could not record interrupted sandbox switch for ' + name);
-          }
-        }
         try { if (txn.newRegistration) rebuildCommandEntries(root); }
         catch (error) { deps.log(error.message); }
         await finishReceipt(root, paths, txn, deps);

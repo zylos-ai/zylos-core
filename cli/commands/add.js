@@ -786,12 +786,21 @@ function writeInstallProfile(profileFile, contents) {
  * JSON mode: mechanical install only, outputs metadata for Claude.
  */
 async function installDeclarative(resolved, skillDir, skipConfirm, jsonOutput, branch, acquired,
-  { staged = false, syncRuntimeHooks, stagedHost = false } = {}) {
+  { staged = false, syncRuntimeHooks, stagedHost = false, fileFlagError } = {}) {
   if (!jsonOutput) console.log(`\n${heading('Installing (declarative)...')}`);
 
   const skill = parseSkillMd(skillDir);
   const fm = skill?.frontmatter || {};
-  const schedules = componentScheduleDeclarations(skill);
+  let schedules;
+  try {
+    schedules = componentScheduleDeclarations(skill);
+  } catch (cause) {
+    const failure = Object.assign(new Error(cause.message), { code: 'INVALID_SKILL_MD' });
+    if (stagedHost || staged) throw failure;
+    cleanup(skillDir);
+    fileFlagError(failure.code, failure.message);
+    return;
+  }
   const lifecycle = fm.lifecycle || {};
   const config = fm.config || {};
   const hooks = lifecycle.hooks || {};

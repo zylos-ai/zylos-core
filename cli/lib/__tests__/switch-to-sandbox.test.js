@@ -336,7 +336,7 @@ test('a failed Sandbox trial restores Host dependencies, data, profile and servi
   assert.equal(read(f.root, name).rollback, 'succeeded');
 });
 
-async function interruptedSwitch(t) {
+async function interruptedSwitch(t, prepare = () => {}) {
   const f = fixture(t);
   f.options.install = async () => {};
   let interrupted = false;
@@ -347,6 +347,7 @@ async function interruptedSwitch(t) {
   f.deps.drain = async () => {
     if (interrupted) throw new Error('Coordinator interrupted');
   };
+  prepare(f);
   await assert.rejects(f.execute(f.preview().approvalDigest), { rollback: 'failed' });
   const marker = path.join(f.root, 'sandbox/upgrades/demo.json');
   const record = JSON.parse(fs.readFileSync(marker, 'utf8'));
@@ -671,4 +672,24 @@ test('the CLI rejects a reviewed digest when a legacy schedule is added before a
   } finally {
     process.exitCode = previousExitCode;
   }
+});
+
+test('interrupted switch recovery resumes only tasks still paused by that switch', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const f = await interruptedSwitch(t, ({ root, live }) => {
+    withScheduleDatabase(root, db => {
+      const insert = db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,next_run_at,created_at,updated_at)
+        VALUES(?,?,'','interval',?,1,1,1)`);
+      for (const id of ['original', 'edited']) insert.run(id, id, 'node ' + live + '/main.js');
+    }, { create: true });
+  });
+  const statuses = () => withScheduleDatabase(f.root, db =>
+    db.prepare('SELECT status FROM tasks ORDER BY id').all().map(task => task.status));
+  assert.deepEqual(statuses(), ['paused', 'paused']);
+  const { stamp } = readRecord(f.root, name).pausedTasks;
+  withScheduleDatabase(f.root, db => db.prepare("UPDATE tasks SET updated_at = ? WHERE id = 'edited'").run(stamp + 1));
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(statuses(), ['paused', 'pending']);
+  assert.equal(readComponentProfile(f.root, name).enabled, false);
+  assert.equal(fs.existsSync(f.receipt), false);
 });

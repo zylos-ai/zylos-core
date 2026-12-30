@@ -188,7 +188,10 @@ export async function executeSandboxSwitch(root, name, approval, declines = [], 
         error.pausedTasks = pausedTasks.ids;
       }
     }
-    if (started) record({ phase: 'failed', failure: error.code, rollback: recovery.rollback });
+    if (started) record({
+      phase: 'failed', failure: error.code, rollback: recovery.rollback,
+      ...(error.pausedTasks && { remainingPausedTasks: error.pausedTasks }),
+    });
     throw error;
   } finally {
     try {
