@@ -137,7 +137,7 @@ export function submit(request, { deadlineAt, replyMaxMs = 10000, connectRetryEv
 
 /** A best-effort hint: acknowledgment confirms receipt, never recovery or admission. */
 export function notifyAuthCompleted(runtime, {
-  socketPath = path.join(ZYLOS_DIR, 'activity-monitor', 'am.sock'), timeoutMs = 5000,
+  credential, socketPath = path.join(ZYLOS_DIR, 'activity-monitor', 'am.sock'), timeoutMs = 5000,
   connect = options => net.createConnection(options), now = Date.now,
 } = {}) {
   return new Promise(resolve => {
@@ -153,7 +153,7 @@ export function notifyAuthCompleted(runtime, {
       const decoder = new StringDecoder('utf8');
       socket.once('connect', () => {
         if (settled) return;
-        try { socket.write(JSON.stringify({ version: 1, type: 'auth_completed', requestId, runtime }) + '\n', error => { if (error) finish(false); }); }
+        try { socket.write(JSON.stringify({ version: 1, type: 'auth_completed', requestId, runtime, ...(credential !== undefined && { credential }) }) + '\n', error => { if (error) finish(false); }); }
         catch { finish(false); }
       });
       socket.on('data', chunk => {
