@@ -107,19 +107,11 @@ test('snapshot selects each child winner across both Origin keys in the current 
   tool('noisy-first-at-time', 'noisy', -1000);
   for (let row = 0; row < activityLookbackLimit; row++) tool(`noisy-${row}`, 'noisy', -1900 + row);
   tool('noisy-last-at-time', 'noisy', -1000);
-  const { groups, counts } = readSnapshotEvents(store, { at, requests: [
+  const { groups } = readSnapshotEvents(store, { at, requests: [
     { sessionGroup: null, runId: 'active', includeLegacyOrigin: true, working: true },
   ] });
   assert.deepEqual(groups.get(null).workingEvents.map(event => event.id),
     ['noisy-last-at-time', 'text', 'numeric', 'quiet-legacy']);
-  assert.deepEqual({ ...counts, elapsedMs: undefined }, {
-    requests: 1,
-    fullReads: { baseline: 1 },
-    incrementalHits: 0,
-    rows: { working: 4, incremental: 0, pending: 0, nudge: 0, duration: 0, restarts: 0 },
-    elapsedMs: undefined,
-  });
-  assert.ok(Number.isFinite(counts.elapsedMs) && counts.elapsedMs >= 0);
 });
 
 test('query scopes preserve JSON5 classification and final parsing behavior', t => {

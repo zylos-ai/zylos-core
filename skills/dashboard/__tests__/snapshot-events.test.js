@@ -21,7 +21,7 @@ function fixture(t) {
     metadata = agent === undefined ? null : JSON.stringify({ agent_id: agent }) } = {}) {
     if (seq === undefined && timestamp === time(offset) && metadata !== null && agent !== undefined) {
       return store.insertEvent({ id, ingest_id: id, timestamp, event_type: type, category: 'activity',
-        session_group: group, run_id: run, metadata: { agent_id: agent } });
+        session_group: group, run_id: run, metadata: { agent_id: agent } }).event_seq;
     }
     const sequence = seq ?? store.db.prepare('SELECT COALESCE(MAX(event_seq), 0) + 1 FROM runtime_events').pluck().get();
     insert.run({ id, seq: sequence, timestamp, type, group, run, metadata });
@@ -118,19 +118,19 @@ test('Origin aliases and run changes have separate cache entries, and unused ent
   const origin = { ...request, sessionGroup: null, includeLegacyOrigin: true };
   const exact = { ...origin, includeLegacyOrigin: false };
   const otherRun = { ...origin, runId: 'other' };
-  const nullAlias = { group: null };
   f.add('null', -1000, { group: null });
   f.add('origin', -900, { group: 'origin' });
   f.add('other-run', -700, { group: 'origin', run: 'other' });
   assert.deepEqual(f.round(0, [origin]).ids, ['origin', 'null']);
-  f.add('late-null', -800, nullAlias);
+  f.add('late-null', -800, { group: null });
+  f.add('late-origin', -750, { group: 'origin' });
   const warmOrigin = f.round(0, [origin]);
   assert.equal(warmOrigin.counts.incrementalHits, 1);
-  assert.deepEqual(warmOrigin.ids, ['late-null', 'origin', 'null']);
+  assert.deepEqual(warmOrigin.ids, ['late-origin', 'late-null', 'origin', 'null']);
   const withoutAlias = f.round(0, [exact]);
   assert.deepEqual(withoutAlias.ids, ['late-null', 'null']);
   assert.deepEqual(withoutAlias.counts.fullReads, { cold: 1 });
-  assert.deepEqual(f.round(0, [origin]).ids, ['late-null', 'origin', 'null']);
+  assert.deepEqual(f.round(0, [origin]).ids, ['late-origin', 'late-null', 'origin', 'null']);
   const switched = f.round(0, [otherRun]);
   assert.deepEqual(switched.ids, ['other-run']);
   assert.deepEqual(switched.counts.fullReads, { cold: 1 });
@@ -229,7 +229,7 @@ test('only selected malformed metadata fails, with no partial cache or watermark
 
 test('duplicate sequences in another group disable caching for every group until deletion', async t => {
   const f = fixture(t);
-  const seq = f.add('winner', -1000, { agent: 'child' }).event_seq;
+  const seq = f.add('winner', -1000, { agent: 'child' });
   f.add('other-group', -10 * 86400_000, { group: 'other', seq });
   for (let i = 0; i < 2; i++) {
     const result = f.round();

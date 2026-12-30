@@ -181,7 +181,7 @@ export function readSnapshotEvents(store, { at, requests }, cache) {
   const started = performance.now();
   const counts = {
     requests: requests.length,
-    fullReads: cache ? {} : { baseline: 0 },
+    fullReads: {},
     incrementalHits: 0,
     rows: { working: 0, incremental: 0, pending: 0, nudge: 0, duration: 0, restarts: 0 },
     elapsedMs: 0,
@@ -199,7 +199,6 @@ export function readSnapshotEvents(store, { at, requests }, cache) {
           cache.state, cache.next, cache.watermark, bounds);
       } else {
         evidence.workingEvents = readWorkingEvents(store, workingFilter).flat();
-        counts.fullReads.baseline++;
         counts.rows.working += evidence.workingEvents.length;
       }
       evidence.nudgeSince = readNudge(store, workingFilter, counts);
