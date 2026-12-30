@@ -1,4 +1,5 @@
 import { readProvides, registerProvider } from './providers.js';
+import { hostRegistrationCommands } from './bin-entries.js';
 import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 /**
@@ -632,6 +633,7 @@ function step3_smartMerge(ctx) {
     }
 
     readProvides(ctx.skillDir);
+    ctx.commandBins = hostRegistrationCommands(ctx.skillDir) ?? {};
     ctx.nextManifest = mergeResult.nextManifest;
 
     return { step: 3, name: 'smart_merge', status: 'done', message: msg, duration: Date.now() - startTime };
@@ -1106,6 +1108,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
     to: ctx.to,
     steps: ctx.steps,
     backupDir: ctx.backupDir,
+    commandBins: ctx.commandBins,
     skill: {
       hooks: Object.keys(hooks).length > 0 ? hooks : null,
       config: Object.keys(config).length > 0 ? config : null,

@@ -8,6 +8,7 @@ import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-p
 const root = process.env.ZYLOS_DIR;
 const calls = [];
 let failInstall = false;
+let onUpgradeHook;
 mock.module('node:child_process', {
   namedExports: {
     ...childProcess,
@@ -31,6 +32,7 @@ mock.module('node:child_process', {
       assert.equal(file, process.execPath);
       assert.equal(path.basename(args[0]), 'upgrade.mjs');
       calls.push('upgrade.mjs');
+      onUpgradeHook?.();
       return { status: 0, stdout: '', stderr: '' };
     },
   },
@@ -349,6 +351,103 @@ for (const [variant, rejectedFlag] of [
       const record = JSON.parse(fs.readFileSync(componentsFile))[component];
       assert.equal(record.version, '2.0.0');
       if (variant === 'malformed frontmatter') assert.deepEqual(record.commandBins, {});
+    }
+  });
+}
+
+for (const flag of ['--yes', '--check']) {
+  test('Host upgrade rejects a non-mapping bin in the new source (' + flag + ')', async t => {
+    const component = 'invalid-new-bin-' + flag.slice(2);
+    const command = component + '-command';
+    const bins = { [command]: 'old.mjs' };
+    const options = { syncRuntimeHooks: () => ({}) };
+    const log = t.mock.method(console, 'log', () => {});
+    const previousExitCode = process.exitCode;
+    t.after(() => { process.exitCode = previousExitCode; });
+
+    await addComponent([source('1.0.0', { component, bins }), '--yes'], undefined, options);
+    const skill = path.join(root, '.claude', 'skills', component, 'SKILL.md');
+    const manifest = fs.readFileSync(skill);
+    const entry = path.join(root, 'bin', command);
+    const entryBefore = fs.readFileSync(entry);
+    const next = source('2.0.0', { component, bins: ['x.mjs'] });
+    const callCount = calls.length;
+    await upgradeComponent([next, '--json', '--skip-eval', flag], undefined, options);
+
+    const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+    assert.equal(result.success, false);
+    assert.equal(result.error, 'INVALID_SKILL_MD');
+    assert.match(result.message, /bin/);
+    const record = JSON.parse(fs.readFileSync(componentsFile))[component];
+    assert.equal(record.version, '1.0.0');
+    assert.deepEqual(record.commandBins, bins);
+    assert.deepEqual(fs.readFileSync(skill), manifest);
+    assert.deepEqual(fs.readFileSync(entry), entryBefore);
+    assert.ok(!calls.slice(callCount).includes('upgrade.mjs'));
+  });
+}
+
+for (const valid of [false, true]) {
+  test('Host upgrade handles ' + (valid ? 'valid' : 'invalid') + ' bin declarations retained by smart merge', async t => {
+    const component = valid ? 'valid-merged-bin' : 'invalid-merged-bin';
+    const upstreamCommand = component + '-upstream';
+    const bins = { [upstreamCommand]: 'command.mjs' };
+    const localBins = valid ? { 'local-merge-command': 'command.mjs' } : ['command.mjs'];
+    const options = { syncRuntimeHooks: () => ({}) };
+    const log = t.mock.method(console, 'log', () => {});
+    const previousExitCode = process.exitCode;
+    t.after(() => {
+      process.exitCode = previousExitCode;
+      onUpgradeHook = undefined;
+    });
+
+    const first = source('1.0.0', { component, bins });
+    const next = source('2.0.0', { component, bins });
+    const manifest = fs.readFileSync(path.join(first, 'SKILL.md'), 'utf8').replace('version: 1.0.0\n', '');
+    // Identical upstream manifests let smart merge retain the locally edited one.
+    for (const [directory, version] of [[first, '1.0.0'], [next, '2.0.0']]) {
+      fs.writeFileSync(path.join(directory, 'SKILL.md'), manifest);
+      fs.writeFileSync(path.join(directory, 'VERSION'), version + '\n');
+    }
+    await addComponent([first, '--yes'], undefined, options);
+    const installedDir = path.join(root, '.claude', 'skills', component);
+    const skill = path.join(installedDir, 'SKILL.md');
+    const localManifest = Buffer.from(manifest.replace('bin: ' + JSON.stringify(bins), 'bin: ' + JSON.stringify(localBins)));
+    fs.writeFileSync(skill, localManifest);
+    if (valid) {
+      // The hook adds a declaration while leaving the local command executable.
+      // Reading SKILL.md after the hook would register the extra command.
+      onUpgradeHook = () => {
+        const hookBins = { ...localBins, 'hook-merge-command': 'command.mjs' };
+        fs.writeFileSync(skill, manifest.replace('bin: ' + JSON.stringify(bins), 'bin: ' + JSON.stringify(hookBins)));
+      };
+    }
+
+    const callCount = calls.length;
+    await upgradeComponent([next, '--json', '--yes', '--skip-eval'], undefined, options);
+    const result = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+    const record = JSON.parse(fs.readFileSync(componentsFile))[component];
+    if (valid) {
+      assert.equal(result.success, true, result.message ?? result.error);
+      assert.equal(record.version, '2.0.0');
+      assert.deepEqual(record.commandBins, localBins);
+      assert.equal(Object.hasOwn(result, 'commandBins'), false);
+      assert.deepEqual(calls.slice(callCount), ['upgrade.mjs']);
+      const bin = path.join(root, 'bin');
+      assert.match(fs.readFileSync(path.join(bin, 'local-merge-command'), 'utf8'), /--declared valid-merged-bin -- local-merge-command/);
+      assert.equal(fs.existsSync(path.join(bin, upstreamCommand)), false);
+      assert.equal(fs.existsSync(path.join(bin, 'hook-merge-command')), false);
+    } else {
+      assert.equal(result.failedStep, 3);
+      assert.equal(result.success, false);
+      assert.match(result.error, /bin/);
+      assert.equal(result.rollback.performed, true);
+      assert.equal(result.rollback.steps.find(step => step.action === 'restore_files')?.success, true);
+      assert.equal(fs.readFileSync(path.join(installedDir, 'VERSION'), 'utf8'), '1.0.0\n');
+      assert.deepEqual(fs.readFileSync(skill), localManifest);
+      assert.equal(record.version, '1.0.0');
+      assert.deepEqual(record.commandBins, bins);
+      assert.ok(!calls.slice(callCount).includes('upgrade.mjs'));
     }
   });
 }
