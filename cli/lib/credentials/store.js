@@ -65,12 +65,13 @@ function acquireCredentialLock(root, waitMs) {
   }
 }
 
-export async function withCredentialLock(root, operation) {
-  const deadline = performance.now() + LOCK_WAIT_MS;
+export async function withCredentialLock(root, operation, { waitMs = LOCK_WAIT_MS, signal } = {}) {
+  signal?.throwIfAborted();
+  const deadline = performance.now() + waitMs;
   let fd = acquireCredentialLock(root, 0);
   while (fd === null) {
     if (performance.now() >= deadline) throw credentialUnavailable('lock busy');
-    await delay(25);
+    await delay(25, undefined, { signal });
     fd = acquireCredentialLock(root, 0);
   }
   try {

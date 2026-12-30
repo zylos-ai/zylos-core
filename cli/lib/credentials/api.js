@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { ZYLOS_DIR, updateZylosConfigLocked } from '../config.js';
-import { observeRuntimeGroups, restartObservedGroups } from '../config-restart.js';
+import { observeRuntimeGroups, requestConfigRestart, restartObservedGroups } from '../config-restart.js';
 import { readConfigStrict } from '../config-store.js';
 import { writePrivateFile } from '../private-file.js';
 import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime } from '../runtime/index.js';
@@ -15,6 +15,8 @@ import { resolveCredentialId } from './resolve.js';
 import {
   cleanupStaleCredentials, commitReplace, credentialDirectory, credentialStoreRoot, isCredentialAddress, loadCredential, newCredentialId, readCredentialMeta, removeStoreEntry, withCredentialLock,
 } from './store.js';
+
+export { startLogin, submitLoginCode, loginStatus, cancelLogin } from './login.js';
 
 const VERIFY_REASONS = new Set(['unauthorized', 'forbidden', 'rate_limited', 'server_error', 'network', 'timeout', 'bad_response', 'unavailable']);
 const NETWORK_ERRORS = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT']);
@@ -41,7 +43,7 @@ function configuredDefaults(root) {
   return readCredentialConfig(root).default_credentials ?? {};
 }
 
-function savedMetadata(root) {
+export function savedMetadata(root) {
   let entries;
   try {
     entries = fs.readdirSync(credentialStoreRoot(root), { withFileTypes: true });
@@ -78,7 +80,7 @@ async function verifyMaterial(adapter, cred) {
   }
 }
 
-function safeStoreError(error) {
+export function safeStoreError(error) {
   if (error?.code === 'CREDENTIAL_OVERRIDDEN') return fail(error.code, error.message);
   if (error?.code === 'CREDENTIAL_NOT_FOUND') return fail(error.code, 'Credential not found');
   if (error?.code === 'CREDENTIAL_UNAVAILABLE') return fail(error.code, 'Credential storage unavailable');
@@ -268,12 +270,12 @@ export async function removeCredential({ id, runtime }, {
 }
 
 
-function classifyCredentialUse(id, runtime) {
+export function classifyCredentialUse(id, runtime) {
   return (group, launch) =>
     (runtime === undefined || group.liveRuntime === runtime) && launch?.credential === id ? null : 'effective';
 }
 
-async function observeCredentialChange(root, observe, classify, readIdentity) {
+export async function observeCredentialChange(root, observe, classify, readIdentity) {
   const mode = readCredentialConfig(root).session_mode ?? 'single';
   const identity = readIdentity ?? (await import('../session-state-reader.js')).readLiveIdentity;
   const snapshots = new Map();
@@ -293,7 +295,7 @@ async function observeCredentialChange(root, observe, classify, readIdentity) {
   return { ...observed, groups };
 }
 
-function confirmation(observed) {
+export function confirmation(observed) {
   const affected = observed.groups
     .filter(group => ['restart_needed', 'starting', 'unknown'].includes(group.status))
     .map(({ sessionGroup, runId }) => ({ sessionGroup, ...(runId && { runId }) }));
@@ -302,11 +304,15 @@ function confirmation(observed) {
   return fail('CONFIRMATION_REQUIRED', 'Confirm the credential change and session restarts', { affected, groups });
 }
 
-async function finishCredentialChange(observeChange, restart) {
+export async function finishCredentialChange(observeChange, restart, { preserveOutcomes = false } = {}) {
   let observed;
   try {
     observed = await observeChange();
-    await restartObservedGroups(observed, { restart });
+    const restartGroup = preserveOutcomes ? async group => {
+      try { return await (restart ?? requestConfigRestart)(group); }
+      catch { return { status: 'unknown', reason: 'restart_failed' }; }
+    } : restart;
+    await restartObservedGroups(observed, { restart: restartGroup });
   } catch {
     return { accepted: [], not_restarted: [], unknown: [{ reason: 'observation_failed' }] };
   }
@@ -336,6 +342,7 @@ export async function replaceCredential(input, {
       return fail('CREDENTIAL_RUNTIME_MISMATCH', 'Credential belongs to a different runtime');
     }
     const { credentials } = await runtimeFor(current.runtime);
+    if (credentials.kinds[current.kind]?.input !== 'secret') return invalid('Unsupported credential kind');
     const observeChange = () => observeCredentialChange(root, observe, classifyCredentialUse(id, current.runtime), readIdentity);
     const before = await observeChange();
     const needed = confirmation(before);
