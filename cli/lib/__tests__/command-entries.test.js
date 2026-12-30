@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { commandEntryWarnings, migrateCommandEntries, rebuildCommandEntries } from '../bin-entries.js';
+import { commandEntryWarnings, hostRegistrationCommands, migrateCommandEntries, rebuildCommandEntries } from '../bin-entries.js';
 
 const cli = new URL('../../zylos.js', import.meta.url).pathname;
 
@@ -420,3 +420,14 @@ for (const [kind, replace, reason] of skillFailures.slice(0, 2)) {
     assertRan(f, fooEntry, 'foo');
   });
 }
+test('Host registration only falls back for frontmatter parsing errors', t => {
+  const f = fixture(t);
+  const dir = f.install('alpha').skillDir;
+  const manifest = path.join(dir, 'SKILL.md');
+  fs.writeFileSync(manifest, '---\nbin: [command]\n---\n');
+  assert.throws(() => hostRegistrationCommands(dir), /Invalid SKILL.md bin declarations/);
+  fs.unlinkSync(manifest);
+  assert.equal(hostRegistrationCommands(dir), undefined);
+  fs.mkdirSync(manifest);
+  assert.throws(() => hostRegistrationCommands(dir), { code: 'EISDIR' });
+});

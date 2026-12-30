@@ -174,6 +174,30 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
       assert.fail(`Unexpected Core module: ${name}`);
     },
   } });
+  const backlog = await import('../src/lib/workbench/memory-backlog.js');
+  t.mock.module('../src/lib/workbench/memory-backlog.js', { namedExports: {
+    ...backlog,
+    readBacklogPage(read, params) {
+      if (params.get('q') === 'fixture-failure') throw new Error('backlog projection failed');
+      return backlog.readBacklogPage(read, params);
+    },
+  } });
+  const scheduleRead = await import('../src/lib/workbench/schedule-read.js');
+  t.mock.module('../src/lib/workbench/schedule-read.js', { namedExports: {
+    ...scheduleRead,
+    scheduleReadResponse(reader, pathname, params, options) {
+      if (params.get('q') === 'fixture-failure') throw new Error('schedule read failed');
+      return scheduleRead.scheduleReadResponse(reader, pathname, params, options);
+    },
+  } });
+  t.mock.module('../src/lib/workbench/schedule-write.js', { namedExports: {
+    createScheduleWrite: () => ({
+      async write(_method, _pathname, readBody) {
+        await readBody();
+        throw new Error('schedule write failed');
+      },
+    }),
+  } });
   process.env.ZYLOS_DIR = root;
   console.log('Detail HTTP isolation:', JSON.stringify({ HOME: process.env.HOME, ZYLOS_DIR: root, PM2_HOME: process.env.PM2_HOME, TMPDIR: process.env.TMPDIR, database: path.join(dashboardDir, 'dashboard.db'), transport: 'loopback; all children injected' }));
   const { createServer } = await import(`../src/index.js?group-detail-http=${clock}`);
@@ -422,6 +446,58 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.ok(['accepted', 'no_capacity'].includes(result.result), result.result);
     assert.deepEqual({ ...result, requestId: typeof result.requestId }, { ok: true, submission: 'accepted', result: result.result, requestId: 'string' });
   });
+
+  const renamePath = '/api/groups/telegram%3Aa/name';
+  const adminWrite = (route, method, body) => fetch(origin + route, {
+    method, body, signal: AbortSignal.timeout(3000),
+    headers: { Authorization: `Bearer ${tokens.admin}`, 'Content-Type': 'application/json' },
+  });
+  const failures = [
+    {
+      method: 'GET', path: '/api/memory/entries', message: 'display-name list failed',
+      send: () => request('/api/memory/entries'),
+      bad: () => request('/api/memory/entries?limit=0'),
+      inject: mock => mock.method(engine.store, 'listGroupDisplayNames', () => { throw new Error('display-name list failed'); }),
+    },
+    {
+      method: 'GET', path: '/api/memory/backlog', message: 'backlog projection failed',
+      send: () => request('/api/memory/backlog?q=fixture-failure'),
+      bad: () => request('/api/memory/backlog?limit=0'),
+    },
+    {
+      method: 'GET', path: '/api/schedules', message: 'schedule read failed',
+      send: () => request('/api/schedules?q=fixture-failure'),
+      bad: () => request('/api/schedules?limit=0'),
+    },
+    {
+      method: 'PUT', path: renamePath, message: 'display-name write failed',
+      send: () => adminWrite(renamePath, 'PUT', '{"name":"New name"}'),
+      bad: () => adminWrite(renamePath, 'PUT', '{"name":""}'),
+      inject: mock => mock.method(engine.store, 'writeGroupDisplayName', () => { throw new Error('display-name write failed'); }),
+    },
+    {
+      method: 'POST', path: '/api/schedules', message: 'schedule write failed',
+      send: () => adminWrite('/api/schedules', 'POST', '{}'),
+      bad: () => adminWrite('/api/schedules', 'POST', '{'),
+    },
+  ];
+  for (const { method, path, message, send, bad, inject } of failures) {
+    await t.test(`${method} ${path} logs a generic failure once and keeps bad requests quiet`, async caseTest => {
+      const log = caseTest.mock.method(console, 'error', () => {});
+      inject?.(caseTest.mock);
+      const rejected = await bad();
+      assert.equal(rejected.status, 400);
+      await rejected.json();
+      assert.equal(log.mock.callCount(), 0);
+
+      const response = await send();
+      assert.equal(response.status, 500);
+      assert.deepEqual(await response.json(), { ok: false, error: { code: 'internal_error', message: 'internal_error' } });
+      assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+        [`[http] internal_error method=${method} path=${path} code=- error=${message}`],
+      ]);
+    });
+  }
 
   // Run when the automatic dreaming switch's instance field or defaults route changes, or how the backlog card reads it.
   // Uses the real Core config reader and lock on this fixture's private config file.
