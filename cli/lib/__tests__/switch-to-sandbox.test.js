@@ -393,7 +393,7 @@ test('uncertain owner delivery acknowledges the switch receipt without resending
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(attempts, 1);
   assert.equal(prompts.length, 1);
-  assert.match(prompts[0], /Do not repeat this notice/);
+  assert.match(prompts[0], /Operational alert delivery is unconfirmed\. Do not resend it\./);
 });
 
 test('failed owner delivery queues the switch notice for the agent and clears the receipt', async t => {

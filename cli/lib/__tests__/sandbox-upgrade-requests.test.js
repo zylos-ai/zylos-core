@@ -624,11 +624,10 @@ for (const scenario of ['restored', 'hook failed', 'recovery pending']) {
     const text = agents[0].at(-1);
     assert.match(text, /channel.*1\.0\.0.*1\.0\.1.*PROBE_FAILED/);
     assert.doesNotMatch(text, /private/);
-    assert.match(text, /Do not repeat this notice to the owner unless asked/);
     assert.match(text, /zylos sandbox upgrade-status channel/);
     if (failed) {
       assert.match(text, /Rollback failed/);
-      assert.match(text, /existing owner alert was triggered/);
+      assert.match(text, /Operational alert delivery is unconfirmed\. Do not resend it\./);
       assert.match(text, pending ? /Recovery is pending/ : /hook failed but files were restored/);
       assert.doesNotMatch(text, /Rolled back to/);
     } else {

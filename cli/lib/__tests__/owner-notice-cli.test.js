@@ -154,7 +154,7 @@ test('the default upgrade failure sender asks the agent to suppress a second not
   const script = fileURLToPath(new URL('./fixtures/upgrade-owner-notice.mjs', import.meta.url));
   const result = runScript(script, '', { SEND_MODE: 'timeout' });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Delivery is unconfirmed\.\nDo not repeat this notice to the owner unless asked\./);
+  assert.match(result.stdout, /Operational alert delivery is unconfirmed\. Do not resend it\./);
   assert.deepEqual(calls().map(([target]) => target), [['test-channel', 'owner']]);
 });
 
@@ -164,8 +164,7 @@ test('the default upgrade success sender asks the agent to suppress a second not
   const script = fileURLToPath(new URL('./fixtures/upgrade-owner-notice.mjs', import.meta.url));
   const result = runScript(script, '', { args: ['success'], SEND_MODE: 'timeout' });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /delivery is unconfirmed\. Do not repeat this notice to the owner unless asked\./);
-  assert.match(result.stdout, /Do not resend it\./);
+  assert.match(result.stdout, /Operational alert delivery is unconfirmed\. Do not resend it\./);
   assert.deepEqual(calls().map(([target]) => target), [['test-channel', 'owner']]);
 });
 
