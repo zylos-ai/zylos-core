@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Dashboard sends a system health alert when it detects an issue and asks the agent to investigate. Component upgrade reminders are shown when the verified owner next sends a message.
+
 - Component commands start faster.
 
 ### Fixed

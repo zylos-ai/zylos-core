@@ -80,6 +80,12 @@ async function main() {
     return;
   }
 
+  if (command === 'alert') {
+    const { alertCommand } = await import('./commands/alert.js');
+    process.exitCode = await alertCommand(args.slice(1));
+    return;
+  }
+
   if (commands[command]) {
     const commandArgs = args.slice(1);
     if (commandArgs.some(arg => arg === '--help' || arg === '-h')) {
@@ -172,6 +178,7 @@ Setup:
                                 (an own .env is still set to 0600)
   sandbox             Inspect and reload component sandbox policy
   settings-request    List, approve or decline instance setting requests
+  alert --audience <user|ops>  Send a system alert from stdin
   shell               Interactive CLI mode (REPL)
   runtime <name>      Set the default agent runtime (${SUPPORTED_RUNTIMES.join('|')})
   runtime upgrade <runtime> [--yes] [--json]  Upgrade the CLI and restart affected sessions

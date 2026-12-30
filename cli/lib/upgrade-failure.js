@@ -36,19 +36,14 @@ export async function notifyComponentUpgradeFailure({
     zh: `组件 ${detail} 升级失败。` + (rollback === 'succeeded'
       ? `已回滚到 ${restored}。` : rollback === 'failed' ? '回滚失败。' : ''),
   });
-  let ownerStatus = 'The existing owner alert was triggered. Delivery is unconfirmed.';
-  let ownerCovered = ownerAlerted;
+  let delivery = ownerAlerted ? 'unknown' : 'failed';
   if (!ownerAlerted) {
     try {
-      ownerCovered = Boolean(await owner(message));
-      if (ownerCovered) ownerStatus = 'The owner was notified.';
+      if (await owner(message)) delivery = 'sent';
     } catch (error) {
-      ownerCovered = error?.code === OWNER_NOTICE_SEND_UNKNOWN;
+      if (error?.code === OWNER_NOTICE_SEND_UNKNOWN) delivery = 'unknown';
     }
-    if (!ownerCovered) {
-      ownerStatus = 'Owner notification failed.';
-      log(`${notification} notification to owner failed for ${field(name)}`);
-    }
+    if (delivery === 'failed') log(`${notification} operational alert failed for ${field(name)}`);
   }
   let outcome = 'No rollback was reported.';
   if (rollback === 'succeeded') outcome = `Rolled back to ${restored}.`;
@@ -59,7 +54,7 @@ export async function notifyComponentUpgradeFailure({
   }
   const prompt = [
     switchInterrupted ? switchMessage : switchRollbackFailed ? switchFailure : `Component upgrade failed for ${detail}. ${outcome}`,
-    ownerStatus, ownerCovered ? 'Do not repeat this notice to the owner unless asked.' : 'Tell the owner about this failure.',
+    upgradeAlertInstruction(delivery),
     switchInterrupted || switchRollbackFailed ? 'Inspect sandbox state with zylos sandbox status.'
       : host ? `Inspect the installed version with zylos info ${field(name)}.`
       : `Inspect details with zylos sandbox upgrade-status ${field(name)}.`,
@@ -73,6 +68,15 @@ export async function notifyComponentUpgradeFailure({
     // Receiver errors can include command arguments and private delivery details.
   }
   log(`${notification} notification to Agent failed for ${field(name)}`);
+}
+
+export function upgradeAlertInstruction(delivery) {
+  const status = {
+    sent: 'Core sent the operational alert. Do not resend it.',
+    unknown: 'Operational alert delivery is unconfirmed. Do not resend it.',
+    failed: 'The operational alert failed. Use zylos alert --audience ops to report it.',
+  }[delivery];
+  return status + ' If you find that a feature the owner is using is affected, use zylos alert --audience user and explain the impact in plain language.';
 }
 
 export { field as formatUpgradeField };

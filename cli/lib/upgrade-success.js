@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { readZylosConfigOrThrow } from './config.js';
-import { formatUpgradeField } from './upgrade-failure.js';
+import { formatUpgradeField, upgradeAlertInstruction } from './upgrade-failure.js';
 import { notifyOwner, OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { renderProgramNotice } from '../../skills/comm-bridge/scripts/notice-language.js';
@@ -29,24 +29,13 @@ export async function notifyComponentUpgradeSuccess({ name, current, latest, com
       ? `命令入口未能更新${commandEntryError.commands?.length ? '（' + commandEntryError.commands.join('、') + '）' : ''}。运行 zylos doctor 可检查入口。下次组件操作会重新生成入口。`
       : ''),
   });
-  const ownerFailure = postUpgradeHook
-    ? 'Owner notification failed. Tell the owner about this upgrade and the hook problem.'
-    : 'Owner notification failed. Tell the owner about this upgrade.';
-  let ownerStatus = ownerFailure;
+  let delivery = 'failed';
   try {
-    if (await owner(message)) {
-      ownerStatus = postUpgradeHook
-        ? 'The owner was notified of this upgrade and the hook problem. Do not repeat that notice, but do report your findings.'
-        : 'The owner was notified. Do not repeat this notice unless asked.';
-    }
+    if (await owner(message)) delivery = 'sent';
   } catch (error) {
-    if (error?.code === OWNER_NOTICE_SEND_UNKNOWN) {
-      ownerStatus = postUpgradeHook
-        ? 'Owner notification delivery is unconfirmed. Do not repeat the notice unless asked, but do report your findings.'
-        : 'Owner notification delivery is unconfirmed. Do not repeat this notice to the owner unless asked.';
-    }
+    if (error?.code === OWNER_NOTICE_SEND_UNKNOWN) delivery = 'unknown';
   }
-  if (ownerStatus === ownerFailure) log(`Upgrade success notification to owner failed for ${component}`);
+  if (delivery === 'failed') log(`Upgrade success operational alert failed for ${component}`);
   let agentUpgrade = upgraded + '.';
   if (postUpgradeHook) {
     const { ran, hookPath, error } = postUpgradeHook;
@@ -54,11 +43,11 @@ export async function notifyComponentUpgradeSuccess({ name, current, latest, com
     agentUpgrade = ran
       ? `${upgraded}, but its post-upgrade hook (${hookPath}) did not complete successfully. ${diagnostic} ` +
         'The component may be running without changes the hook should have made. ' +
-        'Check its configuration and logs against the hook, then tell the owner what you found.'
+        'Check its configuration and logs against the hook to determine the impact.'
       : `${upgraded}, but its post-upgrade hook could not be started. ${diagnostic} ` +
-        "Check the hook declared in the component's SKILL.md and the component's configuration, then tell the owner what you found.";
+        "Check the hook declared in the component's SKILL.md and the component's configuration to determine the impact.";
   }
-  const prompt = `${agentUpgrade}${entryDetails} ${ownerStatus}`;
+  const prompt = `${agentUpgrade}${entryDetails} ${upgradeAlertInstruction(delivery)}`;
   try {
     const { stdout } = await execute(process.execPath, [
       receive, '--no-reply', '--priority', '2', '--json', '--content', prompt,

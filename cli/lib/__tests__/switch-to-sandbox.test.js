@@ -410,7 +410,7 @@ test('failed owner delivery queues the switch notice for the agent and clears th
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(prompts.length, 1);
   assert.match(prompts[0], /Switch to Sandbox.*Host mode/);
-  assert.match(prompts[0], /Tell the owner/);
+  assert.match(prompts[0], /Use zylos alert --audience ops to report it/);
   assert.match(prompts[0], /zylos sandbox status/);
   assert.equal(fs.existsSync(f.receipt), false);
 });
