@@ -38,12 +38,18 @@ export async function readReadiness({ load = loadCoreModule } = {}) {
     if (['single', 'multi'].includes(effective)) sessionMode = effective;
   } catch { /* Keep the unreadable mode diagnostic. */ }
 
+  // Each engine's health is that of its default credential, the one a new session starts with; without a saved
+  // default it is the built-in login's. A config that cannot be read leaves every engine's health unknown.
   const runtimeHealth = {};
   try {
     const reader = await load('session-state-reader.js');
+    const config = (await load('config.js')).readZylosConfigStrict();
+    if (config.state === 'error') throw new Error('Config unreadable');
+    const defaults = config.state === 'ok' ? config.config?.default_credentials : null;
     for (const runtime of SUPPORTED_RUNTIMES) {
+      const credential = typeof defaults?.[runtime] === 'string' ? defaults[runtime] : BUILTIN_CREDENTIAL;
       let record;
-      try { record = await reader.readRuntimeHealth(runtime, BUILTIN_CREDENTIAL); } catch { record = { unreadable: true }; }
+      try { record = await reader.readRuntimeHealth(runtime, credential); } catch { record = { unreadable: true }; }
       const source = record?.missing ? 'missing' : record?.unreadable || !HEALTH_STATES.has(record?.health) ? 'unreadable' : 'record';
       runtimeHealth[runtime] = { source, health: source === 'record' ? record.health : null };
     }

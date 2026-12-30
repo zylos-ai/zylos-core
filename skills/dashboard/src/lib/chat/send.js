@@ -23,11 +23,14 @@ const launchFailure = (code, statusCode, reason, launchConfig) =>
 async function normalizeLaunchConfig(value) {
   const invalid = reason => launchFailure('launch_config_invalid', 400, reason);
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !['runtime', 'model', 'effort'].includes(key)) ||
-      typeof value.runtime !== 'string' || !value.runtime.trim()) throw invalid('INVALID_ARGS');
+      Object.keys(value).some(key => !['runtime', 'model', 'effort', 'credential'].includes(key)) ||
+      typeof value.runtime !== 'string' || !value.runtime.trim() ||
+      (Object.hasOwn(value, 'credential') && (typeof value.credential !== 'string' || !value.credential.trim()))) throw invalid('INVALID_ARGS');
   const { runtime, effort } = value;
+  // Whether the credential exists and belongs to this engine is Core's decision when the session is prepared.
+  const credential = Object.hasOwn(value, 'credential') ? { credential: value.credential } : {};
   let { model } = value;
-  if (!Object.hasOwn(value, 'model') && !Object.hasOwn(value, 'effort')) return { runtime };
+  if (!Object.hasOwn(value, 'model') && !Object.hasOwn(value, 'effort')) return { runtime, ...credential };
   if (!Object.hasOwn(value, 'model') || typeof effort !== 'string' || !effort.trim()) throw invalid('MODEL_PAIR_REQUIRED');
   if (model && typeof model === 'object' && !Array.isArray(model)) {
     const adapter = await getDashboardRuntime(runtime).catch(error => { throw invalid(error.code ?? 'MODEL_CONFIG_INVALID'); });
@@ -37,7 +40,7 @@ async function normalizeLaunchConfig(value) {
     catch { throw invalid('MODEL_CONFIG_INVALID'); }
   }
   if (typeof model !== 'string' || !model.trim()) throw invalid('MODEL_PAIR_REQUIRED');
-  return { runtime, model, effort };
+  return { runtime, model, effort, ...credential };
 }
 
 /** Shared receive facts; notification hints never establish delivery to an agent. */

@@ -2623,6 +2623,16 @@ function settingsWiring() {
       status: (text, kind) => fleetManageStatus(text, kind, '#api-key-list'), busy: setApiKeyBusy, errorText: fleetManageError,
     },
     writable: () => !remoteIsReadOnly(), onGroup: openWorkbenchGroup,
+    // A refusal is an answer the card shows; only a lost reply rejects.
+    credentialRequest: async (method, path, body) => {
+      try {
+        return { ok: true, data: await requestAgentJson(path, body === undefined ? { method }
+          : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) };
+      } catch (error) {
+        if (error?.result && typeof error.result === 'object' && error.result.error) return { ok: false, data: error.result };
+        throw error;
+      }
+    },
     operation: runtimeOperation, onInstance: current => applySse('instance', current),
     engineVersion: (root, runtime) => renderEngineVersion(root, state.dashboardState?.versions, {
       runtime, actions: engineActions, feedbackRuntime: upgradeRuntime,

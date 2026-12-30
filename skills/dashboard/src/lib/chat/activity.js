@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { END_TYPES, MAIN_ACTION_TYPES, STOP_HOOK_LAG_MS, inputAfterStop } from '../workbench/working.js';
+import { sessionHealth } from '../workbench/session-credential.js';
 import { commentaryTurnBoundaries, RESTART_EXIT_MS, resolveCommentary, runRestartEffect,
   toolEventTypes, transcriptTools } from '../../../public/js/wb/timeline-rows.js';
 import { loadCoreModule } from '../core-modules.js';
@@ -239,7 +240,7 @@ export function interleave(steps, marks) {
 /**
  * The `working(group)` reader for ChatActivity from the workbench snapshot (`getSnapshot`, `hotTtlMs`): the group's row,
  * the Origin row for the Origin group, so the conversation page and its header read the same thing. The header's
- * fields (`presence`, `wait`, `health`, the session's runtime health) are known only when the snapshot read the group
+ * fields (`presence`, `wait`, `health`, the session's credential health) are known only when the snapshot read the group
  * list and the session status; `readAt` is when it read the status, to tell a newer reading from an older one.
  */
 export function snapshotWorking(workbench, { origin }) {
@@ -250,7 +251,7 @@ export function snapshotWorking(workbench, { origin }) {
     const trusted = snapshot.listKnown === true && snapshot.sources?.status?.ok === true;
     return { working: row.working ?? null, presence: row.presence ?? null, ttlMs: workbench.hotTtlMs(),
       header: trusted ? { readAt: snapshot.sources.status.readAt, presence: row.presence ?? null, wait: row.wait ?? null,
-        health: snapshot.instance?.runtimeHealth?.[row.target?.runtime]?.health ?? null } : null };
+        health: sessionHealth(row, snapshot) } : null };
   };
 }
 

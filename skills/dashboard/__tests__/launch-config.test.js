@@ -34,3 +34,14 @@ test('a stored first send keeps only a valid configuration', () => {
   assert.equal(validComposeDraft(draft({ ...base, launchConfig: { runtime: 'codex' } })), true);
   assert.equal(validComposeDraft(draft({ ...base, launchConfig: { runtime: 'codex', model: 'gpt-5' } })), false);
 });
+
+// A new conversation's credential belongs to its engine.
+const CRED = 'abcdefghijkl';
+test('either launch shape can carry a credential id, and only a non-empty one', () => {
+  for (const value of [{ runtime: 'codex', credential: CRED }, { runtime: 'codex', model: 'gpt-5', effort: 'low', credential: CRED },
+    { runtime: 'claude', credential: 'builtin' }]) assert.equal(validLaunchConfig(value), true, JSON.stringify(value));
+  for (const value of [{ runtime: 'codex', credential: '' }, { runtime: 'codex', credential: null }, { runtime: 'codex', credential: 3 },
+    { runtime: 'codex', model: 'gpt-5', credential: CRED }, { credential: CRED }]) {
+    assert.equal(validLaunchConfig(value), false, JSON.stringify(value));
+  }
+});

@@ -6,7 +6,7 @@ import test from 'node:test';
 import { openReadStore } from '../cli/lib/c4-read-store.js';
 import { createConfigHandler, parseConfigArgs } from '../skills/comm-bridge/scripts/c4-config-handler.js';
 import { fixture as c4Fixture } from '../skills/comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
-import { createGroupConfig } from '../skills/dashboard/src/lib/workbench/group-config.js';
+import { createGroupConfig, projectCredentialConfig } from '../skills/dashboard/src/lib/workbench/group-config.js';
 import { createGroupSnapshot } from '../skills/dashboard/src/lib/workbench/group-snapshot.js';
 import { createGroupsApi } from '../skills/dashboard/src/lib/workbench/groups-api.js';
 
@@ -51,6 +51,11 @@ test('group detail reuses Core config reads and its captured running state after
   const commands = [];
   const groupConfig = createGroupConfig({ zylosDir: root, loadCoreModule: async name =>
     name === 'config.js' ? { readSessionMode: () => ({ mode: 'multi' }) } : { openReadStore },
+  // Core's list always has the engine's built-in login; a saved credential of another engine must not be offered.
+  loadCredentials: async () => ({ listCredentials: async ({ runtime }) => ({ ok: true, data: [
+    { id: 'builtin', runtime, name: 'Built-in', kind: 'builtin', builtin: true },
+    { id: 'otherengine1', runtime: runtime === 'claude' ? 'codex' : 'claude', name: 'Other', kind: 'api-key', builtin: false },
+  ] }) }),
   execute: async (command, args) => {
     commands.push([command, ...args]);
     const { request } = parseConfigArgs(args[1], args.slice(2));
@@ -59,9 +64,14 @@ test('group detail reuses Core config reads and its captured running state after
   const api = createGroupsApi({ workbench, groupConfig });
   const read = key => api.detail(key, new URLSearchParams('include=config'));
   const compare = async key => {
-    const { config, launchConfig } = await read(key);
+    const { config: { credential, credentialError, ...config }, launchConfig } = await read(key);
     const runtime = await handle('runtime', { action: 'get', sessionGroup: key });
     const model = await handle('model', { action: 'get', sessionGroup: key, runtime: runtime.data.resolved.runtime });
+    const core = await handle('credential', { action: 'get', sessionGroup: key, runtime: runtime.data.resolved.runtime });
+    // The detail shows Core's credential read for the resolved engine, offering only that engine's credentials.
+    assert.equal(credentialError, undefined);
+    assert.deepEqual(credential, projectCredentialConfig(core.data, [{ id: 'builtin', name: 'Built-in', kind: 'builtin' }]));
+    assert.deepEqual([credential.configured, credential.resolved], [null, { id: 'builtin', source: 'builtin' }]);
     assert.deepEqual(config, { runtime, model, modelOverrides: store.listOverridesForGroups([key]).model
       .map(({ runtime, model, effort }) => ({ runtime, model, effort })) });
     if (key === engine) {

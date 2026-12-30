@@ -1191,12 +1191,10 @@ export function createConversationState({
         if (!stillCurrent()) return;
         const origin = sessionGroup === 'origin';
         const group = data;
-        const instance = await request('/api/instance', { signal: record.controller.signal });
-        if (!stillCurrent()) return;
         const trusted = (group?.sessionGroup ?? group?.id) === sessionGroup && group?.state && ['running', 'not_running'].includes(group.presence) && Number.isFinite(instantMs(data.readAt));
         current.groupProcessing = trusted && origin && group?.processing === 'scheduled_task' ? 'scheduled_task' : null;
         applyGroupReading(current, trusted ? { readAt: instantMs(data.readAt), presence: group?.presence ?? null,
-          wait: group?.wait ?? null, health: instance?.runtimeHealth?.[group?.target?.runtime]?.health ?? null,
+          wait: group?.wait ?? null, health: group?.health ?? null,
           working: group?.working ?? null } : null);
       } catch {
         if (!stillCurrent()) return;
@@ -1222,7 +1220,7 @@ export function createConversationState({
     })();
   }
   /**
-   * The header's reading of the group (whether its session runs, why it waits, its runtime's health and whether it
+   * The header's reading of the group (whether its session runs, why it waits, its own credential's health and whether it
    * works), from the group list or from an activity read, which carries the same snapshot's reading for this group.
    * An older reading than the one shown is ignored; an untrusted one (null) clears it.
    */

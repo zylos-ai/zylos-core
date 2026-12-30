@@ -1,7 +1,9 @@
 import { renderModelRole } from './group-model-role.js';
 import { SUPPORTED_RUNTIMES, runtimesWith } from '../../runtime-descriptors.js';
 import { groupDetailPath } from './group-data.js';
+import { CREDENTIAL_ID } from './dashboard-routes.js';
 import { element, icon, runtimeName } from './plain-text.js';
+import { credentialName } from './draft-launch-config.js';
 import { catalogMessage, effortAfterModelChange, mismatchText, modelEfforts, NO_MODEL_EFFORT, visibleEffort } from '../runtime-ui.js';
 
 export function responseError(value, fallback = 'request_failed') {
@@ -47,6 +49,10 @@ function restartText(restart, t) {
 }
 
 export function validConfigChange(change) {
+  if (change?.kind === 'credential') {
+    return SUPPORTED_RUNTIMES.includes(change.runtime) &&
+      (change.credentialId === null || (typeof change.credentialId === 'string' && CREDENTIAL_ID.test(change.credentialId)));
+  }
   return change?.kind === 'runtime' ? ['inherit', ...SUPPORTED_RUNTIMES].includes(change.value)
     : change?.kind === 'model' && runtimesWith('modelOverride').includes(change.runtime) &&
       (change.reset === true || ((typeof change.model === 'string' && change.model.trim() !== '' ||
@@ -112,6 +118,26 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
       : { id, available: null, catalog_error: { code: 'command_failed' } };
     publish();
   }
+  // The instance credential list names each engine's credentials and its default; read once per editor opening.
+  // A failed read (a key without instance.read, for one) leaves the row to the detail's own options. Each read has
+  // its own ticket, and closing the editor drops it, so a reply from an earlier opening is never taken for this one.
+  let credentialsRequest = null;
+  async function loadCredentials() {
+    if (state.credentials !== undefined) return state.credentials;
+    const ticket = {};
+    credentialsRequest = ticket;
+    state.credentials = null;
+    let list = null;
+    try {
+      const value = await request('/api/instance/credentials');
+      list = Array.isArray(value?.items) ? value.items : null;
+    } catch { list = null; }
+    if (!active() || credentialsRequest !== ticket) return state.credentials;
+    credentialsRequest = null;
+    state.credentials = list;
+    if (list) publish();
+    return list;
+  }
   async function loadCustom(runtime) {
     const pending = { runtime };
     state.custom = pending;
@@ -149,10 +175,14 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
     }
   }
   return {
-    key, state, load, loadMeta, loadThreshold, loadCustom, checkModel, redraw: publish,
+    key, state, load, loadMeta, loadThreshold, loadCustom, loadCredentials, checkModel, redraw: publish,
     closeCustom() { state.custom = null; },
-    // Closing the editor also forgets the saved-model check and the catalog; field edits only close the custom roles.
-    closeEditor() { state.custom = null; state.modelCheck = null; state.meta = {}; thresholdRequests = new Set(); },
+    // Closing the editor also forgets the saved-model check, the catalog and the credential list; field edits only
+    // close the custom roles.
+    closeEditor() {
+      state.custom = null; state.modelCheck = null; state.meta = {}; state.credentials = undefined; credentialsRequest = null;
+      thresholdRequests = new Set();
+    },
     async save(changes, { confirm } = {}) {
       if (!active() || confirming || state.busy || !changes.length) return;
       if (!changes.every(validConfigChange)) {
@@ -186,7 +216,7 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
             result = error.body ?? { unknown: true };
           }
           if (!active()) return;
-          const setting = t(change.kind === 'runtime' ? 'wb.term.runtime' : 'wb.config.model');
+          const setting = t(change.kind === 'runtime' ? 'wb.term.runtime' : change.kind === 'credential' ? 'wb.cred.setting' : 'wb.config.model');
           const unknown = result?.unknown === true || typeof result?.ok !== 'boolean';
           if (unknown) {
             // Check the saved settings once after a lost reply, with no second write.
@@ -211,7 +241,7 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
           last = { data, kind: change.kind };
           rememberWrite(state, change, result);
           needsRefresh = true;
-          state.result = t(change.kind === 'model' ? 'wb.config.modelSaved'
+          state.result = t(change.kind === 'model' ? 'wb.config.modelSaved' : change.kind === 'credential' ? 'wb.cred.saved'
             : change.value === 'inherit' ? 'wb.config.followGlobalSaved' : 'wb.config.runtimeSaved');
           // If the effective engine changed elsewhere, Core may report a
           // restart on the first write. Leave the remaining draft for review.
@@ -222,7 +252,8 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
         const followsGlobal = changes.some(change => change.kind === 'runtime' && change.value === 'inherit');
         const saved = t(followsGlobal ? 'wb.config.followGlobalSaved' : 'wb.config.saved');
         state.result = saved;
-        if (!state.restartResult) summary = last;
+        // The running-state summary describes engine and model reads; a credential reply has no such fields.
+        if (!state.restartResult && last?.kind !== 'credential') summary = last;
       } finally {
         if (needsRefresh && active()) {
           state.modelCheck = null;
@@ -237,6 +268,15 @@ export function createGroupConfig({ key, request, onChange = () => {}, t = key =
 
 // Keep each successful write as the editor's baseline, including when the next write fails.
 function rememberWrite(state, change, result) {
+  if (change.kind === 'credential') {
+    // The detail read after the save brings the resolved and running credential.
+    const configured = result.data?.desired?.credential;
+    if (state.value?.credential) {
+      state.value = { ...state.value, credential: { ...state.value.credential,
+        configured: configured === undefined ? change.credentialId : configured } };
+    }
+    return;
+  }
   const desired = result.data?.desired ?? (change.kind === 'runtime'
     ? (change.value === 'inherit' ? { mode: 'inherit' } : { mode: 'override', runtime: change.value })
     : { runtime: change.runtime, mode: change.reset ? 'default' : 'override', model: change.model, effort: change.effort });
@@ -451,7 +491,74 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     !selections[index] || models.some(({ variants }) => variants.some(({ id }) => id === selections[index])));
   const customChanged = () => validSelections() && (!baselineSelections || selections.some((id, index) => id !== (baselineSelections[index] ?? '')));
 
+  // Engine credential. The saved choice is known for the engine the detail read (a new conversation: its
+  // own selection, none for another engine); for another engine of a started group it is saved after the engine.
+  const credentialData = state.value?.credential ?? null;
+  const credentialList = Array.isArray(state.credentials) ? state.credentials : null;
+  if (ready && controller.loadCredentials) void controller.loadCredentials();
+  const draftEditor = controller.key == null;
+  const credentialKnown = target === resolved ? Boolean(credentialData) : draftEditor;
+  // A new conversation that follows the global defaults sends no launch configuration, which carries no credential: it
+  // starts on the default credential, so that is what the row shows.
+  const credentialBaseline = target === resolved && !(draftEditor && followGlobal) ? (credentialData?.configured ?? null) : null;
+  const credentialOptions = credentialList ? credentialList.filter(item => item?.runtime === target)
+    : target === resolved ? (credentialData?.options ?? []) : [];
+  const nameOf = id => credentialName(id, credentialOptions, t);
+  // Without the instance list, the detail names the default only while the group follows it: its resolved credential
+  // is then the default ('default'), or the engine's own login when none is set ('builtin'). A group credential,
+  // including an explicit 'builtin', says nothing about the default.
+  const followsDefault = target === resolved && credentialData?.configured === null &&
+    ['default', 'builtin'].includes(credentialData?.resolved?.source);
+  const defaultId = credentialList ? (credentialOptions.find(item => item.isDefault)?.id ?? 'builtin')
+    : followsDefault ? credentialData.resolved.id : null;
+  // An engine with only its own login has nothing to choose.
+  const credentialChoosable = credentialOptions.some(item => item.id !== 'builtin') || Boolean(credentialBaseline && credentialBaseline !== 'builtin');
+  const credentialShown = credentialKnown && credentialChoosable;
+  const credentialLabel = t('wb.cred.setting');
+  const credentialChoices = [
+    { value: '', label: defaultId ? t('wb.cred.follow', { name: nameOf(defaultId) }) : t('wb.cred.followUnknown') },
+    ...(credentialOptions.some(item => item.id === 'builtin') ? [] : [{ value: 'builtin', label: t('wb.cred.builtin') }]),
+    ...credentialOptions.map(item => ({ value: item.id, label: nameOf(item.id) })),
+    // A saved credential that is no longer listed stays visible instead of reading as the default.
+    ...(credentialBaseline && !credentialOptions.some(item => item.id === credentialBaseline) && credentialBaseline !== 'builtin'
+      ? [{ value: credentialBaseline, label: t('wb.cred.missing') }] : []),
+  ];
+  const credentialValue = state.draft.credentialRuntime === target ? state.draft.credential : (credentialBaseline ?? '');
+  const credential = select(credentialLabel, credentialChoices, credentialValue);
+  credential.disabled = locked;
+  credential.addEventListener('change', () => {
+    // A new conversation's credential travels in its launch configuration, which names the engine: choosing one leaves
+    // the global defaults as choosing the engine alone does, and the model and effort keep following that engine.
+    if (draftEditor && followGlobal && credential.value) {
+      controller.closeCustom();
+      state.draft = { followGlobal: false, runtime: target, credentialRuntime: target, credential: credential.value };
+      controller.redraw();
+      return;
+    }
+    Object.assign(state.draft, { credentialRuntime: target, credential: credential.value });
+    syncSave();
+  });
+  const credentialEdit = () => credentialShown && credential.value !== (credentialBaseline ?? '')
+    ? { kind: 'credential', runtime: target, credentialId: credential.value || null } : null;
+  const credentialNotes = [];
+  if (target === resolved && state.value?.credentialError) credentialNotes.push(['wb.cred.readFailed', 'wb-note wb-txt-warn']);
+  else if (!credentialKnown && credentialOptions.some(item => item.id !== 'builtin')) credentialNotes.push(['wb.cred.saveEngineFirst', 'wb-note']);
+  if (credentialShown && target === resolved && !draftEditor && credentialData.running !== null) {
+    if (credentialData.running === 'unknown') credentialNotes.push(['wb.cred.runningUnknown', 'wb-note']);
+    else if (credentialData.resolved && credentialData.running !== credentialData.resolved.id) {
+      credentialNotes.push([t('wb.cred.runningDiffers', { running: nameOf(credentialData.running), next: nameOf(credentialData.resolved.id) }), 'wb-note', true]);
+    }
+  }
+
+  // Only a new conversation sends an engine and a credential together, as one launch configuration; a started group
+  // saves them one at a time (splitSave below).
   const changes = () => {
+    const edits = engineChanges();
+    const edit = credentialEdit();
+    if (!edit) return edits;
+    return target !== resolved ? [edit, ...edits] : [...edits, edit];
+  };
+  const engineChanges = () => {
     if (followGlobal) {
       return savedFollowGlobal ? [] : [{ kind: 'runtime', value: 'inherit' }];
     }
@@ -490,10 +597,21 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   };
   const save = element(document, 'button', t(saveLabel), 'wb-btn wb-btn-primary wb-btn-sm');
   save.type = 'button';
+  // Core writes one setting at a time, and each write that changes what a running group runs restarts it. An engine or
+  // model change and a credential change for the engine the group runs are therefore saved one at a time: saved
+  // together, the first restart would stop the loop with the credential unsaved.
+  const splitSave = () => !draftEditor && target === resolved && Boolean(credentialEdit()) && engineChanges().length > 0;
+  const splitNote = element(document, 'p', t('wb.cred.saveSeparately'), 'wb-note wb-txt-warn');
   const syncSave = () => {
     const edits = changes();
-    save.disabled = locked || blocked || edits.length === 0 || !edits.every(validConfigChange);
+    const split = splitSave();
+    splitNote.hidden = !split;
+    save.disabled = locked || blocked || split || edits.length === 0 || !edits.every(validConfigChange);
   };
+  // The credential choice is its own setting: following the global engine or switching engines keeps it for its engine.
+  // A new conversation is the exception for following the defaults, which leaves it no engine to keep the credential for.
+  const credentialDraft = () => 'credentialRuntime' in state.draft
+    ? { credentialRuntime: state.draft.credentialRuntime, credential: state.draft.credential } : {};
   const rememberPair = () => {
     Object.assign(state.draft, { followGlobal, runtime: target, modelRuntime: target, model: modelId(), effort: effortValue() });
   };
@@ -505,7 +623,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   followCheckbox.addEventListener('change', () => {
     if (followCheckbox.checked) {
       controller.closeCustom();
-      state.draft = { followGlobal: true };
+      state.draft = { followGlobal: true, ...(draftEditor ? {} : credentialDraft()) };
       controller.redraw();
       return;
     }
@@ -515,7 +633,7 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
   });
   runtime.addEventListener('change', () => {
     controller.closeCustom();
-    state.draft = { followGlobal: false, runtime: runtime.value };
+    state.draft = { followGlobal: false, runtime: runtime.value, ...credentialDraft() };
     controller.redraw();
   });
   model.addEventListener(manualModel ? 'input' : 'change', () => {
@@ -659,6 +777,13 @@ export function renderGroupConfig(root, controller, { document = root.ownerDocum
     form.append(!supportsModelOverride
       ? element(document, 'p', t('wb.config.modelUnavailable', { runtime: runtimeName(target) }), 'wb-note') : threshold);
   }
+  if (credentialShown) {
+    const credentialRow = element(document, 'div', undefined, 'wb-cfg-controls wb-cfg-credential');
+    credentialRow.append(field(credentialLabel, credential));
+    form.append(credentialRow);
+  }
+  for (const [key, className, translated] of credentialNotes) form.append(element(document, 'p', translated ? key : t(key), className));
+  if (credentialShown) form.append(splitNote);
   form.append(actions);
   root.append(form);
   if (!writable) root.append(element(document, 'p', t('wb.readOnly'), 'wb-note'));

@@ -41,13 +41,22 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   put.run(4, 'telegram:a', 'in', 'telegram', '2026-10-01 12:00:00', 'private ordinary body');
   let clock = 1800000000000;
   let engine, auth, reader, server, view = 'multi', cachedSnapshot = null;
-  const router = routerFixture(t);
+  // Core checks a start's credential against its store; this fixture has one credential per runtime and no files.
+  const credentialRuntimes = { abcdefghijkl: 'claude', mnopqrstuvwx: 'codex' };
+  const router = routerFixture(t, { storeDependencies: {
+    readCredentialMeta: id => {
+      if (!Object.hasOwn(credentialRuntimes, id)) throw Object.assign(new Error('Credential not found'), { code: 'CREDENTIAL_NOT_FOUND' });
+      return { id, runtime: credentialRuntimes[id] };
+    },
+    checkCredentialOverride: () => {},
+  } });
   const startStore = router.db;
   const lifecycle = new SupervisorLifecycle({ db: startStore,
     observeGroup: async group => router.scene.get(group) ?? { present: false } }, { now: router.now });
-  const calls = [], restarts = [], starts = [], stops = [];
+  const calls = [], restarts = [], starts = [], stops = [], startArgs = [];
   let controlFailure = null;
   let coreMode = 'multi';
+  let credentialReply = null;
   const previous = process.env.ZYLOS_DIR;
   t.after(async () => {
     if (previous === undefined) delete process.env.ZYLOS_DIR; else process.env.ZYLOS_DIR = previous;
@@ -75,6 +84,11 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   ];
   const execute = (file, args) => {
     calls.push({ file, args });
+    if (file === 'zylos' && args[0] === 'group' && args[1] === 'credential' && credentialReply) {
+      const reply = credentialReply(args);
+      if (reply instanceof Error) throw reply;
+      return { stdout: JSON.stringify(reply) };
+    }
     if (file === 'zylos' && args[0] === 'group') {
       return { stdout: JSON.stringify({ ok: true, data: { resolved: { runtime: 'claude' }, marker: 'configuration-handler' } }) };
     }
@@ -119,13 +133,18 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     resolveCoreDirectory: () => `${root}/no-core`,
     loadCoreModule: async name => {
       if (name === 'zone1970.js') return { readZone1970Table: () => null };
-      if (['event-log.js', 'public-address.js', 'sandbox/profile.js', 'upgrade-block.js', 'runtime-credential.js'].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
+      if (['event-log.js', 'public-address.js', 'sandbox/profile.js', 'upgrade-block.js', 'runtime-credential.js', 'credentials/resolve.js'].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
       if ([
         'runtime/descriptors.js', 'runtime/index.js', 'runtime/contract.js',
         'runtime/agy/models.js', 'runtime/agy/model-catalog.js', 'runtime/agy/orchestrator.js',
         'runtime/agy/usage.js', 'runtime/agy/transcript-steps.js',
       ].includes(name)) return import(new URL(`../../../cli/lib/${name}`, import.meta.url));
-      if (['model-rotation-thresholds.js', 'session-usage-reader.js', 'session-hot-ttl.js', 'config-store.js', 'config-lock.js', 'private-file.js', 'pm2.js', 'session-nudge.js', 'session-group-paths.js', 'dream-settings.js', 'model-catalog.js', 'group-start.js', 'group-stop.js'].includes(name)) return import(new URL('../../../cli/lib/' + name, import.meta.url));
+      if (name === 'group-start.js') {
+        // Core's own start entry point, recording what the Dashboard hands it.
+        const core = await import(new URL('../../../cli/lib/group-start.js', import.meta.url));
+        return { ...core, submitGroupStart: (body, options) => { startArgs.push(body); return core.submitGroupStart(body, options); } };
+      }
+      if (['model-rotation-thresholds.js', 'session-usage-reader.js', 'session-hot-ttl.js', 'config-store.js', 'config-lock.js', 'private-file.js', 'pm2.js', 'session-nudge.js', 'session-group-paths.js', 'dream-settings.js', 'model-catalog.js', 'group-stop.js'].includes(name)) return import(new URL('../../../cli/lib/' + name, import.meta.url));
       if (name === 'cgroup-cpu.js') return import('../../../cli/lib/cgroup-cpu.js');
       if (name === 'config.js') return { ZYLOS_DIR: root, readSessionMode: () => ({ mode: coreMode }) };
       if (name === 'am-sock-client.js') return {
@@ -163,7 +182,7 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const tokens = {};
-  for (const [index, scope] of ['read', 'admin'].entries()) {
+  for (const [index, scope] of ['read', 'admin', 'groups.control', 'groups.settings', 'groups.read'].entries()) {
     const token = `zylos_st_${String(index + 1).repeat(64)}`;
     const key = engine.store.insertApiKey({ name: `fixture-${scope}`, keyHash: hashApiKey(`zylos_ak_${String(index + 3).repeat(64)}`), scope });
     engine.store.insertApiSession({ apiKeyId: Number(key.lastInsertRowid), tokenHash: crypto.createHash('sha256').update(token).digest('hex'), createdAt: clock, scope, expiresAt: clock + 60000 });
@@ -220,6 +239,90 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.equal(calls.length, before);
     assert.equal(restarts.length, restartBefore);
     assert.equal(starts.length, 0);
+  });
+
+  // A credential change goes to the Core CLI with only the id, asks for confirmation first, and answers with
+  // known fields and fixed wording.
+  await t.test('a credential change is confirmed before it is submitted, once, with the id only', async () => {
+    const SENTINEL = 'CLI-TEXT-SENTINEL-6b0d';
+    const route = '/api/groups/telegram%3Aa/config';
+    const credentialCalls = () => calls.filter(({ file, args }) => file === 'zylos' && args[1] === 'credential').map(({ args }) => args);
+    const base = ['group', 'credential', 'set', '--group', 'telegram:a', '--runtime', 'claude', '--credential', 'abcdefghijkl', '--json'];
+    credentialReply = args => args.includes('--yes')
+      // Core's reply: the credential the group now names, what it resolves to, the running one and the restart.
+      ? { ok: true, data: { configured: 'abcdefghijkl', resolved: { id: 'abcdefghijkl', source: 'group' }, changed: true,
+        running: 'abcdefghijkl', restart: { status: 'accepted', reason: SENTINEL }, path: SENTINEL } }
+      : { ok: false, error: { code: 'CONFIRMATION_REQUIRED', message: `This change will interrupt ${SENTINEL}`, persisted: [] } };
+    try {
+      const unconfirmed = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl' });
+      assert.equal(unconfirmed.status, 409);
+      // The wording is the Dashboard's own, never the CLI's (the module would be loaded before this file's mocks).
+      const refusal = await unconfirmed.json();
+      assert.deepEqual([refusal.ok, Object.keys(refusal.error).sort(), refusal.error.code], [false, ['code', 'message'], 'CONFIRMATION_REQUIRED']);
+      assert.equal(refusal.error.message.includes(SENTINEL), false);
+      assert.deepEqual(credentialCalls(), [base]);
+
+      const confirmed = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl', confirmed: true });
+      assert.equal(confirmed.status, 200);
+      assert.deepEqual(await confirmed.json(), { ok: true,
+        data: { sessionGroup: 'telegram:a', desired: { credential: 'abcdefghijkl' }, restart: { status: 'accepted' } } });
+      assert.deepEqual(credentialCalls(), [base, [...base, '--yes']]);
+
+      credentialReply = () => ({ ok: true, data: { configured: null, resolved: { id: 'builtin', source: 'builtin' }, changed: true, running: null } });
+      const reset = await request(route, 'admin', { kind: 'credential', runtime: 'codex', credentialId: null });
+      assert.deepEqual([reset.status, await reset.json()], [200, { ok: true, data: { sessionGroup: 'telegram:a', desired: { credential: null } } }]);
+      assert.deepEqual(credentialCalls().at(-1), ['group', 'credential', 'reset', '--group', 'telegram:a', '--runtime', 'codex', '--json']);
+
+      // The least permissions: a groups.settings key saves a credential, a groups.read key reads the detail that names
+      // it and cannot change it.
+      const saved = credentialCalls().length;
+      assert.equal((await request(route, 'groups.settings', { kind: 'credential', runtime: 'codex', credentialId: null })).status, 200);
+      assert.equal(credentialCalls().length, saved + 1);
+      const refusedRead = await request(route, 'groups.read', { kind: 'credential', runtime: 'codex', credentialId: null });
+      assert.equal(refusedRead.status, 403);
+      await refusedRead.arrayBuffer();
+      assert.equal(credentialCalls().length, saved + 1);
+      // A groups.read key reads the detail with its configuration; what config.credential holds is checked in
+      // group-config-credential.test.js, since this server reads no Core configuration store.
+      const detail = await request('/api/groups/origin?include=config', 'groups.read');
+      assert.equal(detail.status, 200);
+      await detail.arrayBuffer();
+
+      const before = credentialCalls().length;
+      for (const change of [{ kind: 'credential', runtime: 'claude', credentialId: '../x' },
+        { kind: 'credential', credentialId: 'abcdefghijkl' }, { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl', confirmed: 'yes' }]) {
+        const refused = await request(route, 'admin', change);
+        assert.equal((await refused.json()).error.code, 'INVALID_ARGUMENT', JSON.stringify(change));
+      }
+      assert.equal(credentialCalls().length, before);
+
+      // A CLI failure or crash shows only a known code with fixed wording.
+      for (const [reply, code] of [
+        [{ ok: false, error: { code: `ODD_${SENTINEL}`, message: SENTINEL } }, 'CREDENTIAL_ERROR'],
+        [{ ok: false, error: { code: 'CREDENTIAL_NOT_FOUND', message: SENTINEL } }, 'CREDENTIAL_NOT_FOUND'],
+        [Object.assign(new Error(SENTINEL), { stdout: '' }), 'RESULT_UNKNOWN'],
+      ]) {
+        credentialReply = () => reply;
+        const response = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl', confirmed: true });
+        const text = await response.text();
+        assert.equal(JSON.parse(text).error.code, code);
+        assert.equal(text.includes(SENTINEL), false);
+      }
+      // A group that was starting or changed, and a save an upgrade kept from restarting, keep what the page shows.
+      for (const [reply, extra] of [
+        [{ code: 'SESSION_STARTING', reason: 'scope_changed', sessionGroup: 'telegram:a', stateUnverified: true },
+          { reason: 'scope_changed', sessionGroup: 'telegram:a', stateUnverified: true }],
+        [{ code: 'UPGRADE_IN_PROGRESS', persisted: ['credential'] }, { persisted: ['credential'] }],
+      ]) {
+        credentialReply = () => ({ ok: false, error: { ...reply, message: SENTINEL } });
+        const response = await request(route, 'admin', { kind: 'credential', runtime: 'claude', credentialId: 'abcdefghijkl', confirmed: true });
+        const { error } = await response.json();
+        assert.deepEqual({ ...error, message: undefined }, { code: reply.code, message: undefined, ...extra });
+        assert.equal(error.message.includes(SENTINEL), false);
+      }
+    } finally {
+      credentialReply = null;
+    }
   });
 
   await t.test('group stop submits its options and returns the accepted run', async () => {
@@ -296,6 +399,28 @@ test('group detail HTTP dispatch enforces local scopes and preserves group bound
     assert.equal(result.runId, 'replacement');
     assert.equal(result.evictExempt, true);
     assert.equal(startStore.listSlotOccupancy().find(row => row.sessionGroup === group)?.evictExempt, true);
+  });
+
+  // A start may name a credential with the group control permission alone. The Dashboard hands it to Core's start
+  // entry point (Core's start request carries it once Core reads it) and answers with the known result fields.
+  await t.test('a start naming a credential needs only group control and reaches Core with it', async () => {
+    const route = '/api/groups/dashboard%3Acred/actions/start';
+    const before = [starts.length, startArgs.length];
+    for (const [scope, body, status] of [['read', { credential: 'abcdefghijkl' }, 403], ['groups.control', { credential: 7 }, 400],
+      ['groups.control', { credential: ' ' }, 400]]) {
+      const refused = await request(route, scope, body);
+      assert.equal(refused.status, status, `${scope} ${JSON.stringify(body)}`);
+      await refused.arrayBuffer();
+    }
+    assert.deepEqual([starts.length, startArgs.length], before);
+    const response = await request(route, 'groups.control', { credential: 'abcdefghijkl' });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.deepEqual(startArgs.slice(before[1]), [{ credential: 'abcdefghijkl', sessionGroup: 'dashboard:cred' }]);
+    assert.equal(starts.length, before[0] + 1);
+    // The pool may be full by now: either way the supervisor's own result comes back.
+    assert.ok(['accepted', 'no_capacity'].includes(result.result), result.result);
+    assert.deepEqual({ ...result, requestId: typeof result.requestId }, { ok: true, submission: 'accepted', result: result.result, requestId: 'string' });
   });
 
   // Run when the automatic dreaming switch's instance field or defaults route changes, or how the backlog card reads it.

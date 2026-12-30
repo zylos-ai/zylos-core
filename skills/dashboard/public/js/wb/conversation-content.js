@@ -8,7 +8,15 @@ import { applyChatView } from './chat-view.js';
 import { conversationChartResource } from './conversation-charts.js';
 import cjkFriendly from '../markdown-it-cjk-friendly/index.js';
 import { addCodeCopy, endLinksAtCjkPunctuation } from '../markdown-config.js';
-export function conversationErrorKey(code) {
+// Core's own reasons for refusing a new conversation's credential, which the user can act on.
+const LAUNCH_CREDENTIAL_REASONS = {
+  CREDENTIAL_NOT_FOUND: 'chat.error.credentialNotFound',
+  CREDENTIAL_RUNTIME_MISMATCH: 'chat.error.credentialMismatch',
+  CREDENTIAL_OVERRIDDEN: 'chat.error.credentialOverridden',
+  CREDENTIAL_UNAVAILABLE: 'chat.error.credentialUnavailable',
+};
+
+export function conversationErrorKey(code, reason = null) {
   if (['chat_auth_required', 'chat_conversation_forbidden', 'insufficient_scope'].includes(code)) {
     return 'chat.error.forbidden';
   }
@@ -31,7 +39,7 @@ export function conversationErrorKey(code) {
     return 'chat.error.invalidQuote';
   }
   if (code === 'launch_config_invalid') {
-    return 'chat.error.launchConfigInvalid';
+    return Object.hasOwn(LAUNCH_CREDENTIAL_REASONS, reason) ? LAUNCH_CREDENTIAL_REASONS[reason] : 'chat.error.launchConfigInvalid';
   }
   if (code === 'launch_target_unavailable') {
     return 'chat.error.launchTargetUnavailable';

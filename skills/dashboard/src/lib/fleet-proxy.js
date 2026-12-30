@@ -1,4 +1,5 @@
 import { isCustomScope } from './api-key-scope.js';
+import { CREDENTIAL_ROUTES, normalizePath } from '../../public/js/wb/dashboard-routes.js';
 import { isSandboxPath } from './sandbox/routes.js';
 import { isConversationApiPath, isRetiredConversationApiPath } from './api-routes.js';
 import { isPairingRequestPath } from './device-pairing.js';
@@ -95,8 +96,17 @@ function isComponentEndpoint(suffix) {
   return suffix === '/api/skills' || suffix === '/api/components' || suffix.startsWith('/api/components/');
 }
 
+// Credential writes match the path the local handler matches: repeated slashes merged (normalizePath), so the same
+// request is accepted or refused alike through the fleet and on the machine itself.
+function isAllowedCredentialWrite(method, suffix) {
+  const pathname = normalizePath(suffix);
+  return method === 'POST' && (CREDENTIAL_ROUTES.list.test(pathname) || CREDENTIAL_ROUTES.logins.test(pathname) || CREDENTIAL_ROUTES.code.test(pathname)) ||
+    method === 'PUT' && (CREDENTIAL_ROUTES.defaults.test(pathname) || CREDENTIAL_ROUTES.item.test(pathname)) ||
+    method === 'DELETE' && (CREDENTIAL_ROUTES.item.test(pathname) || CREDENTIAL_ROUTES.login.test(pathname));
+}
+
 function isAllowedProxyWrite(method, suffix) {
-  return method === 'POST' && (suffix === SESSION_HOST_PATH || suffix === '/api/keys' ||
+  return isAllowedCredentialWrite(method, suffix) || method === 'POST' && (suffix === SESSION_HOST_PATH || suffix === '/api/keys' ||
       suffix === '/api/keys/purge-revoked' || API_KEY_ROTATE.test(suffix)) ||
     ['PATCH', 'DELETE'].includes(method) && API_KEY_ITEM.test(suffix) ||
     method === 'POST' && suffix === '/api/groups/naming-prompt' ||
