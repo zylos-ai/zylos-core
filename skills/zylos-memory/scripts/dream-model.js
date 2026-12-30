@@ -67,9 +67,9 @@ export async function createDreamModel(root, config, { loadCore = loadCoreModule
         },
       });
       if (typeof runtime.credentials?.accountIdentity === 'function') {
-        const { checkAccount } = await loadCoreModule('credentials/account.js');
+        const { checkAccount } = await loadCore('credentials/account.js');
         try {
-          await checkAccount(runtime, credential, { cwd, accountContext: prepared.accountContext, signal: signal });
+          await checkAccount(runtime, credential, { cwd, accountContext: prepared.accountContext, signal });
         } catch (error) {
           console.warn(error.code, error.reason, credential?.id);
           throw error;

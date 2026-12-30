@@ -127,6 +127,47 @@ test('Codex background execution uses the same explicit credential provider as l
   }
 });
 
+test('Codex subscription commands keep the file store and ChatGPT endpoint', async t => {
+  const { credentials } = await import('../codex/credentials.js');
+  const { buildArgs } = await import('../codex/launch.js');
+  const cwd = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'codex-login-args-'));
+  const executable = path.join(cwd, 'fake-cli');
+  fs.writeFileSync(executable, '#!' + process.execPath + '\nconsole.log("[]");\n', { mode: 0o700 });
+  t.after(() => {
+    for (const file of fs.readdirSync(cwd)) fs.unlinkSync(path.join(cwd, file));
+    fs.rmdirSync(cwd);
+  });
+  const credential = { kind: 'login', dir: cwd };
+  const env = { ...process.env, CODEX_BIN: executable, CODEX_HOME: cwd };
+  fs.writeFileSync(path.join(cwd, 'config.toml'), 'model_provider="other"\ncli_auth_credentials_store="keyring"\n');
+  const expected = [
+    'cli_auth_credentials_store="file"', 'model_provider="openai"',
+    'openai_base_url="https://chatgpt.com/backend-api/codex"',
+  ];
+  const launch = buildArgs({ mode: 'default' }, { credential, env });
+  const background = await dream.prepare({ instructions: '', input: '', cwd, env, model: 'test', credential });
+  assert.equal(credentials.launch(credential).env.CODEX_HOME, cwd);
+  for (const args of [launch, background.args]) {
+    assert.deepEqual(args.filter(arg => /^(cli_auth_credentials_store|model_provider|openai_base_url)=/.test(arg)), expected);
+    for (const value of expected) assert.equal(args[args.indexOf(value) - 1], '-c');
+  }
+  assert.ok(expected.every(value => background.args.indexOf(value) < background.args.indexOf('exec')));
+  const status = async (_command, args, options) => {
+    assert.deepEqual(args, ['-c', expected[0], 'login', 'status']);
+    assert.equal(options.env.CODEX_HOME, cwd);
+    return { stdout: 'Logged in using ChatGPT', stderr: '' };
+  };
+  assert.equal((await credentials.verify(credential, { env, execFile: status })).ok, true);
+  assert.equal(await infer.localSignIn({ executable, env, credential, execute: status }), 'signed_in');
+  const start = await credentials.login.start({ dir: cwd, env, spawn(command, args, options) {
+    assert.equal(command, executable);
+    assert.deepEqual(args, ['-c', expected[0], 'login', '--device-auth']);
+    assert.equal(options.env.CODEX_HOME, cwd);
+    return { link: Promise.resolve(options.parse('https://auth.openai.com/codex/device\nEnter this one-time code\nABCD-EFGHI\n')) };
+  } });
+  assert.equal(start.userCode, 'ABCD-EFGHI');
+});
+
 test('Codex cleans up failed link replacements and probes the saved address', async t => {
   const { credentials, ensureCredentialLinks } = await import('../codex/credentials.js');
   const home = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'codex-credential-address-'));
