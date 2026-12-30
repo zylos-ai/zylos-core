@@ -68,9 +68,10 @@ const httpsLink = value => typeof value === 'string' && value.startsWith('https:
  */
 export function runLogin(box, { document, t, request, engine, start, confirmRestart = async () => false, finish }) {
   let login = null, done = false, abandoned = false, timer = null, ticker = null, failedPolls = 0, submitted = false;
-  // `starting` while a start is in flight; `sending` while a code is on its way; `settleLate` ends the cancel of a start
-  // still in flight once that start has answered.
-  let starting = false, sending = false, settleLate = null;
+  // `starting` while a start is in flight; `settleLate` ends the cancel of a start still in flight once that start has
+  // answered. A code on its way is marked on its own sign-in (`login.sending`), so an older sign-in's late answer
+  // touches nothing of the current one.
+  let starting = false, settleLate = null;
 
   const panel = element(document, 'div', undefined, 'wb-cred-login');
   const message = element(document, 'p', '', 'wb-cred-login-msg');
@@ -227,7 +228,7 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
       }
       // Still waiting after a send whose answer was lost: the machine never took the code, so it can be entered again
       // while there is time left.
-      if (state === 'waiting' && current.needsCode && code.disabled && !sending && remainingText(current.expiresAt)) {
+      if (state === 'waiting' && current.needsCode && code.disabled && !current.sending && remainingText(current.expiresAt)) {
         code.disabled = false;
         syncSubmit();
       }
@@ -250,13 +251,15 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
     }
     const current = login;
     submit.disabled = true; code.disabled = true;
+    // The code is spent either way: the field is emptied as it is sent, and whether it was taken is the machine's state
+    // to tell.
+    code.value = '';
     let answer;
-    sending = true;
+    current.sending = true;
     try { answer = await request('POST', LOGINS + '/' + encodeURIComponent(current.loginId) + '/code', { code: value }); }
     catch { answer = undefined; }
-    finally { sending = false; }
-    // The code is spent either way: the field is emptied, and whether it was taken is the machine's state to tell.
-    code.value = '';
+    finally { current.sending = false; }
+    // An answer for a sign-in that is no longer shown changes nothing on the panel.
     if (done || login !== current) return;
     submitted = true;
     if (succeeded(answer)) {

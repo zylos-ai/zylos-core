@@ -105,6 +105,55 @@ test('a state read while a code is on its way leaves the field closed', async co
   p.api.detach();
 });
 
+test('a late answer to an earlier sign-in\'s code leaves the next sign-in\'s field alone', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const sends = [];
+  let id = 'k', state = 'waiting';
+  const p = panel({ answer: (method, path) => {
+    if (method === 'POST' && path === LOGINS) return started(id.repeat(32));
+    if (method === 'POST') { const answer = deferred(); sends.push(answer); return answer.promise; }
+    return ok({ state, needsCode: true });
+  } });
+  const advance = async ms => { context.mock.timers.tick(ms); await tick(); await tick(); };
+  await tick();
+  const code = p.code();
+  code.value = 'FIRST-CODE'; code.dispatch('input');
+  p.button('wb.cred.login.submit').dispatch('click');
+  await tick();
+  assert.equal(code.value, '', 'the code leaves the field as it is sent');
+  // The first sign-in ends while its send is still unanswered; the person starts again and types the next code.
+  state = 'expired';
+  await advance(2_000);
+  id = 'l'; state = 'waiting';
+  p.button('wb.cred.login.restart').dispatch('click');
+  await tick();
+  code.value = 'SECOND-CODE'; code.dispatch('input');
+  sends[0].resolve(ok());
+  await tick(); await tick();
+  assert.equal(code.value, 'SECOND-CODE');
+  assert.equal(code.disabled, false);
+  assert.equal(p.button('wb.cred.login.submit').disabled, false);
+  // Again, but the earlier answer arrives while the next code is on its way: the field must not look free.
+  p.button('wb.cred.login.submit').dispatch('click');
+  await tick();
+  state = 'expired';
+  await advance(2_000);
+  id = 'm'; state = 'waiting';
+  p.button('wb.cred.login.restart').dispatch('click');
+  await tick();
+  code.value = 'THIRD-CODE'; code.dispatch('input');
+  p.button('wb.cred.login.submit').dispatch('click');
+  await tick();
+  assert.equal(sends.length, 3);
+  sends[1].resolve(ok());
+  await tick(); await tick();
+  await advance(2_000);
+  assert.equal(code.disabled, true, 'the third code is still on its way');
+  sends[2].resolve(ok());
+  await tick();
+  p.api.detach();
+});
+
 test('closing reads the list only after the machine has handled the cancel, and says a refused cancel', async () => {
   const cancelled = deferred();
   const p = panel({ answer: method => method === 'DELETE' ? cancelled.promise : started('c'.repeat(32)) });
