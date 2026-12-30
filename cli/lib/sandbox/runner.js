@@ -274,9 +274,10 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
     record = admitted;
     admissionAttempted = true;
     try {
-      await gateway(root, 'register', id);
+      await gateway(root, 'register', id, { signal: stop.signal });
       verifyGatewaySockets(socketDir, staging);
     } catch (error) {
+      stop.signal.throwIfAborted();
       throw fail('SANDBOX_GATEWAY_UNAVAILABLE', error.message);
     }
 
