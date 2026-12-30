@@ -1,5 +1,5 @@
 import { validKey } from './display-names.js';
-import { sendJson } from '../http.js';
+import { logInternalError, sendJson } from '../http.js';
 import { listErrorBody } from '../list-query.js';
 
 // Group observation reads own validation, including membership of historical names.
@@ -22,6 +22,7 @@ export function workbenchFailure(res, error) {
     return;
   }
   const status = error.statusCode ?? 500;
+  if (status === 500) logInternalError(res, error);
   sendJson(res, status, listErrorBody(status === 500
     ? { code: 'internal_error', message: 'Request failed' } : error));
 }

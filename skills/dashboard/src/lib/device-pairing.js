@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { createApiKey, isUniqueConstraintError } from './api-key-routes.js';
 import { normalizeApiKeyScope } from './api-key-scope.js';
-import { readJsonBody, sendJson } from './http.js';
+import { logInternalError, readJsonBody, sendJson } from './http.js';
 import { listErrorBody, listFailure } from './list-query.js';
 import { isSameOriginRequest } from './request-origin.js';
 import { projectApiTimestamps } from './wire-time.js';
@@ -165,7 +165,10 @@ export function createDevicePairingRoutes({ auth, config, store, now = Date.now 
     } catch (error) {
       if (error.code === 'invalid_parameter') sendJson(res, 400, listErrorBody(error));
       else if (error.status === 400 || error.status === 413) sendJson(res, error.status, { error: error.message });
-      else sendJson(res, 500, { error: 'internal_error' });
+      else {
+        logInternalError(res, error);
+        sendJson(res, 500, { error: 'internal_error' });
+      }
     }
     return true;
   };

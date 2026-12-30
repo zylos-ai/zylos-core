@@ -26,6 +26,8 @@ If `defaultMode` is `sandbox`, also preview the sandbox install:
 
 Offer the sandbox as the default choice and Host as the alternative. If `defaultMode` is `host`, offer Host only. The `install.reason` field gives the reason the sandbox is unavailable.
 
+If the Sandbox preview returns `SANDBOX_SOURCE_INVALID`, offer only the Host installation option.
+
 Show one approval card with the component name, version, source, installation mode, and permission choices for each mode offered. Show a third-party warning when `isThirdParty` is true. When `deliveredVia` is present, show its file path and the checksum status (**Verified** or **NOT VERIFIED**). Use each preview's `items` and default all selectable items to checked. Label Host Dashboard items with `hostDefault: true` as **Enabled by default** and lock them. Show Host items with `enforced: false` as unrestricted by the installer and omit checkboxes for them. Identify sensitive Dashboard actions and prominently flag a standalone wildcard `*` as access to all public domains. Include this sentence on the card.
 
 > After approval, the agent can also use these permissions through this component.

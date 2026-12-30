@@ -24,7 +24,21 @@ function eligible(name) {
 }
 
 export function commandDeclarations(directory) {
-  const skill = parseSkillMd(directory, { strict: true });
+  return skillCommands(parseSkillMd(directory, { strict: true }));
+}
+
+export function hostRegistrationCommands(directory) {
+  let skill;
+  try {
+    skill = parseSkillMd(directory, { strict: true });
+  } catch (error) {
+    if (error.syscall) throw error;
+    return {};
+  }
+  return skillCommands(skill);
+}
+
+function skillCommands(skill) {
   if (!skill) return undefined;
   const bins = skill.frontmatter.bin;
   if (bins === undefined) return {};

@@ -269,7 +269,7 @@ test('Host check describes additional permissions and preserves the old reply wi
 test('a Host upgrade preview can replace a malformed installed manifest', async t => {
   const f = await upgradeFixture(t, '');
   await fs.writeFile(path.join(f.installed, 'package.json'), '{"name":"example","version":"1.0.0"}');
-  await fs.writeFile(path.join(f.installed, 'SKILL.md'), '---\nname: example\nsandbox: [\n---\n');
+  await fs.writeFile(path.join(f.installed, 'SKILL.md'), '---\nname: example\nversion: 1.0.0\nsandbox: [\n---\n');
   await addUpgradeRequests(f, sensitiveRequest);
   const preview = await runUpgradeCommand(f.root, ['example', '--check']);
   assert.equal(preview.success, true);
@@ -277,9 +277,12 @@ test('a Host upgrade preview can replace a malformed installed manifest', async 
   assert.ok(preview.items.some(item => item.id === sensitiveId));
   await fs.writeFile(path.join(f.source, 'package.json'), '{"name":"example","version":"1.1.0"}');
   await fs.writeFile(path.join(f.source, 'SKILL.md'), '---\nname: example\nsandbox: [\n---\n');
-  const invalid = await runUpgradeCommand(f.root, ['example', '--check'], 1);
-  assert.equal(invalid.success, false);
-  assert.equal(invalid.error, 'permission_preview_failed');
+  const malformed = await runUpgradeCommand(f.root, ['example', '--check']);
+  assert.equal(malformed.success, true);
+  assert.deepEqual(malformed.items, []);
+  assert.equal(malformed.approvalRequired, false);
+  assert.match(malformed.approvalDigest, /^[a-f0-9]{64}$/);
+  await assertInstalledVersion(f, '1.0.0');
 });
 
 for (const mode of ['new profile', 'existing profile', 'existing profile with HOME off', 'declined', 'yes only', 'all']) {

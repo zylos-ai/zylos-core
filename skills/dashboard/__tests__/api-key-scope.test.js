@@ -202,6 +202,7 @@ function keyRoutes(t) {
     });
     const url = new URL(endpoint, 'https://dashboard.invalid');
     const res = {
+      req,
       apiPath: url.pathname,
       writeHead(status) { this.status = status; },
       end(data) { this.body = JSON.parse(data); },
@@ -293,4 +294,21 @@ test('purging with an API session preserves revoked administrator keys and their
   assert.equal(password.status, 200);
   assert.equal(password.body.purged, 2);
   assert.equal(store.listApiKeys().length, 0);
+});
+
+test('the key list logs an unexpected projection error once and keeps validation errors quiet', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  const { store, send } = keyRoutes(t);
+  // Storage errors are translated into an explicit 503. Throw during projection to reach the generic 500.
+  t.mock.method(store, 'listApiKeysPage', () => [
+    { get name() { throw Object.assign(new Error('key projection failed'), { code: 'EIO' }); } },
+  ]);
+  assert.equal((await send('cookie', 'GET', '/api/keys?limit=0')).status, 400);
+  assert.equal(log.mock.callCount(), 0);
+  const response = await send('cookie', 'GET', '/api/keys');
+  assert.equal(response.status, 500);
+  assert.deepEqual(response.body, { ok: false, error: { code: 'internal_error', message: 'internal_error' } });
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    ['[http] internal_error method=GET path=/api/keys code=EIO error=key projection failed'],
+  ]);
 });
