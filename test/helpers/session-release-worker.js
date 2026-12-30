@@ -105,7 +105,9 @@ try {
   } else if (scenario === 'ttl-fallback') {
     // An interrupted turn with no Stop must still expire through the ordinary
     // TTL check, delivery cancellation, fence and ending transaction.
-    state = 'idle'; now += 1800001;
+    state = 'idle';
+    // C4 uses SQLite's wall clock (second precision), and the fake clock starts before message insertion.
+    now = Math.max(now, Date.now()) + 1800001;
     await tick(); await stillRunning();
     const pending = controls();
     assert.equal(pending.length, 1); assert.equal(pending[0].raw_content, PRE_RECLAIM_CHECK_PROMPT);

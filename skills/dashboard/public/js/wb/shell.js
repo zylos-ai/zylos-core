@@ -6,19 +6,21 @@ import { boardController, keepGroupOrder, renderBoard, renderDistribution } from
 import { createBoardSearch } from './board-search.js';
 import { instanceStrip, accountRuntimes } from './instance-strip.js';
 import { renderAttention } from './attention-bar.js';
+import { renderOverviewCards } from './overview-cards.js';
+import { ACTIVITY_WORDS } from './activity-strip.js';
 import { confirmDialog, createGroupDetail } from './detail.js';
 import { namePromptResult, renderNameResult, sendNamePrompt } from './auto-name.js';
 import { fetchJson } from './group-config.js';
 import { createHostPanel } from './host-panel.js';
 import { element, icon } from './plain-text.js';
-import { watchRows } from './label-fit.js';
+import { instantMs } from './api-time.js';
 
 const REQUEST_TIMEOUT_MS = 30000;
 
 export function mountWorkbench({ document = globalThis.document, window = globalThis.window, t = key => key,
   endpoint = path => path, identity = () => endpoint('/api/groups'),
   observerStatus = () => null, observerAvailable = () => true, onObserve = () => {},
-  writable = () => true, onMemory = () => {}, onConversation, conversationAvailable = () => true, instanceInfo = () => ({}),
+  writable = () => true, onMemory = () => {}, onUsage = () => {}, onConversation, conversationAvailable = () => true, instanceInfo = () => ({}),
   storage = globalThis.localStorage, fetch = globalThis.fetch } = {}) {
   const board = document.querySelector('#wb-board');
   if (!board) return { openGroup: async () => {}, locateGroup: async () => {}, setViewDetail() {}, destroy() {} };
@@ -33,19 +35,22 @@ export function mountWorkbench({ document = globalThis.document, window = global
   pendingButton.type = 'button';
   pendingButton.hidden = true;
   pendingButton.addEventListener('click', () => refreshFirstPage());
-  const sides = element(document, 'div', undefined, 'wb-seg wb-group-sides');
-  sides.setAttribute('role', 'group'); sides.setAttribute('aria-label', t('wb.board.groupsLabel'));
-  board.parentNode?.insertBefore(sides, board);
+  // Running / asleep: a dropdown in the All groups filter row between the search field and Auto name.
+  const sides = element(document, 'span', undefined, 'wb-select-wrap wb-sides-wrap');
+  const sidesInput = element(document, 'select', undefined, 'wb-input wb-select');
+  sidesInput.id = 'wb-sides';
+  sides.append(sidesInput, icon(document, 'chev', 'xs'));
+  const filters = document.querySelector('#wb-filters');
+  if (filters) filters.insertBefore(sides, document.querySelector('#wb-auto-name'));
+  else board.parentNode?.insertBefore(sides, board);
   board.parentNode?.insertBefore(pendingButton, board);
-  let groupDetail = null, hostPanel = null, nameRequest = null;
+  let groupDetail = null, hostPanel = null, hostEntry = null, nameRequest = null;
   // The automatic-naming run on screen, from the question until its answer is closed; the button stays off meanwhile.
   let nameFlow = null;
   const nameButton = document.querySelector('#wb-auto-name');
   const nameDialog = document.querySelector('#wb-auto-name-dialog');
-  // State counts compact before wrapping; instance strip items wrap whole without measurement.
-  const labels = watchRows([document.querySelector('#wb-dist')], { document, window });
-  let locateGeneration = 0, locatedGroup, snapshot = null, error = null, lastSuccess = null, activity = null, activityAt = 0,
-    range = '60m', activityGen = 0, cost = null, transition = null, owner = identity(), stopped = false;
+  let locateGeneration = 0, locatedGroup, snapshot = null, error = null, pollFailed = false, lastSuccess = null, activity = null, activityAt = 0,
+    range = '60m', activityGen = 0, cost = null, hourly = null, hourlyAt = 0, hourlyRequest = null, transition = null, owner = identity(), stopped = false;
   let activityRequest = null, activityQueued = false;
   let requestedActivityIds = new Set();
   try {
@@ -90,39 +95,43 @@ export function mountWorkbench({ document = globalThis.document, window = global
     const legend = document.querySelector('#wb-legend');
     if (legend) {
       legend.replaceChildren();
-      for (const state of ['busy', 'idle', 'waiting', 'error', 'none']) {
-        const item = element(document, 'span', t('wb.legend.' + state), 'wb-legend-item');
-        item.append(element(document, 'i', undefined, 'wb-bucket wb-' + state));
+      // The activity bars colour only busy, waiting and error time; idle and not-running time is the bare track.
+      legend.setAttribute('aria-label', t('wb.ov.legendLabel'));
+      for (const state of ['busy', 'waiting', 'error']) {
+        const item = element(document, 'span', undefined, 'wb-legend-item');
+        item.append(element(document, 'i', undefined, 'wb-dot wb-' + state), element(document, 'span', t(ACTIVITY_WORDS[state])));
         legend.append(item);
       }
-      const inbound = element(document, 'span', t(activity?.inboundError ? 'wb.inboundUnknown' : 'wb.inboundLegend'), 'wb-legend-item');
-      if (!activity?.inboundError) inbound.append(element(document, 'i', undefined, 'wb-bucket wb-idle wb-inbound'));
-      legend.append(inbound, element(document, 'span', t(level === 'technical' ? 'wb.legend.cells.' + range : 'wb.legend.rightNow'), 'wb-legend-note'));
+      const inbound = element(document, 'span', undefined, 'wb-legend-item');
+      if (!activity?.inboundError) inbound.append(element(document, 'i', undefined, 'wb-legend-inbound'));
+      inbound.append(element(document, 'span', t(activity?.inboundError ? 'wb.inboundUnknown' : 'wb.ov.inbound')));
+      legend.append(inbound);
+      if (level === 'technical') legend.title = t('wb.legend.cells.' + range);
+      else legend.removeAttribute('title');
     }
     if (rangeInput) {
       rangeInput.replaceChildren();
       rangeInput.setAttribute('aria-label', t('wb.range'));
       for (const value of ['60m', '6h']) {
-        const button = element(document, 'button', t(value === '60m' ? 'wb.range60' : 'wb.range6'));
-        button.type = 'button'; button.dataset.range = value; button.setAttribute('aria-pressed', String(range === value));
-        button.addEventListener('click', () => changeRange(value));
-        rangeInput.append(button);
+        const option = element(document, 'option', t(value === '60m' ? 'wb.ov.range60' : 'wb.ov.range6'));
+        option.value = value; option.selected = range === value;
+        rangeInput.append(option);
       }
+      rangeInput.value = range;
     }
-    sides.replaceChildren();
+    const caption = document.querySelector('#wb-tc-caption');
+    if (caption) caption.textContent = t('wb.ov.tableCaption.' + range);
+    const from = document.querySelector('#wb-act-from');
+    if (from) from.textContent = t('wb.ov.activityFrom.' + range);
+    sidesInput.replaceChildren();
+    sidesInput.setAttribute('aria-label', t('wb.board.groupsLabel'));
     for (const side of ['running', 'offline']) {
       const count = snapshot?.groupCounts?.[side]?.total;
-      const button = element(document, 'button', t('wb.groups.' + side) + (count == null ? '' : ' · ' + count));
-      button.type = 'button'; button.setAttribute('aria-pressed', String(groupSide === side));
-      button.addEventListener('click', () => {
-        if (groupSide === side && !search.query() && !locatedRow) return;
-        search.input('');
-        searchInput.value = '';
-        groupSide = side;
-        refreshFirstPage();
-      });
-      sides.append(button);
+      const option = element(document, 'option', t('wb.groups.' + side) + (count == null ? '' : ' · ' + count));
+      option.value = side; option.selected = groupSide === side;
+      sidesInput.append(option);
     }
+    sidesInput.value = groupSide;
     const dist = document.querySelector('#wb-dist');
     if (dist) renderDistribution(dist, snapshot, { document, t, level });
     searchInput.placeholder = t('wb.search');
@@ -139,6 +148,10 @@ export function mountWorkbench({ document = globalThis.document, window = global
     const pending = searchPage ? searchPending.size : groupPending.size;
     pendingButton.hidden = pending === 0 || Boolean(locatedRow);
     pendingButton.textContent = pendingButton.hidden ? '' : countLabel(t, 'wb.groups.newMessages', pending, { n: pending });
+    // The live line follows the Overview read itself (a failed search does not make the page stale), and shows a
+    // failed first read too.
+    instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, hostRoot: document.querySelector('#wb-host-slot'),
+      error: pollFailed, lastSuccess, hostOpen: Boolean(hostPanel?.active), onHost: () => toggleHost('#wb-host-open') });
     if (!snapshot) {
       const message = error
         ? element(document, 'div', undefined, 'wb-attention-item wb-attention-problem')
@@ -148,9 +161,9 @@ export function mountWorkbench({ document = globalThis.document, window = global
       board.replaceChildren(message);
       return;
     }
-    instanceStrip(document.querySelector('#wb-instance'), snapshot, { document, t, costSummary: cost, level,
-      hostOpen: Boolean(hostPanel?.active), onHost: () => { if (hostPanel.active) hostPanel.close(); else { void hostPanel.open(); redraw(); } } });
-    labels.fit();
+    renderOverviewCards(document.querySelector('#wb-cards'), snapshot, { document, t, costSummary: cost, hourly, level,
+      onGroups: () => document.querySelector('.wb-board-wrap')?.scrollIntoView({ block: 'start' }), onCost: onUsage,
+      onSystem: () => { if (!hostPanel.active) toggleHost('.wb-ov-system'); } });
     const rows = locatedRow ? [snapshot.rows.find(row => row.sessionGroup === locatedRow.sessionGroup) ?? locatedRow]
       : searchPage?.rows ?? snapshot.rows;
     const displayedPage = locatedRow ? { ...snapshot, hasOlder: false, nextCursor: null }
@@ -163,6 +176,23 @@ export function mountWorkbench({ document = globalThis.document, window = global
       onSelect: selectRow,
     });
     if (focusedGroup !== undefined) [...board.querySelectorAll('.wb-row')].find(node => node.dataset.group === focusedGroup)?.focus({ preventScroll: true });
+  }
+  // Host status opens from the System card or the Host status button (on phones its copy in the page header).
+  // Focus moves into the panel; when the panel closes and focus was left on nothing, it returns to the entry the
+  // user opened it from, looked up again because redraws rebuild the cards and the strip.
+  function toggleHost(entry) {
+    if (hostPanel.active) { hostPanel.close(); return; }
+    const mobile = document.querySelector('#wb-mobile-host-open');
+    hostEntry = entry === '#wb-host-open' && mobile?.getClientRects().length ? '#wb-mobile-host-open' : entry;
+    void hostPanel.open(); redraw();
+    document.querySelector('#wb-host-close')?.focus();
+  }
+  function restoreHostFocus() {
+    const entry = hostEntry; hostEntry = null;
+    if (!entry || (document.activeElement && document.activeElement !== document.body)) return;
+    const target = [entry, '#wb-mobile-host-open', '#wb-host-open'].map(selector => document.querySelector(selector))
+      .find(node => node?.getClientRects().length);
+    target?.focus({ preventScroll: true });
   }
   function selectRow(row) {
     locateGeneration++;
@@ -223,8 +253,10 @@ export function mountWorkbench({ document = globalThis.document, window = global
     cost = null;
     groupSide = 'running'; groupDepth = 1;
     transition = null;
-    error = null;
-    for (const selector of ['#wb-board', '#wb-instance', '#wb-attention', '#wb-side']) {
+    error = null; pollFailed = false; lastSuccess = null;
+    // A read still in flight for the previous instance no longer holds the slot, and its answer is dropped.
+    hourly = null; hourlyAt = 0; hourlyRequest = null;
+    for (const selector of ['#wb-board', '#wb-cards', '#wb-instance', '#wb-host-slot', '#wb-attention', '#wb-side']) {
       document.querySelector(selector)?.replaceChildren();
     }
     document.querySelector('#wb-side').hidden = true;
@@ -246,7 +278,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
     onInstance: applyInstance, onRename: () => controller.refresh(), onClose: () => { if (!stopped) redraw(); },
   });
   hostPanel = createHostPanel({ root: document.querySelector('#wb-side'), document, t, read, identity,
-    detail: () => mode.detailLevel(), onOpen: () => groupDetail.close(), onClose: () => { if (!stopped) redraw(); },
+    detail: () => mode.detailLevel(), onOpen: () => groupDetail.close(), onClose: () => { if (!stopped) { redraw(); restoreHostFocus(); } },
     meta: () => ({ ...instanceInfo(), mode: snapshot?.mode && snapshot.mode !== 'unreadable' ? t('wb.mode') + ' ' + snapshot.mode : null }),
     pool: () => snapshot && { mode: snapshot.mode, pool: snapshot.instance?.pool },
     accounts: () => snapshot?.instance?.accounts,
@@ -300,31 +332,37 @@ export function mountWorkbench({ document = globalThis.document, window = global
       const previous = snapshot, previousSearch = searchPage;
       const next = await readGroupSnapshot(read, { signal, side: groupSide, pages: groupDepth, counts: pushedCounts, instance: pushedCounts ? snapshot?.instance : null });
       const missing = await readMissingRows(previous, next, signal);
-      let nextSearch, missingSearch;
+      let nextSearch, missingSearch, searchFailed = false;
+      // A failed refresh of the shown search results keeps them and reports a search problem; the Overview read
+      // itself succeeded, so its snapshot and update time are kept.
       if (previousSearch && previousSearch.q === search.query()) {
-        nextSearch = await readGroupPages(read, { signal, q: previousSearch.q, pages: searchDepth });
-        missingSearch = await readMissingRows(previousSearch, nextSearch, signal);
+        try {
+          nextSearch = await readGroupPages(read, { signal, q: previousSearch.q, pages: searchDepth });
+          missingSearch = await readMissingRows(previousSearch, nextSearch, signal);
+        } catch { nextSearch = undefined; missingSearch = undefined; searchFailed = true; }
       }
-      return { next, missing, previousSearch, nextSearch, missingSearch };
+      return { next, missing, previousSearch, nextSearch, missingSearch, searchFailed };
     }, REQUEST_TIMEOUT_MS),
-    onSnapshot: ({ next, missing, previousSearch, nextSearch, missingSearch }) => {
+    onSnapshot: ({ next, missing, previousSearch, nextSearch, missingSearch, searchFailed }) => {
       if (snapshot) {
         const rows = keepGroupOrder(snapshot.rows, next.rows, missing, groupPending);
         next = groupSnapshot(next.instance, next.groupCounts, { ...next, rows, nextCursor: snapshot.nextCursor });
       }
       snapshot = next;
-      if (nextSearch && searchPage === previousSearch && searchPage.q === search.query()) {
+      // A search refresh applies only while the same search is still shown, whether it succeeded or failed.
+      const searchShown = searchPage === previousSearch && searchPage?.q === search.query();
+      if (nextSearch && searchShown) {
         searchPage = { ...searchPage, rows: keepGroupOrder(searchPage.rows, nextSearch.rows, missingSearch, searchPending) };
       }
       groupDetail.updateSnapshot(snapshot);
-      error = null;
+      error = searchFailed && searchShown ? true : null; pollFailed = false;
       lastSuccess = Date.now();
       redraw();
       refreshActivity();
     },
     onError: (failure, at) => {
       if (failure.code === 'invalid_cursor') { refreshFirstPage(); return; }
-      error = true;
+      error = true; pollFailed = true;
       lastSuccess = at;
       redraw();
     },
@@ -340,7 +378,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
     searchDepth = 1;
     searchPending.clear();
     moreRequest = null;
-    error = null;
+    error = null; pollFailed = false;
     controller.invalidate();
     if (search.query()) search.input(searchInput.value);
     redraw();
@@ -350,9 +388,31 @@ export function mountWorkbench({ document = globalThis.document, window = global
   const costController = boardController({
     visible,
     fetchSnapshot: () => withRequestTimeout(signal => read('/api/usage/summary', { signal }), REQUEST_TIMEOUT_MS),
-    onSnapshot: value => { cost = value; redraw(); },
+    onSnapshot: value => { cost = value; redraw(); refreshHourly(); },
     onError: () => { cost = null; redraw(); },
   });
+  // Today's hourly cost for the Cost today bars: the last 24 hours read hour by hour, kept to the hours of today in
+  // the instance time zone. Read at most once a minute, after a cost summary arrives; a failed read leaves no bars.
+  async function refreshHourly() {
+    if (hourlyRequest || Date.now() - hourlyAt < 60000) return;
+    const captured = identity(), request = hourlyRequest = {};
+    hourlyAt = Date.now();
+    try {
+      const value = await withRequestTimeout(signal => read('/api/usage/series?range=24h', { signal }), REQUEST_TIMEOUT_MS);
+      if (stopped || captured !== identity() || hourlyRequest !== request) return;
+      const totals = new Map((value?.buckets ?? []).map(at => [at, 0]));
+      for (const row of value?.costByRuntime ?? []) {
+        if (totals.has(row.at) && Number.isFinite(Number(row.value))) totals.set(row.at, totals.get(row.at) + Number(row.value));
+      }
+      hourly = { buckets: [...totals].map(([at, cost]) => ({ at: instantMs(at), cost })).filter(item => Number.isFinite(item.at)) };
+    } catch {
+      if (stopped || captured !== identity() || hourlyRequest !== request) return;
+      hourly = null;
+    } finally {
+      if (hourlyRequest === request) hourlyRequest = null;
+    }
+    redraw();
+  }
   async function loadMore() {
     const target = searchPage ?? snapshot;
     if (locatedRow || moreRequest || !target?.nextCursor || searchPage?.q !== (search.query() || undefined)) return;
@@ -485,6 +545,17 @@ export function mountWorkbench({ document = globalThis.document, window = global
   toggle.addEventListener('change', changeDetail);
   const unsubscribe = mode.subscribe(redraw);
   searchInput.addEventListener('input', input);
+  const rangeChange = () => changeRange(rangeInput.value);
+  const sideChange = () => {
+    const side = sidesInput.value;
+    if (groupSide === side && !search.query() && !locatedRow) return;
+    search.input('');
+    searchInput.value = '';
+    groupSide = side;
+    refreshFirstPage();
+  };
+  sidesInput.addEventListener('change', sideChange);
+  rangeInput?.addEventListener('change', rangeChange);
   document.addEventListener('keydown', keydown);
   document.addEventListener('visibilitychange', visibility);
   const localeChange = () => redraw();
@@ -518,12 +589,12 @@ export function mountWorkbench({ document = globalThis.document, window = global
     stopped = true;
     moreRequest = null;
     pendingButton.remove();
+    sidesInput.removeEventListener('change', sideChange);
     sides.remove();
     controller.stop();
     costController.stop();
     groupDetail.destroy();
     hostPanel.destroy();
-    labels.destroy();
     nameRequest?.abort();
     nameButton?.removeEventListener('click', autoName);
     clearInterval(modeTimer);
@@ -533,6 +604,7 @@ export function mountWorkbench({ document = globalThis.document, window = global
     observer?.disconnect();
     toggle.removeEventListener('change', changeDetail);
     searchInput.removeEventListener('input', input);
+    rangeInput?.removeEventListener('change', rangeChange);
     document.removeEventListener('keydown', keydown);
     document.removeEventListener('visibilitychange', visibility);
     document.removeEventListener('dashboard-locale-change', localeChange);

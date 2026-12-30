@@ -65,7 +65,7 @@ function fixture(t) {
   }
 
   function run(args, status = 0, extraEnv = {}) {
-    const result = spawnSync(process.execPath, [cli, ...args], {
+    const result = spawnSync(process.execPath, ['--import', new URL('../cli/lib/__tests__/helpers/mock-sandbox-probe.js', import.meta.url).href, cli, ...args], {
       cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 80000, killSignal: 'SIGKILL',
     });
     assert.equal(result.error, undefined, result.error?.message);
@@ -125,4 +125,28 @@ test('preserves relative symbolic links when installing a Git component', t => {
   const installedLink = path.join(f.installed, 'links', 'payload.txt');
   assert.equal(fs.readlinkSync(installedLink), '../payload.txt');
   assert.equal(fs.readFileSync(installedLink, 'utf8'), payload);
+});
+
+// Boundary: Git branch checks compare installed and downloaded commits even
+// when the version matches and fail when the requested branch is unavailable.
+// Run for changes to handleCheckOnly, branch downloads, or upgrade version discovery. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
+test('checks Git branch commits without requiring a version change', t => {
+  const f = fixture(t);
+  const current = f.publish('1.0.0', payload, false);
+  assert.equal(f.run(['add', url, '--branch', 'main', '--yes', '--json']).success, true);
+  const latest = f.publish('1.0.0', 'new branch payload\n', false);
+
+  const args = ['upgrade', name, '--check', '--skip-eval', '--json', '--branch'];
+  const preview = f.run([...args, 'main']);
+  assert.equal(preview.current, '1.0.0');
+  assert.equal(preview.latest, '1.0.0');
+  assert.equal(preview.hasUpdate, true);
+  assert.equal(preview.currentCommit, current);
+  assert.equal(preview.latestCommit, latest);
+
+  const missing = f.run([...args, 'missing'], 1);
+  assert.equal(missing.success, false);
+  assert.equal(missing.error, 'download_failed');
 });

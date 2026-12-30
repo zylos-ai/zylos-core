@@ -673,7 +673,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
   }
   return {
     state, timeline, refresh, close, act, selectTab, escape, reloadConfig,
-    async open(selection, snapshot = {}, { tab = 'overview' } = {}) {
+    async open(selection, snapshot = {}, { tab = 'overview', includeConfig = false } = {}) {
       close();
       state.tab = tab === 'timeline' ? 'timeline' : 'overview'; stopped = false; controller = new AbortController(); owner = identity();
       const selected = resolveDetailRow(selection, snapshot);
@@ -683,7 +683,7 @@ export function createGroupDetail({ root, document = root.ownerDocument, fetch =
       recheckError = null;
       config = createGroupConfig({ key, request, t, active: () => active(gen), onChange: () => { configRevision++; draw(); } });
       draw();
-      if (configView) await reloadConfig();
+      if (configView) await reloadConfig(includeConfig);
       else await refresh({ includeExtras: true });
     },
     async updateSnapshot(snapshot) {

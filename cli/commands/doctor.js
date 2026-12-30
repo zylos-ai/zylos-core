@@ -18,7 +18,7 @@ import { ZYLOS_DIR, CONFIG_DIR, SKILLS_DIR, COMPONENTS_FILE, ENV_FILE, readSessi
 import { installationModes } from '../lib/installation-modes.js';
 import { readEnvFile, ensureEnvFilePrivate } from '../lib/env.js';
 import { loadComponents } from '../lib/components.js';
-import { binWarnings } from '../lib/bin.js';
+import { commandEntryWarnings } from '../lib/bin-entries.js';
 import { fetchLatestTagAsync, compareSemverDesc } from '../lib/github.js';
 import { fetchLatestGitTag } from '../lib/git-source.js';
 import { getCurrentVersion } from '../lib/self-upgrade.js';
@@ -46,7 +46,7 @@ const LOG_FILE = path.join(LOG_DIR, 'doctor.log');
 const VERSION_CHECK_CONCURRENCY = 3;
 const CLAUDE_FIX_TIMEOUT = 300000; // 5 minutes
 
-export const isDiagnosticOnlyIssue = issue => issue.id.startsWith('origin_') || issue.id.startsWith('session_mode_');
+export const isDiagnosticOnlyIssue = issue => issue.id.startsWith('origin_') || issue.id.startsWith('session_mode_') || issue.id === 'component_command_entry';
 
 // ── Logging ──────────────────────────────────────────────────────
 
@@ -296,6 +296,7 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   return {
     runtime, display, proxy, sessionMode, sessionModeStatus, sessionGroup: selected.sessionGroup ?? null,
     origin, targetRuntime, originNeed, authRemedy, targetAuthRemedy,
+    commandEntryWarnings: commandEntryWarnings(ZYLOS_DIR),
     system: { tmux, pm2, ps, envFile, permissions: installationModes(ZYLOS_DIR), sandbox: sandboxCheck() },
     ai: { cli, auth, authStatus, autonomous, autonomousApplicable, autonomousHint },
     services: { ...services, session, sandboxGateway },
@@ -305,7 +306,15 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
 // ── JSON builder ─────────────────────────────────────────────────
 
 export function buildDiagnosticJson(diag, coreVersion) {
-  const issues = [];
+  const issues = (diag.commandEntryWarnings ?? []).map(label => ({
+    id: 'component_command_entry',
+    label,
+    hint: label.startsWith('Unsupported component name ')
+      ? 'Reinstall the component under a supported lowercase name.'
+      : label.startsWith('Could not read SKILL.md for ')
+        ? 'Repair or reinstall the component, or uninstall it.'
+        : 'The next component operation will rebuild entries.',
+  }));
   const modeStatus = diag.sessionModeStatus;
   if (modeStatus?.error && !modeStatus.skipped) {
     issues.push({ id: 'session_mode_status_unavailable', label: `Session mode status unavailable: ${modeStatus.error.code}: ${modeStatus.error.message}`,
@@ -812,7 +821,7 @@ export async function doctorCommand(args, upstreamSource) {
   displayAiGroup(diag, diagnostic.groups.ai_service);
   displayServiceGroup(diag, diagnostic.groups.services);
   console.log(`  ${formatAlertTargetNotice(alertTargetNotice())}`);
-  for (const warning of [...webConsoleRemovalWarnings(), ...binWarnings(components)]) console.log(`  ${yellow(warning)}`);
+  for (const warning of [...webConsoleRemovalWarnings(), ...diag.commandEntryWarnings]) console.log(`  ${yellow(warning)}`);
   try {
     if (readSessionMode().mode === 'multi') {
       const capacity = readPoolCapacity();

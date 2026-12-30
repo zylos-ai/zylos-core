@@ -113,3 +113,35 @@ export function calendarInTimeZone(date, tz) {
   const day = String(date.getDate()).padStart(2, '0');
   return { date: `${year}-${month}-${day}`, hour: date.getHours() };
 }
+
+/** Convert a calendar date to the first instant of that date in the workspace. */
+export function midnightInTimeZone(date, timeZone) {
+  const utcMidnight = Date.parse(`${date}T00:00:00Z`);
+  const day = 86_400_000;
+  const formatter = new Intl.DateTimeFormat('en', { timeZone, timeZoneName: 'longOffset' });
+  const candidates = [...new Set([utcMidnight - day, utcMidnight, utcMidnight + day].map(time => {
+    const offset = formatter.formatToParts(time).find(part => part.type === 'timeZoneName').value;
+    if (offset === 'GMT') return utcMidnight;
+    const [, sign, hours, minutes, seconds = '0'] = /^GMT([+-])(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(offset);
+    const milliseconds = (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000;
+    return utcMidnight - (sign === '+' ? milliseconds : -milliseconds);
+  }))].sort((a, b) => a - b);
+  if (candidates.length === 1) return new Date(candidates[0]).toISOString();
+  // A change of offset can repeat or skip midnight. Bisect around each
+  // candidate and use the first crossing of the local date.
+  let lower = candidates[0] - 1000;
+  for (const upper of candidates) {
+    if (dateInTimeZone(new Date(upper), timeZone) < date) {
+      lower = upper;
+      continue;
+    }
+    let high = upper;
+    while (high - lower > 1) {
+      const middle = Math.floor((lower + high) / 2);
+      if (dateInTimeZone(new Date(middle), timeZone) < date) lower = middle;
+      else high = middle;
+    }
+    return new Date(high).toISOString();
+  }
+  throw new Error(`Cannot resolve midnight for ${date} in ${timeZone}`);
+}

@@ -481,55 +481,64 @@ export class StateEngine {
 
   async initialize() {
     this._observeOriginRun();
+    let restored = false;
     try {
       const snapshot = this.store.latestSnapshot(
         this._originRuntime(),
         this._currentSessionId()
       );
       if (snapshot) {
+        const restoredState = { ...this._state };
         if (snapshot.running_tool) {
           const parsed = typeof snapshot.running_tool === 'string'
             ? JSON.parse(snapshot.running_tool) : snapshot.running_tool;
           if (parsed.tools) {
-            this._state.runningTools = new Map(Object.entries(parsed.tools));
-            this._state.mainSessionId = parsed.mainSessionId || null;
+            restoredState.runningTools = new Map(Object.entries(parsed.tools));
+            restoredState.mainSessionId = parsed.mainSessionId || null;
             if (parsed.activeSubagents) {
-              this._state.activeSubagents = new Map(Object.entries(parsed.activeSubagents));
+              restoredState.activeSubagents = new Map(Object.entries(parsed.activeSubagents));
             }
           } else {
-            this._state.runningTools = new Map(Object.entries(parsed));
+            restoredState.runningTools = new Map(Object.entries(parsed));
           }
         }
-        this._state.openTurn = snapshot.open_turn
+        restoredState.openTurn = snapshot.open_turn
           ? (typeof snapshot.open_turn === 'string' ? JSON.parse(snapshot.open_turn) : snapshot.open_turn)
           : null;
-        this._state.pendingPermission = snapshot.pending_permission
+        restoredState.pendingPermission = snapshot.pending_permission
           ? (typeof snapshot.pending_permission === 'string' ? JSON.parse(snapshot.pending_permission) : snapshot.pending_permission)
           : null;
-        this._state.lastProgressAt = snapshot.last_progress_at
+        restoredState.lastProgressAt = snapshot.last_progress_at
           ? new Date(snapshot.last_progress_at)
           : null;
-        this._state.lastSnapshotCursor = snapshot.last_progress_cursor || 0;
+        restoredState.lastSnapshotCursor = snapshot.last_progress_cursor || 0;
         if (snapshot.last_message) {
-          this._state.lastAssistantMessage = typeof snapshot.last_message === 'string'
+          restoredState.lastAssistantMessage = typeof snapshot.last_message === 'string'
             ? JSON.parse(snapshot.last_message) : snapshot.last_message;
         }
         if (snapshot.last_prompt) {
-          this._state.lastPrompt = typeof snapshot.last_prompt === 'string'
+          restoredState.lastPrompt = typeof snapshot.last_prompt === 'string'
             ? JSON.parse(snapshot.last_prompt) : snapshot.last_prompt;
         }
+        this._state = restoredState;
+        restored = true;
       }
     } catch (err) {
       process.stderr.write(`[state-engine] Snapshot restore error: ${err.message}\n`);
     }
 
-    try {
-      const events = this.store.eventsSince(this._state.lastSnapshotCursor);
-      for (const event of events) {
-        this.onEvent(event);
+    if (restored) {
+      try {
+        const events = this.store.eventsSince(this._state.lastSnapshotCursor);
+        for (const event of events) {
+          this.onEvent(event);
+        }
+      } catch (err) {
+        process.stderr.write(`[state-engine] Event replay error: ${err.message}\n`);
       }
-    } catch (err) {
-      process.stderr.write(`[state-engine] Event replay error: ${err.message}\n`);
+    } else {
+      // Live events arrive through onEvent independently of this snapshot cursor.
+      this._state.lastSnapshotCursor = this._getMaxEventSeq();
     }
 
     const now = this._now();

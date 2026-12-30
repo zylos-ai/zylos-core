@@ -20,6 +20,7 @@ const CLI = path.join(import.meta.dirname, '..', 'cli', 'zylos.js');
 const NAME = 'src-record';
 const REPO = `example/zylos-${NAME}`;
 const CLI_TIMEOUT_MS = 60000;
+const BRANCH_PERMISSION = 'sandbox:\n  domains: [fixture.example.test]\n';
 
 let upstream;
 const tmpDirs = [];
@@ -48,8 +49,8 @@ function buildUpstream() {
     GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
   };
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
-  const commit = (version, files = {}) => {
-    fs.writeFileSync(path.join(repo, 'SKILL.md'), skillMd(version));
+  const commit = (version, files = {}, skill = skillMd(version)) => {
+    fs.writeFileSync(path.join(repo, 'SKILL.md'), skill);
     fs.writeFileSync(path.join(repo, 'payload.txt'), `payload ${version}\n`);
     for (const [file, content] of Object.entries(files)) fs.writeFileSync(path.join(repo, file), content);
     git('add', '-A');
@@ -63,6 +64,10 @@ function buildUpstream() {
   git('tag', 'v2.0.0');
   git('checkout', '-q', '-b', 'feat/x');
   commit('2.0.1');
+  git('checkout', '-q', '-b', 'same-version-start', 'v2.0.0');
+  commit('2.0.0', { 'payload.txt': 'first branch payload\n' }, skillMd('2.0.0', BRANCH_PERMISSION));
+  git('checkout', '-q', '-b', 'same-version');
+  commit('2.0.0', { 'payload.txt': 'new branch payload\n' }, skillMd('2.0.0', BRANCH_PERMISSION));
   git('checkout', '-q', 'main');
   commit('2.1.0-beta.1');
   git('tag', 'v2.1.0-beta.1');
@@ -84,7 +89,10 @@ function buildUpstream() {
   git('tag', 'v4.0.0');
   git('checkout', '-q', 'main');
 
-  const refs = { tags: ['v1.0.0', 'v2.0.0', 'v2.1.0-beta.1', 'v2.3.0', 'v3.0.0', 'v4.0.0'], heads: ['main', 'feat/x', 'ai-mode'] };
+  const refs = {
+    tags: ['v1.0.0', 'v2.0.0', 'v2.1.0-beta.1', 'v2.3.0', 'v3.0.0', 'v4.0.0'],
+    heads: ['main', 'feat/x', 'ai-mode', 'same-version-start', 'same-version'],
+  };
   const commits = {};
   for (const [kind, names] of Object.entries(refs)) {
     for (const name of names) {
@@ -94,6 +102,9 @@ function buildUpstream() {
       commits[name] = git('rev-parse', `${name}^{commit}`);
     }
   }
+  // Archiving a tree instead of a commit gives the same files without a pax commit header.
+  git('archive', '--format=tar.gz', '--prefix=zylos-src-record-no-commit/',
+    '-o', path.join(archives, 'heads', 'no-commit.tar.gz'), 'same-version^{tree}');
   return { root, archives, commits };
 }
 
@@ -184,7 +195,7 @@ process.exit(22);
   }
 
   const run = (args, { tags = [], missing = [], extraEnv = {} } = {}) => {
-    const result = spawnSync(process.execPath, [CLI, ...args], {
+    const result = spawnSync(process.execPath, ['--import', new URL('../cli/lib/__tests__/helpers/mock-sandbox-probe.js', import.meta.url).href, CLI, ...args], {
       cwd: root,
       env: { ...env, FAKE_TAGS: tags.join(','), FAKE_MISSING: missing.join(','), ...extraEnv },
       encoding: 'utf8',
@@ -258,6 +269,113 @@ describe('components.json records where the installed code came from', () => {
     assert.deepEqual(host.record().source, githubSource('v2.0.0', 'tag', upstream.commits['v2.0.0']));
   });
 
+});
+
+// Boundary: GitHub branch checks compare installed and downloaded commits when
+// versions match and only prompt for approval when an update is available.
+// Run for changes to handleCheckOnly, branch downloads, or upgrade version discovery. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
+it('compares GitHub branch commits even when SKILL.md has the same version', () => {
+  const host = makeHost();
+  host.ok(['add', REPO, '--branch', 'same-version-start', '--yes', '--json']);
+  const installedSkill = path.join(host.zylosDir, '.claude', 'skills', NAME, 'SKILL.md');
+  fs.writeFileSync(installedSkill, skillMd('2.0.0'));
+
+  const args = ['upgrade', NAME, '--check', '--skip-eval', '--branch'];
+  const options = { tags: ['v2.0.0'] };
+  const preview = branch => JSON.parse(host.ok([...args, branch, '--json'], options).stdout);
+  const next = preview('same-version');
+  const currentCommit = upstream.commits['same-version-start'];
+  const latestCommit = upstream.commits['same-version'];
+  assert.equal(next.current, '2.0.0');
+  assert.equal(next.latest, '2.0.0');
+  assert.equal(next.currentCommit, currentCommit);
+  assert.equal(next.latestCommit, latestCommit);
+  assert.equal(next.hasUpdate, true);
+  const from = `2.0.0 (${currentCommit.slice(0, 7)})`;
+  const to = `2.0.0 (${latestCommit.slice(0, 7)})`;
+  assert.ok(next.reply.includes(`${from} -> ${to}`));
+  assert.ok(host.ok([...args, 'same-version'], options).stdout.includes(`${from} → ${to}`));
+
+  // Both downloads declare the locally removed permission. Only an available
+  // update should ask for approval.
+  assert.ok(next.items.some(item => item.id === 'domain:fixture.example.test'));
+  assert.match(next.reply, /--approve/);
+  const same = preview('same-version-start');
+  assert.ok(same.items.some(item => item.id === 'domain:fixture.example.test'));
+  assert.equal(same.hasUpdate, false);
+  assert.doesNotMatch(same.reply, /--approve/);
+
+  // Simulate a local version edit so the version and commit comparisons disagree.
+  fs.writeFileSync(installedSkill, skillMd('2.0.1'));
+  const different = preview('same-version-start');
+  assert.equal(different.current, '2.0.1');
+  assert.equal(different.latest, '2.0.0');
+  assert.equal(different.currentCommit, different.latestCommit);
+  assert.equal(different.hasUpdate, true);
+});
+
+// Boundary: GitHub branch checks handle unknown commits and use the downloaded
+// branch when release lookup fails.
+// Run for changes to handleCheckOnly, branch downloads, or upgrade version discovery. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
+it('explains unrecorded or unavailable commits and recovers from a failed release lookup', () => {
+  const host = makeHost();
+  host.ok(['add', REPO, '--branch', 'same-version', '--yes', '--json']);
+  const args = ['upgrade', NAME, '--check', '--skip-eval', '--json', '--branch'];
+  const record = host.record();
+
+  const withoutArchiveCommit = JSON.parse(host.ok([...args, 'no-commit'], { tags: ['v2.0.0'] }).stdout);
+  assert.equal(withoutArchiveCommit.currentCommit, upstream.commits['same-version']);
+  assert.equal(withoutArchiveCommit.latestCommit, null);
+  assert.equal(withoutArchiveCommit.hasUpdate, true);
+  assert.match(withoutArchiveCommit.reply, /Cannot confirm whether the installed and branch commits match/);
+
+  const { commit, ...source } = record.source;
+  host.writeRecord({ ...record, source });
+  const withoutInstalledCommit = JSON.parse(host.ok([...args, 'same-version'], { tags: ['v2.0.0'] }).stdout);
+  assert.equal(withoutInstalledCommit.currentCommit, null);
+  assert.equal(withoutInstalledCommit.latestCommit, upstream.commits['same-version']);
+  assert.equal(withoutInstalledCommit.hasUpdate, true);
+  assert.match(withoutInstalledCommit.reply, /Cannot confirm whether the installed and branch commits match/);
+
+  // An empty release tag list makes the release check fail while leaving the branch archive reachable.
+  const branchOnly = JSON.parse(host.ok([...args, 'same-version']).stdout);
+  assert.equal(branchOnly.success, true);
+  assert.equal(branchOnly.current, '2.0.0');
+  assert.equal(branchOnly.latest, '2.0.0');
+  assert.equal(Object.hasOwn(branchOnly, 'error'), false);
+  assert.equal(Object.hasOwn(branchOnly, 'message'), false);
+});
+
+// Boundary: GitHub branch checks report failures without an update verdict when
+// the branch download fails or no repository is configured.
+// Run for changes to handleCheckOnly, branch downloads, or upgrade version discovery. Skip for unrelated services.
+// Run as a dedicated test system user with isolated HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR, private tmux socket and test database, and TZ=Asia/Singapore.
+it('reports the branch download failure after a successful GitHub release lookup', () => {
+  const host = makeHost();
+  host.ok(['add', REPO + '@1.0.0', '--json']);
+  const args = ['upgrade', NAME, '--check', '--skip-eval', '--branch', 'missing'];
+  const options = { tags: ['v2.0.0'] };
+  const result = JSON.parse(host.ok([...args, '--json'], options).stdout);
+  assert.equal(result.success, false);
+  assert.equal(result.error, 'download_failed');
+  assert.equal(Object.hasOwn(result, 'hasUpdate'), false);
+  assert.equal(Object.hasOwn(result, 'latest'), false);
+  const diagnostic = /Cannot download branch missing: .*404.*Cannot determine whether an update is available/s;
+  assert.match(result.reply, diagnostic);
+  assert.match(host.ok(args, options).stderr, diagnostic);
+
+  const { repo, source, ...record } = host.record();
+  host.writeRecord(record);
+  const noRepo = JSON.parse(host.ok([...args, '--json'], options).stdout);
+  assert.equal(noRepo.success, false);
+  assert.equal(Object.hasOwn(noRepo, 'hasUpdate'), false);
+  assert.equal(Object.hasOwn(noRepo, 'latest'), false);
+  assert.match(noRepo.reply, /Cannot download branch missing: No repo configured for component/);
 });
 
 // Boundary: GitHub upgrade candidates come from release tags in both single and
@@ -358,7 +476,12 @@ it('GitHub diagnostics preserve command exit status and scope installation advic
     assert.match(result.message, componentAdvice);
   }
   const branchPreview = run([...upgrade, '--check', '--branch', 'missing'], 0);
+  assert.equal(branchPreview.success, false);
   assert.equal(branchPreview.error, privateRepoCode);
+  assert.equal(Object.hasOwn(branchPreview, 'hasUpdate'), false);
+  assert.equal(Object.hasOwn(branchPreview, 'latest'), false);
+  assert.match(branchPreview.reply, /Cannot download branch missing: Failed to download example\/zylos-src-record@missing/);
+  assert.match(branchPreview.message, componentAdvice);
   const releasePreview = run([...upgrade, '--check'], 0, {
     tags: ['v2.0.0'], missing: ['tags/v2.0.0'], extraEnv: { FAKE_GITHUB_ERROR: '' },
   });

@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { tunnel } from './gateway-http.js';
+import { write101AndTunnel } from './gateway-http.js';
 
 const hopHeaders = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
   'te', 'trailer', 'transfer-encoding', 'upgrade', 'proxy-connection'];
@@ -39,11 +39,7 @@ export async function forwardPublicWeb(req, { res, head, socketPath, requestPath
         try {
           check();
           if (!head || response.headers.upgrade?.toLowerCase() !== 'websocket') throw new Error('Invalid upgrade');
-          const lines = ['HTTP/1.1 101 Switching Protocols'];
-          for (let i = 0; i < response.rawHeaders.length; i += 2) {
-            lines.push(response.rawHeaders[i] + ': ' + response.rawHeaders[i + 1]);
-          }
-          tunnel(client, socket, head, Buffer.concat([Buffer.from(lines.join('\r\n') + '\r\n\r\n'), firstBytes]));
+          write101AndTunnel(client, socket, response.rawHeaders, head, firstBytes);
           resolve();
         } catch (error) {
           socket.destroy();

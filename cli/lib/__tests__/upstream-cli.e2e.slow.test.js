@@ -1,4 +1,4 @@
-// covers: cli/lib/runtime/instruction-builder.js cli/zylos.js cli/commands/add.js cli/commands/component.js cli/commands/init.js cli/commands/runtime.js cli/lib/registry.js cli/lib/upgrade.js cli/lib/download.js cli/lib/upstreams.js cli/lib/github.js cli/lib/self-upgrade.js test/helpers/codex-trust.js
+// covers: cli/lib/runtime/instruction-builder.js cli/zylos.js cli/main.js cli/commands/add.js cli/commands/component.js cli/commands/init.js cli/commands/runtime.js cli/lib/registry.js cli/lib/upgrade.js cli/lib/download.js cli/lib/upstreams.js cli/lib/github.js cli/lib/self-upgrade.js test/helpers/codex-trust.js
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -124,11 +124,12 @@ else process.exit(1);
     ROUTING_SKILL: path.join(packageRoot, 'SKILL.md'), ROUTING_PROFILE: profilePath,
   };
   const entrypoint = path.join(candidateRoot, 'cli/zylos.js');
+  const sandboxProbe = new URL('./helpers/mock-sandbox-probe.js', import.meta.url).href;
   const options = extraEnv => ({ cwd: root, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 30000 });
-  const run = (args, extraEnv = {}) => spawnSync(process.execPath, [entrypoint, ...args], options(extraEnv));
+  const run = (args, extraEnv = {}) => spawnSync(process.execPath, ['--import', sandboxProbe, entrypoint, ...args], options(extraEnv));
   // The loopback HTTPS server runs in this process while init is in flight.
   const runAsync = (args, extraEnv) => new Promise(resolve => {
-    execFile(process.execPath, [entrypoint, ...args], options(extraEnv), (error, stdout, stderr) => {
+    execFile(process.execPath, ['--import', sandboxProbe, entrypoint, ...args], options(extraEnv), (error, stdout, stderr) => {
       resolve({ status: error ? error.code : 0, stdout, stderr });
     });
   });

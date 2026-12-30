@@ -1,4 +1,5 @@
 import { readProvides, registerProvider } from './providers.js';
+import { hostRegistrationCommands } from './bin-entries.js';
 import { toolPath, shellTool } from '../../skills/comm-bridge/scripts/tool-paths.js';
 import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-tree.js';
 /**
@@ -8,7 +9,10 @@ import { removeOwnedTree } from '../../skills/comm-bridge/scripts/remove-owned-t
  */
 
 import { componentNodeCommand, componentSandboxSelected } from './sandbox/component-command.js';
-import { componentEcosystemServices, createPm2Helpers, filteredComponentServices, getCoreEcosystemPath, hostComponentPm2Environment } from './pm2.js';
+import {
+  componentEcosystemServices, createPm2Helpers, filteredComponentServices, getCoreEcosystemPath,
+  hostComponentPm2Environment, serviceEnvironmentSnapshot, serviceStartEnvironment,
+} from './pm2.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -450,26 +454,35 @@ function startComponentService(ctx, service, deps = {}) {
   const coreEcosystem = getCoreEcosystemPath();
   const exec = deps.execSync ?? execSync;
   const exists = deps.existsSync ?? fs.existsSync;
-  const { deletePm2Process, restartFromEcosystem } = createPm2Helpers({ exec, exists });
+  const { deletePm2Process, readPm2List, restartFromEcosystem } = createPm2Helpers({ exec, exists });
+  const snapshots = ctx.serviceSnapshot ? new Map([[serviceName, ctx.serviceSnapshot]]) : undefined;
+  const replaceOptions = { replace: true, snapshots };
   // The Core ecosystem gives host component apps their ZYLOS_COMPONENT identity.
   if (sandboxed || componentEcosystemServices(coreEcosystem, ctx.component).includes(serviceName)) {
-    restartFromEcosystem([serviceName], { ecosystemPath: coreEcosystem, replace: true });
+    restartFromEcosystem([serviceName], { ecosystemPath: coreEcosystem, ...replaceOptions, host: !sandboxed });
   } else if (exists(componentEcosystem)) {
     restartFromEcosystem([serviceName], {
-      ecosystemPath: componentEcosystem, replace: true, env: hostComponentPm2Environment(ctx.component),
+      ecosystemPath: componentEcosystem, ...replaceOptions, host: true,
+      overrides: { ZYLOS_COMPONENT: ctx.component }, env: hostComponentPm2Environment(ctx.component),
     });
   } else if (filteredComponentServices(coreEcosystem).includes(serviceName)) {
     // A Core ecosystem that predates the injection: the app does not set the identity itself.
     restartFromEcosystem([serviceName], {
-      ecosystemPath: coreEcosystem, replace: true, env: hostComponentPm2Environment(ctx.component),
+      ecosystemPath: coreEcosystem, ...replaceOptions, host: true,
+      overrides: { ZYLOS_COMPONENT: ctx.component }, env: hostComponentPm2Environment(ctx.component),
     });
   } else if (service?.entry) {
     const script = path.resolve(ctx.skillDir, service.entry);
     if (!exists(script)) throw new Error('Component service entry not found');
+    const snapshot = ctx.serviceSnapshot ?? serviceEnvironmentSnapshot(readPm2List(), serviceName);
+    const env = serviceStartEnvironment(snapshot, {
+      fallback: hostComponentPm2Environment(ctx.component),
+      overrides: { ZYLOS_COMPONENT: ctx.component }, host: true,
+    });
     deletePm2Process(serviceName);
     const execFile = deps.execFileSync ?? execFileSync;
     execFile(toolPath('pm2'), ['start', script, '--name', serviceName], {
-      stdio: 'pipe', env: hostComponentPm2Environment(ctx.component), cwd: ctx.skillDir,
+      stdio: 'pipe', env, cwd: ctx.skillDir,
     });
   } else {
     // Older service declarations lack an entry and rely on a saved PM2 definition.
@@ -525,13 +538,13 @@ function saveUpgradedService(serviceName) {
  */
 export function step1_stopService(ctx, deps = {}) {
   const startTime = Date.now();
-  const exec = deps.execSync ?? execSync;
+  const pm2 = createPm2Helpers({ exec: deps.execSync });
   const parsed = parseSkillMd(ctx.skillDir);
   const serviceName = parsed?.frontmatter?.lifecycle?.service?.name || `zylos-${ctx.component}`;
 
+  let processes;
   try {
-    const output = exec(`${shellTool('pm2')} jlist 2>/dev/null`, { encoding: 'utf8' });
-    const processes = JSON.parse(output);
+    processes = pm2.readPm2List();
     const service = processes.find(p => p.name === serviceName);
 
     if (!service) {
@@ -559,6 +572,7 @@ export function step1_stopService(ctx, deps = {}) {
   }
 
   try {
+    ctx.serviceSnapshot = serviceEnvironmentSnapshot(processes, serviceName);
     stopPm2Service(serviceName, deps.execFileSync);
     ctx.serviceStopped = true;
 
@@ -619,6 +633,7 @@ function step3_smartMerge(ctx) {
     }
 
     readProvides(ctx.skillDir);
+    ctx.commandBins = hostRegistrationCommands(ctx.skillDir) ?? {};
     ctx.nextManifest = mergeResult.nextManifest;
 
     return { step: 3, name: 'smart_merge', status: 'done', message: msg, duration: Date.now() - startTime };
@@ -835,9 +850,7 @@ function step0_runPreUpgradeHook(ctx, deps = {}) {
 /**
  * Step 7: run post-upgrade hook (non-fatal).
  *
- * Mirrors the post-install soft-failure pattern in cli/commands/add.js: hook
- * problems are reported as 'skipped' (not 'failed') so they never trigger a
- * rollback of an otherwise-successful upgrade.
+ * A hook warning lets subsequent upgrade steps run without triggering rollback.
  */
 export function step7_runPostUpgradeHook(ctx, deps = {}) {
   const startTime = Date.now();
@@ -845,11 +858,12 @@ export function step7_runPostUpgradeHook(ctx, deps = {}) {
   if (!hook) {
     return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: 'no post-upgrade hook', duration: Date.now() - startTime };
   }
-  if (!hook.ran) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: hook.error, duration: Date.now() - startTime };
-  }
-  if (hook.error) {
-    return { step: 7, name: 'post_upgrade_hook', status: 'skipped', message: `hook had issues (non-fatal): ${hook.error}`, output: hook.output, duration: Date.now() - startTime };
+  if (hook.error !== null) {
+    return {
+      step: 7, name: 'post_upgrade_hook', status: 'warning', message: hook.hookRel,
+      ran: hook.ran, hookPath: hook.hookRel, error: truncateHookOutput(hook.error).slice(0, 1000),
+      ...(hook.output && { output: hook.output }), duration: Date.now() - startTime,
+    };
   }
   return { step: 7, name: 'post_upgrade_hook', status: 'done', message: hook.hookRel, output: hook.output, duration: Date.now() - startTime };
 }
@@ -1067,6 +1081,10 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
     const warning = saveUpgradedService(ctx.serviceStarted);
     if (warning) warnings.push(warning);
   }
+  if (ctx.steps.some(step => step.name === 'post_upgrade_hook' && step.status === 'warning')) {
+    warnings.push('Post-upgrade hook did not complete successfully (see the post_upgrade_hook step). ' +
+      'The new version is installed, but the component may need attention, such as configuration the hook should have migrated.');
+  }
   ctx.to = readComponentVersion(ctx.skillDir) || ctx.to;
 
   // Include SKILL.md metadata for Claude (hooks, config, service info)
@@ -1090,6 +1108,7 @@ export function runUpgrade(component, { tempDir, newVersion, mode, jsonOutput, o
     to: ctx.to,
     steps: ctx.steps,
     backupDir: ctx.backupDir,
+    commandBins: ctx.commandBins,
     skill: {
       hooks: Object.keys(hooks).length > 0 ? hooks : null,
       config: Object.keys(config).length > 0 ? config : null,

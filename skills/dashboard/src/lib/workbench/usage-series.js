@@ -5,7 +5,7 @@ import { loadCoreModule } from '../core-modules.js';
 import { getDashboardRuntime } from '../runtime/index.js';
 import { SUMMARY_TOOL, SUMMARY_TYPES } from '../runtime-event-summary.js';
 import { UNSUPPORTED } from '../runtime/contract.js';
-import { costRows, summarizeCosts, usageIntervals, usageBounds, usageTokenRows } from './cost-query.js';
+import { costRows, otherCostByCaller, summarizeCosts, summarizeOtherCost, usageIntervals, usageBounds, usageTokenRows } from './cost-query.js';
 
 const { runtimesWith } = await loadCoreModule('runtime/descriptors.js');
 const usageRuntimes = await Promise.all(runtimesWith('usage').map(id => getDashboardRuntime(id)));
@@ -92,8 +92,8 @@ export function readUsageSeries(store, options = {}) {
     ? { rotations: null, tools: null, toolTotal: null }
     : readEventCounts(store.db, intervals);
   const costTotals = summarizeCosts(costs);
-  // Part of the instance total that no group owns; see costRows.
-  const otherCost = summarizeCosts(costRows(store, { ...bounds, bucket: 'total', other: true })).total;
+  // Part of the instance total that no group owns (see costRows), split by caller.
+  const { total: otherCost, breakdown: otherBreakdown } = summarizeOtherCost(otherCostByCaller(store, bounds));
   const toolWeights = {};
   for (const { collector } of usageRuntimes) {
     if (collector.projectWeights === UNSUPPORTED) continue;
@@ -104,7 +104,7 @@ export function readUsageSeries(store, options = {}) {
   const series = { ...bounds, buckets: intervals.map(({ at }) => at), scope: 'all_groups',
     cache,
     totals: { inputTokens, cacheReadTokens, cacheHitRate: inputTokens > 0 ? cacheReadTokens / inputTokens : null, tokens: tokens.reduce((total, row) => total + row.value, 0), cost: costTotals.total,
-      costByRuntime: costTotals.byRuntime, otherCost,
+      costByRuntime: costTotals.byRuntime, otherCost, otherBreakdown,
       rotations: rotations === null ? null : rotations.reduce((total, row) => total + row.value, 0), tools: toolTotal },
     costByRuntime: costs, tokensByRuntime: tokens,
     rotations, tools,

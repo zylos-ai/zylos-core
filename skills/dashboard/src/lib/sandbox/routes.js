@@ -1,10 +1,14 @@
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { readJsonBody, sendJson } from '../http.js';
 import { isSameOriginRequest } from '../request-origin.js';
 import { listErrorBody, parseListQuery } from '../list-query.js';
 import { componentSkillDir, readComponents } from '../components-skills/catalog.js';
 import {
-  ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, inferQuotaStatus, profileChanges, requestedGrants, validIdentifier, validateProfile,
+  ProfileError, defaultProfile, deniedGrant, grantKey, dashboardApiAction, inferQuotaStatus, lookupDeniedGrant, profileChanges,
+  requestedGrants, validIdentifier, validateProfile, withGrant,
 } from '../../../public/js/wb/sandbox-profile.js';
 import { readDenied, readNetworkErrors, readProfile, readRuns, writeProfile } from './files.js';
 import { isolationState } from './state.js';
@@ -21,6 +25,7 @@ const ROUTES = [
   ['GET', new RegExp(`^/api/sandbox/components/(${NAME})$`), 'detail'],
   ['PUT', new RegExp(`^/api/sandbox/components/(${NAME})$`), 'save'],
   ['POST', new RegExp(`^/api/sandbox/components/(${NAME})/restart$`), 'restart'],
+  ['POST', new RegExp(`^/api/sandbox/components/(${NAME})/switch$`), 'switch'],
   ['POST', /^\/api\/sandbox\/reload$/, 'reload'],
   ['POST', /^\/api\/sandbox\/gateway\/restart$/, 'gateway-restart'],
   ['GET', /^\/api\/sandbox\/denied$/, 'denied'],
@@ -65,6 +70,15 @@ const FAILURES = {
   denied_unreadable: 'The denied request list could not be read.',
   auto_upgrade_ack_required: 'Acknowledge the automatic upgrade risk before granting this request.',
   restart_failed: 'The restart did not finish.',
+  sandbox_switch_required: 'Use the sandbox switch flow to enable sandboxing for this component.',
+  switch_not_eligible: 'This component cannot switch to Sandbox.',
+  already_sandboxed: 'This component is already assigned to the sandbox.',
+  operation_in_progress: 'A component operation is already in progress.',
+  UPGRADE_STATE_UNREADABLE: 'Cannot verify Core upgrade state. Retry when the state is readable.',
+  bin_conflict: 'A host command with the same name already exists.',
+  switch_items_changed: 'The sandbox permissions changed. Review them again.',
+  switch_start_failed: 'The sandbox switch worker did not start.',
+  unknown_item: 'A declined item is not available for this switch.',
   probe_failed: 'The sandbox support check did not finish.',
 };
 const RELOAD_MESSAGE = {
@@ -77,6 +91,25 @@ function fail(res, status, code, extra = {}) {
   sendJson(res, status, { error: { code, message: FAILURES[code] ?? code, ...extra } });
 }
 
+function failAdmission(res, { code, phase, waiting }) {
+  if (code === 'UPGRADE_STATE_UNREADABLE') {
+    fail(res, 503, code);
+    return true;
+  }
+  if (code === 'UPGRADE_IN_PROGRESS') {
+    fail(res, 409, code, {
+      ...(phase !== undefined && { phase, message: 'Core is being upgraded.' }),
+      ...(waiting !== undefined && { waiting }),
+    });
+    return true;
+  }
+  if (code === 'operation_in_progress') {
+    fail(res, 409, code);
+    return true;
+  }
+  return false;
+}
+
 /**
  * Dependencies of the sandbox routes. Core provides profile validation, the support probe, and gateway lifecycle
  * operations. The gateway client manages socket requests, and `restartService(name)` restarts one PM2 service.
@@ -84,8 +117,9 @@ function fail(res, status, code, extra = {}) {
  * holds while it runs on the host, or null when it has none to report.
  */
 export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProfile, probe, gateway, restartService,
-  gatewayNeeded, ensureGateway, stopGatewayIfIdle, profileSaved = async () => {}, hostGrants = async () => null,
-  reconcilePublicRoutes = async () => undefined, proxyWarning = async () => null, controlTarget = async () => null,
+  gatewayNeeded, ensureGateway, stopGatewayIfIdle, previewSwitch, componentOperations,
+  launchSwitchWorker, switchClaimTimeoutMs = 10_000, profileSaved = async () => {}, hostGrants = async () => null,
+  reconcilePublicRoutes = async () => undefined, proxyWarning = async () => null, updateSandboxProfile, controlTarget = async () => null,
   withAdmission = async (_name, operation) => operation?.(), home = os.homedir(), now = () => new Date(), log = message => console.error(message), liveRun }) {
   let parseSkillMd = null;
   async function skillParser() {
@@ -93,7 +127,7 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
     return parseSkillMd;
   }
 
-  // One profile write at a time, so a grant and a save cannot overwrite each other.
+  // A restart waits until the current profile write and its side effects finish.
   let writing = Promise.resolve();
   const serialize = task => {
     const run = writing.then(task, task);
@@ -177,28 +211,56 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
   }
 
   // Write, then ask the gateway to apply it for this component. The file stays written when the reload fails.
+  async function readProxyWarning() {
+    try { return await proxyWarning(); }
+    catch {
+      log('[sandbox] could not check upstream proxy settings');
+      return null;
+    }
+  }
+
   async function saveAndReload(res, name, before, profile, extra = {}) {
-    try { await withAdmission(name, () => writeProfile(zylosDir, profile)); }
+    const changes = profileChanges(before ?? defaultProfile(name), profile);
+    const unassigning = before?.enabled === true && !profile.enabled;
+    let reloaded;
+    let caddy;
+    try {
+      if (unassigning) {
+        await withAdmission(name);
+        try {
+          const result = await updateSandboxProfile(name, profile);
+          profile = result.profile;
+          caddy = result.caddy;
+          reloaded = { ok: result.ok, reason: result.reason, gateway: { status: result.status, error: result.error } };
+        } finally {
+          await notifyProfileSaved(name);
+        }
+      } else {
+        await withAdmission(name, () => {
+          if (profile.enabled && !readProfile(zylosDir, name)?.enabled) {
+            throw Object.assign(new Error(FAILURES.sandbox_switch_required), { code: 'sandbox_switch_required' });
+          }
+          writeProfile(zylosDir, profile);
+        });
+        await notifyProfileSaved(name);
+        reloaded = await reloadGateway(`component:${name}`, profile.enabled);
+        if (changes.boundary.includes('publicWeb')) {
+          try { caddy = await reconcilePublicRoutes(name); }
+          catch (error) { caddy = { success: false, error: error.message }; }
+        }
+      }
+    }
     catch (error) {
-      if (error.code !== 'UPGRADE_IN_PROGRESS') throw error;
+      if (failAdmission(res, error)) return;
+      if (!['bin_conflict', 'sandbox_switch_required'].includes(error.code)) throw error;
       fail(res, 409, error.code);
       return;
     }
-    // The host component entry has no gateway to reload: it rereads the grants and closes what they no longer cover.
-    await profileSaved(name).catch(error => log(`[sandbox] host grants not reapplied for ${name}: ${error.message}`));
-    const changes = profileChanges(before ?? defaultProfile(name), profile);
-    const effect = changes.boundary.length ? 'restart_required' : 'immediate';
-    const reloaded = await reloadGateway(`component:${name}`, profile.enabled);
-    let caddy;
-    if (changes.boundary.includes('enabled') || changes.boundary.includes('publicWeb')) {
-      try { caddy = await reconcilePublicRoutes(name); }
-      catch (error) { caddy = { success: false, error: error.message }; }
-      if (caddy) caddy = { success: caddy.success, action: caddy.action, error: caddy.error, notice: caddy.notice };
-    }
-    const warning = profile.enabled && !before?.enabled
-      ? await proxyWarning().catch(() => { log('[sandbox] could not check upstream proxy settings'); return null; })
-      : null;
-    const payload = { profile, changes, effect, isolation: isolation(name, profile), ...(warning && { proxyWarning: warning }),
+    if (caddy) caddy = { success: caddy.success, action: caddy.action, error: caddy.error, notice: caddy.notice };
+    const state = isolation(name, profile);
+    const effect = changes.boundary.length && (!unassigning || state.state !== 'unisolated') ? 'restart_required' : 'immediate';
+    const warning = profile.enabled && !before?.enabled ? await readProxyWarning() : null;
+    const payload = { profile, changes, effect, isolation: state, ...(warning && { proxyWarning: warning }),
       hostDefaults: await hostDefaults(name, profile), ...(caddy && { caddy }), ...extra };
     if (reloaded.ok) { sendJson(res, 200, { ok: true, ...payload }); return; }
     if (reloaded.gateway?.status === 409 && reloaded.gateway.error === 'UPGRADE_IN_PROGRESS') {
@@ -209,20 +271,8 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       reason: reloaded.reason, saved: true, ...(reloaded.gateway ? { gateway: reloaded.gateway } : {}) } });
   }
 
-  function withGrant(profile, grant) {
-    const next = structuredClone(profile);
-    if (grant.field === 'autoUpgrade') {
-      next.autoUpgrade = grant.value;
-      return next;
-    }
-    if (grant.field === 'dashboardApi') {
-      if (!next.dashboardApi.some(item => grantKey(item) === grantKey(grant.value))) next.dashboardApi.push(grant.value);
-      return next;
-    }
-    const [group, key] = grant.field.split('.');
-    const values = next[group][key] ?? [];
-    if (!values.includes(grant.value)) next[group][key] = [...values, grant.value];
-    return next;
+  function notifyProfileSaved(name) {
+    return profileSaved(name).catch(error => log(`[sandbox] host grants not reapplied for ${name}: ${error.message}`));
   }
 
   async function currentNoticeHost(entry, name) {
@@ -356,17 +406,13 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         let entries;
         try { entries = readDenied(zylosDir); }
         catch (error) { log(`[sandbox] denied_unreadable: ${error.message}`); fail(res, 503, 'denied_unreadable'); return true; }
-        const entry = entries.find(item => item.id === param);
-        if (!entry) { sendJson(res, 404, { error: { code: 'denied_entry_not_found', message: 'This denied request is no longer listed.' } }); return true; }
-        if (!entry.grantable) {
-          sendJson(res, 403, { error: { code: 'not_grantable', message: 'This request crosses a fixed sandbox boundary and cannot be granted.' } });
+        const lookup = lookupDeniedGrant(entries, param, registry);
+        if (lookup.error) {
+          sendJson(res, lookup.status, { error: { code: lookup.error, message: lookup.message } });
           return true;
         }
-        const name = entry.source.startsWith('component:') ? entry.source.slice(10) : null;
-        if (!registered(res, registry, name)) return true;
-        const found = deniedGrant(entry, name);
-        const grant = found && { field: found.field, value: found.value };
-        if (!grant) { sendJson(res, 400, { error: { code: 'grant_unsupported', message: 'This kind of request cannot be granted from here.' } }); return true; }
+        const { entry, name, grant: { field, value } } = lookup;
+        const grant = { field, value };
         if (grant.field === 'control.hostedTargets' && !await currentNoticeHost(entry, name)) {
           fail(res, 409, 'hosted_target_unavailable');
           return true;
@@ -396,12 +442,16 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
       const saved = savedProfile(res, name);
       if (!saved) return true;
       const sandbox = (await frontmatter(name, registry[name]))?.sandbox;
+      const switchPreview = saved.profile?.enabled ? null : await previewSwitch?.(name);
+      const warning = switchPreview?.eligible ? await readProxyWarning() : null;
       const requested = requestedGrants(sandbox, name);
       const inferQuota = inferQuotaStatus(saved.profile?.dashboardApi ?? [], requested.dashboardApi);
-      // The assignment form saves selected preview grants directly. Keep quota requests in inferQuota.
+      // A quota request is reported in inferQuota and approved on the infer.use grant, never through the preview.
       requested.dashboardApi = requested.dashboardApi.map(({ requestedQuota, ...grant }) => grant);
       sendJson(res, 200, {
         name,
+        switch: warning ? { ...switchPreview, proxyWarning: warning } : switchPreview ?? null,
+        operation: componentOperations ? (await componentOperations()).read(zylosDir, name) : null,
         profile: saved.profile,
         preview: { profile: defaultProfile(name), requested },
         inferQuota,
@@ -420,38 +470,119 @@ export function createSandboxRoutes({ auth, zylosDir, loadCore, validateCoreProf
         if (!saved) return true;
         const profile = await checkedProfile(res, input, name);
         if (!profile) return true;
+        if (profile.enabled && !saved.profile?.enabled) {
+          fail(res, 409, 'sandbox_switch_required');
+          return true;
+        }
         await saveAndReload(res, name, saved.profile, profile);
         return true;
       });
     }
 
-    // restart
-    try { await withAdmission(name); }
-    catch (error) {
-      if (error.code !== 'UPGRADE_IN_PROGRESS') throw error;
-      fail(res, 409, error.code);
+    if (route === 'switch') {
+      const input = await body(req, res);
+      if (!input) return true;
+      const { items, decline = [] } = input;
+      const ids = value => Array.isArray(value) && value.every(id => typeof id === 'string');
+      if (Object.keys(input).some(key => !['items', 'decline'].includes(key)) || !ids(items) || !ids(decline)) {
+        sendJson(res, 400, { error: 'invalid_request' });
+        return true;
+      }
+      const saved = savedProfile(res, name);
+      if (!saved) return true;
+      if (saved.profile?.enabled) {
+        fail(res, 409, 'already_sandboxed');
+        return true;
+      }
+      let preview;
+      try { preview = await previewSwitch(name, decline); }
+      catch (error) {
+        if (error.code !== 'invalid_decline') throw error;
+        fail(res, 400, 'unknown_item');
+        return true;
+      }
+      if (!preview) {
+        fail(res, 409, 'already_sandboxed');
+        return true;
+      }
+      if (!preview.eligible) {
+        fail(res, 409, 'switch_not_eligible', { reason: preview.reason });
+        return true;
+      }
+      const accepted = new Set(items);
+      const expected = new Set(preview.items.map(item => item.id));
+      if (accepted.size !== expected.size || [...accepted].some(id => !expected.has(id))) {
+        fail(res, 409, 'switch_items_changed');
+        return true;
+      }
+      const operations = await componentOperations();
+      const opId = 'switch-' + randomUUID();
+      try {
+        operations.begin(zylosDir, name, {
+          kind: 'switch', opId, initiator: 'dashboard', phase: 'pending',
+          request: { approval: preview.approvalDigest, decline },
+        });
+      } catch (error) {
+        if (failAdmission(res, error)) return true;
+        throw error;
+      }
+      const respondAccepted = () => {
+        const operation = operations.read(zylosDir, name);
+        sendJson(res, 202, { ok: true, operation: operation?.opId === opId ? operation : null });
+      };
+      const deadline = performance.now() + switchClaimTimeoutMs;
+      let launched = false;
+      try {
+        await launchSwitchWorker(name, opId, AbortSignal.timeout(switchClaimTimeoutMs));
+        launched = true;
+      } catch {
+        log('[sandbox] switch worker could not start for ' + name);
+      }
+      if (launched) {
+        do {
+          const operation = operations.readRecord(zylosDir, name);
+          if (operation?.opId !== opId || operation.phase !== 'pending') {
+            respondAccepted();
+            return true;
+          }
+          const remaining = deadline - performance.now();
+          if (remaining <= 0) break;
+          await sleep(Math.min(remaining, 250));
+        } while (performance.now() < deadline);
+      }
+      if (operations.expire(zylosDir, name, opId)) fail(res, 502, 'switch_start_failed');
+      else respondAccepted();
       return true;
     }
-    const service = (await frontmatter(name, registry[name]))?.lifecycle?.service?.name;
-    if (typeof service !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(service)) {
-      sendJson(res, 409, { error: { code: 'no_service', message: 'This component has no service to restart.' } });
+
+    return serialize(async () => {
+      // restart
+      try { await withAdmission(name); }
+      catch (error) {
+        if (failAdmission(res, error)) return true;
+        throw error;
+      }
+      const service = (await frontmatter(name, registry[name]))?.lifecycle?.service?.name;
+      if (typeof service !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(service)) {
+        sendJson(res, 409, { error: { code: 'no_service', message: 'This component has no service to restart.' } });
+        return true;
+      }
+      try {
+        await withAdmission(name);
+        await restartService(service);
+      }
+      catch (error) {
+        if (failAdmission(res, error)) return true;
+        log(`[sandbox] restart_failed ${service}: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
+      const saved = savedProfile(res, name);
+      if (!saved) return true;
+      if (!saved.profile?.enabled) {
+        try { await stopGatewayIfIdle(); }
+        catch { log('[sandbox] could not reclaim the idle sandbox gateway'); }
+      }
+      sendJson(res, 200, { ok: true, service, isolation: isolation(name, saved.profile) });
       return true;
-    }
-    try {
-      await withAdmission(name);
-      await restartService(service);
-    }
-    catch (error) {
-      if (error.code === 'UPGRADE_IN_PROGRESS') { fail(res, 409, error.code); return true; }
-      log(`[sandbox] restart_failed ${service}: ${error.message}`); fail(res, 502, 'restart_failed'); return true; }
-    const saved = savedProfile(res, name);
-    if (!saved) return true;
-    if (!saved.profile?.enabled) {
-      try { await stopGatewayIfIdle(); }
-      catch { log('[sandbox] could not reclaim the idle sandbox gateway'); }
-    }
-    sendJson(res, 200, { ok: true, service, isolation: isolation(name, saved.profile) });
-    return true;
+    });
   };
 }
 import { lastUsed } from '../host-audit.js';

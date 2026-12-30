@@ -14,7 +14,7 @@ import { legacyRunDir, RUN_FILES } from '../cli/lib/session-group-paths.js';
 import { CoreLogImporter } from '../skills/dashboard/src/lib/core-log-importer.js';
 import { createRuntimeInfer } from '../skills/dashboard/src/lib/infer-runtime.js';
 import { Store } from '../skills/dashboard/src/lib/store.js';
-import { costRows, usageTokenRows } from '../skills/dashboard/src/lib/workbench/cost-query.js';
+import { costRows, otherCostByCaller, summarizeOtherCost, usageTokenRows } from '../skills/dashboard/src/lib/workbench/cost-query.js';
 
 test('runtime inference usage contributes to instance and Other totals', async t => {
   const config = { runtimeModelPrices: { codex: { fixture: { input: 2, output: 10, cacheRead: 1, cacheCreation: 3 } } } };
@@ -77,4 +77,10 @@ test('runtime inference usage contributes to instance and Other totals', async t
       cost: after.cost - before[index].cost,
     }, 'group' in scope ? { input: 0, output: 0, cost: 0 } : { input: 100, output: 5, cost });
   }
+  // Other's breakdown names the calling component and adds up to the Other total.
+  const other = summarizeOtherCost(otherCostByCaller(store, bounds));
+  const item = other.breakdown.find(entry => entry.key === 'component:fixture-client');
+  assert.equal(item?.name, 'fixture-client');
+  assert.ok(Math.abs(item.cost - cost) < 1e-12, `${item.cost} ≈ ${cost}`);
+  assert.ok(Math.abs(other.total - totals({ other: true }).cost) < 1e-12);
 });

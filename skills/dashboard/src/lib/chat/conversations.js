@@ -86,6 +86,7 @@ export class ChatConversations {
       state: row.state, createdAt: row.created_at, updatedAt: row.updated_at,
       firstMessageId: row.first_message_id, firstContent: row.first_content, pendingContent: row.pending_content,
       lastMessageId: row.last_message_id, lastOutcome,
+      pendingLaunchConfig: row.state === 'unknown' ? lastOutcome?.launchConfig ?? null : null,
       ...(isOriginRecord(row.namespace, row.local_id) ? { origin: true } : {}),
     };
   }
@@ -198,14 +199,30 @@ export class ChatConversations {
     return this.get(localId);
   }
 
-  beginSend(localId, { content, initial }) {
+  beginSend(localId, { content, initial, attemptId, launchConfig, lowerBound }) {
     this.db.transaction(() => {
+      const row = this.get(localId);
+      if (initial && row.state !== 'draft') return;
       if (initial) this.db.prepare(`UPDATE chat_conversations SET first_content=?
         WHERE local_id=? AND state <> 'active'`).run(content, localId);
       this.markUnknown(localId, content);
-      this.saveOutcome(localId, { content, outcome: { kind: 'sending', initial } });
+      this.saveOutcome(localId, { content, outcome: { kind: 'sending', initial,
+        ...(initial ? { attemptId, launchConfig, lowerBound } : {}) } });
     }).immediate();
     return this.get(localId);
+  }
+
+  settleFirstSend(localId, attemptId, { content, id = null, outcome }) {
+    return this.db.transaction(() => {
+      const row = this.get(localId);
+      if (row.state !== 'unknown' || row.lastOutcome?.attemptId !== attemptId) return row;
+      const { launchConfig, lowerBound } = row.lastOutcome;
+      if (outcome.kind === 'committed') this.markCommitted(localId, { id });
+      if (outcome.kind === 'not_stored') this.markDraft(localId);
+      return this.saveOutcome(localId, { content, id, outcome: { ...outcome, initial: true,
+        ...(outcome.kind === 'committed' && launchConfig ? { firstLaunchReceipt: { ...outcome, launchConfig } } : {}),
+        ...(outcome.kind === 'unknown' ? { attemptId, launchConfig, lowerBound } : {}) } });
+    }).immediate();
   }
 
   markDraft(localId) {
@@ -216,7 +233,8 @@ export class ChatConversations {
   }
 
   saveOutcome(localId, { content = null, id = null, outcome } = {}) {
-    this._row(localId);
+    const firstLaunchReceipt = this.get(localId).lastOutcome?.firstLaunchReceipt;
+    if (outcome && firstLaunchReceipt) outcome = { ...outcome, firstLaunchReceipt };
     this.db.prepare(`UPDATE chat_conversations SET pending_content=?, last_message_id=?, last_outcome=?,
       updated_at=? WHERE local_id=?`).run(content, id, outcome === undefined ? null : JSON.stringify(outcome), this.now(), localId);
     return this.get(localId);

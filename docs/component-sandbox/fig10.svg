@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" role="img" aria-label="Sandbox states: admission check, register, running, cleanup, ended; on pm2 stop, running commands are first given up to 5 seconds" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs><marker id="g7k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker>
+<marker id="g7r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#CF222E"/></marker></defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">Sandbox lifecycle</text>
+<text x="20" y="52" font-size="13" fill="#57606A">Each sandbox is handled by one runner process; this change: stopping a service first waits for running commands (blue box)</text>
+<g font-size="12">
+<rect x="20" y="96" width="140" height="64" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="36" y="122" font-size="14" font-weight="700">Admission check</text><text x="36" y="140" fill="#57606A">Upgrading?</text><text x="36" y="154" fill="#57606A">Sandbox disabled?</text>
+<rect x="216" y="96" width="140" height="64" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="232" y="122" font-size="14" font-weight="700">Register</text><text x="232" y="144" fill="#57606A">Run record, gateway</text>
+<rect x="412" y="96" width="140" height="64" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="428" y="122" font-size="14" font-weight="700">Running</text><text x="428" y="140" fill="#57606A">Accepts commands</text><text x="428" y="154" fill="#57606A">on exec.sock</text>
+<rect x="608" y="96" width="140" height="64" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="624" y="122" font-size="14" font-weight="700">Cleanup</text><text x="624" y="140" fill="#57606A">Unregister, delete</text><text x="624" y="154" fill="#57606A">run record</text>
+<rect x="804" y="96" width="136" height="64" rx="6" fill="#F6F8FA" stroke="#8C959F"/>
+<text x="820" y="122" font-size="14" font-weight="700">Ended</text>
+<rect x="20" y="196" width="140" height="36" rx="6" fill="#FFEBE9" stroke="#CF222E"/><text x="36" y="219">Refuses to start</text>
+</g>
+<g stroke="#1F2328" stroke-width="1.5" fill="none">
+<path d="M160,128 L214,128" marker-end="url(#g7k)"/>
+<path d="M356,128 L410,128" marker-end="url(#g7k)"/>
+<path d="M552,128 L606,128" marker-end="url(#g7k)"/>
+<path d="M748,128 L802,128" marker-end="url(#g7k)"/>
+</g>
+<path d="M90,160 L90,194" stroke="#CF222E" stroke-width="1.5" fill="none" marker-end="url(#g7r)"/>
+<g font-size="12"><text x="166" y="120">pass</text><text x="364" y="120">≤10 s</text><text x="96" y="182" fill="#CF222E">fail</text></g>
+
+<text x="412" y="196" font-size="12" fill="#57606A">What moves "Running" to "Cleanup"</text>
+<line x1="482" y1="162" x2="482" y2="182" stroke="#8C959F"/>
+<g font-size="12">
+<rect x="412" y="208" width="528" height="28" rx="5" fill="#fff" stroke="#8C959F"/><text x="424" y="227"><tspan font-weight="700">Main process exits</tspan>　the sandbox ends with it; all temporary sandboxes end this way</text>
+<rect x="412" y="242" width="528" height="28" rx="5" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/><text x="424" y="261"><tspan font-weight="700">pm2 stop / restart</tspan>　waits up to 5 s for running commands, then stops (now: killed at once)</text>
+<rect x="412" y="276" width="528" height="28" rx="5" fill="#fff" stroke="#8C959F"/><text x="424" y="295"><tspan font-weight="700">Launcher gone</tspan>　the runner checks every 0.5 s and force-kills when detected</text>
+<rect x="412" y="310" width="528" height="0" fill="none"/>
+</g>
+<text x="20" y="284" font-size="12" fill="#57606A">If the runner itself is killed: bwrap has</text>
+<text x="20" y="302" font-size="12" fill="#57606A">--die-with-parent, so the sandbox ends too;</text>
+<text x="20" y="320" font-size="12" fill="#57606A">the gateway cleans up leftover records on start</text>
+</svg>

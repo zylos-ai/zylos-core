@@ -23,7 +23,7 @@ function readUsageRetentionDays(configPath) {
 }
 
 export async function runMetricMaintenance(store, {
-  configPath,
+  configPath, requestCheckpoint = () => store.walCheckpoint(),
   now = new Date(), lastConversionDate = null,
   conversionMaxBytes = 2 * 1024 * 1024 * 1024,
   vacuumChunkPages = 50, vacuumMaxPages = 10000, signal,
@@ -48,7 +48,7 @@ export async function runMetricMaintenance(store, {
   await store.deleteSnapshotsOlderThan(7, anchor, signal);
   await store.deleteFactsOlderThan(365, anchor, signal);
   if (signal?.aborted) return { conversion: null, lastConversionDate, pagesFreed: 0, chunks: 0 };
-  store.walCheckpoint();
+  await requestCheckpoint();
 
   const dateKey = anchor.slice(0, 10);
   let conversion = null;
@@ -81,7 +81,57 @@ export async function runMetricMaintenance(store, {
       // Let HTTP, Observer heartbeats and shutdown run between bounded chunks.
       await yieldToEventLoop();
     }
-    if (pagesFreed > 0 && !signal?.aborted) store.walCheckpoint();
+    if (pagesFreed > 0 && !signal?.aborted) await requestCheckpoint();
   }
   return { conversion, lastConversionDate, pagesFreed, chunks };
+}
+
+export function createMetricMaintenance({ store, readers, eventLoopMonitor, configPath, requestCheckpoint }) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer;
+  let running;
+  let lastConversionDate = null;
+
+  async function refresh(converted = false) {
+    let changed = false;
+    try {
+      if (!signal.aborted) {
+        ({ changed } = await store.refreshPlannerStats({ signal }));
+      }
+    } catch (error) {
+      process.stderr.write(`[db.stats] Refresh failed: ${error.message}\n`);
+    } finally {
+      if (changed || converted) readers.recycle();
+    }
+  }
+
+  function run(name, logPrefix, task) {
+    if (running || signal.aborted) return;
+    running = Promise.resolve().then(() => {
+      if (!signal.aborted) return eventLoopMonitor.runTask(name, task);
+    }).catch(error => {
+      process.stderr.write(`[${logPrefix}] Error: ${error.message}\n`);
+    }).finally(() => { running = undefined; });
+  }
+
+  return {
+    start() {
+      if (timer || signal.aborted) return;
+      run('db.stats', 'db.stats', () => refresh());
+      timer = setInterval(() => {
+        run('metrics.retention', 'retention', async () => {
+          const result = await runMetricMaintenance(store, { configPath, requestCheckpoint, lastConversionDate, signal });
+          lastConversionDate = result.lastConversionDate;
+          await refresh(result.conversion?.converted);
+        });
+      }, 60 * 60 * 1000);
+      timer.unref();
+    },
+    async stop() {
+      controller.abort();
+      clearInterval(timer);
+      await running;
+    },
+  };
 }

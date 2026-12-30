@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from '../../comm-bridge/scripts/sqlite-driver.js';
 import { Store } from '../src/lib/store.js';
-import { migrateDatabase, inspectDatabase } from '../src/lib/schema.js';
+import { migrateDatabase, inspectDatabase, TARGET_SCHEMA_VERSION } from '../src/lib/schema.js';
 import { readUsageSeries } from '../src/lib/workbench/usage-series.js';
 import { usageIntervals, usageBucketSql } from '../src/lib/workbench/cost-query.js';
 
@@ -57,7 +57,7 @@ test('v34 migration rolls back failed backfill, retries and is idempotent on res
   const file = fixture(t);
   const store = new Store(file); store.close();
   const db = new Database(file); t.after(() => db.close());
-  db.exec('DROP TABLE runtime_event_hourly; DROP TABLE usage_series_revision; DROP INDEX idx_events_type_seq; DELETE FROM schema_migrations WHERE version = 34');
+  db.exec('DROP TABLE runtime_event_hourly; DROP TABLE usage_series_revision; DROP INDEX idx_events_type_seq; DROP INDEX idx_events_group_run_type_agent; DELETE FROM schema_migrations WHERE version IN (34, 35)');
   const raw = db.prepare(`INSERT INTO runtime_events(id,ingest_id,event_seq,timestamp,event_type,category,metadata)
     VALUES (?,?,?,'2026-12-23T00:00:00.000Z','post_tool_use','tool',?)`);
   raw.run('first', 'first', 1, '{"tool_name":"read"}');
@@ -72,7 +72,7 @@ test('v34 migration rolls back failed backfill, retries and is idempotent on res
   db.exec('DROP TRIGGER fail_v34_version');
   raw.run('newer', 'newer', 3, '{"tool_name":"read"}');
   migrateDatabase(db);
-  assert.equal(inspectDatabase(db).currentVersion, 34);
+  assert.equal(inspectDatabase(db).currentVersion, TARGET_SCHEMA_VERSION);
   assertSummary(db);
   migrateDatabase(db);
   assertSummary(db);

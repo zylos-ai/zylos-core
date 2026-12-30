@@ -7,13 +7,13 @@ import { Store } from '../store.js';
 const PATH = '/api/device-pairing';
 const requested = ['conversations.read', 'conversations.send', 'conversations.mark_read'];
 
-function fixture(t) {
+function fixture(t, { readNow = value => value } = {}) {
   const store = new Store(':memory:');
   t.after(() => store.close());
   let now = Date.UTC(2026, 0, 1);
   const config = { auth: { password: 'fixture' }, chat: { allowRemote: true } };
   const auth = { resolveAuthContext: req => req.context };
-  const routes = createDevicePairingRoutes({ auth, config, store, now: () => now });
+  const routes = createDevicePairingRoutes({ auth, config, store, now: () => readNow(now) });
 
   async function request(method, pathname, body, context, provenance = 'same-origin') {
     const url = new URL(pathname, 'http://dashboard.test');
@@ -22,6 +22,7 @@ function fixture(t) {
       method, context, headers: { 'sec-fetch-site': provenance },
     });
     const res = {
+      req,
       apiPath: url.pathname,
       apiWrite: method === 'POST',
       writeHead(status) { this.status = status; },
@@ -128,4 +129,16 @@ test('pairing starts only on configured instances with remote chat enabled and b
   assert.equal(full.body.error.code, 'pairing_limit');
   f.advanceTime(10 * 60 * 1000);
   assert.equal((await f.start()).status, 201);
+});
+
+test('device pairing logs an unexpected failure once and keeps validation errors quiet', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  const f = fixture(t, { readNow() { throw new Error('pairing clock failed'); } });
+  assert.equal((await f.start(['invalid.permission'])).status, 400);
+  assert.equal(log.mock.callCount(), 0);
+  assert.deepEqual(await f.start(), { status: 500,
+    body: { ok: false, error: { code: 'internal_error', message: 'internal_error' } } });
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    ['[http] internal_error method=POST path=/api/device-pairing code=- error=pairing clock failed'],
+  ]);
 });

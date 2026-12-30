@@ -3,10 +3,11 @@
  */
 
 import fs from 'node:fs';
+import { updateConfigWithLock } from './config-lock.js';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { COMPONENTS_FILE } from './config.js';
-import { loadRegistry, loadLocalRegistry } from './registry.js';
+import { loadRegistry, loadRegistryWithStatus, loadLocalRegistry } from './registry.js';
 import { fetchLatestTag } from './github.js';
 import { fetchLatestGitTag, isGitSourceSpecifier, parseGitSource } from './git-source.js';
 import { UPSTREAM_PRIVATE_REPO_UNREACHABLE, UpstreamPrivateRepoError } from './github-http.js';
@@ -14,6 +15,7 @@ import { inspectLocalSource, releaseTag, resolveLocalPath } from './download.js'
 import { isLocalPathSpecifier } from './fs-utils.js';
 
 export { isLocalPathSpecifier };
+export { componentSkillDirectory } from './component-skill-directory.js';
 
 /**
  * Load installed components from components.json
@@ -27,10 +29,6 @@ export function loadComponents(file = COMPONENTS_FILE) {
     }
   }
   return {};
-}
-
-export function componentSkillDirectory(root, name, record) {
-  return record?.skillDir || path.join(root, '.claude/skills', name);
 }
 
 /**
@@ -54,10 +52,10 @@ export function recordedSource(source, acquired = {}) {
 }
 
 /**
- * Save installed components to components.json
+ * Apply a registration change without overwriting concurrent changes to other components.
  */
-export function saveComponents(components) {
-  fs.writeFileSync(COMPONENTS_FILE, JSON.stringify(components, null, 2));
+export function updateComponentRegistry(update, configFile = COMPONENTS_FILE) {
+  return updateConfigWithLock({ configFile, lockFile: configFile + '.lock', update });
 }
 
 export function formatComponentSourceError(message, code) {
@@ -149,7 +147,7 @@ export async function resolveTarget(nameOrUrl, { branch = null, file = null } = 
   }
 
   // Look up in registry
-  const registry = await loadRegistry();
+  const { components: registry, remoteError } = await loadRegistryWithStatus();
   if (registry[target]) {
     return resolveGitHubTarget({
       name: target,
@@ -162,9 +160,11 @@ export async function resolveTarget(nameOrUrl, { branch = null, file = null } = 
     });
   }
 
-  // Unknown - treat as third party
+  // The short name was absent from the selected registry.
   return {
     name: target,
+    registryMiss: true,
+    registryError: remoteError,
     repo: null,
     version,
     fetchError: null,

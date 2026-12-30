@@ -503,6 +503,7 @@ export const resetSessionModelConfig = (...args) => store.resetSessionModelConfi
 export const getSessionRuntimeConfig = (...args) => store.getSessionRuntimeConfig(...args);
 export const setSessionRuntimeConfig = (...args) => store.setSessionRuntimeConfig(...args);
 export const resetSessionRuntimeConfig = (...args) => store.resetSessionRuntimeConfig(...args);
+export const readSessionLaunchConfig = (...args) => store.readSessionLaunchConfig(...args);
 export const resolveSessionLaunchConfig = (...args) => store.resolveSessionLaunchConfig(...args);
 export const listGroupRuntimeOverrides = (...args) => store.listGroupRuntimeOverrides(...args);
 export const listOverridesForGroups = (...args) => store.listOverridesForGroups(...args);
@@ -521,7 +522,7 @@ export const getGlobalDeliveredSince = (...args) => store.getGlobalDeliveredSinc
 export const getUnsummarizedRange = (...args) => store.getUnsummarizedRange(...args);
 export const getGlobalUnsummarizedRange = (...args) => store.getGlobalUnsummarizedRange(...args);
 export const getUnsummarizedConversations = (...args) => store.getUnsummarizedConversations(...args);
-export const getDreamConversations = () => store.getDreamConversations();
+export const getDreamConversations = options => store.getDreamConversations(options);
 export const getGlobalUnsummarizedConversations = (...args) => store.getGlobalUnsummarizedConversations(...args);
 export const getContentCheckpointsSince = (...args) => store.getContentCheckpointsSince(...args);
 export const takeSlot = (...args) => store.takeSlot(...args);
@@ -577,3 +578,8 @@ export const finalizeGroupDeletion = (...args) => store.finalizeGroupDeletion(..
 export const markDeletionCleanup = (...args) => store.markDeletionCleanup(...args);
 export const beginDraftDeletion = (...args) => store.beginDraftDeletion(...args);
 export const finalizeDraftDeletion = (...args) => store.finalizeDraftDeletion(...args);
+
+export const claimOriginRun = (...args) => store.claimOriginRun(...args);
+export const releaseOriginRun = (...args) => store.releaseOriginRun(...args);
+export const settleRun = (...args) => store.settleRun(...args);
+export const listSessionRuns = (...args) => store.listSessionRuns(...args);

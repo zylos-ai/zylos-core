@@ -7,10 +7,661 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Component sandbox extra mounts can no longer include `~/zylos/.env`, runtime engine login directories, or a directory that contains one of them. After upgrading, components with such a mount fail to start and notify the owner. Remove the mount in Dashboard sandbox settings, save, and restart the component. If a component previously had such a mount, rotate the affected credentials.
+
+- Dashboard upgrades build a new index once, taking about two seconds per million events in testing. The database file grew by about 10% in testing.
+
+### Changed
+
+- Component commands start faster.
+
+### Fixed
+
+- Host component upgrades now reject a new version whose `SKILL.md` declares `bin` as something other than a mapping. The installed files stay at the current version.
+- Changing the default runtime or default model now also restarts sessions that were still starting at the time, once they are ready, so they pick up the change. `zylos runtime <name>` waits for them by default.
+- Host installs and upgrades accept component sources that fail Sandbox staging checks, and terminal install previews show a permission summary instead of raw JSON (`--json` still outputs JSON). Host upgrades now refuse a new version whose `SKILL.md` links outside the package instead of silently dropping the link (#1733). [#2424](https://github.com/zylos-ai/zylos-core/issues/2424)
+- Host component upgrades now report a post-upgrade hook that failed or could not start: the upgrade still completes without rolling back, the step is reported as a warning, and automatic upgrades tell the owner and the agent instead of reporting a plain success. Manual upgrades show the same warning in their output and reply.
+- Weekly memory tidy now archives decision pages marked `archived` when
+  they are more than 30 days old.
+- `zylos upgrade --self` and `zylos upgrade --self --check` no longer list files in component skills as Core local modifications.
+- Memory dreaming no longer skips existing project and decision pages whose filenames don't follow the current naming rule (such as `plan-1.2.md`); new pages must still follow it. The warning for a page header that could not be repaired now says what is wrong.
+- On phone-width screens, Dashboard's conversation header shows restricted states such as Authentication required in the warning color instead of grey, as on desktop.
+- When Core saves `zylos component setup` values to `.env`, an empty value no longer clears an existing key, and empty values are not written.
+- Dashboard now keeps SQLite's query planner statistics up to date, checking after startup and every hour, so long-running instances with a large event history read less data each time the workbench refreshes.
+- Dashboard workbench refreshes read less event data when groups are busy.
+
+## [1.4.0-beta.1] - 2026-12-29
+
+First beta of 1.4.0, on top of 1.3.3. On hosts that can run bubblewrap,
+service components with a `sandbox` section install into the component sandbox
+by default once the owner approves the permissions they request (see Changed
+for the conditions), installed Host components can move into the
+sandbox and back, and component commands run through `zylos component exec`
+in the component's current mode. Dashboard has a new look. Short-name installs
+work for all official components when the online registry cannot be reached.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.4.0-beta.1` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Behaviour changes.** Read Changed before upgrading, in particular the
+  sandbox default for new service component installs and command routing
+  through `zylos component exec`, and the service environment entry under
+  Fixed if you rely on a proxy set only in your shell. Components that are
+  already installed keep their current mode after the upgrade.
+- **Known issues in this beta.** One component with a missing or invalid
+  `SKILL.md` makes every component command and every install, upgrade and
+  uninstall fail until it is removed (#2423). An interactive `zylos add` that
+  installs on the Host can reject packages it used to accept and prints the
+  raw preview (#2424). `zylos component setup` with an empty value replaces
+  the existing `.env` value with an empty one (#2425); to keep an existing
+  value, leave the key out instead of passing an empty value.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- Component sandbox approval: installing a component into the sandbox shows each permission it requests for the owner to approve, either by answering the terminal prompt or with `zylos add <component> --approve <digest>` using the preview's digest (`--decline <item>` leaves an item out). See [Component sandbox](docs/component-sandbox.md).
+- Installed Host components can be moved into the sandbox with approval (`zylos sandbox enable <component>`, then `--approve <digest>`, or from the Dashboard) and moved back with `zylos sandbox disable <component>`. After lark or feishu (new versions) switches mode, its bot identity keeps working, but a personal user login (`lark-cli auth login`) is not carried over: log in again in a mode where you have not logged in before.
+- `zylos component exec <component> -- <command>` runs a component's command in the component's current mode, from `~/zylos/workspace/share/<component>/`. `zylos component setup <component>` reruns a component's configuration and post-install hooks in its current mode.
+- Components can require a minimum Core version (`engines.zylos` in `SKILL.md`). From this release, Core refuses to install or upgrade a component that requires a newer Core or declares a malformed value; Core 1.3.3 and earlier ignore the field.
+- A sandboxed component keeps its HOME (for example a CLI login) between runs when its `SKILL.md` declares `persistent_home: true` in the `sandbox` section; by default HOME is cleared when the sandbox exits. The owner can change this per component in the Dashboard. See [Component sandbox](docs/component-sandbox.md).
+
+### Changed
+
+- Agent sessions route commands declared by installed components through `zylos component exec`. In Host mode, direct invocations now resolve relative paths from `~/zylos/workspace/share/<component>/`.
+- If two components provide the same command name, upgrade both together. During a mixed-version upgrade or rollback, a component without a declaration can have its direct calls routed to the other component. Once both declare the name, direct calls print the choices. Scripts and scheduled jobs whose PATH finds that entry must use `zylos component exec <component> -- <command>` to select a provider.
+- The entry applies through PATH. A full path to a component file or globally installed command can bypass it.
+- Dashboard has a new look: the top bar, colours, buttons and switches change on every page, and the Overview and Conversations pages are redesigned. The Overview adds Groups, Cost today and System cards, today's hourly cost and a line showing when it last updated; run mode and account quota moved to the Host status panel. Other pages keep their layout and control sizes for now, but their text sizes change too.
+- On hosts that can run bubblewrap, a service component whose `SKILL.md` has a `sandbox` section now installs into the sandbox by default, unless it must run on the Host (see [Component sandbox](docs/component-sandbox.md) for the conditions). `zylos add` then shows the permission preview and waits for approval instead of installing directly. `--yes` accepts the permissions checked by default, and `--host` installs on the Host.
+- Automatic upgrades of Host components pause with `approval_required` when the new version requests Dashboard permissions that need the owner's approval. Upgrade the component manually to review and approve them.
+- A Core upgrade is refused with `COMPONENT_OPERATION_IN_PROGRESS` while a component mode switch or sandbox upgrade is unfinished, and mode switches are refused while Core is upgrading.
+- When Core saves values from `zylos component setup` or installation to `.env`, they now replace keys that already exist. Keys left out keep their values.
+
+### Fixed
+
+- Custom web route ports are preserved when a component switches back from sandbox to Host mode. Components already in sandbox mode before this fix still use the default ports when switched back and need to be configured again (see [Component sandbox](docs/component-sandbox.md)).
+- Sandboxed components can receive public web requests on a custom port; see [Component sandbox](docs/component-sandbox.md) for when this applies.
+- Component services recreated during upgrades and sandbox transitions keep their existing environment and no longer pick up variables set only in the shell running the upgrade. To keep using a proxy, configure it in `.env` for sandboxed components and Host components that read `.env`. For other Host components, use the component's own proxy settings.
+  Services keep values they already inherited. To clear unwanted values, run `pm2 kill` followed by `zylos start` from a clean shell.
+- Uninstalling a component with public web access no longer warns that sandbox web routes could not be reloaded when the sandbox gateway was idle.
+- On macOS, host components can use granted Dashboard capabilities such as inference and speech, and writing component permissions no longer fails with `ENOENT`.
+- Dashboard: on phones, a run at either end of the Scheduled tasks timeline is
+  no longer cut off. On the Conversations page, buttons that were still 30 px,
+  such as those in the group details and the images and files panels on
+  desktop, now use the page's 36 px size.
+- Weekly memory tidy can now condense oversized pages whose header is followed
+  directly by a section heading. It also shortens very long headers while
+  keeping the title, Status, and Updated.
+- Dashboard: line charts with a second unit no longer draw the end-of-line
+  value labels over the right-hand axis, and on phones the left axis title no
+  longer overlaps its ticks. Charts over time with more than one unit can
+  leave out an axis title that only repeats the unit shown on each tick.
+- `zylos add <short name>` finds every official component when the online
+  registry cannot be reached (before, only browser, lark and telegram were
+  bundled). An unknown short name is reported as not found, also with
+  `--branch`, with a hint to use the full GitHub repository name.
+
+## [1.3.3] - 2026-12-28
+
+Patch release on top of 1.3.2. In multi-session mode, a new Dashboard
+conversation can choose its AI engine, model and effort before its first
+message. Host and sandbox components can open streaming speech-to-text
+WebSockets over `dashboard.sock`. Memory dreaming processes a large backlog in
+parts, stops retrying calls that hit a recognized context overflow, and picks
+up rule and identity review candidates from interrupted rounds. Core-launched
+Claude sessions no longer update Claude Code on their own, and a blocked
+sandbox component upgrade no longer alerts the owner on every retry. Dashboard
+line charts spread end labels that collide, and rows of metric tiles stay two
+per row in narrow messages. This release contains the 1.3.3-beta.1 changes and
+three further PRs.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Claude Code auto-updates (#2348, #2349).** Core-launched Claude sessions
+  now run with `DISABLE_AUTOUPDATER=1`, which overrides a value set in the
+  parent environment or an allowlisted `.env` entry. Running sessions pick it
+  up when they restart. Core requests a session restart after the upgrade; if
+  it reports that a manual restart is required, restart the session to pick up
+  the setting. Upgrade Claude Code explicitly, for example with the
+  `upgrade-claude` skill or `claude update`.
+- **Dream review material (#2350, #2364).** A round now saves its review
+  material at
+  `activity-monitor/memory-dreaming/reviews/<date>-<uuid>/rule-review.json`
+  instead of the daily record directory; the queued review and the alert for
+  a failed enqueue point there. Only rounds that run under 1.3.3 (or
+  1.3.3-beta.1) are recovered: rounds that ran under 1.3.2 are not.
+- **Launch configuration permissions (#2369).** Choosing the AI configuration
+  of a new conversation needs multi-session mode. An API key that sends
+  `launchConfig` needs `groups.settings` in addition to `conversations.send`.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- **AI configuration for a new conversation (#2368, #2369, #2372).** In
+  multi-session mode, a Dashboard draft shows the AI configuration button
+  beside Send. The chosen engine, model and effort are saved as the
+  conversation's overrides together with its first message, so its first run
+  already uses them. Choosing only an engine uses that engine's current
+  default model and effort. Nothing is saved until the first send; until then,
+  reloading or closing the draft forgets the choice. If the choice can no
+  longer be used when the message is sent, the message is not sent and the
+  text is kept. API callers pass `launchConfig` on a draft's first send; see
+  `skills/dashboard/docs/api.md`.
+
+### Changed
+
+- **Claude Code auto-updates (#2348, #2349).** Core-launched Claude sessions
+  run with `DISABLE_AUTOUPDATER=1`; see Upgrade notes.
+- **AI configuration summary (#2372).** The summary says whether a
+  conversation follows the global default or has an override.
+
+### Fixed
+
+- **Blocked sandbox upgrade alerts (#2355, #2373).** While a sandbox component
+  upgrade's recovery is blocked, the gateway keeps retrying but alerts the
+  owner only on the first failure, when the error changes, and about once a
+  day while the same error persists. Restarting the gateway starts over. See
+  `skills/component-management/references/upgrade.md`.
+- **Unconfirmed first send in a draft (#2369).** When the result of a draft's
+  first send was unknown and the message turns out not to have been stored,
+  the draft now accepts a new send instead of staying pending.
+- **Streaming speech-to-text over component sockets (#2365, #2367).** Host and
+  sandbox components with `stt.use` can now open the streaming speech-to-text
+  WebSocket over `dashboard.sock`, authenticated by its stream ticket. A
+  sandboxed component needs `stt.use` granted in its sandbox profile. See
+  `skills/dashboard/docs/api.md`.
+- **Dreaming second stage on a large backlog (#2347, #2351).** The second stage
+  sends a large backlog in parts instead of one call, and splits a part that
+  hits a recognized context overflow (Claude Code and Codex); a single record
+  that still overflows is skipped with a warning. A call that still fails after
+  its retries stops the remaining parts and the weekly steps; parts committed
+  earlier keep their coverage. Each part repeats the memory indexes and rules,
+  so a split backlog uses more input tokens. See `docs/memory-dreaming.md`.
+- **No retries on a context overflow (#2361, #2362).** Extraction, the weekly
+  tidy review and page condensing no longer retry a call that failed with a
+  recognized context overflow (Claude Code and Codex). Other failures are
+  still retried.
+- **Pending review candidates (#2350, #2364).** A round saves its rule
+  candidates and the types that triggered identity review before it advances
+  coverage. The next round to reach the review step picks up pending
+  candidates from interrupted rounds, including same-day retries, and retries
+  a failed enqueue. An interrupted or uncertain enqueue can still submit the
+  same review twice.
+- **Dashboard line chart end labels (#2356, #2360).** End-of-line value
+  labels that would overlap are spread apart, with a thin leader in the
+  series colour to the line's end point.
+- **Metric tiles on narrow messages (#2353, #2354).** When the message content
+  container is 560 px wide or less, a columns row that holds only metric tiles
+  keeps two columns instead of stacking every tile. Other rows still collapse
+  to one column.
+
+### Documentation
+
+- `docs/memory-dreaming.md` lists which dreaming calls are retried, adds the
+  10-minute limit of the weekly global rules review, and says that review
+  makes at most one call per round (#2357, #2358).
+
+## [1.3.3-beta.1] - 2026-12-27
+
+First beta of 1.3.3, on top of 1.3.2. Host and sandbox components can open
+streaming speech-to-text WebSockets over `dashboard.sock`. Memory dreaming
+processes a large backlog in parts and splits a part that hits a recognized
+context overflow (Claude Code and Codex). Rule and identity review candidates
+from interrupted rounds are picked up by a later round. Core-launched Claude
+sessions no longer update Claude Code on their own. Dashboard line charts
+spread end labels that collide, and rows of metric tiles stay two per row in
+narrow messages.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.3.3-beta.1`. `zylos upgrade --self
+  --beta` instead picks the newest release, prereleases included, within the
+  installed major version, so it moves to later betas as they are tagged. In
+  Docker, run it inside the container.
+- **Claude Code auto-updates (#2348, #2349).** Core-launched Claude sessions
+  now run with `DISABLE_AUTOUPDATER=1`, which overrides a value set in the
+  parent environment or an allowlisted `.env` entry. Running sessions pick it
+  up when they restart. Core requests a session restart after the upgrade; if
+  it reports that a manual restart is required, restart the session to pick up
+  the setting. Upgrade Claude Code explicitly, for example with the
+  `upgrade-claude` skill or `claude update`.
+- **Dream review material (#2350, #2364).** A round now saves its review
+  material at
+  `activity-monitor/memory-dreaming/reviews/<date>-<uuid>/rule-review.json`
+  instead of the daily record directory; the queued review and the alert for
+  a failed enqueue point there. Recovery of pending candidates starts with
+  rounds that run under 1.3.3-beta.1: rounds that ran under 1.3.2 are not
+  recovered.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Changed
+
+- **Claude Code auto-updates (#2348, #2349).** Core-launched Claude sessions
+  run with `DISABLE_AUTOUPDATER=1`; see Upgrade notes.
+
+### Fixed
+
+- **Streaming speech-to-text over component sockets (#2365, #2367).** Host and
+  sandbox components with `stt.use` can now open the streaming speech-to-text
+  WebSocket over `dashboard.sock`, authenticated by its stream ticket. A
+  sandboxed component needs `stt.use` granted in its sandbox profile. See
+  `skills/dashboard/docs/api.md`.
+- **Dreaming second stage on a large backlog (#2347, #2351).** The second stage
+  sends a large backlog in parts instead of one call, and splits a part that
+  hits a recognized context overflow (Claude Code and Codex); a single record
+  that still overflows is skipped with a warning. A call that still fails after
+  its retries stops the remaining parts and the weekly steps; parts committed
+  earlier keep their coverage. Each part repeats the memory indexes and rules,
+  so a split backlog uses more input tokens. See `docs/memory-dreaming.md`.
+- **No retries on a context overflow (#2361, #2362).** Extraction, the weekly
+  tidy review and page condensing no longer retry a call that failed with a
+  recognized context overflow (Claude Code and Codex). Other failures are
+  still retried.
+- **Pending review candidates (#2350, #2364).** A round saves its rule
+  candidates and the types that triggered identity review before it advances
+  coverage. The next round to reach the review step picks up pending
+  candidates from interrupted rounds, including same-day retries, and retries
+  a failed enqueue. An interrupted or uncertain enqueue can still submit the
+  same review twice.
+- **Dashboard line chart end labels (#2356, #2360).** End-of-line value
+  labels that would overlap are spread apart, with a thin leader in the
+  series colour to the line's end point.
+- **Metric tiles on narrow messages (#2353, #2354).** When the message content
+  container is 560 px wide or less, a columns row that holds only metric tiles
+  keeps two columns instead of stacking every tile. Other rows still collapse
+  to one column.
+
+### Documentation
+
+- `docs/memory-dreaming.md` lists which dreaming calls are retried, adds the
+  10-minute limit of the weekly global rules review, and says that review
+  makes at most one call per round (#2357, #2358).
+
+## [1.3.2] - 2026-12-27
+
+Patch release on top of 1.3.1. Automatic memory dreaming now runs at 08:00
+by default, can be switched off from the Dashboard or `zylos config`, and
+catches up missed weekly steps. The daily memory snapshot, scheduled
+separately, now catches up later the same day when its 03:00 hour is missed.
+GitHub downloads no longer fail on slow connections because of a fixed
+60-second limit. Core-managed Codex launches raise the project
+instruction budget from 32 to 64 KiB, and a sandboxed component can be
+installed again after it was uninstalled.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Slow connections (#2325, #2327).** The download fix takes effect with the
+  1.3.2 CLI. The upgrade to 1.3.2 itself still runs the 1.3.1 download code,
+  which stops each GitHub download after 60 seconds. If the upgrade fails
+  that way, use another network or pass `--upstream-config` with a faster
+  mirror.
+- **Dream time (#2333, #2335).** An instance that has not set
+  `memory_dream_hour` moves its automatic dream from 02:00 to 08:00 in the
+  workspace time zone. A saved `memory_dream_hour` is kept. An automatic
+  dream that already ran on the upgrade day does not run automatically again
+  that day; `zylos dream` can still retry a failed or interrupted round.
+  With the default 08:00, a round runs after the 03:00 daily memory
+  snapshot, so its memory changes are first committed by the next successful
+  snapshot, usually the next day's.
+- **First weekly steps after upgrade (#2333, #2335).** 1.3.2 records the
+  weekly rules review and page tidy separately and starts with no completion
+  dates, so both are due in the first round that reaches the weekly stage.
+  That round can fall on a day other than `memory_tidy_weekday`, and it can
+  repeat steps that already ran under 1.3.1 in the same week.
+- **Codex project document budget (#2339, #2340).** Core-managed Codex
+  launches pass `-c project_doc_max_bytes=65536`, which takes precedence over
+  `project_doc_max_bytes` in user and project `config.toml` files. A larger
+  custom value is reduced to 64 KiB and a smaller one is raised to 64 KiB.
+- **Schemas.** C4 schema 9, Dashboard schema 34 and scheduler schema 4 are
+  unchanged.
+
+### Added
+
+- **Automatic dreaming switch (#2333, #2335, #2336).** `memory_dream_enabled`
+  (default `true`) turns automatic daily dreaming and its weekly steps on or
+  off. Set it with `zylos config set memory_dream_enabled true|false` or with
+  the new switch on the Dashboard **Memory dreaming** card under Settings >
+  AI settings, which asks for confirmation. While it is off, a running round
+  finishes, daily memory snapshots continue, `zylos dream` still works, and
+  the Dashboard memory backlog card marks no group as late. When it is turned
+  back on, the next round processes the eligible backlog together in one diary
+  under the same midnight cutoff, which can use more model tokens after a long
+  pause. `GET /api/instance` reports `dream_enabled`, and
+  `PUT /api/instance/defaults` accepts `kind: "dream-enabled"` with a boolean
+  `enabled`.
+
+### Changed
+
+- **Dream schedule and input (#2333, #2335).** Automatic dreaming defaults to
+  08:00. For each group, a round reads the not yet summarized conversation
+  (delivered incoming messages and outgoing replies) in ID order and stops
+  before the first message stamped at or after local midnight of the run
+  date. Later messages in that group wait for a later round, even if one of
+  them has an older timestamp. The weekly global
+  rules review and page tidy record their completion separately: if either has
+  not completed since the latest configured `memory_tidy_weekday`, it runs in
+  the next round that reaches the weekly stage, instead of only on that
+  weekday. The daily memory snapshot runs at the first scheduler tick at or
+  after 03:00 on the same day, instead of only during the 03:00 hour; as
+  before, a failed snapshot is not retried until the next day.
+- **Memory backlog alert (#2333, #2336).** A group on the Dashboard memory
+  backlog card is late more than one hour after the scheduled start of the
+  round that should read its oldest pending message, instead of after 24
+  hours. The Dashboard computes that time from the schedule, so the rule also
+  applies when the supervisor is offline or the round is deferred. If the time
+  zone or Dream hour cannot be read, or the schedule cannot be computed, the
+  24-hour rule still applies.
+- **Codex project instructions (#2339, #2340).** For Core-managed launches,
+  the combined budget for the project instruction files Codex discovers rises
+  from Codex's 32 KiB default to 64 KiB. At launch, Core logs a warning when
+  the Zylos root `AGENTS.md` alone is larger than 64 KiB, and Codex still
+  starts. The warning checks only that file's size; other project documents
+  Codex reads first count against the same budget and can use it up without
+  a warning.
+- **Handoff guidance (#2337, #2338).** The Claude, Codex and Antigravity system
+  instructions say when to write the scope handoff: when the system asks for
+  one, when a commitment or decision must survive an unexpected session end,
+  or when a listed item is finished, and not after every step.
+
+### Fixed
+
+- **GitHub downloads on slow connections (#2325, #2327).** Core, component and
+  Caddy downloads from GitHub are no longer killed after a fixed 60 seconds
+  (120 seconds for Caddy) while data is still arriving. A download now stops
+  when the transfer stays below 1 KiB/s for 60 seconds, when it cannot connect
+  within 30 seconds, or after 30 minutes in total per download attempt,
+  including redirects. A timeout produces a sanitized message without URLs or
+  curl output: it names the stall, connect or 30-minute reason when known, and
+  is generic otherwise.
+- **Reinstalling a sandboxed component (#2334, #2341).** After uninstall left
+  the component's sandbox profile behind, an approved `zylos add --sandbox`
+  of the same component failed with `EEXIST`. The install now replaces that
+  profile with the one from the approved preview, with default grants and
+  `autoUpgrade` off. If the install fails before the code is published and
+  the attempt still owns the profile it wrote, it restores the saved bytes of
+  the previous profile, or removes the new profile when no previous profile
+  could be read safely. The saved copy is checked for file safety only; its
+  JSON is not parsed.
+
+### Known limitations
+
+- On a slow link, `zylos upgrade` and component installs can run for several
+  minutes, up to the 30-minute cap; with a GitHub token, the token fallback
+  after a failed public download can double that. The Dashboard **component**
+  upgrade preview still stops after its own 120 seconds and can leave the
+  download it started running in the background, along with its temporary
+  directory (#2329). Git-source component fetches keep their 60-second limit.
+  (#2327)
+- Two concurrent failed installs of the same sandboxed component can leave one
+  attempt's default profile, which the next approved install replaces. (#2341)
+
+### Internal
+
+- Move the sandbox reinstall integration tests to `test/`, and adjust one
+  test's fixture and description. (#2334, #2344)
+
+## [1.3.1] - 2026-12-26
+
+Patch release on top of 1.3.0. Dashboard runs routine SQLite WAL checkpoints
+off its main thread and no longer replays its whole event history at startup
+when there is no session snapshot to restore; both could block its requests
+for seconds. The components page shows how long an online service has run.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **better-sqlite3 12.11.1 (#2314).** Core and the comm-bridge skill move from
+  better-sqlite3 12.6.2 to 12.11.1, which bundles SQLite 3.53.2. It is a
+  native module: npm installs its prebuilt binary for the instance's Node.js
+  version and platform, and builds it from source if that fails, which needs
+  a supported Python 3 version, make and a C/C++ toolchain. If neither works,
+  the upgrade fails.
+- **Schemas.** C4 schema 9, Dashboard schema 34 and scheduler schema 4 are
+  unchanged.
+
+### Changed
+
+- **Dashboard WAL checkpoints in a worker (#2314).** With SQLite 3.51.3 or
+  newer, Dashboard checkpoints its database from a separate worker, normally
+  every five seconds and with backoff after failures, instead of inside a
+  write on the main thread, so a routine checkpoint no longer holds up HTTP
+  requests; other slow writes can still do so (#2315). With older SQLite the
+  worker stays off and SQLite's default automatic checkpoint (1,000 frames)
+  is used. The main thread turns automatic checkpoints back on after three
+  failed or timed-out worker runs in a row, while the WAL has a high backlog,
+  or when the WAL reaches four times its 64 MiB high watermark without
+  shrinking, until the condition clears. While the worker is on, Dashboard
+  logs a warning when the WAL file stays above 256 MiB for 60 seconds, free
+  disk space drops below 1 GiB, or pending frames see no backfill progress
+  for five minutes.
+  `/api/health` adds a `checkpoint` field for callers that receive health
+  details, also when the worker is off. See
+  `skills/dashboard/docs/modules/db-maintenance.md`.
+
+### Fixed
+
+- **Dashboard startup without a snapshot (#2263, #2324).** When startup cannot
+  restore a matching Origin snapshot, Dashboard skips replaying the retained
+  event history, which could block it for several seconds. It moves its
+  cursor to the newest stored event and builds state from the events that
+  arrive after it. A failed restore leaves no partial state. With a restored
+  snapshot, events after the snapshot's cursor are still replayed.
+- **Component running time (#2302, #2303).** The components page shows how
+  long an online service has run when its start time is valid, instead of
+  "None". A missing or invalid start time still shows "None".
+
+### Known limitations
+
+- In a synthetic sustained-write benchmark, Dashboard's longest single write
+  stall was longer than on main before #2314: 3.3–4.2 s against 1.8–3.2 s.
+  With a full Dashboard importing core logs, the longest stall was 2.0 s on
+  both. The longest stalls came from ordinary main-thread writes slowed by
+  disk writeback and from a main-thread checkpoint while automatic
+  checkpoints were turned back on. Moving writes off the main thread is
+  tracked in #2315. (#2314)
+
+### Internal
+
+- Stabilize the TTL fallback case of the session release integration test
+  when a clock second boundary falls inside its setup. (#2305, #2307)
+
+## [1.3.0] - 2026-12-25
+
+Minor release on top of 1.2.2. Inference now selects a provider and a model
+instead of a profile, and Core can run it on every installed runtime that
+supports inference and is not confirmed signed out, not only the default one.
+This changes the inference API and withdraws the profile-based inference API of
+1.2.2. The project changes this API in a minor version because it shipped only
+in 1.2.2. Graceful group stops survive new work, whole restarts can leave
+eligible idle session groups stopped until their next message, rerunning a
+runtime switch repairs sessions still on another runtime, and `.env` writes
+keep values that contain `$`. Dashboard warns in the group editor when the
+default model is not offered and splits the usage page's Other cost by caller.
+This release contains the 1.3.0-beta.1 changes; nothing changed after that
+beta.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self`. In Docker, run it inside the container.
+- **Breaking: inference API (#2310).** The profile-based inference API of
+  1.2.2 is withdrawn: do not build new callers on it. Discovery returns
+  `infer.providers` instead of `infer.profiles`, and a request selects
+  `provider` and `model`:
+  - Built-in runtime inference: `profile: "runtime"` with a bare model ID
+    becomes `provider: "core"` with `model: "<runtime>/<model ID>"`, for
+    example `claude/<model ID>`.
+  - External provider: `profile: "<profile name>"` becomes
+    `provider: "<component name>"` with `model: "<profile name>"`.
+  - `effort`: send one of the model's listed `efforts` when the list is not
+    empty, and omit it when the list is empty.
+
+  Requests that contain `profile` return 400 `invalid_request`. An unknown
+  provider, runtime or model returns 404 `model_not_found`, and a Core model
+  ID without the `<runtime>/` prefix returns 400. Upgrade every caller
+  together with Core, including Desk v0.4.2, which still sends `profile`.
+  Provider components need no change: Core still sends the selected model ID
+  as `profile` to the provider's `POST /v1/infer`, as in 1.2.2.
+- **Inference on every available runtime (#2310).** In 1.2.2 the built-in
+  `runtime` profile used only the default runtime. Now the `core` provider
+  lists the selectable catalog models (not deprecated and supported by the
+  installed CLI) of every installed runtime that supports inference, unless a
+  local check confirms that the runtime is signed out (an inconclusive check
+  keeps its models listed). A caller holding `infer.use` can select any of
+  them, and each request runs on the owner's account for that runtime.
+  Per-caller quotas still apply, and the instance-wide limit
+  `infer_runtime_concurrency` (default 2) is shared by all runtimes.
+- **Whole restarts and idle groups (#2286).** In multi-session mode, a whole
+  restart for an upgrade (a Core upgrade, a runtime CLI upgrade through
+  `upgrade-claude`, `restart-claude`, or a runtime hook change that needs new
+  sessions) does not relaunch a non-Origin session group when all of these
+  hold: it had been idle for at least `session_evict_min_idle_seconds`
+  (5 minutes by default) before the upgrade check, it acknowledged the check in
+  time, and it was still idle, with no unfinished turn or new activity, when it
+  stopped. It starts again on its next message. Origin, groups with queued
+  messages or active subagents, and groups marked `--evict-exempt` or
+  `--ttl-exempt` are relaunched as before.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- The usage page's "Including Other $X" line folds open to the cost of each
+  caller in the selected period: each component's inference, memory dreaming,
+  conversation naming, inference without a component name, any other named
+  caller, and unlabeled usage. The line folds open only when there is at least
+  one item, and the items add up to the Other total (#2289).
+- The group configuration editor warns when the group follows its runtime's
+  default model and the live catalog no longer offers it, and points to AI
+  settings. The model warnings in the editor and on the AI settings page are
+  reworded to match (#2288).
+
+### Changed
+
+- **Breaking:** Inference discovery returns `infer.providers`, and requests
+  select `provider` and `model`. Core model IDs use `<runtime>/<model ID>` and
+  can select any available runtime; discovery reports each runtime's
+  availability. Requests containing `profile` return 400, and an unknown
+  provider or model returns 404 `model_not_found`. An `infer.use` grant
+  permits selection of all available runtime accounts (#2310).
+- Whole restarts in multi-session mode no longer relaunch eligible idle
+  non-Origin session groups; they start again on their next message (#2286).
+
 ### Fixed
 
 - Graceful group stops from the CLI and Dashboard survive work delivered before
-  the release fence, including the message that started the group's first turn.
+  the release fence, including the message that started the group's first
+  turn. When the CLI times out, it now says that the original run's exit could
+  not be confirmed (#2189).
+- Rerunning `zylos runtime <current runtime>` restarts ready sessions that
+  follow the default runtime but are still running another runtime, after the
+  same `--yes` confirmation as a switch (#2238).
+- Writing a runtime setting to `.env` keeps a value containing `$` literal and
+  updates every `KEY=` line of that key. The sandbox environment file for
+  components now round-trips every value when neighbouring lines interact, or
+  fails with `INVALID_SANDBOX_ENV` when the set cannot be written losslessly
+  (#2280).
+
+## [1.3.0-beta.1] - 2026-12-25
+
+First beta of 1.3.0, on top of 1.2.2. Inference now selects a provider and a
+model instead of a profile, and Core can run it on every installed runtime that
+supports inference and is not confirmed signed out, not only the default one. This changes the inference API
+and withdraws the profile-based inference API of 1.2.2. The project changes
+this API in a minor version because it shipped only in 1.2.2. Graceful group
+stops survive new work, whole restarts can leave eligible idle session groups
+stopped until their next message, rerunning a runtime switch repairs sessions
+still on another runtime, and `.env` writes keep values that contain `$`.
+Dashboard warns in the group editor when the default model is not offered and
+splits the usage page's Other cost by caller.
+
+### Upgrade notes
+
+- Run `zylos upgrade --self --version 1.3.0-beta.1` (or
+  `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- **Breaking: inference API (#2310).** The profile-based inference API of
+  1.2.2 is withdrawn: do not build new callers on it. Discovery returns
+  `infer.providers` instead of `infer.profiles`, and a request selects
+  `provider` and `model`:
+  - Built-in runtime inference: `profile: "runtime"` with a bare model ID
+    becomes `provider: "core"` with `model: "<runtime>/<model ID>"`, for
+    example `claude/<model ID>`.
+  - External provider: `profile: "<profile name>"` becomes
+    `provider: "<component name>"` with `model: "<profile name>"`.
+  - `effort`: send one of the model's listed `efforts` when the list is not
+    empty, and omit it when the list is empty.
+
+  Requests that contain `profile` return 400 `invalid_request`. An unknown
+  provider, runtime or model returns 404 `model_not_found`, and a Core model
+  ID without the `<runtime>/` prefix returns 400. Upgrade every caller
+  together with Core, including Desk v0.4.2, which still sends `profile`.
+  Provider components need no change: Core still sends the selected model ID
+  as `profile` to the provider's `POST /v1/infer`, as in 1.2.2.
+- **Inference on every available runtime (#2310).** In 1.2.2 the built-in
+  `runtime` profile used only the default runtime. Now the `core` provider
+  lists the selectable catalog models (not deprecated and supported by the
+  installed CLI) of every installed runtime that supports inference, unless a
+  local check confirms that the runtime is signed out (an inconclusive check
+  keeps its models listed). A caller holding `infer.use` can select any of
+  them, and each request runs on the owner's account for that runtime.
+  Per-caller quotas still apply, and the instance-wide limit
+  `infer_runtime_concurrency` (default 2) is shared by all runtimes.
+- **Whole restarts and idle groups (#2286).** In multi-session mode, a whole
+  restart for an upgrade (a Core upgrade, a runtime CLI upgrade through
+  `upgrade-claude`, `restart-claude`, or a runtime hook change that needs new
+  sessions) does not relaunch a non-Origin session group when all of these
+  hold: it had been idle for at least `session_evict_min_idle_seconds`
+  (5 minutes by default) before the upgrade check, it acknowledged the check in
+  time, and it was still idle, with no unfinished turn or new activity, when it
+  stopped. It starts again on its next message. Origin, groups with queued
+  messages or active subagents, and groups marked `--evict-exempt` or
+  `--ttl-exempt` are relaunched as before.
+- **Schemas and dependencies.** C4 schema 9, Dashboard schema 34 and scheduler
+  schema 4 are unchanged. npm dependencies are unchanged.
+
+### Added
+
+- The usage page's "Including Other $X" line folds open to the cost of each
+  caller in the selected period: each component's inference, memory dreaming,
+  conversation naming, inference without a component name, any other named
+  caller, and unlabeled usage. The line folds open only when there is at least
+  one item, and the items add up to the Other total (#2289).
+- The group configuration editor warns when the group follows its runtime's
+  default model and the live catalog no longer offers it, and points to AI
+  settings. The model warnings in the editor and on the AI settings page are
+  reworded to match (#2288).
+
+### Changed
+
+- **Breaking:** Inference discovery returns `infer.providers`, and requests
+  select `provider` and `model`. Core model IDs use `<runtime>/<model ID>` and
+  can select any available runtime; discovery reports each runtime's
+  availability. Requests containing `profile` return 400, and an unknown
+  provider or model returns 404 `model_not_found`. An `infer.use` grant
+  permits selection of all available runtime accounts (#2310).
+- Whole restarts in multi-session mode no longer relaunch eligible idle
+  non-Origin session groups; they start again on their next message (#2286).
+
+### Fixed
+
+- Graceful group stops from the CLI and Dashboard survive work delivered before
+  the release fence, including the message that started the group's first
+  turn. When the CLI times out, it now says that the original run's exit could
+  not be confirmed (#2189).
+- Rerunning `zylos runtime <current runtime>` restarts ready sessions that
+  follow the default runtime but are still running another runtime, after the
+  same `--yes` confirmation as a switch (#2238).
+- Writing a runtime setting to `.env` keeps a value containing `$` literal and
+  updates every `KEY=` line of that key. The sandbox environment file for
+  components now round-trips every value when neighbouring lines interact, or
+  fails with `INVALID_SANDBOX_ENV` when the set cannot be written losslessly
+  (#2280).
 
 ## [1.2.2] - 2026-12-24
 

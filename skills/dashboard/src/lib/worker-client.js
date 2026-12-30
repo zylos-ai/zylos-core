@@ -2,9 +2,11 @@ import { Worker } from 'node:worker_threads';
 
 // One worker handles requests in order. Each deadline covers queue time and
 // execution. A stuck worker is replaced before the next queued request starts.
-export function createWorkerClient({ workerURL, workerData, timeoutMs, failure }) {
+export function createWorkerClient({ workerURL, workerData, timeoutMs, failure, waitForExit = false }) {
   let worker;
+  let recycleTarget;
   let active;
+  let retiring;
   let sequence = 0;
   let closed = false;
   const queue = [];
@@ -12,7 +14,15 @@ export function createWorkerClient({ workerURL, workerData, timeoutMs, failure }
   function retire() {
     const previous = worker;
     worker = undefined;
-    if (previous) void previous.terminate();
+    if (!previous) return;
+    if (recycleTarget === previous) recycleTarget = undefined;
+    const termination = previous.terminate();
+    if (waitForExit) {
+      retiring = termination.then(() => {
+        retiring = undefined;
+        pump();
+      });
+    }
   }
 
   function finish(job, result) {
@@ -33,6 +43,7 @@ export function createWorkerClient({ workerURL, workerData, timeoutMs, failure }
     current.on('message', (message) => {
       if (worker !== current || !active || message.id !== active.id) return;
       finish(active, message.result);
+      if (recycleTarget === current) retire();
       pump();
     });
     const failed = () => {
@@ -47,7 +58,7 @@ export function createWorkerClient({ workerURL, workerData, timeoutMs, failure }
   }
 
   function pump() {
-    if (closed || active) return;
+    if (closed || active || retiring) return;
     if (queue.length === 0) {
       worker?.unref();
       return;
@@ -80,11 +91,17 @@ export function createWorkerClient({ workerURL, workerData, timeoutMs, failure }
         pump();
       });
     },
+    recycle() {
+      if (!worker) return;
+      if (active) recycleTarget = worker;
+      else retire();
+    },
     close() {
       closed = true;
       retire();
       if (active) finish(active, failure());
       while (queue.length) finish(queue[0], failure());
+      return retiring;
     },
   };
 }

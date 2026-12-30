@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
+import { openDashboardDatabase } from './wal-settings.js';
 import { assertCoreDatabaseAvailable } from '../../../comm-bridge/scripts/sqlite-schema.js';
 import { inspectDatabase, TARGET_SCHEMA_VERSION } from './schema.js';
 import { isCookieSessionActive } from './cookie-session-lifetime.js';
@@ -10,7 +10,7 @@ import { isDashboardReply } from './chat/auto-name.js';
 function withPushDb(root, file, use) {
   assertCoreDatabaseAvailable(root);
   // Let a short Dashboard write finish without delaying delivery behind a long lock.
-  const db = new Database(file, { fileMustExist: true, timeout: 250 });
+  const db = openDashboardDatabase(file, { fileMustExist: true, timeout: 250 });
   try {
     if (inspectDatabase(db).currentVersion !== TARGET_SCHEMA_VERSION) throw new Error('Incompatible Dashboard database');
     return use(db);

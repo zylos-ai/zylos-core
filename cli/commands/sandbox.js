@@ -1,10 +1,17 @@
+import { componentSandboxSelected } from '../lib/sandbox/component-command.js';
+import { formatPermissionItems } from '../lib/sandbox/permission-items.js';
+import { executeSandboxSwitch, previewSandboxSwitch } from '../lib/sandbox/switch-to-sandbox.js';
 import { inferenceQuotaHint } from './component-access.js';
 import { ensureSandboxGateway, sandboxGatewayHealth, sandboxGatewayNeeded } from '../lib/sandbox/gateway-lifecycle.js';
 import { ZYLOS_DIR } from '../lib/config.js';
+import { upgradeErrorDetails } from '../lib/upgrade-block.js';
 import { approveSandboxUpgrade, reloadSandboxGateway, requestSandboxUpgrade, restartSandboxGateway, sandboxUpgradeStatus } from '../lib/sandbox/gateway-client.js';
 import { sandboxProxyWarning } from '../lib/sandbox/upstream-proxy.js';
 import { loadPolicy } from '../lib/sandbox/policy.js';
 import { readDenied, readNetworkErrors, sandboxStatus, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
+import { readComponentProfile } from '../lib/sandbox/profile.js';
+import { resolveControlTarget } from '../lib/sandbox/c4-group-scope.js';
+import { lookupDeniedGrant, withGrant } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadComponents } from '../lib/components.js';
@@ -12,7 +19,8 @@ import { readComponentHook } from '../lib/component-hook-declarations.js';
 import { approveComponentHook, componentHookApprovalRequired, describeComponentHook } from '../lib/component-hook-approvals.js';
 import { componentShardHook, loadComponentShardDeclarations } from '../../skills/activity-monitor/scripts/shard-registry.js';
 
-const usage = 'Usage: zylos sandbox status | enable <name> | disable <name> | profile <name> | denied | network-errors | reload [component] | gateway restart\n' +
+const usage = 'Usage: zylos sandbox status | disable <name> | profile <name> | denied | grant <id> | network-errors | reload [component] | gateway restart\n' +
+  '       zylos sandbox enable <name> [--approve <digest>] [--decline <id>]...\n' +
   '       zylos sandbox auto-upgrade <name> on|off | upgrade <name> | upgrade-status <name>\n' +
   '       zylos sandbox upgrade-approve <name> <opId> [--decline <id>]...\n' +
   '       zylos sandbox hooks <inspect|approve> <name> <session_start|before_send|session_start:shard> [digest [all|session-group ...]]';
@@ -45,6 +53,35 @@ function manageHook(root, [action, name, event, digest, ...groups]) {
   return approval;
 }
 
+async function grantDeniedRequest(root, id) {
+  const registry = loadComponents(path.join(root, '.zylos/components.json'));
+  const { entries } = await readDenied(root);
+  const { error, message, entry, name, grant } = lookupDeniedGrant(entries, id, registry);
+  if (error) throw new Error(`${error}: ${message}`);
+  if (grant.field === 'autoUpgrade') {
+    throw new Error(`grant_unsupported: To enable automatic upgrades, use zylos sandbox auto-upgrade ${name} on.`);
+  }
+  if (grant.field === 'control.hostedTargets') {
+    const target = await resolveControlTarget(name, entry.target);
+    if (target?.hostedSource !== entry.target) throw new Error('hosted_target_unavailable: The group is no longer hosted.');
+  }
+  const requireProfile = () => {
+    try { readComponentProfile(root, name); }
+    catch (error) {
+      if (error.code === 'ENOENT') throw new Error('no_profile: This component has no sandbox profile.');
+      throw error;
+    }
+  };
+  requireProfile();
+  const result = await updateSandboxProfile(root, name, profile => {
+    requireProfile();
+    const next = withGrant(profile, grant);
+    const field = grant.field.split('.')[0];
+    return { [field]: next[field] };
+  });
+  return { ...result, granted: { id, ...grant, sensitive: grant.sensitive === true } };
+}
+
 async function upgradeStatusWithQuota(root, name, readUpgradeStatus) {
   const result = await readUpgradeStatus(root, name);
   if (!['upgraded', 'restart_pending'].includes(result.phase)) return result;
@@ -56,7 +93,8 @@ async function upgradeStatusWithQuota(root, name, readUpgradeStatus) {
 }
 
 export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restartSandboxGateway,
-  readUpgradeStatus = sandboxUpgradeStatus } = {}) {
+  previewSwitch = previewSandboxSwitch, executeSwitch = executeSandboxSwitch, readUpgradeStatus = sandboxUpgradeStatus,
+} = {}) {
   const [action, name, value] = args;
   if (args.length === 0 || (args.length === 1 && ['--help', '-h'].includes(action))) {
     console.log(usage);
@@ -67,6 +105,7 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
     if (action === 'hooks') result = manageHook(root, args.slice(1));
     else if (args.length === 1 && action === 'status') result = await sandboxStatus(root);
     else if (args.length === 1 && action === 'denied') result = await readDenied(root);
+    else if (args.length === 2 && action === 'grant') result = await grantDeniedRequest(root, name);
     else if (args.length === 1 && action === 'network-errors') result = await readNetworkErrors(root);
     else if (args.length === 2 && action === 'gateway' && name === 'restart') result = await restart(root);
     else if (action === 'reload' && (args.length === 1 || (args.length === 2 && component.test(name)))) {
@@ -75,12 +114,34 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
         result = await reloadSandboxGateway(root, name === undefined ? undefined : 'component:' + name);
       } else result = { status: 200, ok: true };
     } else if (args.length === 2 && component.test(name) && action === 'profile') result = await loadPolicy(root, name);
-    else if (args.length === 2 && component.test(name) && ['enable', 'disable'].includes(action)) {
-      if (action === 'enable') {
-        const warning = await sandboxProxyWarning(root).catch(() => null);
-        if (warning) console.warn(warning);
+    else if (component.test(name) && action === 'enable') {
+      const { values: { approve, decline = [] } } = parseArgs({
+        args: args.slice(2), options: { approve: { type: 'string' }, decline: { type: 'string', multiple: true } },
+      });
+      const warning = await sandboxProxyWarning(root).catch(() => null);
+      if (warning) console.warn(warning);
+      if (args.length === 2 && componentSandboxSelected(root, name)) {
+        result = await updateSandboxProfile(root, name, { enabled: true });
+      } else if (approve !== undefined) {
+        result = await executeSwitch(root, name, approve, decline);
+      } else {
+        const info = previewSwitch(root, name, { declines: decline });
+        if (!info) throw Object.assign(new Error('Component is already assigned to the sandbox'), { code: 'already_sandboxed' });
+        const { eligible, reason, items, currentProfileHash, targetProfileHash, approvalDigest } = info;
+        if (!eligible) throw Object.assign(new Error('Component is ineligible for sandbox switching (' + reason + ')'), { code: reason });
+        result = {
+          action: 'sandbox_switch_preview', component: name, approvalRequired: true, items,
+          install: { sandboxAllowed: eligible, reason }, currentProfileHash, targetProfileHash, approvalDigest,
+          reply: [
+            'Installation mode: Sandbox',
+            items.length ? 'Requested permissions:\n' + formatPermissionItems(items, decline) : 'No additional permissions requested.',
+            'The component will use its own HOME in the sandbox. You may need to sign in again.',
+            'Pass --approve with the preview digest and the same --decline options to confirm.',
+          ].join('\n'),
+        };
       }
-      result = await updateSandboxProfile(root, name, { enabled: action === 'enable' });
+    } else if (args.length === 2 && component.test(name) && action === 'disable') {
+      result = await updateSandboxProfile(root, name, { enabled: false });
     } else if (args.length === 3 && component.test(name) && action === 'auto-upgrade' && ['on', 'off'].includes(value)) {
       result = await updateSandboxProfile(root, name, { autoUpgrade: value === 'on' });
     } else if (args.length === 2 && component.test(name) && action === 'upgrade') {
@@ -100,10 +161,19 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
       }
       result = await approveSandboxUpgrade(root, name, value, decline);
     } else throw new Error(usage);
+    if ((action === 'enable' || action === 'disable') && result.status === 200 &&
+        !result.commandEntryError && result.alreadyInMode) {
+      result.reply = result.profile.enabled
+        ? 'Component is already running in the sandbox. It was not restarted.'
+        : 'Component is already running on Host. It was not restarted.';
+    }
     console.log(JSON.stringify(result, null, 2));
-    if (![200, 202, 'idle'].includes(result.status ?? result.gateway?.status ?? 200)) process.exitCode = 1;
+    if (result.commandEntryError || ![200, 202, 'idle', 'switched', 'restart_pending'].includes(result.status ?? result.gateway?.status ?? 200)) process.exitCode = 1;
   } catch (error) {
-    console.error(error.message);
+    if (action === 'enable' && error.code) {
+      console.log(JSON.stringify({ action: 'sandbox_switch', component: name, error: error.code,
+        message: error.message, ...upgradeErrorDetails(error), ...(error.rollback && { rollback: error.rollback }) }, null, 2));
+    } else console.error(error.message);
     process.exitCode = 1;
   }
 }

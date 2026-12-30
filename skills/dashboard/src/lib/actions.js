@@ -1,5 +1,5 @@
 import { NOTICE_LANGUAGES, resolveNoticeLanguage } from '../../../comm-bridge/scripts/notice-language.js';
-import { handleCoreAction } from './core-actions.js';
+import { handleCoreAction, waitForDashboardRestarts } from './core-actions.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -19,7 +19,7 @@ const { readConfigStrict, configUnreadable } = await loadCoreModule('config-stor
 const { updateConfigWithLock } = await loadCoreModule('config-lock.js');
 const { modelEntry, modelSelectionError, requiredRuntimeVersion } = await loadCoreModule('model-catalog.js');
 const readInstalledVersions = createInstalledVersionReader();
-const { dreamSettings, dreamSettingUpdate, dreamModelEntry } = await loadCoreModule('dream-settings.js');
+const { dreamSettings, dreamSettingUpdate, dreamModelEntry, dreamEnabled, DREAM_ENABLED_KEY } = await loadCoreModule('dream-settings.js');
 const CORE_RUNTIMES = new Map(await Promise.all(SUPPORTED_RUNTIMES.map(async id => [id, await getRuntime(id)])));
 const modelRuntimeIds = runtimesWith('modelOverride');
 const dashboardModelRuntimes = await Promise.all(modelRuntimeIds.map(id => getDashboardRuntime(id)));
@@ -68,6 +68,9 @@ export async function handleAction(action, body, config, { timezone, guard = ass
   if (action === 'set-notice-language' && !resolveNoticeLanguage(body?.language)) {
     return { ok: false, error: 'invalid_notice_language', status: 400 };
   }
+  if (action === 'set-dream-enabled' && typeof body?.enabled !== 'boolean') {
+    return { ok: false, error: 'invalid_dream_enabled', status: 400, messageKey: 'result.invalid_dream_enabled' };
+  }
 
   // Timezone restarts act only on the explicitly confirmed remaining services;
   // immediate partial-failure retries must reach fresh discovery.
@@ -85,7 +88,7 @@ export async function handleAction(action, body, config, { timezone, guard = ass
       case 'restart-session':
       case 'switch-mode':
       case 'switch-runtime':
-      case 'upgrade-cc': result = await handleCoreAction(action, body, { ...config, zylosDir }); break;
+      case 'upgrade-cc': result = await handleCoreAction(action, body, { ...config, zylosDir }, { log: message => log(reqId, message) }); break;
       case 'switch-model': result = await switchModel(reqId, body, config, zylosDir, { guard, loadCore }); break;
       case 'switch-effort': result = await switchEffort(reqId, body, config, zylosDir, guard); break;
       case 'set-threshold': result = await setThreshold(reqId, body, config, zylosDir); break;
@@ -93,6 +96,7 @@ export async function handleAction(action, body, config, { timezone, guard = ass
       case 'set-session-hot-ttl': result = await setSessionHotTtl(reqId, body, zylosDir); break;
       case 'set-dream-model': result = await setDreamSetting(reqId, 'model', body, zylosDir); break;
       case 'set-dream-effort': result = await setDreamSetting(reqId, 'effort', body, zylosDir); break;
+      case 'set-dream-enabled': result = setDreamEnabled(reqId, body.enabled, zylosDir); break;
       default: result = { ok: false, error: 'unknown_action', messageKey: 'result.unknown_action' };
     }
   } catch (err) {
@@ -170,13 +174,12 @@ async function switchModel(reqId, body, config, zylosDir, { guard, loadCore }) {
     return alreadySet();
   }
 
-  let observed, readSessionMode, mode, restartObservedGroups;
+  let observed, readSessionMode, mode, observeRuntimeGroups, restartAfterConfigSave;
   if (body.runtime !== undefined) {
     ({ readSessionMode } = await loadCore('config.js'));
     mode = readSessionMode().mode;
     if (mode === 'single' || mode === 'multi') {
-      let observeRuntimeGroups;
-      ({ observeRuntimeGroups, restartObservedGroups } = await loadCore('config-restart.js'));
+      ({ observeRuntimeGroups, restartAfterConfigSave } = await loadCore('config-restart.js'));
       observed = await observeRuntimeGroups(runtime, mode, { modelRuntime: runtime });
       if (body.confirmed !== true && (!observed.groupsComplete || observed.groups.some(group => ['restart_needed', 'unknown'].includes(group.status)))) {
         return { ok: false, status: 409, error: { code: 'CONFIRMATION_REQUIRED',
@@ -195,9 +198,12 @@ async function switchModel(reqId, body, config, zylosDir, { guard, loadCore }) {
   }
   log(reqId, `write ${file}: ${key} "${previous ?? '(unset)'}" → "${model}"`);
   if (observed) {
+    const observedAt = Date.now();
+    observed = await observeRuntimeGroups(runtime, mode, { modelRuntime: runtime, afterSave: true });
     let modeChanged = true;
     try { modeChanged = readSessionMode().mode !== mode; } catch { /* The save succeeded; the run cannot be safely targeted. */ }
-    await restartObservedGroups(observed, { modeChanged });
+    await restartAfterConfigSave(observed, mode, { observedAt, modeChanged, noWait: true, modelRuntime: runtime });
+    waitForDashboardRestarts(observed, mode, message => log(reqId, message), { modelRuntime: runtime, loadCore });
     if (restartRejectedByUpgrade(observed)) {
       return { ok: false, error: { code: 'UPGRADE_IN_PROGRESS', message: SAVED_DURING_UPGRADE, persisted: [key] }, data: observed };
     }
@@ -325,6 +331,25 @@ async function setDreamSetting(reqId, kind, body, zylosDir) {
   const dream = dreamApiSettings(current.state === 'ok' ? current.config : {}, runtime);
   log(reqId, `dream ${kind} for ${runtime.id}: ${dream[kind] ?? '(default)'}`);
   return { ok: true, runtime: runtime.id, dream, messageKey: 'result.dream_saved' };
+}
+
+/** Turn automatic dreaming on or off for the whole workspace; Core's reader decides what the saved value means. */
+function setDreamEnabled(reqId, enabled, zylosDir) {
+  const configFile = path.join(zylosDir, '.zylos/config.json');
+  try {
+    updateConfigWithLock({ configFile, lockFile: `${configFile}.lock`, update: { set: { [DREAM_ENABLED_KEY]: enabled } } });
+  } catch (err) {
+    return { ok: false, error: 'set_failed', message: err.message, messageKey: 'result.set_failed', messageParams: { error: err.message } };
+  }
+  const current = readConfigStrict(configFile);
+  const saved = dreamEnabled(current.state === 'ok' ? current.config : {});
+  log(reqId, `automatic dreaming ${saved ? 'on' : 'off'}`);
+  return { ok: true, dream_enabled: saved, messageKey: 'result.dream_saved' };
+}
+
+/** The workspace's automatic-dreaming switch as the supervisor reads it. */
+export function dreamEnabledSetting(config) {
+  return dreamEnabled(config ?? {});
 }
 
 function dreamApiSettings(config, runtime) {

@@ -214,11 +214,38 @@ test('default model and effort reject install and restart phases before writes',
     }
     for (const [action, body] of [['switch-model', { model: phase === 'install' ? 'gpt-5.5' : 'gpt-6.1-sol-fast' }], ['switch-effort', { effort: phase === 'install' ? 'medium' : 'low' }]]) {
       const result = await handleAction(action, body, config);
-      assert.equal(result.error.code, 'UPGRADE_IN_PROGRESS');
-      assert.deepEqual(result.error.persisted, []);
+      assert.deepEqual(result, { ok: false, error: {
+        code: 'UPGRADE_IN_PROGRESS', persisted: [], phase,
+        message: phase === 'install' ? 'Core upgrade is installing. Retry after it finishes.'
+          : 'Core upgrade is waiting for 1 session(s) to restart. Retry after it finishes.',
+        ...(phase === 'restart' && { waiting: 1 }),
+      } });
     }
     assert.equal(fs.existsSync(path.join(zylosDir, '.codex/config.toml')), false);
   }
+});
+
+test('Dashboard runtime action preserves the CLI upgrade block envelope', async t => {
+  const { handleCoreAction } = await import('../src/lib/core-actions.js');
+  const { executeRuntimeSwitch } = await import('../../../cli/commands/runtime.js');
+  const { assertNoUpgrade } = await import('../../../cli/lib/upgrade-block.js');
+  const { upgradeRestartState } = await import('../../../test/helpers/upgrade-restart-state.js');
+  const zylosDir = makeZylosDir();
+  t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
+  upgradeRestartState(zylosDir);
+  const result = await handleCoreAction('switch-runtime', { runtime: 'codex' }, { zylosDir }, {
+    runtimeFor: () => ({ identity: { findExecutable: () => '/fixture/codex' } }),
+    run(file, args) {
+      assert.equal(file, 'zylos');
+      assert.deepEqual(args, ['runtime', 'codex', '--json', '--no-wait']);
+      return executeRuntimeSwitch('codex', ['--json'], { guard: () => assertNoUpgrade({ zylosDir }) });
+    },
+  });
+  assert.deepEqual(result, { ok: false, error: {
+    code: 'UPGRADE_IN_PROGRESS',
+    message: 'Core upgrade is waiting for 2 session(s) to restart. Retry after it finishes.',
+    persisted: [], phase: 'restart', waiting: 2,
+  }, messageKey: null, messageParams: { value: 'codex' } });
 });
 
 test('default model and effort recheck before any persistence', async t => {
@@ -262,7 +289,7 @@ test('default model reports upgrade conflict after saving when any restart is re
       assert.equal(name, 'config-restart.js');
       return {
         observeRuntimeGroups: () => observed,
-        restartObservedGroups: ({ groups }) => {
+        restartAfterConfigSave: ({ groups }) => {
           assert.match(fs.readFileSync(path.join(zylosDir, '.codex/config.toml'), 'utf8'), /gpt-6\.1-sol/);
           groups[0].restart = { status: 'accepted' };
           groups[1].restart = { status: 'not_restarted', reason: 'restart_all_pending' };
@@ -271,4 +298,76 @@ test('default model reports upgrade conflict after saving when any restart is re
     } });
   assert.equal(result.error?.code, 'UPGRADE_IN_PROGRESS', JSON.stringify(result));
   assert.match(result.error.message, /Configuration was saved/);
+});
+
+test('the automatic dreaming switch saves only strict booleans to the workspace config', async () => {
+  const zylosDir = makeZylosDir();
+  try {
+    const configFile = path.join(zylosDir, '.zylos', 'config.json');
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify({ runtime: 'claude', memory_dream_model: 'keep' }));
+    for (const enabled of ['false', undefined]) {
+      const refused = await handleAction('set-dream-enabled', enabled === undefined ? {} : { enabled }, { zylosDir });
+      assert.equal(refused.ok, false);
+      assert.equal(refused.error, 'invalid_dream_enabled');
+      assert.equal(refused.status, 400);
+    }
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).memory_dream_enabled, undefined, 'a refused value writes nothing');
+    const off = await handleAction('set-dream-enabled', { enabled: false }, { zylosDir });
+    assert.deepEqual([off.ok, off.dream_enabled], [true, false]);
+    const saved = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    assert.equal(saved.memory_dream_enabled, false);
+    assert.equal(saved.memory_dream_model, 'keep', 'other settings are kept');
+    const on = await handleAction('set-dream-enabled', { enabled: true }, { zylosDir });
+    assert.deepEqual([on.ok, on.dream_enabled], [true, true]);
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).memory_dream_enabled, true);
+  } finally { fs.rmSync(zylosDir, { recursive: true, force: true }); }
+});
+
+test('default model save hands the sessions observed after persistence to the background', async t => {
+  const zylosDir = makeZylosDir();
+  t.after(() => fs.rmSync(zylosDir, { recursive: true, force: true }));
+  const file = path.join(zylosDir, '.codex/config.toml');
+  fs.writeFileSync(file, 'model = "gpt-6-astra"\n');
+  const before = { groupsComplete: true, groups: [{ sessionGroup: 'chat:before', status: 'not_running' }] };
+  const group = { sessionGroup: 'chat:after', status: 'starting', runId: 'new-run' };
+  const after = { groupsComplete: true, groups: [group] };
+  const observations = [];
+  const background = [];
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  t.after(() => finish({ status: 'effective' }));
+  const result = await handleAction('switch-model', { runtime: 'codex', model: 'gpt-6.1-sol-fast', confirmed: true },
+    { runtime: 'codex', zylosDir }, { loadCore: async name => {
+      if (name === 'config.js') return { readSessionMode: () => ({ mode: 'multi' }) };
+      assert.equal(name, 'config-restart.js');
+      return {
+        observeRuntimeGroups(runtime, mode, options) {
+          observations.push([runtime, mode, options, fs.readFileSync(file, 'utf8').trim()]);
+          return options.afterSave ? after : before;
+        },
+        restartAfterConfigSave(observed, mode, { noWait, modelRuntime }) {
+          assert.equal(observed, after);
+          assert.equal(mode, 'multi');
+          assert.equal(modelRuntime, 'codex');
+          assert.equal(noWait, true);
+          group.restart = { status: 'waiting', reason: 'starting', runId: 'new-run' };
+          observed.waiting = 1;
+        },
+        waitForConfigRestart(...args) {
+          background.push(args);
+          return pending;
+        },
+        configRestartMessage: result => result.status,
+      };
+    } });
+  assert.equal(result.ok, true);
+  assert.equal(result.data, after);
+  assert.equal(result.data.waiting, 1);
+  assert.deepEqual(observations, [
+    ['codex', 'multi', { modelRuntime: 'codex' }, 'model = "gpt-6-astra"'],
+    ['codex', 'multi', { modelRuntime: 'codex', afterSave: true }, 'model = "gpt-6.1-sol-fast"'],
+  ]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(background, [[group, 'multi', { modelRuntime: 'codex' }]]);
 });

@@ -25,8 +25,11 @@ they inherit this session's group and run identity.
 - **Upgrade restart check:** If work
   this session itself started is still running (a background command, a
   Monitor watcher, a background subagent or workflow), it will be interrupted
-  by this restart: name it in the session handoff so the next session can rerun
-  or check it.
+  by this restart. Name it in the session handoff so the next session can rerun
+  or check it. Run
+  `node ~/zylos/.claude/skills/activity-monitor/scripts/supervisor-request.js defer-reclaim --reason "<what is still running>"`
+  and confirm it reports ok:true before acknowledging the control. During an
+  upgrade check, this requests continuation after the restart.
 
 ## 2. Handoff
 

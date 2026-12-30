@@ -6,6 +6,8 @@ import {
   selectedOptions, sttStreamInfo, warnings, validateProvider, selectProvider,
 } from './speech-routes.js';
 
+export { STT_STREAM_PATH } from '../../public/js/wb/dashboard-routes.js';
+
 const FRAME_LIMIT = 64 * 1024;
 const SESSION_MS = 600_000;
 const IDLE_MS = 30_000;
@@ -217,11 +219,16 @@ function session(client, auth, context, root) {
 
 export function createSttStream({ auth, root, tickets }) {
   const sessions = new Set();
+  let closed = false;
   return {
-    upgrade(req, socket, head) {
+    upgrade(req, socket, head, { principalId } = {}) {
       socket.on('error', () => socket.destroy());
+      if (closed) { rejectObserverUpgrade(socket, 503, 'service_unavailable'); return; }
       const context = tickets.consume(req);
-      if (!context) { rejectObserverUpgrade(socket, 403, 'insufficient_scope'); return; }
+      if (!context || (principalId !== undefined && context.principalId !== principalId)) {
+        rejectObserverUpgrade(socket, 403, 'insufficient_scope');
+        return;
+      }
       let client;
       try { client = acceptObserverWebSocket(req, socket, head, 'zylos.stt.v1'); }
       catch { rejectObserverUpgrade(socket, 400, 'invalid_request'); return; }
@@ -230,6 +237,7 @@ export function createSttStream({ auth, root, tickets }) {
       client.once('close', () => { close(); sessions.delete(client); });
     },
     close() {
+      closed = true;
       for (const client of sessions) client.destroy();
       sessions.clear();
     },

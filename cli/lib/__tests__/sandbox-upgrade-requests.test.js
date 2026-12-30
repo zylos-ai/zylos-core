@@ -5,8 +5,9 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { withComponentAdmission } from '../sandbox/admission.js';
+import { begin } from '../sandbox/component-operation.js';
 import { componentUpgradeAdmin, createComponentUpgrades, notifyComponentUpgradeApproval } from '../sandbox/component-upgrades.js';
-import { hashUpgradeProfile } from '../sandbox/profile.js';
+import { hashUpgradeProfile, readComponentProfile } from '../sandbox/profile.js';
 import { prepareComponentStaging } from '../sandbox/staging.js';
 import { commitComponentUpgrade } from '../sandbox/upgrade-transaction.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
@@ -71,16 +72,33 @@ function fixture(t, { before = '', after = before, prepare, install, now, notify
     },
   });
   const status = async phase => {
-    const deadline = performance.now() + 2000;
+    const deadline = performance.now() + 10_000;
     while (performance.now() < deadline) {
       const state = jobs.status(name);
       if (state.phase === phase) return state;
       await delay(5);
     }
-    assert.fail(JSON.stringify(jobs.status(name)));
+    const state = jobs.status(name);
+    if (state.phase === phase) return state;
+    assert.fail(`Timed out waiting for phase "${phase}": ${JSON.stringify(state)}`);
   };
   return { root, live, jobs, status, effects, saveProfile };
 }
+
+test('staging cleanup preserves an active switch and continues cleaning other components', async t => {
+  const { root, jobs } = fixture(t, { now: () => Date.now() + 60 * 60 * 1000 });
+  const opId = 'switch-00000000-0000-4000-8000-000000000001';
+  const active = path.join(root, '.zylos/staging', name + '-' + opId);
+  const abandoned = path.join(root, '.zylos/staging', 'other-' + opId);
+  for (const directory of [active, abandoned]) {
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  }
+  begin(root, name, { kind: 'switch', opId, phase: 'preparing', initiator: 'cli', request: {} });
+
+  await jobs.reapAbandonedStaging();
+  assert.equal(fs.existsSync(active), true);
+  assert.equal(fs.existsSync(abandoned), false);
+});
 
 test('automatic upgrades require opt-in and reject a duplicate preparation', async t => {
   const { jobs, status, saveProfile, effects } = fixture(t, { before: hook });
@@ -107,16 +125,22 @@ test('the admin request forwards a boolean automatic option and enforces opt-in'
   await status('upgraded');
 });
 
-for (const [automatic, phase, expected] of [
+const fixtureCommandEntryError = {
+  code: 'BIN_ENTRY_UPDATE_FAILED', commands: ['demo-cli'],
+  message: 'Could not update demo-cli. Run zylos doctor. The next component operation will rebuild command entries.',
+};
+for (const [automatic, phase, expected, commandEntryError] of [
   [true, 'upgraded', 1],
   [false, 'upgraded', 0],
   [true, 'restart_pending', 0],
+  [true, 'upgraded', 1, fixtureCommandEntryError],
+  [true, 'restart_pending', 1, fixtureCommandEntryError],
 ]) {
-  test(`sandbox ${automatic ? 'automatic' : 'manual'} ${phase} queues ${expected} success notices`, async t => {
+  test(`sandbox ${automatic ? 'automatic' : 'manual'} ${phase} ${commandEntryError ? 'with' : 'without'} an entry error queues ${expected} success notices`, async t => {
     const notices = [];
     const logs = [];
     const { jobs, status } = fixture(t, {
-      commitResult: { status: phase },
+      commitResult: { status: phase, commandEntryError },
       notifySuccess(notice) {
         notices.push(notice);
         throw new Error('delivery failed');
@@ -126,10 +150,39 @@ for (const [automatic, phase, expected] of [
     jobs.request(name, { automatic });
     const completed = await status(phase);
     assert.equal(completed.failure, undefined);
-    assert.deepEqual(notices, expected ? [{ name, current: '1.0.0', latest: '1.0.1' }] : []);
+    assert.deepEqual(completed.commandEntryError, commandEntryError);
+    assert.deepEqual(notices, expected ? [{ name, current: '1.0.0', latest: '1.0.1',
+      ...(commandEntryError && { commandEntryError }) }] : []);
     assert.equal(logs.some(message => message.includes('success notification failed')), expected === 1);
   });
 }
+
+for (const automatic of [false, true]) {
+  for (const declared of [true, false]) {
+    test(`sandbox upgrade keeps persistent HOME ${declared ? "on" : "off"} without approval (automatic = ${automatic})`, async t => {
+      const approvals = [];
+      const { jobs, status, effects } = fixture(t, {
+        after: declared ? 'sandbox:\n  persistent_home: true\n' : '',
+        notify: approval => approvals.push(approval),
+      });
+      jobs.request(name, { automatic });
+      const upgraded = await status('upgraded');
+      assert.deepEqual(approvals, []);
+      assert.equal(effects.targetProfile.mount.persistentHome, declared);
+      assert.equal(upgraded.binding.targetProfileHash, hashUpgradeProfile(effects.targetProfile));
+    });
+  }
+}
+
+test('persistent HOME stays enabled when a sandbox upgrade removes the declaration', async t => {
+  const { jobs, status, effects, saveProfile } = fixture(t, {
+    before: 'sandbox:\n  persistent_home: true\n', after: '',
+  });
+  saveProfile({ mount: { extraReadOnly: [], extraReadWrite: [], persistentHome: true } });
+  jobs.request(name);
+  await status('upgraded');
+  assert.equal(effects.targetProfile.mount.persistentHome, true);
+});
 
 test('upgrade plan uses lifecycle entries from the staged manifest', async t => {
   const before = hook + '    pre-upgrade: upgrade.js\n';
@@ -296,25 +349,28 @@ test('partial approval accepts groups.counts after rejecting a decline for retir
   assert.deepEqual(effects.targetProfile.dashboardApi, [{ action: 'groups.counts' }]);
 });
 
-test('partial approval commits only accepted Dashboard grants and binds the resulting profile', async t => {
-  const { jobs, status, effects } = fixture(t, { after: twoDashboardGrants });
-  const admin = componentUpgradeAdmin(jobs);
-  jobs.request(name);
-  const pending = await status('awaiting_approval');
-  assert.deepEqual(pending.approval.items, [
-    { id: declineSchedule[0], kind: 'dashboard', value: { action: 'schedules.read', scope: { channel: name } } },
-    { id: 'dashboard:groups.counts', kind: 'dashboard', value: { action: 'groups.counts' } },
-  ]);
-  assert.equal(pending.approval.declined, undefined);
-  assert.equal(admin(approveRoute, { name, opId: pending.opId, decline: declineSchedule }).status, 202);
-  const upgraded = await status('upgraded');
-  assert.deepEqual(effects.targetProfile.dashboardApi, [{ action: 'groups.counts' }]);
-  assert.deepEqual(upgraded.approval.grants.dashboardApi, effects.targetProfile.dashboardApi);
-  assert.deepEqual(upgraded.approval.items, pending.approval.items);
-  assert.deepEqual(upgraded.approval.declined, declineSchedule);
-  assert.equal(upgraded.binding.targetProfileHash, hashUpgradeProfile(effects.targetProfile));
-  assert.notEqual(upgraded.binding.targetProfileHash, pending.binding.targetProfileHash);
-});
+for (const declared of [true, false]) {
+  test(`partial approval commits only accepted Dashboard grants and binds persistent HOME ${declared ? "on" : "off"}`, async t => {
+    const { jobs, status, effects } = fixture(t, { after: twoDashboardGrants + (declared ? '  persistent_home: true\n' : '') });
+    const admin = componentUpgradeAdmin(jobs);
+    jobs.request(name);
+    const pending = await status('awaiting_approval');
+    assert.deepEqual(pending.approval.items, [
+      { id: declineSchedule[0], kind: 'dashboard', value: { action: 'schedules.read', scope: { channel: name } } },
+      { id: 'dashboard:groups.counts', kind: 'dashboard', value: { action: 'groups.counts' } },
+    ]);
+    assert.equal(pending.approval.declined, undefined);
+    assert.equal(admin(approveRoute, { name, opId: pending.opId, decline: declineSchedule }).status, 202);
+    const upgraded = await status('upgraded');
+    assert.deepEqual(effects.targetProfile.dashboardApi, [{ action: 'groups.counts' }]);
+    assert.equal(effects.targetProfile.mount.persistentHome, declared);
+    assert.deepEqual(upgraded.approval.grants.dashboardApi, effects.targetProfile.dashboardApi);
+    assert.deepEqual(upgraded.approval.items, pending.approval.items);
+    assert.deepEqual(upgraded.approval.declined, declineSchedule);
+    assert.equal(upgraded.binding.targetProfileHash, hashUpgradeProfile(effects.targetProfile));
+    assert.notEqual(upgraded.binding.targetProfileHash, pending.binding.targetProfileHash);
+  });
+}
 
 test('invalid decline input leaves the staged upgrade awaiting approval', async t => {
   const { jobs, status, effects } = fixture(t, { after: twoDashboardGrants });
@@ -371,6 +427,47 @@ test('unchanged permission requests do not reappear when the current profile omi
   await status('upgraded');
   assert.deepEqual(effects.targetProfile.dashboardApi, []);
   assert.deepEqual(effects.targetProfile.network.allowDomains, ['example.org']);
+});
+
+test('dependency staging for a sandbox upgrade receives the approved target domains', async t => {
+  const install = t.mock.fn();
+  const { jobs, status, saveProfile } = fixture(t, {
+    before: 'sandbox:\n  domains: [installed.example.org]\n',
+    after: 'sandbox:\n  domains: [approved.example.org, declined.example.org]\n',
+    install,
+  });
+  saveProfile({ network: { allowDomains: ['installed.example.org', 'owner.example.org'] } });
+  jobs.request(name);
+  const pending = await status('awaiting_approval');
+  jobs.approve(name, pending.opId, { decline: ['domain:declined.example.org'] });
+  await status('upgraded');
+  assert.equal(install.mock.callCount(), 1);
+  assert.deepEqual(install.mock.calls[0].arguments[0].domains,
+    ['installed.example.org', 'owner.example.org', 'approved.example.org']);
+});
+
+test('sandbox upgrade asks once for a new domain and preserves removed and owner-added grants', async t => {
+  const requests = [];
+  const oldDomains = ['retired.example.org', 'owner.example.org'];
+  const { root, jobs, status, saveProfile } = fixture(t, {
+    before: 'sandbox:\n  domains: [retired.example.org]\n',
+    after: 'sandbox:\n  domains: [new.example.org]\n',
+    notify: async preview => { requests.push(preview.approval.items.map(item => item.id)); },
+    transaction: {
+      stopService: async () => {},
+      drain: async () => {},
+      reload: async () => ({ status: 200, ok: true }),
+      reconcile: async () => ({ success: true }),
+    },
+  });
+  saveProfile({ network: { allowDomains: oldDomains } });
+  jobs.request(name, { automatic: true });
+  const { opId, approval } = await status('awaiting_approval');
+  assert.deepEqual(approval.items.map(item => item.id), ['domain:new.example.org']);
+  jobs.approve(name, opId);
+  await status('upgraded');
+  assert.deepEqual(requests, [['domain:new.example.org']]);
+  assert.deepEqual(readComponentProfile(root, name).network.allowDomains, [...oldDomains, 'new.example.org']);
 });
 
 test('each permission kind can be declined while other grants of the same kind are applied', async t => {
@@ -448,6 +545,32 @@ test('an approved upgrade starts a newly declared service on a component that ha
   jobs.approve(name, opId);
   await status('upgraded');
   assert.deepEqual(events, ['probed', 'zylos-channel']);
+});
+
+test('a switch at commit defers upgrade notices and staging cleanup', async t => {
+  const notices = [], logs = [];
+  const { root, jobs, status } = fixture(t, {
+    beforeCommit: () => begin(root, name, {
+      kind: 'switch', opId: 'switch-active', initiator: 'cli', phase: 'preparing', request: {},
+    }),
+    transaction: {
+      stopService: async () => {},
+      drain: async () => {},
+      reload: async () => ({ status: 200, ok: true }),
+      reconcile: async () => ({ success: true }),
+      alert: () => {},
+    },
+    notifyFailure: info => notices.push(info),
+    log: message => logs.push(message),
+  });
+
+  const { opId } = jobs.request(name, { automatic: true });
+  assert.equal((await status('failed')).failure, 'operation_in_progress');
+  assert.equal(fs.existsSync(path.join(root, '.zylos/staging', name + '-' + opId)), true);
+  assert.deepEqual({ notices, logs }, {
+    notices: [],
+    logs: ['Component upgrade deferred for ' + name + ' (operation_in_progress)'],
+  });
 });
 
 test('a failed download is visible in status without sending notices', async t => {
@@ -683,4 +806,31 @@ test('sandbox upgrade rejects a new provider declaration before installation or 
   assert.equal(f.effects.commits, 0);
   assert.equal(fs.readFileSync(profile, 'utf8'), before);
   assert.equal(fs.existsSync(registry), false);
+});
+
+test('a Sandbox upgrade refuses incompatible Core before npm and cleans staging', async t => {
+  const incompatible = fixture(t, { after: 'engines: { zylos: ">=999.0.0" }\n' });
+  incompatible.jobs.request(name);
+  const status = await incompatible.status('failed');
+  assert.equal(status.failure, 'CORE_VERSION_TOO_OLD');
+  assert.equal(status.required, '999.0.0');
+  assert.match(status.current, /^\d+\.\d+\.\d+/);
+  assert.deepEqual(incompatible.effects, { installs: 0, commits: 0 });
+  assert.deepEqual(fs.readdirSync(path.join(incompatible.root, '.zylos/staging')), []);
+  assert.match(fs.readFileSync(path.join(incompatible.live, 'SKILL.md'), 'utf8'), /version: 1\.0\.0/);
+
+  const compatible = fixture(t, { after: 'engines: { zylos: ">=0.0.1" }\n' });
+  compatible.jobs.request(name);
+  await compatible.status('upgraded');
+  assert.equal(compatible.effects.installs, 1);
+  assert.equal(compatible.effects.commits, 1);
+});
+
+test('sandbox upgrade rejects malformed staged frontmatter before installing or committing', async t => {
+  const { jobs, status, effects, live } = fixture(t, { after: 'description: [\n' });
+  jobs.request(name);
+  const rejected = await status('failed');
+  assert.equal(rejected.failure, 'SANDBOX_SOURCE_INVALID');
+  assert.deepEqual(effects, { installs: 0, commits: 0 });
+  assert.match(fs.readFileSync(path.join(live, 'SKILL.md'), 'utf8'), /version: 1.0.0/);
 });

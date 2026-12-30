@@ -8,6 +8,35 @@ import { removeOwnedTree } from '../../comm-bridge/scripts/remove-owned-tree.js'
 const TIMEOUTS = { stage1: 10 * 60_000, stage2: 30 * 60_000, tidy: 60 * 60_000, condense: 20 * 60_000, repair: 10 * 60_000, ruleCleanup: 10 * 60_000 };
 const OUTPUT_LIMIT = 64 * 1024 * 1024;
 
+function diagnosticReason(reason, env) {
+  if (typeof reason !== 'string') return '';
+  const secrets = Object.entries(env).filter(([name, value]) => /KEY|TOKEN|SECRET|PASSWORD|AUTH|COOKIE/i.test(name)
+    && typeof value === 'string' && value.length >= 8).map(([, value]) => value);
+  // Header bundles can appear as individual header values in gateway errors.
+  for (const [name, value] of Object.entries(env)) {
+    if (!/HEADERS/i.test(name) || typeof value !== 'string') continue;
+    for (const line of value.split(/\r?\n/)) {
+      const header = /^[^:]+:\s*(.{8,})$/.exec(line)?.[1].trim();
+      if (header) secrets.push(header);
+    }
+  }
+  for (const secret of secrets.sort((a, b) => b.length - a.length)) {
+    reason = reason.replaceAll(secret, '[redacted]');
+  }
+  return reason.replace(/\b(?:authorization|(?:set-)?cookie|x-api-key)\s*[:=][^\r\n]*/gi, '[redacted]')
+    .replace(/\b(?:sk-[\w-]+|Bearer\s+[\w.+/=-]+)/gi, '[redacted]')
+    .replace(/\s+/g, ' ').trim().slice(0, 400);
+}
+
+function describeFailure(runtime, error, stdout, stderr, code, env) {
+  const description = runtime.dream.describeFailure?.({ stdout, stderr, code }) ?? {};
+  const reason = diagnosticReason(description.reason || stderr.trim().split(/\r?\n/).at(-1), env);
+  const message = diagnosticReason(error.message, env);
+  return Object.assign(new Error(reason ? `${message}: ${reason}`.slice(0, 500) : message), {
+    contextOverflow: description.contextOverflow === true,
+  });
+}
+
 export async function createDreamModel(root, config) {
   const { DEFAULT_RUNTIME, getRuntime } = await loadCoreModule('runtime/index.js');
   const { launchEnvironment } = await loadCoreModule('runtime/session-command.js');
@@ -36,13 +65,24 @@ export async function createDreamModel(root, config) {
           ...(toolStats ? { ZYLOS_MEMORY_DREAM_TOOL_STATS: toolStats } : {}),
         },
       });
-      const stdout = await runModel(command, prepared, {
-        cwd, timeout: TIMEOUTS[stage], signal, outputLimit: OUTPUT_LIMIT, label: 'Dream model',
-      });
+      const diagnosticEnv = { ...prepared.env, ZYLOS_MEMORY_DREAM_TOKEN: token };
+      let stdout;
+      try {
+        stdout = await runModel(command, prepared, {
+          cwd, timeout: TIMEOUTS[stage], signal, outputLimit: OUTPUT_LIMIT, label: 'Dream model', captureFailure: true,
+        });
+      } catch (error) {
+        if (!Object.hasOwn(error, 'exitCode')) throw error;
+        throw describeFailure(runtime, error, error.stdout, error.stderrTail, error.exitCode, diagnosticEnv);
+      }
       recordCallUsage({ runtime, stdout, caller: 'dream:' + stage, model, env });
       if (prepared.answer) return fs.readFileSync(prepared.answer, 'utf8');
       const decode = runtime.dream.decodeOutput;
-      return typeof decode === 'function' ? decode(stdout) : stdout;
+      try {
+        return typeof decode === 'function' ? decode(stdout) : stdout;
+      } catch (error) {
+        throw describeFailure(runtime, error, stdout, '', 0, diagnosticEnv);
+      }
     } finally {
       if (toolStats && reportToolStats) {
         try {

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" role="img" aria-label="The author's manifest is only a request; the profile is generated after the user confirms each item; all three enforcement points are on the host and only read the profile" font-family="Noto Sans CJK SC, PingFang SC, Microsoft YaHei, sans-serif">
+<defs><marker id="g2k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#1F2328"/></marker>
+<marker id="g2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="#2F6FEB"/></marker></defs>
+<text x="20" y="30" font-size="16" font-weight="700" fill="#1F2328">Request, authorization, and enforcement are separate</text>
+<text x="20" y="52" font-size="13" fill="#57606A">Authors can only request; authorization comes from the user; enforcement points are outside the sandbox and trust only the profile</text>
+
+<g font-size="12" fill="#57606A"><text x="20" y="92">Author</text><text x="300" y="92">Written by Core after user approval</text><text x="600" y="92">Enforcement points (host)</text></g>
+
+<rect x="20" y="104" width="200" height="88" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="36" y="132" font-size="14" font-weight="700">Permission manifest</text>
+<text x="36" y="154" font-size="12" fill="#57606A">SKILL.md sandbox: section</text>
+<text x="36" y="174" font-size="12" fill="#57606A">Request only; grants nothing</text>
+
+<path d="M220,148 L298,148" stroke="#1F2328" stroke-width="1.5" fill="none" marker-end="url(#g2k)"/>
+<rect x="226" y="110" width="68" height="34" fill="#fff"/><text x="260" y="123" text-anchor="middle" font-size="12"><tspan x="260">Confirm</tspan><tspan x="260" dy="15">each item</tspan></text>
+
+<rect x="300" y="104" width="220" height="88" rx="6" fill="#EEF4FF" stroke="#2F6FEB" stroke-width="1.4"/>
+<text x="316" y="132" font-size="14" font-weight="700">profile</text>
+<text x="316" y="154" font-size="12" fill="#57606A">Approved subset + user additions</text>
+<text x="316" y="174" font-size="12" fill="#57606A">One per component; sole basis</text>
+
+<rect x="580" y="96" width="360" height="192" rx="10" fill="#F6F8FA" stroke="#D0D7DE"/>
+<g font-size="12">
+<rect x="600" y="108" width="320" height="48" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="616" y="137" font-size="14" font-weight="700">Runner</text><text x="710" y="137" fill="#57606A">File mounts, environment variables</text>
+<rect x="600" y="168" width="320" height="48" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="616" y="197" font-size="14" font-weight="700">Gateway</text><text x="710" y="197" fill="#57606A">Domains, Dashboard APIs</text>
+<rect x="600" y="228" width="320" height="48" rx="6" fill="#fff" stroke="#1F2328" stroke-width="1.2"/>
+<text x="616" y="257" font-size="14" font-weight="700">Exec bridge</text><text x="710" y="257" fill="#57606A">Command entry, files in and out</text>
+</g>
+<g stroke="#2F6FEB" stroke-width="1.5" fill="none">
+<path d="M520,148 L560,148 L560,132 L598,132" marker-end="url(#g2b)"/>
+<path d="M560,148 L560,192 L598,192" marker-end="url(#g2b)"/>
+<path d="M560,192 L560,252 L598,252" marker-end="url(#g2b)"/>
+</g>
+<text x="526" y="140" font-size="12" fill="#2F6FEB">reads</text>
+<text x="20" y="232" font-size="12" fill="#57606A">Author changes the manifest → it can only create a new request,</text>
+<text x="20" y="252" font-size="12" fill="#57606A">which enters the profile only after the user confirms it on upgrade</text>
+</svg>

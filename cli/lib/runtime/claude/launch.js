@@ -17,6 +17,7 @@ export const env = Object.freeze({
   ]),
   fromDotenvOrProcess: Object.freeze([]),
   fixed: Object.freeze({
+    DISABLE_AUTOUPDATER: '1',
     CLAUDE_CODE_PROMPT_CACHE_TTL: '1h',
     CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '5m',
     CLAUDE_CODE_HARBOR_KITE: '0',

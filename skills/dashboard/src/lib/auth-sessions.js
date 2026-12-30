@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from '../../../comm-bridge/scripts/sqlite-driver.js';
+import { openDashboardDatabase } from './wal-settings.js';
 import { inspectDatabase } from './schema.js';
 import { assertCoreDatabaseAvailable } from '../../../comm-bridge/scripts/sqlite-schema.js';
 
@@ -9,7 +9,7 @@ export function clearDashboardSessions(zylosDir) {
   assertCoreDatabaseAvailable(zylosDir);
   const file = path.join(zylosDir, 'components', 'dashboard', 'dashboard.db');
   if (!fs.existsSync(file)) return;
-  const db = new Database(file, { fileMustExist: true, timeout: 5000 });
+  const db = openDashboardDatabase(file, { fileMustExist: true, timeout: 5000 });
   try {
     db.transaction(() => {
       const schema = inspectDatabase(db);

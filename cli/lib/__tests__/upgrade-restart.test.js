@@ -6,12 +6,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { describe, it, test } from 'node:test';
 import {serviceRestartFixture} from './helpers/service-restart-fixture.js';
 import { generateManifest, saveMergeBaseline } from '../manifest.js';
+import { printStep } from '../../commands/component.js';
 
 const { rollback, step1_stopService, step7_runPostUpgradeHook, step8_startService } = await import('../upgrade.js');
-const { step11_startCoreServices, step12_verifyServices } = await import('../self-upgrade.js');
+const { restartErroredServices, step11_startCoreServices, step12_verifyServices } = await import('../self-upgrade.js');
 
 function makeSkillDir(frontmatter) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-upgrade-hook-'));
@@ -23,7 +25,33 @@ function makeSkillDir(frontmatter) {
 
 describe('step7_runPostUpgradeHook', () => {
 
-  it('skips hook paths that escape the skill directory', () => {
+  for (const { name, declared, exists, child, status, ran, diagnostic } of [
+    { name: 'undeclared', declared: false, status: 'skipped' },
+    { name: 'missing', declared: true, exists: false, status: 'warning', ran: false, diagnostic: /hook not found/ },
+    { name: 'nonzero exit', declared: true, exists: true, child: { status: 1, stderr: 'step7-stderr-marker' },
+      status: 'warning', ran: true, diagnostic: /step7-stderr-marker/ },
+    { name: 'spawn error', declared: true, exists: true, child: { error: new Error('spawn-error-marker' + 'x'.repeat(1024)) },
+      status: 'warning', ran: true, diagnostic: /^spawn-error-marker/ },
+    { name: 'success', declared: true, exists: true, child: { status: 0 }, status: 'done' },
+  ]) {
+    it(`reports a post-upgrade hook with ${name}`, t => {
+      const { tmpDir, skillDir } = makeSkillDir(declared ? 'lifecycle:\n  hooks:\n    post-upgrade: upgrade.js\n' : '');
+      t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+      if (exists) fs.writeFileSync(path.join(skillDir, 'upgrade.js'), '');
+      const spawn = t.mock.fn(() => child);
+      const result = step7_runPostUpgradeHook({ component: 'demo', skillDir, jsonOutput: true }, { spawnSync: spawn });
+      assert.equal(result.status, status);
+      assert.equal(spawn.mock.callCount(), child ? 1 : 0);
+      if (status === 'warning') {
+        assert.equal(result.ran, ran);
+        assert.equal(result.hookPath, 'upgrade.js');
+        assert.match(result.error, diagnostic);
+        assert.ok(result.error.length <= 1000);
+      }
+    });
+  }
+
+  it('warns about hook paths that escape the skill directory', () => {
     const { tmpDir, skillDir } = makeSkillDir('lifecycle:\n  hooks:\n    post-upgrade: ../outside.js\n');
 
     try {
@@ -34,14 +62,15 @@ describe('step7_runPostUpgradeHook', () => {
         },
       });
 
-      assert.equal(result.status, 'skipped');
-      assert.match(result.message, /escapes skill directory/);
+      assert.equal(result.status, 'warning');
+      assert.equal(result.ran, false);
+      assert.match(result.error, /escapes skill directory/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
-  it('skips hook symlinks that resolve outside the skill directory', () => {
+  it('warns about hook symlinks that resolve outside the skill directory', () => {
     const { tmpDir, skillDir } = makeSkillDir('lifecycle:\n  hooks:\n    post-upgrade: hooks/outside.js\n');
     const outsideHook = path.join(tmpDir, 'outside.js');
     const hookPath = path.join(skillDir, 'hooks', 'outside.js');
@@ -56,8 +85,9 @@ describe('step7_runPostUpgradeHook', () => {
         },
       });
 
-      assert.equal(result.status, 'skipped');
-      assert.match(result.message, /escapes skill directory/);
+      assert.equal(result.status, 'warning');
+      assert.equal(result.ran, false);
+      assert.match(result.error, /escapes skill directory/);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -68,12 +98,12 @@ describe('step7_runPostUpgradeHook', () => {
 // logs every call; start lines end with the installed version). Installed 1.0.0 is
 // upgraded to the version staged in next/. Like PM2, the stub's save rewrites dump.pm2
 // in PM2_HOME and without --force skips an empty process list; start exits 0 without creating a process when the ecosystem
-// does not define it (startCreatesNothing). A hook is declared only when preHook or
+// does not define it (startCreatesNothing). A hook is declared only when preHook, postHook or
 // rollbackExit is given. zylos-other stands for an unrelated service; soleService
 // leaves it out. ecosystem (implied by soleService) adds ecosystem.config.cjs. coreEcosystem is the
 // source of the deployed Core ecosystem (~/zylos/pm2/ecosystem.config.cjs); none by default.
 function hookUpgrade(t, {
-  preHook, rollbackExit, saveFails = false, soleService = false, ecosystem = soleService, coreEcosystem,
+  preHook, postHook, rollbackExit, saveFails = false, soleService = false, ecosystem = soleService, coreEcosystem,
   failNewStart = rollbackExit !== undefined, startCreatesNothing = false, failCommit = false, failNewStop = false, failJlist = false,
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zylos-pre-hook-'));
@@ -81,8 +111,8 @@ function hookUpgrade(t, {
   const installed = path.join(root, 'home/.claude/skills/example');
   const [oldSource, nextSource, bin] = ['old', 'next', 'bin'].map(d => path.join(root, d));
   const rollbackTest = rollbackExit !== undefined;
-  const hookName = rollbackTest ? 'rollback' : 'pre-upgrade';
-  const hooks = rollbackTest || preHook !== undefined ? `  hooks:\n    ${hookName}: hooks/${hookName}.js\n` : '';
+  const hookName = rollbackTest ? 'rollback' : postHook !== undefined ? 'post-upgrade' : 'pre-upgrade';
+  const hooks = rollbackTest || preHook !== undefined || postHook !== undefined ? `  hooks:\n    ${hookName}: hooks/${hookName}.js\n` : '';
   const skill = version => `---\nname: example\nversion: ${version}\nlifecycle:\n  service:\n    name: zylos-example\n${version === '2.0.0' ? hooks : ''}---\n`;
   for (const [dir, version] of [[installed, '1.0.0'], [oldSource, '1.0.0'], [nextSource, '2.0.0']]) {
     fs.mkdirSync(path.join(dir, 'hooks'), { recursive: true });
@@ -96,7 +126,7 @@ function hookUpgrade(t, {
   const installedVersion = "require('node:fs').readFileSync(process.env.ZYLOS_TEST_INSTALLED + '/SKILL.md', 'utf8').match(/version: (.*)/)[1]";
   const hookSource = rollbackTest
     ? logLine(`'new rollback ' + ${readStatus} + ' cwd=' + require('node:path').basename(process.cwd()) + ' live=' + ${installedVersion}`) + `process.exit(${rollbackExit});\n`
-    : preHook?.(logLine, readStatus);
+    : postHook ?? preHook?.(logLine, readStatus);
   if (hookSource !== undefined) fs.writeFileSync(path.join(nextSource, 'hooks', `${hookName}.js`), hookSource);
   if (rollbackTest) {
     const hook = path.join('hooks', 'rollback.js');
@@ -115,14 +145,24 @@ function hookUpgrade(t, {
   fs.mkdirSync(pm2Home);
   const onlineDump = JSON.stringify([{ name: 'zylos-example', status: 'online' }, ...(soleService ? [] : [{ name: 'zylos-other', status: 'online' }])]);
   fs.writeFileSync(path.join(pm2Home, 'dump.pm2'), onlineDump);
+  const fixtureEnv = {
+    ZYLOS_DIR: path.join(root, 'home'), PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    ZYLOS_TEST_PM2_LOG: log, ZYLOS_TEST_PM2_STATUS: status, ZYLOS_TEST_INSTALLED: installed,
+    ZYLOS_TEST_FAIL_NEW_RESTART: failNewStart ? '1' : '0', ZYLOS_TEST_START_CREATES_NOTHING: startCreatesNothing ? '1' : '0',
+    ZYLOS_TEST_BASELINE_COMMIT_FAIL: failCommit ? '1' : '0',
+    ZYLOS_TEST_FAIL_NEW_STOP: failNewStop ? '1' : '0', ZYLOS_TEST_FAIL_JLIST: failJlist ? '1' : '0',
+    PM2_HOME: pm2Home, ZYLOS_TEST_PM2_SAVE_FAIL: saveFails ? '1' : '0', ZYLOS_TEST_PM2_OTHER: soleService ? '0' : '1',
+  };
+  const escapedFixtureEnv = JSON.stringify({ ...fixtureEnv, DEPLOYMENT_VALUE: 'before-upgrade' }).replaceAll("'", "'\"'\"'");
   fs.writeFileSync(path.join(bin, 'pm2'), `#!/bin/sh
 if [ "$1" = start ]; then
+  printf '%s\\n' "$DEPLOYMENT_VALUE" >> "$ZYLOS_TEST_PM2_LOG.starts"
   printf 'start %s %s %s %s %s\\n' "$(basename "$2")" "$3" "$4" "$5" "$(sed -n 's/^version: //p' "$ZYLOS_TEST_INSTALLED/SKILL.md")" >> "$ZYLOS_TEST_PM2_LOG"
 else
   printf '%s\\n' "$*" >> "$ZYLOS_TEST_PM2_LOG"
 fi
 new_version() { grep -q 'version: 2.0.0' "$ZYLOS_TEST_INSTALLED/SKILL.md"; }
-entry() { if [ "$3" = jlist ]; then printf '{"name":"%s","pm2_env":{"status":"%s"}}' "$1" "$2"; else printf '{"name":"%s","status":"%s"}' "$1" "$2"; fi; }
+entry() { if [ "$3" = jlist ]; then printf '{"name":"%s","pm2_env":{"status":"%s","env":%s,%s}}' "$1" "$2" '${escapedFixtureEnv}' '${escapedFixtureEnv.slice(1, -1)}'; else printf '{"name":"%s","status":"%s"}' "$1" "$2"; fi; }
 entries() {
   sep=''
   if [ "$(cat "$ZYLOS_TEST_PM2_STATUS")" != absent ]; then entry zylos-example "$(cat "$ZYLOS_TEST_PM2_STATUS")" "$1"; sep=','; fi
@@ -160,14 +200,7 @@ printf 'npm %s\\n' "$(grep '^version:' SKILL.md)" >> "$ZYLOS_TEST_PM2_LOG"
   const before = snapshot();
   const driver = new URL('../../../test/helpers/run-upgrade-driver.mjs', import.meta.url);
   const child = spawnSync(process.execPath, [driver.pathname, 'example', nextSource, '2.0.0'], {
-    env: {
-      ...process.env, ZYLOS_DIR: path.join(root, 'home'), PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-      ZYLOS_TEST_PM2_LOG: log, ZYLOS_TEST_PM2_STATUS: status, ZYLOS_TEST_INSTALLED: installed,
-      ZYLOS_TEST_FAIL_NEW_RESTART: failNewStart ? '1' : '0', ZYLOS_TEST_START_CREATES_NOTHING: startCreatesNothing ? '1' : '0',
-      ZYLOS_TEST_BASELINE_COMMIT_FAIL: failCommit ? '1' : '0',
-      ZYLOS_TEST_FAIL_NEW_STOP: failNewStop ? '1' : '0', ZYLOS_TEST_FAIL_JLIST: failJlist ? '1' : '0',
-      PM2_HOME: pm2Home, ZYLOS_TEST_PM2_SAVE_FAIL: saveFails ? '1' : '0', ZYLOS_TEST_PM2_OTHER: soleService ? '0' : '1',
-    },
+    env: { ...process.env, ...fixtureEnv, DEPLOYMENT_VALUE: 'upgrade-caller' },
     encoding: 'utf8', timeout: 15000,
   });
   assert.equal(child.status, 0, child.stderr);
@@ -176,6 +209,7 @@ printf 'npm %s\\n' "$(grep '^version:' SKILL.md)" >> "$ZYLOS_TEST_PM2_LOG"
   return {
     result: JSON.parse(child.stdout), lines, before, after: snapshot(), status: fs.readFileSync(status, 'utf8').trim(),
     savedList: saved('dump.pm2'),
+    startEnvironments: fs.existsSync(log + '.starts') ? fs.readFileSync(log + '.starts', 'utf8').trimEnd().split('\n') : [],
   };
 }
 
@@ -289,7 +323,7 @@ describe('step8_startService', () => {
         execSync: (command) => {
           commands.push(command);
           return command.startsWith(`${pm2Command} jlist`)
-            ? JSON.stringify([{ name: 'zylos-demo', pm2_env: { status: 'errored' } }])
+            ? JSON.stringify([{ name: 'zylos-demo', pm2_env: { status: 'errored', env: {} } }])
             : '';
         },
         execFileSync: (file, args) => commands.push([file, ...args].join(' ')),
@@ -350,13 +384,32 @@ describe('component service start from ecosystem', () => {
     assert.equal(savedList['zylos-example'], 'online');
   });
 
+  it('starts the upgraded Host service and reports a warning after its post-upgrade hook fails', t => {
+    const { result, lines, status, savedList } = hookUpgrade(t, {
+      ecosystem: true,
+      postHook: "console.error('restart-hook-stderr-marker'); process.exit(1);",
+    });
+    assert.equal(result.success, true, JSON.stringify(result));
+    assert.equal(result.rollback, undefined);
+    assert.equal(result.to, '2.0.0');
+    const hook = result.steps.find(step => step.name === 'post_upgrade_hook');
+    assert.equal(hook.status, 'warning');
+    assert.match(hook.error, /restart-hook-stderr-marker/);
+    assert.match(result.warnings.join(' '), /Post-upgrade hook did not complete successfully/);
+    assert.doesNotMatch(result.warnings.join(' '), /restart-hook-stderr-marker/);
+    assert.ok(lines.includes('start ecosystem.config.cjs --only zylos-example --update-env 2.0.0'));
+    assert.equal(status, 'online');
+    assert.equal(savedList['zylos-example'], 'online');
+  });
+
   it('fails step 8 and rolls back when PM2 lists no process after starting from the ecosystem', t => {
-    const { result, lines, status } = hookUpgrade(t, { ecosystem: true, startCreatesNothing: true });
+    const { result, lines, status, startEnvironments } = hookUpgrade(t, { ecosystem: true, startCreatesNothing: true });
     assert.equal(result.failedStep, 8);
     assert.match(result.error, /PM2 did not create zylos-example from ecosystem\.config\.cjs/);
     assert.deepEqual(result.rollback.steps.at(-1), { action: 'restart_service', success: true });
     assert.deepEqual(lines.slice(-3), ['start ecosystem.config.cjs --only zylos-example --update-env 1.0.0', 'jlist', 'save']);
     assert.equal(status, 'online');
+    assert.deepEqual(startEnvironments, ['before-upgrade', 'before-upgrade']);
   });
 
   it('starts and restores the service from its own ecosystem when the Core ecosystem throws', t => {
@@ -497,6 +550,96 @@ describe('component upgrade rollback', () => {
 });
 
 describe('step11_startCoreServices', () => {
+  function sandboxRestartFixture(t) {
+    const f = serviceRestartFixture(t);
+    const gateway = 'sandbox-gateway';
+    fs.writeFileSync(f.file, `module.exports = { apps: ${JSON.stringify([
+      { name: 'scheduler', script: f.scripts.scheduler },
+      { name: gateway, script: path.join(f.root, 'gateway-service.js') },
+      { name: 'sample', script: process.execPath, interpreter: 'none',
+        args: [path.join(f.root, 'cli/lib/sandbox/runner.js'),
+          JSON.stringify({ root: f.env.ZYLOS_DIR, name: 'sample', role: 'service' })] },
+    ])} };`);
+    f.j.initialIdentity.ecosystemHash = createHash('sha256').update(fs.readFileSync(f.file)).digest('hex');
+    return {
+      ctx: { journal: f.j, servicesWereRunning: ['scheduler', 'sample'] },
+      deps: {
+        zylosDir: f.env.ZYLOS_DIR,
+        ecosystemPath: f.file,
+        gatewayHealth: async () => ({ status: 200 }),
+      },
+    };
+  }
+
+  it('replaces a sandbox component PM2 record and starts the Core service normally', async t => {
+    const { ctx, deps } = sandboxRestartFixture(t);
+    const calls = [];
+    let checks = 0;
+    const result = await step11_startCoreServices(ctx, {
+      ...deps,
+      restartManagedProcess: (name, options) => calls.push([name, options.replace]),
+      gatewayHealth: async () => {
+        calls.push('health');
+        return { status: ++checks === 1 ? 503 : 200 };
+      },
+      gatewayWait: { sleep: async () => {} },
+      execSync: () => '',
+    });
+    assert.equal(result.status, 'done');
+    assert.deepEqual(calls, [['sandbox-gateway', undefined], 'health', 'health', ['scheduler', undefined], ['sample', true]]);
+  });
+
+  it('keeps all saved services stopped if the gateway does not become ready', async t => {
+    const { ctx, deps } = sandboxRestartFixture(t);
+    const starts = [];
+    let now = 0;
+    const result = await step11_startCoreServices(ctx, {
+      ...deps,
+      restartManagedProcess: name => starts.push(name),
+      gatewayHealth: async () => ({ status: 503 }),
+      gatewayWait: { now: () => now, sleep: async () => { now = 10000; } },
+    });
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /Sandbox gateway did not become ready/);
+    assert.deepEqual(starts, ['sandbox-gateway']);
+  });
+
+  it('replaces an errored sandbox service after migration and saves the successful restart', t => {
+    const { ctx, deps } = sandboxRestartFixture(t);
+    ctx.servicesWereRunning = [];
+    ctx.serviceEcosystemPath = deps.ecosystemPath;
+    ctx.journal.databaseMode = 'migrate';
+    ctx.journal.erroredServices = ['scheduler', 'sample'];
+    ctx.maintenance = { services: () => ['scheduler', 'sample'].map(name => ({ name, status: 'online', pid: 123 })) };
+    const attempts = [], commands = [];
+    const result = restartErroredServices(ctx, {
+      ...deps,
+      restartManagedProcess(name, options) { attempts.push([name, options.replace]); },
+      execSync(command) { commands.push(command); },
+    });
+    assert.equal(result.status, 'done');
+    assert.deepEqual(attempts, [['scheduler', undefined], ['sample', true]]);
+    assert.deepEqual(commands, [`${pm2Command} save 2>/dev/null`]);
+    assert.deepEqual(ctx.journal.serviceWarnings || [], []);
+  });
+
+  it('fails a sandbox component replacement without accepting an online PM2 record', async t => {
+    const { ctx, deps } = sandboxRestartFixture(t);
+    const commands = [];
+    const result = await step11_startCoreServices(ctx, {
+      ...deps,
+      restartManagedProcess(name) {
+        if (name === 'sample') throw new Error('start failed');
+      },
+      execSync(command) {
+        commands.push(command);
+        return JSON.stringify([{ name: 'sample', pm2_env: { status: 'online' } }]);
+      },
+    });
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, 'Failed to restart: sample');
+    assert.deepEqual(commands, []);
+  });
 
   it('fails before saving when activity-monitor restarts without refreshed package-root env', async t => {
     const f=serviceRestartFixture(t,{names:['activity-monitor']});
@@ -522,4 +665,18 @@ describe('step11_startCoreServices', () => {
     assert.match(result.error, /ZYLOS_PACKAGE_ROOT/);
     assert.equal(calls.some(call => call.type === 'exec' && call.cmd === `${pm2Command} save 2>/dev/null`), false);
   });
+});
+
+test('printStep renders a hook warning and its diagnostic alongside existing step states', t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const step = { step: 7, total: 9, name: 'post_upgrade_hook' };
+  printStep({ ...step, status: 'done', message: 'upgrade.js' });
+  printStep({ ...step, status: 'skipped', message: 'no post-upgrade hook' });
+  printStep({ ...step, status: 'warning', message: 'upgrade.js', error: 'step-diagnostic-marker' });
+  assert.deepEqual(log.mock.calls.map(({ arguments: [line] }) => line.replace(/\x1b\[[0-9;]*m/g, '').trim()), [
+    '✓ [7/9] post_upgrade_hook (upgrade.js)',
+    '○ [7/9] post_upgrade_hook (no post-upgrade hook)',
+    '⚠ [7/9] post_upgrade_hook (upgrade.js)',
+    'step-diagnostic-marker',
+  ]);
 });

@@ -9,6 +9,87 @@ import { toolPath } from '../../../skills/comm-bridge/scripts/tool-paths.js';
 const require = createRequire(import.meta.url);
 const m = require('../upgrade-maintenance.cjs');
 
+function sandboxRow(f, name, { status = 'online', legacy = false, executable = process.execPath, ...options } = {}) {
+  const runner = path.join(f.root, legacy ? 'original' : 'installed', 'cli/lib/sandbox/runner.js');
+  return {
+    name,
+    pid: status === 'online' ? 123 : 0,
+    pm2_env: {
+      status,
+      pm_exec_path: executable,
+      exec_interpreter: 'none',
+      args: ['--disable-sigusr1', runner,
+        JSON.stringify({ root: f.j.zylosDir, name, command: '/zylos/runtime/bin/node',
+          args: ['--disable-sigusr1', '/zylos/component/service.js'],
+          ...(legacy ? {} : { role: 'service' }), ...options })],
+    },
+  };
+}
+
+test('managed services include both sandbox wrapper forms and retain their PM2 state', t => {
+  const f = serviceRestartFixture(t);
+  const rows = [
+    f.record('scheduler', 'online'), sandboxRow(f, 'old-service', { legacy: true }),
+    sandboxRow(f, 'new-service', { executable: path.join(f.root, 'runtime', 'zylos-node') }),
+    sandboxRow(f, 'stopped-service', { status: 'stopped' }),
+    sandboxRow(f, 'helper', { role: 'helper' }), sandboxRow(f, 'stage', { staging: 'test' }),
+    sandboxRow(f, 'transaction', { opId: 'test' }), sandboxRow(f, 'foreign', { root: f.root }),
+    sandboxRow(f, 'unrelated', { name: 'INVALID' }),
+    { name: 'sandbox-gateway', pid: 123, pm2_env: { status: 'online', pm_exec_path: path.join(f.root, 'gateway-service.js') } },
+  ];
+  assert.deepEqual(m.services(f.j, rows).map(({ name, status, sandboxComponent }) => [name, status, sandboxComponent]), [
+    ['scheduler', 'online', undefined], ['old-service', 'online', 'old-service'],
+    ['new-service', 'online', 'new-service'], ['stopped-service', 'stopped', 'stopped-service'],
+  ]);
+});
+
+for (const gatewayStatus of ['missing', 'stopped', 'online', 'unhealthy', 'host-only']) {
+  test(`rollback gates service start on gateway readiness with initial state ${gatewayStatus}`, t => {
+    const f = serviceRestartFixture(t);
+    const gateway = 'sandbox-gateway';
+    const sandboxed = gatewayStatus !== 'host-only';
+    const row = sandboxRow(f, 'sandbox-service', { status: 'stopped', legacy: true });
+    fs.writeFileSync(f.file, `module.exports = { apps: ${JSON.stringify([
+      { name: 'scheduler', script: f.scripts.scheduler },
+      { name: gateway, script: path.join(f.root, 'original/gateway-service.js') },
+      { name: row.name, script: process.execPath, interpreter: 'none', args: row.pm2_env.args },
+    ])} };`);
+    f.j.nodePath = process.execPath;
+    f.j.initialIdentity.ecosystemHash = m.hash(f.file);
+    if (sandboxed) f.j.originalServices.push(...m.services(f.j, [row]));
+    f.records([f.record('scheduler'), row, ...(gatewayStatus === 'missing' ? [] : [
+      { name: gateway, pid: gatewayStatus === 'stopped' ? 0 : 456, pm2_env: {
+        status: gatewayStatus === 'stopped' ? 'stopped' : 'online',
+        pm_exec_path: path.join(f.root, 'target/gateway-service.js'),
+      } },
+    ])]);
+    const calls = [];
+    const spawn = cp.spawnSync;
+    t.mock.method(cp, 'spawnSync', (file, args, options) => {
+      if (file === toolPath('pm2') && args[0] === 'startOrRestart') {
+        assert.deepEqual(args.slice(0, 3), ['startOrRestart', f.file, '--only']);
+        calls.push(args[3]);
+        if (args[3] === gateway) return { status: 0, stdout: '' };
+      }
+      if (file === process.execPath && args[0] === '-e' && args[1].includes('/admin/health')) {
+        assert.equal(args[2], f.j.zylosDir);
+        calls.push('health');
+        return gatewayStatus === 'unhealthy'
+          ? { status: 1, stderr: 'Sandbox gateway did not become ready' }
+          : { status: 0, stdout: '' };
+      }
+      return spawn(file, args, options);
+    });
+    if (gatewayStatus === 'unhealthy') {
+      assert.throws(() => m.start(f.j), /Sandbox gateway did not become ready/);
+      assert.deepEqual(calls, [gateway, 'health']);
+    } else {
+      m.start(f.j);
+      assert.deepEqual(calls, sandboxed ? [gateway, 'health', 'scheduler', row.name] : ['scheduler']);
+    }
+  });
+}
+
 test('one-shot writers are identified by the Node script argument for this instance', t => {
   const {j} = serviceRestartFixture(t);
   const script = path.join(j.skillsDir, 'comm-bridge', 'scripts', 'c4-send.js');

@@ -117,8 +117,14 @@ export class SupervisorAdmission {
     if (!active && await this.db.getDrainFence(request.sessionGroup)) return reject('fence_conflict');
     const run = active ? { runId: active.runId } : await this.readRun(request.sessionGroup);
     if (!active && run !== null && (!nonempty(run?.runId) || !run.ready)) return reject('identity_unavailable');
-    const deletion = active ?? await this.db.beginGroupDeletion(request.sessionGroup, { operationId, actor: request.actor,
-      runId: run?.runId ?? null, preview: request.preview, cutoffId: request.cutoffId });
+    let deletion;
+    try {
+      deletion = active ?? await this.db.beginGroupDeletion(request.sessionGroup, { operationId, actor: request.actor,
+        runId: run?.runId ?? null, preview: request.preview, cutoffId: request.cutoffId });
+    } catch (error) {
+      if (error.code === 'SESSION_STARTING') return reject('identity_unavailable');
+      throw error;
+    }
     // The lifecycle owner removes only this group's queued manual/upgrade intent.
     // Its fence already excludes new admission before the intent is changed.
     const remaining = rows.flatMap(row => {

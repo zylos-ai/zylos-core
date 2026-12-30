@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import { once } from 'node:events';
+import { startExecListener } from './exec-entry.mjs';
 import { spawn } from 'node:child_process';
 
 const [command, ...args] = process.argv.slice(2);
@@ -33,11 +34,14 @@ function closeForwarders() {
 
 let readyOpen = true;
 let gateOpen = true;
+let execListener, stop;
 try {
   // The files are synthesized by the wrapper and the command has not started.
   const env = { ...JSON.parse(fs.readFileSync('/zylos/environment.json', 'utf8')), ...process.env };
   const ingressPort = Number(process.env.ZYLOS_INGRESS_PORT);
   delete env.ZYLOS_INGRESS_PORT;
+  const share = process.env.ZYLOS_EXEC_CWD;
+  delete env.ZYLOS_EXEC_CWD;
   for (const name of Object.keys(ports)) await probe(sockets + name);
   if (!staging) await probe(sockets + 'host.sock');
   for (const [name, port] of Object.entries(ports)) {
@@ -65,7 +69,19 @@ try {
   gateOpen = false;
   if (count !== 1 || gate[0] !== 65) throw new Error('Sandbox admission was cancelled');
 
+  if (!staging && fs.lstatSync(sockets + 'exec.sock', { throwIfNoEntry: false })?.isSocket()) {
+    execListener = await startExecListener({ fd: 9 }, env, share);
+  }
   const child = spawn(command, args, { env, stdio: 'inherit' });
+  if (execListener) {
+    stop = new net.Socket({ fd: 10, readable: true, writable: false });
+    stop.unref();
+    stop.on('error', () => stop.destroy());
+    stop.once('data', async () => {
+      await execListener.stop();
+      child.kill('SIGTERM');
+    });
+  }
   const [code] = await once(child, 'exit');
   process.exitCode = code ?? 1;
 } catch (error) {
@@ -74,5 +90,7 @@ try {
 } finally {
   if (readyOpen) fs.closeSync(4);
   if (gateOpen) fs.closeSync(6);
+  stop?.destroy();
+  execListener?.close();
   closeForwarders();
 }

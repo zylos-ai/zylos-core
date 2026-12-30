@@ -298,7 +298,6 @@ function renderIdentityChrome() {
   renderBrandVersion($('#tab-bar-core-version'), state.dashboardState?.versions);
   if (!viewedMachine().viewingRemote) localCoreVersion = coreVersion(state.dashboardState?.versions) ?? localCoreVersion;
   renderSettingsMachine();
-  chatPage?.renderAvatar();
   mobileNavigation?.sync();
 }
 
@@ -3624,6 +3623,7 @@ workbench = mountWorkbench({
   identity: () => state.remoteAgent ?? REMOTE_AGENT ?? 'local',
   writable: () => wbWritable(remoteIsReadOnly),
   onMemory: openGroupMemory,
+  onUsage: () => activateTab('trends', true),
   conversationAvailable: () => !remoteAccess.closed(),
   onConversation: row => row.origin === true ? openConversationGroup('origin', { channel: 'dashboard' })
     : openConversationGroup(row.sessionGroup, { channel: row.c4?.componentName }),
@@ -3668,8 +3668,6 @@ const stopSchedule = mountSchedule({
 });
 window.addEventListener('pagehide', stopSchedule);
 chatPage = mountConversationPage({ root: document.querySelector('#wb-chat'), t,
-  // The conversation header shows the agent the conversations are with: the viewed machine.
-  agentAvatar: () => viewedMachineAvatar('md'),
   confirm: confirmSetting,
   onRemoteDisabled: remoteAccess.refuse,
   onStreamSubscription: subscription => chatPush.setSubscription(subscription),

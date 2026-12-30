@@ -6,7 +6,8 @@ import path from 'node:path';
 import * as childProcess from 'node:child_process';
 import test from 'node:test';
 import Database from '../../comm-bridge/scripts/sqlite-driver.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { hashApiKey, hashPassword } from '../src/lib/auth.js';
 import { componentAccess } from '../../../cli/commands/component-access.js';
 import { StateEngine } from '../src/lib/state-engine.js';
@@ -165,6 +166,16 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
       onInterrupt: () => {},
     })),
   } });
+  const scheduleRead = await import('../src/lib/workbench/schedule-read.js');
+  t.mock.module('../src/lib/workbench/schedule-read.js', { namedExports: {
+    ...scheduleRead,
+    scheduleReadResponse(reader, pathname, params, options) {
+      if (options?.channel === 'telegram' && params.get('q') === 'fixture-failure') {
+        throw new Error('scoped schedule read failed');
+      }
+      return scheduleRead.scheduleReadResponse(reader, pathname, params, options);
+    },
+  } });
   process.env.ZYLOS_DIR = fixtureRoot;
   const { createServer } = await import(`../src/index.js?sandbox-internal=${Date.now()}`);
   server = createServer();
@@ -191,6 +202,53 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     let body = '';
     for await (const chunk of res) body += chunk;
     return { status: res.statusCode, body: JSON.parse(body) };
+  };
+
+  await t.test('the scoped schedule read logs a generic failure once and keeps bad requests quiet', async caseTest => {
+    const log = caseTest.mock.method(console, 'error', () => {});
+    const headers = trusted('schedules.read');
+    assert.equal((await internalJson('/api/schedules?limit=0', headers)).status, 400);
+    assert.equal(log.mock.callCount(), 0);
+    const response = await internalJson('/api/schedules?q=fixture-failure', headers);
+    assert.deepEqual(response, { status: 500,
+      body: { ok: false, error: { code: 'internal_error', message: 'internal_error' } } });
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+      ['[http] internal_error method=GET path=/api/schedules code=- error=scoped schedule read failed'],
+    ]);
+  });
+  const sttPath = '/api/capabilities/v1/stt/stream';
+  const issueTicket = async (via, headers) => {
+    const { status, body } = await internalJson(sttPath + '-ticket', headers, undefined, via, 'POST');
+    assert.equal(status, 200);
+    assert.equal(typeof body.ticket, 'string');
+    return body.ticket;
+  };
+  const upgradeStt = (via, ticket, route = sttPath, headers = {}) => new Promise((resolve, reject) => {
+    const protocols = ticket === undefined ? 'zylos.stt.v1' : 'zylos.stt.v1, ticket.' + ticket;
+    const req = http.request({ socketPath: via, path: route, agent: false, timeout: 3000, headers: {
+      Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13',
+      'Sec-WebSocket-Key': randomBytes(16).toString('base64'), 'Sec-WebSocket-Protocol': protocols, ...headers,
+    } });
+    req.once('upgrade', (res, socket) => {
+      socket.setTimeout(0);
+      streams.push(socket);
+      resolve({ status: res.statusCode, protocol: res.headers['sec-websocket-protocol'], socket });
+    });
+    req.once('response', async res => {
+      try {
+        let body = '';
+        for await (const chunk of res) body += chunk;
+        resolve({ status: res.statusCode, body: body ? JSON.parse(body) : null });
+      } catch (error) { reject(error); }
+    });
+    req.once('timeout', () => req.destroy(new Error('STT upgrade timed out')));
+    req.once('error', error => error.code === 'ECONNRESET' ? resolve({ status: 0 }) : reject(error));
+    req.end();
+  });
+  const assertSttUpgrade = result => {
+    assert.equal(result.status, 101);
+    assert.equal(result.protocol, 'zylos.stt.v1');
+    return result.socket;
   };
   const refusedWith = async (route, headers, code) => {
     const { status, body } = await internalJson(route, headers);
@@ -663,12 +721,88 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     save([instance]);
     await disconnected;
     assert.equal((await component('/api/schedules')).status, 403);
+    await st.test('STT upgrades through the sandbox gateway and closes when its grant is revoked', async () => {
+      const grant = { action: 'stt.use' };
+      await apply([grant]);
+
+      // Revoking the grant closes the established tunnel.
+      const used = await issueTicket(via, {});
+      const socket = assertSttUpgrade(await upgradeStt(via, used));
+      const disconnected = once(socket, 'close', { signal: AbortSignal.timeout(3000) });
+      await apply([]);
+      await disconnected;
+
+      // The gateway logs a missing grant, and relays ticket rejections without logging a channel denial.
+      const deniedRows = () => JSON.parse(fs.readFileSync(path.join(fixtureRoot, 'sandbox/denied.json'), 'utf8'))
+        .entries.filter(row => row.source === 'component:telegram');
+      const waitForDenied = async target => {
+        for (let waited = 0; waited < 4000; waited += 50) {
+          const rows = deniedRows();
+          const refusal = rows.find(row => row.target === target && row.reasonCode === 'API_NOT_REGISTERED');
+          if (refusal) return refusal;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.fail('The gateway did not persist the refusal for ' + target);
+      };
+      const rejected = await upgradeStt(via);
+      assert.deepEqual(rejected, { status: 403, body: { code: 'API_NOT_REGISTERED' } });
+      assert.equal((await waitForDenied('GET ' + sttPath)).count, 1);
+      await apply([grant]);
+      for (const ticket of ['0'.repeat(43), used]) {
+        assert.deepEqual(await upgradeStt(via, ticket), { status: 403, body: null });
+      }
+
+      // A new denied key shares the pending-new-row flush with any erroneous channel denial.
+      // A repeat of the existing upgrade denial would use the separate duplicate-write interval.
+      await apply([]);
+      const ticketPath = sttPath + '-ticket';
+      const sentinel = await internalJson(ticketPath, {}, undefined, via, 'POST');
+      assert.deepEqual(sentinel, { status: 403, body: { code: 'API_NOT_REGISTERED' } });
+      assert.equal((await waitForDenied('POST ' + ticketPath)).count, 1);
+      assert.equal(deniedRows().some(row => row.target === 'GET ' + sttPath &&
+        row.reasonCode === 'CROSS_CHANNEL_FORBIDDEN'), false);
+      await apply([grant]);
+
+      // Tickets issued to another host component or through an API key cannot open the sandbox stream.
+      const hostName = 'host-stt-fixture';
+      fs.mkdirSync(path.join(fixtureRoot, '.zylos'), { recursive: true });
+      fs.writeFileSync(path.join(fixtureRoot, '.zylos/components.json'),
+        JSON.stringify({ [hostName]: { version: '1.0.0' } }));
+      fs.writeFileSync(path.join(profiles, hostName + '.json'),
+        JSON.stringify({ ...defaultProfile(hostName), dashboardApi: [grant] }), { mode: 0o600 });
+      host = await listenHostComponent(fixtureRoot, server.hostComponent);
+      const hostSocket = path.join(fixtureRoot, 'sock/dashboard.sock');
+      const hostTicket = await issueTicket(hostSocket, { 'X-Zylos-Component': hostName });
+      assert.deepEqual(await upgradeStt(via, hostTicket), { status: 403, body: null });
+
+      const token = 'zylos_st_' + '9'.repeat(64);
+      const key = engine.store.insertApiKey({ name: 'fixture-stt', scope: 'stt.use',
+        keyHash: hashApiKey('zylos_ak_' + '9'.repeat(64)) });
+      engine.store.insertApiSession({ apiKeyId: Number(key.lastInsertRowid), scope: 'stt.use',
+        tokenHash: createHash('sha256').update(token).digest('hex'), createdAt: Date.now(), expiresAt: Date.now() + 60000 });
+      const ticketResponse = await fetch(`http://127.0.0.1:${server.address().port}` + sttPath + '-ticket',
+        { method: 'POST', headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(3000) });
+      assert.equal(ticketResponse.status, 200);
+      const { ticket: apiTicket } = await ticketResponse.json();
+      assert.equal(typeof apiTicket, 'string');
+      assert.deepEqual(await upgradeStt(via, apiTicket), { status: 403, body: null });
+
+      // Excluded paths and missing sandbox context leave the ticket usable.
+      const ticket = await issueTicket(via, {});
+      const headers = trusted('stt.use');
+      assert.equal((await upgradeStt(socketPath, ticket, sttPath + '/extra', headers)).status, 0);
+      assert.equal((await upgradeStt(socketPath, ticket)).status, 0);
+      for (const route of ['/ws', sttPath + '/extra']) {
+        assert.equal((await upgradeStt(via, ticket, route)).status, 0);
+      }
+      assertSttUpgrade(await upgradeStt(socketPath, ticket, sttPath, headers)).destroy();
+    });
     await gateway.close();
     closed = true;
   });
 
   // The host component socket: telegram runs on the host here, named by its own header and granted by Core.
-  await t.test('the host socket gives a host component the sandbox view, under its own grants and channel', async () => {
+  await t.test('the host socket gives a host component the sandbox view, under its own grants and channel', async st => {
     fs.mkdirSync(path.join(fixtureRoot, '.zylos'), { recursive: true });
     fs.writeFileSync(path.join(fixtureRoot, '.zylos', 'components.json'), JSON.stringify({ telegram: { version: '1.0.0' } }));
     const skillDir = path.join(fixtureRoot, '.claude', 'skills', 'telegram');
@@ -684,7 +818,7 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     // The gateway subtest above leaves telegram assigned to the sandbox; this one starts from a host component
     // without a profile.
     fs.rmSync(profileFile, { force: true });
-    host = await listenHostComponent(fixtureRoot, server.hostComponent);
+    host ??= await listenHostComponent(fixtureRoot, server.hostComponent);
     const hostSocket = path.join(fixtureRoot, 'sock', 'dashboard.sock');
     assert.equal(fs.statSync(hostSocket).mode & 0o777, 0o600);
     const viaHost = (route, headers = { 'X-Zylos-Component': 'telegram' }) => internalJson(route, headers, undefined, hostSocket);
@@ -807,6 +941,25 @@ test('the internal socket serves granted sandbox reads and TCP ignores sandbox h
     assert.equal((await viaHost('/api/instance')).body.error.code, 'INVALID_SANDBOX_PROFILE');
     writeProfile({ ...defaultProfile('telegram'), enabled: true });
     assert.equal((await viaHost('/api/instance')).body.error.code, 'COMPONENT_IDENTITY_INVALID');
+
+    await st.test('STT upgrades only its exact host socket route and refuses unusable tickets', async () => {
+      const stt = { action: 'stt.use' };
+      save(stt);
+      // Excluded routes leave the ticket usable on the exact route.
+      const ticket = await issueTicket(hostSocket, headers);
+      for (const route of ['/ws', '/api/ws', sttPath + '/extra', sttPath + '/']) {
+        assert.equal((await upgradeStt(hostSocket, ticket, route)).status, 0);
+      }
+      assertSttUpgrade(await upgradeStt(hostSocket, ticket, sttPath + '?fixture=1')).destroy();
+      // Unusable tickets and tickets whose grant was revoked are refused.
+      for (const value of [undefined, 'invalid', '0'.repeat(43), ticket]) {
+        assert.equal((await upgradeStt(hostSocket, value)).status, 403);
+      }
+      const revoked = await issueTicket(hostSocket, headers);
+      save(read);
+      assert.equal((await upgradeStt(hostSocket, revoked)).status, 403);
+      writeProfile({ ...defaultProfile('telegram'), enabled: true });
+    });
 
     // S4: the internal socket still serves the sandbox context unchanged.
     assert.equal((await internalJson('/api/instance', trusted('instance.read'))).status, 200);
