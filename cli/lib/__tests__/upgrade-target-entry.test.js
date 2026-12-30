@@ -149,10 +149,24 @@ test('entry refuses recent pending and running switches before opening a transac
 
 const upgradeBlockers = [
   {
-    title: 'a restart pending',
-    files: { 'demo-component.restart': { restartService: 'zylos-demo' } },
+    title: 'a restart pending with a recorded first failure time',
+    files: { 'demo-component.restart': { restartService: 'zylos-demo', restartFailedAt: 1_000 } },
     reason: /service restart pending after a sandbox upgrade/,
     next: /10 minutes.*pm2 logs zylos-demo/,
+  },
+  {
+    title: 'a restart pending without a first failure time',
+    files: { 'demo-component.restart': { restartService: 'zylos-demo' } },
+    reason: /service restart pending after a sandbox upgrade/,
+    next: /Check owner alerts.*pm2 logs zylos-demo/,
+    unexpected: /10 minutes|stop retrying/,
+  },
+  {
+    title: 'a restart pending with a string first failure time',
+    files: { 'demo-component.restart': { restartService: 'zylos-demo', restartFailedAt: '1000' } },
+    reason: /service restart pending after a sandbox upgrade/,
+    next: /Check owner alerts.*pm2 logs zylos-demo/,
+    unexpected: /10 minutes|stop retrying/,
   },
   {
     title: 'an upgrade transaction',

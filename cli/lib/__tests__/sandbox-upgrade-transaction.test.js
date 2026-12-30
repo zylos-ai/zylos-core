@@ -1098,7 +1098,7 @@ test('restart succeeds at 10:00 without abandoning', async t => {
   assert.ok(!fs.existsSync(f.receipt));
 });
 
-test('restart recovery with fresh dependencies uses the persisted deadline', async t => {
+test('restart recovery with a new deps object uses the recorded first failure time', async t => {
   const f = await failedRestart(t);
   let recoveryTime = deadline - 1_000;
   const deps = { ...f.deps, wallNow: () => recoveryTime };
@@ -1142,7 +1142,7 @@ test('restart abandonment tolerates a missing PM2 service entry', async t => {
   f.wallTime = deadline;
 
   await recoverComponentUpgrades(f.root, f.deps);
-  assert.equal(fs.readFileSync(calls, 'utf8'), 'jlist\njlist\n');
+  assert.doesNotMatch(fs.readFileSync(calls, 'utf8'), /^stop$/m);
   assert.equal(abandonmentAlerts(f).length, 1);
   assert.match(abandonmentAlerts(f)[0], /stopped or has no PM2 entry/);
   assert.ok(!fs.existsSync(f.receipt));

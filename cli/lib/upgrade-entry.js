@@ -168,9 +168,12 @@ function activeComponentOperations(root) {
       operations.set(name, { name, reason: 'rollback notice pending',
         next: 'The rollback is complete. The gateway will retry the owner notice. If the record persists, check pm2 logs sandbox-gateway.' });
     } else if (record.restartService) {
+      const restartAdvice = Number.isFinite(record.restartFailedAt)
+        ? 'A first failure is recorded. Once 10 minutes have passed since that failure, a gateway that supports this rule ' +
+          'will stop retrying at its next failed restart, attempt to stop the service and notify the owner.'
+        : 'Check owner alerts.';
       operations.set(name, { name, reason: 'service restart pending after a sandbox upgrade',
-        next: 'The gateway is retrying the service restart. If it still fails 10 minutes after the first failure, ' +
-          'the gateway will stop retrying, attempt to stop the service and notify the owner. ' +
+        next: 'The gateway is retrying the service restart. ' + restartAdvice + ' ' +
           'Retry the upgrade after the restart record is cleared. Check pm2 logs ' + record.restartService + '.' });
     } else {
       operations.set(name, { name, reason: 'sandbox upgrade cleanup pending',
