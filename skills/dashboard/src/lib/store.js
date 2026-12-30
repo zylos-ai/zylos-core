@@ -36,6 +36,40 @@ function quoteIdentifier(name) {
   return '"' + name.replaceAll('"', '""') + '"';
 }
 
+// Use SQLite's time conversion for both the full read and the merge. Only
+// admit fixed, timezone-qualified timestamps to the incremental cache.
+const EVENT_TIME = 'julianday(timestamp)';
+const ISO_DATE_MINUTE = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]';
+const ISO_OFFSET = '[+-][0-9][0-9]:[0-9][0-9]';
+const FIXED_EVENT_TIME = `(${EVENT_TIME} IS NOT NULL
+  AND substr(timestamp, 1, 16) GLOB '${ISO_DATE_MINUTE}'
+  AND (substr(timestamp, -1) = 'Z' OR substr(timestamp, -6) GLOB '${ISO_OFFSET}'))`;
+// Hex preserves SQLite's bytewise text equality through the JS boundary.
+const TEXT_AGENT_KEY = `CASE WHEN typeof(${EVENT_AGENT_ID}) = 'text' THEN hex(${EVENT_AGENT_ID}) END`;
+const SAFE_EVENT_SEQUENCE = "typeof(event_seq) = 'integer' AND event_seq BETWEEN -9007199254740991 AND 9007199254740991";
+const WORKING_EVENT_COLUMNS = `runtime_events.*, (rowid + 0) AS eventRowId, ${EVENT_TIME} AS eventTime,
+  ${TEXT_AGENT_KEY} AS agentKey, ${FIXED_EVENT_TIME} AS fixedTime, (${SAFE_EVENT_SEQUENCE}) AS safeSequence`;
+
+function rawWorkingRow({ runtime_events: row, '$': keys }) {
+  return { row, ...keys };
+}
+
+function addEventIdentity(clauses, params, { sessionId, sessionGroup, runId, runtime, includeLegacyOrigin }) {
+  for (const [column, value] of Object.entries({
+    session_id: sessionId, session_group: sessionGroup, run_id: runId, runtime,
+  })) {
+    // Single-session hooks write origin; older single-session records use null.
+    if (column === 'session_group' && includeLegacyOrigin && (value === null || value === 'origin')) {
+      clauses.push("(session_group = 'origin' OR session_group IS NULL)");
+    } else if (value === null) {
+      clauses.push(`${column} IS NULL`);
+    } else if (value !== undefined) {
+      clauses.push(`${column} = @${column}`);
+      params[column] = value;
+    }
+  }
+}
+
 export class Store {
   #pendingStatSteps = [];
   // Keep the original rows until the final step, even across an hourly retry.
@@ -585,24 +619,14 @@ export class Store {
   }
 
   queryEvents({ since, until, types, sessionId, sessionGroup, runId, runtime, afterSeq,
-    limit = 100, offset = 0, order = 'asc', sourceTime = false, agentScope, latestPerAgent = false, includeLegacyOrigin = false } = {}) {
+    limit = 100, offset = 0, order = 'asc', sourceTime = false, agentScope, latestPerAgent = false, includeLegacyOrigin = false } = {}, { rawWorking = false } = {}) {
     const clauses = sourceTime
       ? ['julianday(timestamp) >= julianday(@since)', 'julianday(timestamp) <= julianday(@until)']
       : ['timestamp >= @since', 'timestamp <= @until'];
     const params = { since: since || '1970-01-01T00:00:00.000Z', until: until || '2099-12-31T23:59:59Z',
       limit: Number.isFinite(limit) ? Math.min(10000, Math.max(1, Math.floor(limit))) : 100,
       offset: Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0 };
-    for (const [column, value] of Object.entries({ session_id: sessionId, session_group: sessionGroup,
-      run_id: runId, runtime })) {
-      // Single-session hooks write origin; older single-session records use null.
-      if (column === 'session_group' && includeLegacyOrigin && (value === null || value === 'origin')) {
-        clauses.push("(session_group = 'origin' OR session_group IS NULL)");
-        continue;
-      }
-      if (value === undefined) continue;
-      if (value === null) clauses.push(`${column} IS NULL`);
-      else { clauses.push(`${column} = @${column}`); params[column] = value; }
-    }
+    addEventIdentity(clauses, params, { sessionId, sessionGroup, runId, runtime, includeLegacyOrigin });
     if (agentScope === 'main') clauses.push(`${EVENT_AGENT_ID} = ''`);
     if (agentScope === 'child') clauses.push(`${EVENT_AGENT_ID} != ''`);
     if (Number.isSafeInteger(afterSeq) && afterSeq >= 0) {
@@ -621,9 +645,66 @@ export class Store {
           FROM runtime_events WHERE ${clauses.join(' AND ')}
         ) WHERE agent_rank = 1)`
       : clauses.join(' AND ');
-    return this.db.prepare(`SELECT * FROM runtime_events WHERE ${selection}
-      ORDER BY ${sourceTime ? `julianday(timestamp) ${order === 'desc' ? 'DESC' : 'ASC'}, ` : ''}event_seq ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT @limit OFFSET @offset`)
-      .all(params).map(this._parseEventRow);
+    const statement = this.db.prepare(`SELECT ${rawWorking ? WORKING_EVENT_COLUMNS : '*'} FROM runtime_events WHERE ${selection}
+      ORDER BY ${sourceTime ? `julianday(timestamp) ${order === 'desc' ? 'DESC' : 'ASC'}, ` : ''}event_seq ${order === 'desc' ? 'DESC' : 'ASC'} LIMIT @limit OFFSET @offset`);
+    return rawWorking ? statement.expand().all(params).map(rawWorkingRow)
+      : statement.all(params).map(this._parseEventRow);
+  }
+
+  readEventWatermark() {
+    this._eventWatermark ??= this.db.prepare(`SELECT
+      (SELECT COALESCE(MAX(event_seq), 0) FROM runtime_events) AS sequence,
+      COALESCE((SELECT version FROM usage_series_revision WHERE id = 1), 0) AS revision`);
+    return this._eventWatermark.get();
+  }
+
+  hasDuplicateEventSequences() {
+    return Boolean(this.db.prepare(`SELECT 1 FROM runtime_events
+      GROUP BY event_seq HAVING count(*) > 1 LIMIT 1`).get());
+  }
+
+  eventTimeBounds(since, until) {
+    this._eventTimeBounds ??= this.db.prepare('SELECT julianday(?) AS since, julianday(?) AS until');
+    return this._eventTimeBounds.get(since ?? '1970-01-01T00:00:00.000Z', until);
+  }
+
+  workingEventCacheIssue(filter) {
+    const clauses = [];
+    const params = {};
+    addEventIdentity(clauses, params, filter);
+    clauses.push(`(NOT ${FIXED_EVENT_TIME} OR ${TEXT_AGENT_KEY} IS NULL OR NOT (${SAFE_EVENT_SEQUENCE}))`);
+    const invalid = this.db.prepare(`SELECT ${FIXED_EVENT_TIME} AS fixedTime,
+      ${TEXT_AGENT_KEY} AS agentKey, (${SAFE_EVENT_SEQUENCE}) AS safeSequence
+      FROM runtime_events WHERE ${clauses.join(' AND ')} LIMIT 1`).get(params);
+    if (!invalid) return null;
+    if (!invalid.fixedTime) return 'nonFixedTime';
+    if (invalid.agentKey === null) return 'nonTextAgent';
+    return 'unsafeSequence';
+  }
+
+  readRawWorkingEvents(filter, { afterSequence, afterTime, limit }) {
+    const clauses = [];
+    const params = { limit };
+    addEventIdentity(clauses, params, filter);
+    if (afterSequence !== undefined) {
+      clauses.push('event_seq > @afterSequence');
+      params.afterSequence = afterSequence;
+    } else {
+      clauses.push(`${EVENT_TIME} > @afterTime`);
+      params.afterTime = afterTime;
+    }
+    const sql = `SELECT ${WORKING_EVENT_COLUMNS} FROM runtime_events WHERE ${clauses.join(' AND ')} LIMIT @limit`;
+    this._rawWorkingStatements ??= new Map();
+    let statement = this._rawWorkingStatements.get(sql);
+    if (!statement) {
+      statement = this.db.prepare(sql).expand();
+      this._rawWorkingStatements.set(sql, statement);
+    }
+    return statement.all(params).map(rawWorkingRow);
+  }
+
+  parseWorkingEvent({ row }) {
+    return this._parseEventRow(row);
   }
 
   latestEventByType(eventType) {

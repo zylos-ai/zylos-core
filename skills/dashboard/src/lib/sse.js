@@ -1,5 +1,10 @@
 import { projectEventTimestamps } from './wire-time.js';
 
+const volatilePublicationFields = new Set(['readAt', 'sampledAt', 'sampled_at', 'updated_at', 'duration', 'waitSeconds', 'idleSeconds', 'lastIdleSeconds']);
+export function publicationKey(value) {
+  return JSON.stringify(value, (key, item) => volatilePublicationFields.has(key) ? undefined : item);
+}
+
 export class SseHub {
   constructor(keepaliveMs = 15_000, { maxChatClients = 100, maxChatClientsPerPrincipal = 20, onClientCountChange = () => {} } = {}) {
     this.keepaliveMs = keepaliveMs;
