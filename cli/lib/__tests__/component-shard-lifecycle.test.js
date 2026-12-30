@@ -3,6 +3,7 @@ import * as childProcess from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test, { mock } from 'node:test';
+import { defaultProfile } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 const root = process.env.ZYLOS_DIR;
 const calls = [];
@@ -286,3 +287,68 @@ test('Host upgrade and uninstall report entry write failures after committing re
     assert.equal(registration[other].version, '1.0.0');
   }
 });
+
+for (const [variant, rejectedFlag] of [
+  ['unrelated external link'], ['malformed frontmatter'],
+  ['external manifest link', '--check'], ['external manifest link', '--yes'],
+]) {
+  test('Host upgrade with ' + variant + (rejectedFlag ? ' ' + rejectedFlag : ''), async t => {
+    const component = 'upgrade-source-' + variant.replaceAll(' ', '-') + (rejectedFlag ?? '');
+    const first = source('1.0.0', { component });
+    const log = t.mock.method(console, 'log', () => {});
+    const syncRuntimeHooks = () => ({});
+    fs.mkdirSync(path.dirname(componentsFile), { recursive: true });
+    await addComponent([first, '--host', '--json', '--yes'], undefined, { syncRuntimeHooks });
+
+    const directory = fs.mkdtempSync(path.join(process.env.TMPDIR, 'upgrade-source-'));
+    const next = path.join(directory, component);
+    fs.mkdirSync(next);
+    fs.writeFileSync(path.join(next, 'VERSION'), '2.0.0\n');
+    const manifest = '---\nname: ' + component + '\n---\n';
+    const skill = path.join(next, 'SKILL.md');
+    if (variant === 'external manifest link') {
+      const linkedSkill = path.join(directory, 'target.md');
+      fs.writeFileSync(linkedSkill, manifest);
+      fs.symlinkSync(linkedSkill, skill);
+    } else {
+      fs.writeFileSync(skill, variant === 'malformed frontmatter' ? '---\ndescription: [\n---\n' : manifest);
+      if (variant === 'unrelated external link') {
+        fs.writeFileSync(path.join(directory, 'notes.md'), 'Outside the package');
+        fs.symlinkSync('../notes.md', path.join(next, 'notes.md'));
+      }
+    }
+
+    async function run(...args) {
+      const previousExitCode = process.exitCode;
+      try {
+        await upgradeComponent([next, '--json', '--skip-eval', ...args], undefined, { syncRuntimeHooks });
+        return JSON.parse(log.mock.calls.at(-1).arguments[0]);
+      } finally {
+        process.exitCode = previousExitCode;
+      }
+    }
+
+    if (variant === 'external manifest link') {
+      const version = () => JSON.parse(fs.readFileSync(componentsFile))[component].version;
+      const profile = path.join(root, 'sandbox', 'profiles', 'components', component + '.json');
+      fs.mkdirSync(path.dirname(profile), { recursive: true, mode: 0o700 });
+      const profileContent = JSON.stringify({ ...defaultProfile(component), enabled: false }) + '\n';
+      fs.writeFileSync(profile, profileContent, { mode: 0o600 });
+      assert.equal(version(), '1.0.0');
+      const rejected = await run(rejectedFlag);
+      assert.equal(rejected.error, 'INVALID_SKILL_MD');
+      assert.match(rejected.message, /outside the downloaded package/);
+      assert.equal(version(), '1.0.0');
+      assert.equal(fs.readFileSync(profile, 'utf8'), profileContent);
+    } else {
+      const preview = await run('--check');
+      assert.equal(preview.success, true, preview.message);
+      assert.match(preview.approvalDigest, /^[a-f0-9]{64}$/);
+      const result = await run('--yes', '--approve', preview.approvalDigest);
+      assert.equal(result.success, true, result.message ?? result.error);
+      const record = JSON.parse(fs.readFileSync(componentsFile))[component];
+      assert.equal(record.version, '2.0.0');
+      if (variant === 'malformed frontmatter') assert.deepEqual(record.commandBins, {});
+    }
+  });
+}
