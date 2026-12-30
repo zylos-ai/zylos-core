@@ -311,7 +311,9 @@ export function buildDiagnosticJson(diag, coreVersion) {
     label,
     hint: label.startsWith('Unsupported component name ')
       ? 'Reinstall the component under a supported lowercase name.'
-      : 'The next component operation will rebuild entries.',
+      : label.startsWith('Could not read SKILL.md for ')
+        ? 'Repair or reinstall the component, or uninstall it.'
+        : 'The next component operation will rebuild entries.',
   }));
   const modeStatus = diag.sessionModeStatus;
   if (modeStatus?.error && !modeStatus.skipped) {

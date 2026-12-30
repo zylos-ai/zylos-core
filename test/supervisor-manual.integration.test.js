@@ -125,8 +125,11 @@ test('ordinary manual lifecycle stops only its target and retains intent until i
   await diagnose();
   assert.equal(events.filter(event => event.event === 'manual_restart_orphan_fence').length, 1);
   assert.equal(lifecycle.allowed(group, context), false);
+  put(group, 'run-a-replacement', 'session-a-replacement');
+  assert.equal((await scenes.observeGroup(group)).runId, 'run-a-replacement');
   f.db.prepare("UPDATE conversations SET status='delivered' WHERE session_group=?").run(group);
   await lifecycle.advanceManual(context);
+  assert.equal((await scenes.observeGroup(group)).runId, 'run-a-replacement');
   assert.deepEqual(store.read(), []); assert.equal(db.getDrainFence(group), null);
   assert.equal(db.countRunningConversations(other), 1);
   assert.ok(events.some(event => event.event === 'manual_restart_done' && event.session_group === group));

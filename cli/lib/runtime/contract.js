@@ -19,6 +19,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
     checkAuth: 'required',
     remedy: 'required',
     credentialFiles: 'required',
+    protectedPaths: 'required',
     credentialKinds: 'optional',
     saveCredential: 'optional',
     saveBaseUrl: 'optional',

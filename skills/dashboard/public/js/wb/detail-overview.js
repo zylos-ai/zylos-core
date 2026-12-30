@@ -3,7 +3,7 @@ import { mismatchText, visibleEffort } from '../runtime-ui.js';
 import { countLabel } from '../count-label.js';
 import { listen } from './detail-update.js';
 import { element, icon, lastReceived, runtimeName } from './plain-text.js';
-import { annotateStatus, customModelText, modelCell, pendingModel, shortDuration } from './board.js';
+import { annotateStatus, customModelText, modelCell, shortDuration } from './board.js';
 import { toolLabel, waitText } from './view-mode.js';
 import { displayTime, eventLabel, timeValue } from './event-labels.js';
 import { eventRows, newestFirst, plainActivityRows, recentRows } from './timeline-rows.js';
@@ -176,6 +176,12 @@ export function repeatRow(document, group, { level = 'plain', t = key => key, cl
 /** Every recorded event of a group: those that belong to a run and those that belong to none. */
 export const groupEventCount = data => (data.totalEvents ?? 0) + (data.unattributed ?? 0);
 
+const same = (a, b) => a.runtime === b.runtime && a.mode === b.mode &&
+  (a.mode === 'default' || (a.model === b.model && a.effort === b.effort));
+function pendingModel(row) {
+  return !row.target?.onlyMulti && Boolean(row.presence === 'running' && row.launchConfig && row.desired &&
+    !same(row.launchConfig, row.desired));
+}
 /** Whether the saved configuration is what runs: applied, pending (next safe point), mismatch (started with it but
  * reports another model, which a restart does not fix), not_running or unknown. */
 export function configStatus(row) {

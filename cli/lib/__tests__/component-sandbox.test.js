@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse as parseDotenv } from 'dotenv';
 import { declaredInstallation, isSensitiveMount } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
+import { launchEnvironment } from '../runtime/session-command.js';
 import { componentShareDirectory } from '../sandbox/share.js';
 import { componentMountArgs } from '../sandbox/mounts.js';
 import { probeSandboxSupport } from '../sandbox/probe.js';
@@ -235,11 +236,93 @@ test('Core enforces mount restrictions for both access modes and canonical paths
   t.mock.method(os, 'homedir', () => path.dirname(packageRoot));
   assert.equal(isSensitiveMount(packageRoot, { root, home: os.homedir() }), false);
   for (const file of [packageRoot, path.join(packageRoot, 'cli'),
-    ...['.claude', '.claude/skills/sample', '.env', 'pm2', 'bin', 'components/sample'].map(dir => path.join(root, dir))]) {
+    ...['.claude', '.claude/skills/sample', 'pm2', 'bin', 'components/sample'].map(dir => path.join(root, dir))]) {
     refuse('extraReadWrite', file);
     assert.doesNotThrow(() => validate('extraReadOnly', file));
   }
 });
+
+test('Core rejects credential mounts in both access modes and allows unrelated paths', t => {
+  const root = fixture(t);
+  const home = fixture(t);
+  t.mock.method(os, 'homedir', () => home);
+  const { profile } = previewComponentProfile(root, 'sample', root);
+  const alias = path.join(fixture(t), 'alias');
+  const claude = path.join(home, '.claude');
+  const codexTarget = fixture(t);
+  fs.mkdirSync(claude);
+  fs.symlinkSync(claude, alias);
+  fs.symlinkSync(codexTarget, path.join(home, '.codex'));
+
+  const blocked = [path.join(root, '.env'), claude, path.join(home, '.claude.json'), path.join(home, '.codex'),
+    path.join(home, '.gemini'), path.join(home, '.config/antigravity'), path.join(claude, '.credentials.json'),
+    path.join(home, '.config'), alias, codexTarget];
+  const allowed = [path.join(fixture(t), 'data'), ...['.claude-other', '.codexx', '.config/foo'].map(dir => path.join(home, dir))];
+  for (const field of ['extraReadOnly', 'extraReadWrite']) {
+    const validate = file => validateComponentProfile({ ...profile, mount: { ...profile.mount, [field]: [file] } }, { root });
+    for (const file of blocked) {
+      assert.throws(() => validate(file), { code: 'INVALID_SANDBOX_PROFILE', message: /credentials/ }, file);
+    }
+    for (const file of allowed) assert.doesNotThrow(() => validate(file));
+  }
+});
+
+for (const mode of ['env', 'inherit', 'compat']) {
+  test('Core resolves credential mount settings in ' + mode + ' mode', t => {
+    const root = fixture(t);
+    const home = fixture(t);
+    const projectedHome = fixture(t);
+    const hostCodex = path.join(home, 'custom-codex');
+    const hostClaude = path.join(home, 'custom-claude');
+    const projectedClaude = path.join(projectedHome, 'custom-claude');
+    const previous = { CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+    t.after(() => {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+    t.mock.method(os, 'homedir', () => home);
+    const manifestDir = path.join(root, '.zylos');
+    fs.mkdirSync(manifestDir);
+    const manifest = path.join(manifestDir, 'runtime-env.manifest');
+    const dotenv = path.join(root, '.env');
+    const { profile } = previewComponentProfile(root, 'sample', root);
+    const validate = file => validateComponentProfile({
+      ...profile, mount: { ...profile.mount, extraReadOnly: [file] },
+    }, { root });
+    const refuse = file => assert.throws(() => validate(file),
+      { code: 'INVALID_SANDBOX_PROFILE', message: /credentials/ }, file);
+    const relativeCodex = path.join(root, 'shared', 'codex');
+    const vars = `CODEX_HOME=shared/codex\nCLAUDE_CONFIG_DIR=${projectedClaude}\nHOME=${projectedHome}\n`;
+    const directives = ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'HOME'];
+    if (mode === 'inherit') {
+      process.env.CODEX_HOME = 'shared/codex';
+      process.env.CLAUDE_CONFIG_DIR = hostClaude;
+      fs.writeFileSync(manifest, 'inherit CODEX_HOME\ninherit CLAUDE_CONFIG_DIR\n');
+      fs.writeFileSync(dotenv, '');
+      const launchEnv = launchEnvironment(root);
+      assert.equal(launchEnv.CODEX_HOME, 'shared/codex');
+      assert.equal(launchEnv.CLAUDE_CONFIG_DIR, hostClaude);
+      refuse(relativeCodex);
+      refuse(hostClaude);
+      return;
+    }
+
+    delete process.env.CODEX_HOME;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    fs.writeFileSync(manifest, directives.map(key => 'env ' + key).join('\n'));
+    fs.writeFileSync(dotenv, mode === 'compat'
+      ? 'ZYLOS_CLEAN_ENV=false\nZYLOS_TMUX_ENV=' + directives.join(',') + '\n' + vars
+      : vars);
+    for (const file of [relativeCodex, path.dirname(relativeCodex), projectedClaude,
+      path.join(home, '.claude'), path.join(projectedHome, '.claude')]) refuse(file);
+
+    process.env.CODEX_HOME = hostCodex;
+    process.env.CLAUDE_CONFIG_DIR = hostClaude;
+    for (const file of [hostCodex, hostClaude, relativeCodex, projectedClaude]) refuse(file);
+  });
+}
 
 test('a profile can use a mount when PM2_HOME is unset', t => {
   const root = fixture(t);
@@ -257,37 +340,42 @@ test('a profile can use a mount when PM2_HOME is unset', t => {
   assert.deepEqual(checked.mount.extraReadOnly, [mount]);
 });
 
-test('a saved profile with a protected mount blocks startup and remains on disk', async t => {
-  const root = fixture(t);
-  const { profile } = previewComponentProfile(root, 'sample', root);
-  profile.enabled = true;
-  const blocked = path.join(root, 'activity-monitor');
-  profile.mount.extraReadWrite = [blocked];
-  const dir = path.join(root, 'sandbox/profiles/components');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, 'sample.json');
-  const contents = JSON.stringify(profile);
-  fs.writeFileSync(file, contents, { mode: 0o600 });
-  const runner = new URL('../sandbox/runner.js', import.meta.url).href;
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `
-    import { runComponentSandbox } from ${JSON.stringify(runner)};
-    await runComponentSandbox({ root: process.argv[1], name: 'sample', id: 'sample-run', command: 'true' }, {
-      probe: () => ({ ok: true }),
-      alert: message => console.log(message),
-      gateway: () => { throw new Error('Unexpected gateway registration'); },
-    });
-  `, root], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  let notice = '';
-  let stderr = '';
-  child.stdout.setEncoding('utf8').on('data', chunk => { notice += chunk; });
-  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-  const { code, error } = await waitForSandboxChild(child);
-  assert.ifError(error);
-  assert.equal(code, 1, stderr);
-  assert.match(notice, /INVALID_SANDBOX_PROFILE/);
-  assert.ok(notice.includes(blocked), stderr);
-  assert.equal(fs.readFileSync(file, 'utf8'), contents);
-});
+for (const type of ['control plane', 'runtime credentials', 'instance credentials']) {
+  test('a saved profile with a mount overlapping ' + type + ' blocks startup and remains on disk', async t => {
+    const root = fixture(t);
+    const { profile } = previewComponentProfile(root, 'sample', root);
+    profile.enabled = true;
+    const blocked = type === 'control plane' ? path.join(root, 'activity-monitor')
+      : type === 'runtime credentials' ? path.join(os.homedir(), '.claude') : path.join(root, '.env');
+    profile.mount.extraReadOnly = [blocked];
+    const dir = path.join(root, 'sandbox/profiles/components');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, 'sample.json');
+    const contents = JSON.stringify(profile);
+    fs.writeFileSync(file, contents, { mode: 0o600 });
+    const runner = new URL('../sandbox/runner.js', import.meta.url).href;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { runComponentSandbox } from ${JSON.stringify(runner)};
+      await runComponentSandbox({ root: process.argv[1], name: 'sample', id: 'sample-run', command: 'true' }, {
+        probe: () => ({ ok: true }),
+        alert: message => console.log(message),
+        gateway: () => { throw new Error('Unexpected gateway registration'); },
+      });
+    `, root], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let notice = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => { notice += chunk; });
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    const { code, error } = await waitForSandboxChild(child);
+    assert.ifError(error);
+    assert.equal(code, 1, stderr);
+    assert.match(notice, /INVALID_SANDBOX_PROFILE/);
+    assert.ok(notice.includes(blocked), stderr);
+    assert.match(notice, type === 'control plane' ? /control-plane path/ : /credentials/);
+    assert.doesNotMatch(notice + stderr, /Unexpected gateway registration/);
+    assert.equal(fs.readFileSync(file, 'utf8'), contents);
+  });
+}
 
 test('only temporary component homes get a notice for services and hooks', t => {
   const root = fs.realpathSync(fixture(t));
