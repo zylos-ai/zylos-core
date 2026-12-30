@@ -1,15 +1,17 @@
 import { parseSemver, compareSemver } from './semver.js';
 import { getCurrentVersion } from './core-version.js';
-import { parseSkillMd } from './skill.js';
+import { parseSkillContent, parseSkillMd } from './skill.js';
 
 function compatibilityError(code, message, details) {
   return Object.assign(new Error(message), { code, details });
 }
 
-export function assertComponentCoreVersion(directory, { readVersion = getCurrentVersion } = {}) {
+export function assertComponentCoreVersion(directory, { readVersion = getCurrentVersion, skillContent } = {}) {
   let metadata;
   try {
-    metadata = parseSkillMd(directory, { strict: true })?.frontmatter;
+    const skill = skillContent === undefined ? parseSkillMd(directory, { strict: true })
+      : skillContent === null ? null : parseSkillContent(skillContent, { strict: true });
+    metadata = skill?.frontmatter;
   } catch {
     // Manifest validation belongs to the calling install or upgrade flow.
     return;
