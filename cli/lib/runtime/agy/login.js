@@ -5,8 +5,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { runtimeExecutable } from '../session-command.js';
 import { credentialUnavailable } from '../../credentials/store.js';
+import { writePrivateFile } from '../../private-file.js';
 import { agyCredentialEnvironment } from './credential-environment.js';
-import { agyConfigurationPaths } from './hooks.js';
+import { agyConfigurationPaths, objectFile } from './hooks.js';
 
 export const fileTokenEnv = Object.freeze({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true' });
 const execute = promisify(execFile);
@@ -36,6 +37,15 @@ export function ensureLoginLinks(dir, env = process.env) {
         fs.unlinkSync(link);
         fs.symlinkSync(target, link, type);
       }
+    }
+    const cache = path.join(dir, 'antigravity-cli', 'cache');
+    const onboardingFile = path.join(cache, 'onboarding.json');
+    const onboarding = objectFile(onboardingFile);
+    if (onboarding.consumerOnboardingComplete !== true || onboarding.onboardingComplete !== true) {
+      fs.mkdirSync(cache, { recursive: true, mode: 0o700 });
+      onboarding.consumerOnboardingComplete = true;
+      onboarding.onboardingComplete = true;
+      writePrivateFile(onboardingFile, JSON.stringify(onboarding, null, 2) + '\n');
     }
   } catch (error) {
     throw credentialUnavailable(error.code === 'ENOENT' ? 'missing' : 'corrupt');

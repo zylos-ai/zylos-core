@@ -8,7 +8,7 @@ import { launchEnvironment } from '../session-command.js';
 import { credentials } from '../agy/credentials.js';
 import { dream } from '../agy/dream.js';
 import { infer } from '../agy/infer.js';
-import { readLoginTokens } from '../agy/login.js';
+import { ensureLoginLinks, readLoginTokens } from '../agy/login.js';
 import { buildArgs } from '../agy/launch.js';
 import { removeOwnedTree } from '../../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 
@@ -37,6 +37,24 @@ test('Antigravity uses explicit subscription settings and copies only saved toke
   assert.equal(args[args.indexOf('--gemini_dir') + 1], credential.dir);
   assert.ok(args.includes('--no-server'));
   assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).modelProvider, '');
+  const onboardingFile = path.join(source, 'cache', 'onboarding.json');
+  ensureLoginLinks(credential.dir, env);
+  assert.deepEqual(JSON.parse(fs.readFileSync(onboardingFile, 'utf8')), {
+    consumerOnboardingComplete: true,
+    onboardingComplete: true,
+  });
+  assert.equal(fs.statSync(onboardingFile).mode & 0o777, 0o600);
+  fs.writeFileSync(onboardingFile, JSON.stringify({
+    consumerOnboardingComplete: false,
+    onboardingComplete: false,
+    colorScheme: 'dark',
+  }));
+  ensureLoginLinks(credential.dir, env);
+  assert.deepEqual(JSON.parse(fs.readFileSync(onboardingFile, 'utf8')), {
+    consumerOnboardingComplete: true,
+    onboardingComplete: true,
+    colorScheme: 'dark',
+  });
   assert.deepEqual(readLoginTokens(credential.dir).map(token => token.name).sort(),
     [stem + '-unified', stem + '-unified-session']);
   assert.equal(await infer.localSignIn({ env, credential }), 'signed_in');
