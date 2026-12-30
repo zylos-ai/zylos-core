@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { AuthGate } from '../src/lib/auth.js';
 import { VersionChecker } from '../src/lib/version-checker.js';
 
 const BAD_HOSTS = ['][', 'a b', '127.0.0.1:99999', '[::1', '%'];
@@ -82,6 +83,11 @@ function assertResponse(bytes, status, reason, error) {
 // Version checks are disabled; listeners and temporary data close in teardown.
 test('Dashboard entry rejects malformed Host on HTTP and both upgrade routes with public 400', async t => {
   t.mock.method(VersionChecker.prototype, 'start', () => {});
+  const resolveAuthContext = AuthGate.prototype.resolveAuthContext;
+  t.mock.method(AuthGate.prototype, 'resolveAuthContext', function (req, options) {
+    if (req.headers['x-test-auth'] === 'owner') return { kind: 'session' };
+    return resolveAuthContext.call(this, req, options);
+  });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-invalid-request-'));
   fs.mkdirSync(path.join(dir, 'components/dashboard'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'components/dashboard/config.json'), JSON.stringify({ auth: { password: 'scrypt:fixture' } }));
@@ -111,6 +117,10 @@ test('Dashboard entry rejects malformed Host on HTTP and both upgrade routes wit
       assert.equal(payload.ok, true);
       assert.match(payload.bootId, /^[a-f0-9-]{36}$/);
     }
+    const detailedHealth = await fetch(`http://127.0.0.1:${port}/api/health`, { headers: { 'x-test-auth': 'owner' } });
+    assert.equal(detailedHealth.status, 200);
+    assert.equal((await detailedHealth.json()).snapshot_events, null);
+
     const reset = new EventEmitter();
     let destroyed = false;
     reset.destroy = () => { destroyed = true; };

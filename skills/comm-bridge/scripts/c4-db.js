@@ -177,6 +177,11 @@ export function clearStatusNoticeCooldownReservation(cooldownKey, reservedAt, da
   `).run(cooldownKey, reservedAt);
 }
 
+export function clearStatusNoticeCooldownsByPrefix(prefix, database = getDb()) {
+  database.prepare('DELETE FROM status_notice_cooldowns WHERE substr(cooldown_key, 1, ?) = ?')
+    .run(prefix.length, prefix);
+}
+
 export function getStatusNoticeCooldowns() {
   const database = getDb();
   return database.prepare(`

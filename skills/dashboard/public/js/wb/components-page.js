@@ -74,6 +74,13 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   let sandboxOn = false;
   const encoded = name => encodeURIComponent(name);
 
+  // View switcher labels: [full, short]. Skills is already short.
+  const VIEW_LABELS = {
+    components: ['wb.cs.view.components', 'wb.cs.view.componentsShort'],
+    denied: ['wb.cs.sbx.view.denied', 'wb.cs.sbx.view.deniedShort'],
+    skills: ['wb.cs.view.skills', 'wb.cs.view.skills'],
+  };
+
   // ─── Layout ───
   root.classList.add('cs-root');
   const page = node('div', undefined, 'wb-page cs-page');
@@ -82,7 +89,8 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
   const seg = node('div', undefined, 'wb-seg cs-view-seg'); seg.setAttribute('role', 'group');
   const segButtons = ['components', 'denied', 'skills'].map(name => {
     const el = button(undefined, ''); el.dataset.csView = name;
-    el.append(node('span'), node('span', '', 'wb-n'));
+    // Full label on wide screens, short label at phone width (CSS shows one); the count stays whole.
+    el.append(node('span', '', 'cs-view-full'), node('span', '', 'cs-view-short'), node('span', '', 'wb-n'));
     el.addEventListener('click', () => { if (view !== name) { view = name; render(); if (name === 'skills' && !skills) loadSkills(); } });
     seg.append(el); return el;
   });
@@ -612,8 +620,10 @@ export function createComponentsPage({ root, t = key => key, request, markdown =
       const name = el.dataset.csView;
       el.hidden = name === 'denied' && !sandboxOn;
       el.setAttribute('aria-pressed', String(view === name));
-      el.firstChild.textContent = t(name === 'denied' ? 'wb.cs.sbx.view.denied' : `wb.cs.view.${name}`);
-      el.lastChild.textContent = counts[name] == null ? '' : String(counts[name]);
+      const [full, short, count] = el.children;
+      full.textContent = t(VIEW_LABELS[name][0]);
+      short.textContent = t(VIEW_LABELS[name][1]);
+      count.textContent = counts[name] == null ? '' : String(counts[name]);
     }
     supportHost.hidden = !sandboxOn || view === 'skills';
     supportHost.replaceChildren(...(supportHost.hidden ? [] : [sandboxUi.supportBar()]));

@@ -174,6 +174,53 @@ async function runFixture(t, root) {
   return { root, sockets, save, profile, record, running, admin };
 }
 
+test('ordinary registration checks the profile of a recovered run', async t => {
+  async function recoveredRun(t, { staging } = {}) {
+    const fixture = await runFixture(t);
+    const { root, sockets, record } = fixture;
+    if (staging) {
+      writeSandboxRun(root, {
+        ...record, staging, profileHash: stagingProfileHash(root, staging),
+      });
+    }
+    const gateway = await startSandboxGateway({
+      root,
+      verify: async () => ({ status: 'live', runner: 'verified' }),
+      limits: { runs: 1, sockets: 16, perComponent: 8, rpc: 1 },
+    });
+    t.after(gateway.close);
+    // Recovery has opened the listener and filled the run limit before the request.
+    assert.ok((await lstat(path.join(sockets, 'egress.sock'))).isSocket());
+    return {
+      ...fixture,
+      async register() {
+        const { status, body } = await unixHttp(path.join(root, 'sandbox/admin.sock'), '/admin/register', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, chunks: [JSON.stringify({ id: record.id })],
+        });
+        return { status, body: JSON.parse(body) };
+      },
+    };
+  }
+
+  await t.test('accepts an unchanged profile at the run limit', async t => {
+    const { register } = await recoveredRun(t);
+    assert.deepEqual(await register(), { status: 200, body: { ok: true } });
+  });
+
+  await t.test('rejects a profile disabled after recovery', async t => {
+    const { profile, save, register } = await recoveredRun(t);
+    await save({ ...profile, enabled: false });
+    assert.deepEqual(await register(), { status: 403, body: { code: 'SANDBOX_PROFILE_CHANGED' } });
+  });
+
+  await t.test('rejects a staging profile whose registry changed after recovery', async t => {
+    const { root, register } = await recoveredRun(t, { staging: 'test-install' });
+    await mkdir(path.join(root, '.zylos'), { recursive: true });
+    await writeFile(path.join(root, '.zylos/config.json'), '{"npm_registry":"https://registry.example.org/"}');
+    assert.deepEqual(await register(), { status: 403, body: { code: 'SANDBOX_PROFILE_CHANGED' } });
+  });
+});
+
 test('a child can accept the published ingress socket after the host releases its listener', { timeout: 6000 }, async t => {
   const dir = await fixture(t);
   const listener = await bindIngressSocket(dir);

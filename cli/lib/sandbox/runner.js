@@ -19,6 +19,7 @@ import { stagingProfileHash } from './staging.js';
 import { namespaceArgs, probeSandboxSupport } from './probe.js';
 import { componentMountArgs, sandboxComponentCodeDirectory } from './mounts.js';
 import { sandboxGatewayRequest } from './gateway.js';
+import * as defaultStartAlerts from './start-alert.js';
 import { execBindName, execSocketName, ingressBindName, ingressSocketName, prepareSandboxSocketDir, readBootId, readProcStat, removeSandboxRun, socketNames, writeSandboxRun } from './run-record.js';
 
 const runner = fileURLToPath(import.meta.url);
@@ -192,8 +193,11 @@ export function classifySandboxExit(name, { code, signal, stopped }) {
 export async function runComponentSandbox({ root, name, id, staging, stagingDomains = [], opId, hook, role = staging || hook ? 'helper' : 'service', command, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
+  startAlerts = defaultStartAlerts,
 } = {}) {
   if (role !== 'service' && role !== 'helper') throw new Error('Invalid sandbox run role');
+  const formalService = role === 'service' && opId === undefined && !staging && !hook;
+  const dedupe = formalService && process.env.ZYLOS_SYSTEM_SEND !== '1';
   let record, child, closed;
   let admissionAttempted = false;
   let completed = false;
@@ -274,9 +278,10 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
     record = admitted;
     admissionAttempted = true;
     try {
-      await gateway(root, 'register', id);
+      await gateway(root, 'register', id, { signal: stop.signal });
       verifyGatewaySockets(socketDir, staging);
     } catch (error) {
+      stop.signal.throwIfAborted();
       throw fail('SANDBOX_GATEWAY_UNAVAILABLE', error.message);
     }
 
@@ -284,7 +289,7 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
     let ingress, listener;
     try {
       if (port) ingress = await bindIngressSocket(socketDir);
-      if (role === 'service' && opId === undefined && !staging && !hook) {
+      if (formalService) {
         listener = await bindRunSocket(socketDir, execBindName, execSocketName);
       }
       stop.signal.throwIfAborted();
@@ -346,6 +351,10 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
     } finally {
       ready.stream.destroy();
     }
+    if (dedupe) {
+      try { await startAlerts.clear(name); }
+      catch (error) { console.error('Could not clear sandbox start alert cooldowns:', error?.message ?? error); }
+    }
     const { code, signal } = await closed;
     const { exitCode, stderr } = classifySandboxExit(name, { code, signal, stopped: stop.signal.aborted });
     completed = true;
@@ -356,15 +365,30 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
     startupCancelled = true;
     child?.kill('SIGKILL');
     await closed;
-    const message = 'Component sandbox for ' + name + ' failed [' + (error.code ?? 'SANDBOX_START_FAILED') + ']: ' + error.message;
+    const reason = error.code ?? 'SANDBOX_START_FAILED';
+    const message = 'Component sandbox for ' + name + ' failed [' + reason + ']: ' + error.message;
     if (record) {
       record.state = 'failed';
       record.lastError = message;
       try { writeSandboxRun(root, record); }
       catch (writeError) { console.error('Could not record sandbox failure:', writeError.message); }
     }
-    try { if (!hook) await alert(message); }
-    catch (alertError) { console.error('Could not deliver sandbox alert:', alertError.message); }
+    let reported = false;
+    if (dedupe) {
+      try { reported = await startAlerts.reported(name, message); }
+      catch (dbError) { console.error('Could not check sandbox start alert cooldown:', dbError?.message ?? dbError); }
+    }
+    if (reported) {
+      console.error('Sandbox start alert suppressed (already reported): ' + message);
+    } else if (!hook) {
+      let delivered;
+      try { delivered = await alert(message); }
+      catch (alertError) { console.error('Could not deliver sandbox alert:', alertError?.message ?? alertError); }
+      if (dedupe && delivered === true) {
+        try { await startAlerts.record(name, message, reason); }
+        catch (dbError) { console.error('Could not record sandbox start alert cooldown:', dbError?.message ?? dbError); }
+      }
+    }
     throw error;
   } finally {
     if (admissionAttempted) {

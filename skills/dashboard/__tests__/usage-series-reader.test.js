@@ -152,16 +152,21 @@ test('workbench reader recycle replaces both production worker lanes', async t =
     ids.set(message.operation, this.threadId);
     return postMessage.call(this, message);
   });
+  const at = Date.UTC(2026, 5, 7);
   const readBoth = () => Promise.all([
-    readers.readEvents({ at: Date.UTC(2026, 5, 7), requests: [] }),
+    readers.readEvents({ at, requests: [{ sessionGroup: 'g', runId: 'r', working: true }] }),
     readers.report('usagePricing', {}),
   ]);
   await readBoth();
+  assert.deepEqual(readers.getSnapshotCounts().fullReads, { cold: 1 });
   const before = new Map(ids);
   assert.ok(before.get('snapshot') > 0);
   assert.ok(before.get('usagePricing') > 0);
+  await readBoth();
+  assert.equal(readers.getSnapshotCounts().incrementalHits, 1);
   readers.recycle();
   await readBoth();
+  assert.deepEqual(readers.getSnapshotCounts().fullReads, { cold: 1 });
   assert.notEqual(ids.get('snapshot'), before.get('snapshot'));
   assert.notEqual(ids.get('usagePricing'), before.get('usagePricing'));
 });
