@@ -50,7 +50,18 @@ test('child window partitions by the indexed expression', () => {
   const { source } = captureQuery({ agentScope: 'child', latestPerAgent: true });
   assert.ok(source.replace(/\s+/g, ' ').includes(`PARTITION BY ${EVENT_AGENT_ID} ORDER BY`),
     'child partition matches the indexed expression');
-  assert.equal(source.replaceAll(EVENT_AGENT_ID, '').includes("json_extract(metadata, '$.agent_id')"), false);
+});
+
+test('scoped queries only extract agent IDs through the indexed expression', () => {
+  for (const options of [
+    { agentScope: 'main' },
+    { agentScope: 'child' },
+    { agentScope: 'child', latestPerAgent: true },
+  ]) {
+    const { source } = captureQuery(options);
+    assert.doesNotMatch(source.replaceAll(EVENT_AGENT_ID, ''), /json_extract\s*\(\s*metadata\s*,\s*'\$\.agent_id'\s*\)/i,
+      JSON.stringify(options));
+  }
 });
 
 test('the planner covers child candidates and constrains the main agent expression', t => {
@@ -136,6 +147,15 @@ test('malformed, empty and binary metadata follow the scoped query policy', t =>
   assert.throws(() => ids({ limit: 1 }), SyntaxError);
   assert.equal(store.queryEvents({ afterSeq: 1, limit: 1 })[0].metadata, null);
   assert.throws(() => ids({ afterSeq: 2, limit: 1 }), SyntaxError);
+});
+
+test('a newer main agent event wins over an older malformed row', t => {
+  const store = fixture(t);
+  insertRaw(store.db, 'older-malformed', 1, '{broken');
+  insertRaw(store.db, 'newer-main', 2, '{}');
+
+  const rows = store.queryEvents({ agentScope: 'main', order: 'desc', limit: 1 });
+  assert.deepEqual(rows.map(row => row.id), ['newer-main']);
 });
 
 function v34Fixture(t) {
