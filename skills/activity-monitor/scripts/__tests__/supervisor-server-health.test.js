@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { notifyOwner } from '../../../comm-bridge/scripts/c4-owner-alert.js';
 import { SupervisorServerHealth } from '../supervisor-server-health.js';
 const failure = cause => Object.assign(new Error('unavailable'), {code:'TMUX_UNAVAILABLE',cause});
 function fixture() {
@@ -90,4 +91,14 @@ test('operational notices use Origin unless the switch returns literal true', as
     }
     assert.deepEqual(attempts, [expected, expected, expected]);
   }
+});
+
+test('the owner notifier routes an unspecified audience only to Origin when the configured switch is a string', async () => {
+  const attempts = [];
+  const sent = await notifyOwner('operational notification', {
+    readConfig: () => ({ alert_target: 'fake:owner', ops_alerts_to_target: 'true' }),
+    sendAlert: destination => { attempts.push(destination); return true; },
+  });
+  assert.equal(sent, true);
+  assert.deepEqual(attempts, [origin]);
 });

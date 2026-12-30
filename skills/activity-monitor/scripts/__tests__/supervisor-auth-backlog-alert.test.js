@@ -87,3 +87,11 @@ test('supervisor routes alerts by audience and reloads the operational alert swi
   ]);
 });
 
+test('supervisor routes operational alerts only to Origin when the configured switch is a string', { timeout: 5000 }, async t => {
+  const fixture = await startAlertFixture(t);
+  fixture.opsToTarget = 'true';
+  const { service, messages } = fixture;
+  await service.supervisor.loop.tick();
+  await service.supervisor.loop.deps.startupAlert({ event: 'restart_requests_unreadable' });
+  assert.deepEqual(messages.map(message => message.target), [origin]);
+});
