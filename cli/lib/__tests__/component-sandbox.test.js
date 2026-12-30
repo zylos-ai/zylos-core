@@ -518,6 +518,39 @@ test('runner refuses registered code outside the Zylos directory before gateway 
   assert.equal(fs.existsSync(path.join(root, 'sandbox/run/external-code.json')), false);
 });
 
+test('runner passes its stop signal to registration and propagates the stop reason', { skip: process.platform !== 'linux' }, t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'register-stop-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, '.zylos/staging/sample-test'), { recursive: true });
+  const runner = new URL('../sandbox/runner.js', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { runComponentSandbox } from ${JSON.stringify(runner)};
+    let signal;
+    const gatewayError = new Error('Registration ended during shutdown');
+    const running = runComponentSandbox({
+      root: process.argv[1], id: 'stop-run', name: 'sample', staging: 'sample-test', command: 'unused',
+    }, {
+      probe: () => ({ ok: true }),
+      alert: () => {},
+      gateway: async (_root, action, _id, options) => {
+        if (action !== 'register') return;
+        signal = options?.signal;
+        process.emit('SIGTERM');
+        throw gatewayError;
+      },
+    });
+    await assert.rejects(running, error => {
+      assert.ok(signal instanceof AbortSignal, 'registration receives an AbortSignal');
+      assert.equal(signal.aborted, true);
+      assert.equal(error, signal.reason);
+      return true;
+    });
+  `, root], { detached: true, encoding: 'utf8', timeout: 5000, env: { ...process.env, ZYLOS_DIR: root } });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+});
+
 function runFixture(root) {
   return {
     id: 'sample-one', state: 'admitted', kind: 'component', target: 'component:sample',
