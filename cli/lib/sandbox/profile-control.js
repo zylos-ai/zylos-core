@@ -15,6 +15,7 @@ import { commandEntryError, rebuildCommandEntries } from '../bin-entries.js';
 import { componentSkillDirectory } from '../components.js';
 import { applyCaddyRoutes } from '../caddy.js';
 import { ensurePrivateDirectory as ensurePrivateDirectorySync } from './run-record.js';
+import maintenance from '../upgrade-maintenance.cjs';
 import { defaultProfile, validIdentifier } from '../../../skills/dashboard/public/js/wb/sandbox-profile.js';
 
 export function reconcilePublicWebRoutes(root, name, operationId) {
@@ -74,15 +75,40 @@ export async function sandboxStatus(root) {
   return { gateway, profiles };
 }
 
-async function restartOnlineComponent(root, name, pm2) {
-  const installed = await readJson(path.join(root, '.zylos/components.json'), {});
+export function componentServiceMode(root, name, row) {
+  const env = row.pm2_env;
+  const args = Array.isArray(env?.args) ? env.args : [];
+  const runnerIndex = args[0] === '--disable-sigusr1' ? 1 : 0;
+  const script = args[runnerIndex];
+  const usesRunner = typeof script === 'string' && script.endsWith('/cli/lib/sandbox/runner.js');
+  if (maintenance.sandboxRunnerComponent(args, root) === name) return 'sandbox';
+  const directory = path.join(root, '.claude/skills', name);
+  const executable = env?.pm_exec_path;
+  if (!usesRunner && (env?.ZYLOS_COMPONENT === name ||
+    (typeof executable === 'string' && path.isAbsolute(executable) && path.resolve(executable).startsWith(directory + path.sep)))) {
+    return 'host';
+  }
+}
+
+function onlineComponentService(root, name, installed, pm2) {
   if (!Object.hasOwn(installed, name) || installed[name]?.setupComplete === false) return;
   const dir = installed[name]?.skillDir || path.join(root, '.claude/skills', name);
   const service = parseSkillMd(dir)?.frontmatter.lifecycle?.service;
   if (!service?.entry || (service.type && service.type !== 'pm2')) return;
   const serviceName = service.name || 'zylos-' + name;
   const list = pm2.readPm2List();
-  if (!list.some(row => row.name === serviceName && row.pm2_env?.status === 'online')) return;
+  const matches = list.filter(row => row.name === serviceName);
+  if (!matches.some(row => row.pm2_env?.status === 'online')) return;
+  const mode = matches.length === 1 ? componentServiceMode(root, name, matches[0]) : undefined;
+  return { serviceName, list, mode };
+}
+
+async function restartOnlineComponent(root, name, pm2, enabled) {
+  const installed = await readJson(path.join(root, '.zylos/components.json'), {});
+  const online = onlineComponentService(root, name, installed, pm2);
+  if (!online) return false;
+  const { serviceName, list, mode } = online;
+  if (mode === (enabled ? 'sandbox' : 'host')) return true;
   const snapshot = serviceEnvironmentSnapshot(list, serviceName);
   pm2.restartFromEcosystem([serviceName], {
     ecosystemPath: path.join(root, 'pm2/ecosystem.config.cjs'),
@@ -93,6 +119,7 @@ async function restartOnlineComponent(root, name, pm2) {
     snapshots: new Map([[serviceName, snapshot]]),
     host: true,
   });
+  return false;
 }
 
 // Called synchronously inside uninstall's component admission lock. Never start or restart the service here.
@@ -129,7 +156,7 @@ export async function updateSandboxProfile(root, name, changes, {
   }
   const capability = detectConfigLockCapability();
   if (!capability) throw new Error('Sandbox profile write lock is unavailable');
-  withComponentAdmission(root, name, () => {
+  const hostProfile = withComponentAdmission(root, name, () => {
     assertComponentAdmission(root, name);
     assertNoUpgrade({ zylosDir: root });
     let existing;
@@ -146,6 +173,12 @@ export async function updateSandboxProfile(root, name, changes, {
       if (!Object.hasOwn(installed, name)) throw new Error('Component is not installed');
       const { skillDir } = installed[name] ?? {};
       defaults = previewComponentProfile(root, name, skillDir || path.join(root, '.claude/skills', name)).profile;
+      if (changes?.enabled === false &&
+          [Object.prototype, null].includes(Object.getPrototypeOf(changes)) && Reflect.ownKeys(changes).length === 1 &&
+          Object.hasOwn(changes, 'enabled')) {
+        const online = onlineComponentService(root, name, installed, pm2);
+        if (!online || online.mode === 'host') return { ...defaults, enabled: false };
+      }
     }
     // Read-modify-write commands must derive their patch under the same admission lock as the save.
     if (typeof changes === 'function') changes = changes(existing ?? defaults);
@@ -165,6 +198,7 @@ export async function updateSandboxProfile(root, name, changes, {
       configFile: file, lockFile: file + '.lock', update: { set, ...(setIfAbsent ? { setIfAbsent } : {}) },
     }, { capability });
   });
+  if (hostProfile) return { profile: hostProfile, status: 200, ok: true, alreadyInMode: true };
   const saved = await loadPolicy(root, name);
   let result;
   if (saved.enabled) {
@@ -180,8 +214,9 @@ export async function updateSandboxProfile(root, name, changes, {
     try { caddy = await reconcile(root, name); }
     catch (error) { caddy = { success: false, error: error.message }; }
   }
+  let alreadyInMode;
   if (result.status === 200 && Object.hasOwn(changes, 'enabled')) {
-    await restartOnlineComponent(root, name, pm2);
+    alreadyInMode = await restartOnlineComponent(root, name, pm2, saved.enabled);
     if (!saved.enabled) await stopIfIdle(root);
   }
   let entryError;
@@ -189,5 +224,8 @@ export async function updateSandboxProfile(root, name, changes, {
     try { rebuildCommandEntries(root); }
     catch (error) { entryError = commandEntryError(error); }
   }
-  return { profile: saved, ...result, ...(caddy && { caddy }), ...(entryError && { commandEntryError: entryError }) };
+  return {
+    profile: saved, ...result, ...(caddy && { caddy }),
+    ...(alreadyInMode && { alreadyInMode }), ...(entryError && { commandEntryError: entryError }),
+  };
 }

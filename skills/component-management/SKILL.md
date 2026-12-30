@@ -163,7 +163,7 @@ lifecycle:
     configure: hooks/configure.js
 ```
 
-When `zylos add --json` returns `setupRequired: true`, collect the `config.required` values and pass them as stdin JSON to `zylos component setup <name> --json`. The component owns how those values are stored, usually in `~/zylos/components/<name>/config.json`. Components without `hooks.configure` are legacy-compatible and still receive collected values through `~/zylos/.env`. Passing a value for a key that already exists in `.env` replaces it. Omitted keys keep their existing values.
+When `zylos add --json` returns `setupRequired: true`, collect the `config.required` values and pass them as stdin JSON to `zylos component setup <name> --json`. The component owns how those values are stored, usually in `~/zylos/components/<name>/config.json`. Components without `hooks.configure` are legacy-compatible and still receive collected values through `~/zylos/.env`. In this Core `.env` fallback, passing a nonempty value for an existing key replaces it. Core skips omitted keys and keys passed an empty or space-only value, preserving existing values and leaving missing keys unset. Values containing control characters still cause setup to report an error.
 
 ---
 
@@ -208,6 +208,7 @@ Core self-upgrade forwards the target script’s structured JSON directly and do
 | Install approval by card or explicit text confirmation | `zylos add <name> [--sandbox] --json --approve <approvalDigest> [--decline <id> …]`. If the user unchecks any items, first preview again with the same mode and `--decline` arguments and use the new digest. |
 | upgrade zylos | `zylos upgrade --self --check --json` **(CHECK ONLY)** |
 | upgrade zylos confirm | `zylos upgrade --self --yes --json` |
+| upgrade zylos --branch \<b\> confirm | `zylos upgrade --self --branch <b> --yes --json` |
 | upgrade zylos beta | `zylos upgrade --self --check --beta --json` **(CHECK ONLY)** |
 | upgrade zylos beta confirm | `zylos upgrade --self --yes --beta --json` |
 | uninstall \<name\> | `zylos uninstall <name> --check --json` **(CHECK ONLY)** |

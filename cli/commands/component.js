@@ -95,6 +95,15 @@ function formatUpgradeTarget(component, sourceTarget, { branch, beta, forReply =
   return target;
 }
 
+function componentBranchVersionLabels({ current, latest, currentCommit, latestCommit }) {
+  const from = current ?? 'unknown';
+  const to = latest ?? 'unknown';
+  if (current === latest && currentCommit && latestCommit && currentCommit !== latestCommit) {
+    return [`${from} (${currentCommit.slice(0, 7)})`, `${to} (${latestCommit.slice(0, 7)})`];
+  }
+  return [from, to];
+}
+
 /**
  * Generate a pre-formatted C4 (IM channel) reply from command output.
  * Claude can use this reply directly, independent of SKILL.md version.
@@ -103,8 +112,10 @@ export function formatC4Reply(type, data) {
   switch (type) {
     case 'check': {
       const { component, hasUpdate, current, latest, changelog, localChanges, evaluation, sourceTarget, branch, beta } = data;
-      if (!hasUpdate) return `${component} is up to date (v${current})`;
-      let r = `${component}: ${current} -> ${latest}`;
+      if (!hasUpdate) return `${component} is up to date (v${branch ? current ?? 'unknown' : current})`;
+      const [from, to] = branch ? componentBranchVersionLabels(data) : [current, latest];
+      let r = `${component}: ${from} -> ${to}`;
+      if (data.branchNotice) r += `\n${data.branchNotice}`;
       if (changelog) r += `\n\nChangelog:\n${changelog}`;
       if (localChanges) {
         r += '\n\nLocal changes:';
@@ -123,9 +134,10 @@ export function formatC4Reply(type, data) {
       return r;
     }
     case 'self-check': {
-      const { hasUpdate, current, latest, changelog, localChanges } = data;
+      const { hasUpdate, current, latest, changelog, localChanges, branch, beta, branchNotice } = data;
       if (!hasUpdate) return `zylos-core is up to date (v${current})`;
       let r = `zylos-core: ${current} -> ${latest}`;
+      if (branchNotice) r += `\n${branchNotice}`;
       if (changelog) r += `\n\nChangelog:\n${changelog}`;
       if (localChanges && localChanges.length > 0) {
         r += '\n\nLocal skill modifications:';
@@ -134,7 +146,8 @@ export function formatC4Reply(type, data) {
           for (const f of added) r += `\n  A ${skill}/${f}`;
         }
       }
-      r += '\n\nReply "upgrade zylos confirm" to proceed.';
+      const upgradeTarget = formatUpgradeTarget('zylos', null, { branch, beta, forReply: true });
+      r += `\n\nReply "upgrade ${upgradeTarget} confirm" to proceed.`;
       return r;
     }
     case 'upgrade': {
@@ -618,7 +631,7 @@ function sandboxPermissionFlagError(approval) {
 /**
  * Handle --check flag: check for updates only (no lock needed).
  * Also fetches changelog, detects local changes, and (unless --skip-eval) runs Claude eval for a complete preview.
- * When --branch is specified, downloads from branch and reads version from its package.json.
+ * When --branch is specified, compares the installed version and commit with the downloaded branch.
  */
 async function handleCheckOnly(component, { jsonOutput, branch, beta = false, skipEval = false, localPath, gitUrl, approval, declines }) {
   const sandbox = componentSandboxSelected(ZYLOS_DIR, component);
@@ -628,7 +641,15 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
     process.exitCode = 1;
   };
+  const failBranchDownload = (reason, { error = 'download_failed', message } = {}) => {
+    const summary = `Cannot download branch ${branch}: ${reason}. Cannot determine whether an update is available.`;
+    const failure = reportComponentFailure('check', component, {
+      error, branch, message: message ? `${summary}\n${message}` : summary,
+    }, jsonOutput);
+    if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
+  };
   if (sandbox && (approval || declines.length)) return failCheck(sandboxPermissionFlagError(approval));
+  const installedCommit = branch ? loadComponents()[component]?.source?.commit : null;
   const result = await checkForUpdates(component, { beta, branch, localPath, gitUrl });
 
   if (!result.success && (!branch || result.error === 'invalid_args' || sourceTarget)) {
@@ -644,11 +665,15 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
   let evalResult = null;
   let tempDir = null;
 
-  // With --branch: always download from branch and read version from its package.json
+  const skillDir = path.join(SKILLS_DIR, component);
+  let branchNotice;
+
+  // An explicit branch can have new commits without a new release.
   const shouldDownload = branch || result.hasUpdate;
 
   if (shouldDownload) {
     const repo = result.repo || (branch ? getRepo(component) : null);
+    if (branch && !repo && !result.source) return failBranchDownload('No repo configured for component', result);
     if (repo || result.source) {
       let dlResult;
       try {
@@ -691,33 +716,33 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
           }
         }
 
-        // When using --branch, read version from the downloaded package.json
-        if (branch && result.source?.type === 'git') {
+        if (branch) {
+          result.current ??= readComponentVersion(skillDir);
           result.latest = readComponentVersion(tempDir);
-          result.hasUpdate = result.current !== result.latest;
-          result.branch = branch;
-        } else if (branch) {
-          try {
-            const branchPkg = JSON.parse(fs.readFileSync(path.join(tempDir, 'package.json'), 'utf8'));
-            result.latest = branchPkg.version || result.latest;
-            result.hasUpdate = result.current !== result.latest;
-            result.success = true;
-            result.repo = repo;
-            result.branch = branch;
-          } catch {
-            // If package.json read fails, keep existing result
+          result.currentCommit = typeof installedCommit === 'string' && installedCommit ? installedCommit : null;
+          result.latestCommit = dlResult.source.commit;
+          const versionsDiffer = result.current && result.latest && result.current !== result.latest;
+          const commitsKnown = result.currentCommit && result.latestCommit;
+          result.hasUpdate = Boolean(versionsDiffer || !commitsKnown || result.currentCommit !== result.latestCommit);
+          if (!versionsDiffer && !commitsKnown) {
+            branchNotice = 'Cannot confirm whether the installed and branch commits match. Upgrading will install the latest commit from the branch.';
+            if (result.current && result.current === result.latest) branchNotice = `The versions match. ${branchNotice}`;
           }
+          result.success = true;
+          if (repo) result.repo = repo;
+          result.branch = branch;
+          delete result.error;
+          delete result.message;
         }
 
         // Read changelog from downloaded package (more reliable than remote fetch)
         const fullChangelog = readChangelog(tempDir);
         changelog = filterChangelog(fullChangelog, result.current);
       } else if (result.source) {
-        const failure = reportComponentFailure('check', component, { error: 'download_failed', message: dlResult.error }, jsonOutput);
-        if (jsonOutput) console.log(JSON.stringify(failure, null, 2));
-        process.exitCode = 1;
-        return;
-      } else if (!branch) {
+        return failCheck({ error: 'download_failed', message: dlResult.error });
+      } else if (branch) {
+        return failBranchDownload(dlResult.error, result);
+      } else {
         // Fallback: fetch changelog from remote (only for non-branch)
         try {
           const rawChangelog = fetchRawFile(result.repo, 'CHANGELOG.md', `v${result.latest}`);
@@ -729,7 +754,6 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     }
 
     // Detect local modifications against manifest
-    const skillDir = path.join(SKILLS_DIR, component);
     const changes = detectChanges(skillDir);
     if (changes && (changes.modified.length > 0 || changes.added.length > 0)) {
       localChanges = { modified: changes.modified, added: changes.added };
@@ -756,7 +780,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
   const canPreviewPermissions = !shouldDownload || tempDir !== null;
   if (!sandbox && ((jsonOutput && canPreviewPermissions) || declines.length)) {
     try {
-      const { items, selected, approvalRequired } = hostUpgradePermissions(component, path.join(SKILLS_DIR, component), tempDir, declines);
+      const { items, selected, approvalRequired } = hostUpgradePermissions(component, skillDir, tempDir, declines);
       const approvalDigest = tempDir ? hostUpgradeApprovalDigest(tempDir, { items, selected }) : null;
       if (canPreviewPermissions) permissions = { items, approvalRequired, approvalDigest };
       if (items.length) {
@@ -776,17 +800,19 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     if (localChanges) output.localChanges = localChanges;
     if (evalResult) output.evaluation = evalResult;
     output.reply = formatC4Reply('check', {
-      component, ...result, changelog, localChanges, evaluation: evalResult, sourceTarget, branch, beta,
+      component, ...result, changelog, localChanges, evaluation: evalResult, sourceTarget, branch, beta, branchNotice,
     });
     Object.assign(output, permissions);
-    if (permissionSummary) output.reply += '\n\n' + permissionSummary;
+    if (result.hasUpdate && permissionSummary) output.reply += '\n\n' + permissionSummary;
     console.log(JSON.stringify(output, null, 2));
   } else {
     if (!result.hasUpdate && !branch) {
       console.log(success(`${bold(component)} is up to date (v${result.current})`));
     } else if (result.hasUpdate) {
-      const label = branch ? `${dim(result.current)} → ${bold(result.latest)} (branch: ${branch})` : `${dim(result.current)} → ${bold(result.latest)}`;
+      const [from, to] = branch ? componentBranchVersionLabels(result) : [result.current, result.latest];
+      const label = `${dim(from)} → ${bold(to)}${branch ? ` (branch: ${branch})` : ''}`;
       console.log(`${bold(component)}: ${label}`);
+      if (branchNotice) console.log(branchNotice);
 
       if (localChanges) {
         console.log(`\n${warn('LOCAL MODIFICATIONS DETECTED:')}`);
@@ -815,8 +841,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
       const upgradeTarget = formatUpgradeTarget(component, sourceTarget, { branch, beta });
       console.log(`\n${dim(`Run "zylos upgrade ${upgradeTarget} --yes" to upgrade.`)}`);
     } else {
-      // --branch specified but branch version matches installed version
-      console.log(success(`${bold(component)} is up to date with branch ${bold(branch)} (v${result.current})`));
+      console.log(success(`${bold(component)} is up to date with branch ${bold(branch)} (v${result.current ?? 'unknown'})`));
     }
   }
 
@@ -1335,16 +1360,17 @@ function pendingMigrationsReply(current, migrations) {
 function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
   const check = checkForCoreUpdates({ branch, beta, version });
 
-  if (!check.success) {
+  const failCheck = failure => {
     if (jsonOutput) {
-      const errOutput = { action: 'check', target: 'zylos-core', ...check };
-      errOutput.reply = formatC4Reply('error', check);
+      const errOutput = { action: 'check', target: 'zylos-core', ...failure };
+      errOutput.reply = formatC4Reply('error', failure);
       console.log(JSON.stringify(errOutput, null, 2));
     } else {
-      console.error(`Error: ${check.message}`);
+      console.error(`Error: ${failure.message}`);
     }
     process.exit(1);
-  }
+  };
+  if (!check.success) return failCheck(check);
 
   // No newer version: the upgrade still runs when a present database is older
   // than the installed code. A deployment without its directory has none.
@@ -1380,6 +1406,7 @@ function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
   // When update is available (or --branch forces re-check): download to temp, read changelog, detect local changes
   let changelog = null;
   let tempDir = null;
+  let branchNotice;
 
   // With --branch, always proceed even if versions match (user wants to install specific branch)
   if (check.hasUpdate || branch) {
@@ -1393,9 +1420,30 @@ function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
     if (dlResult.success) {
       tempDir = dlResult.tempDir;
 
+      if (branch) {
+        try {
+          const pkg = JSON.parse(fs.readFileSync(path.join(tempDir, 'package.json'), 'utf8'));
+          if (typeof pkg.version !== 'string' || !pkg.version.trim()) throw new Error('Missing version in package.json.');
+          check.latest = pkg.version;
+        } catch (error) {
+          cleanupCoreTemp(tempDir);
+          return failCheck({ success: false, error: 'version_not_found', branch,
+            message: `Cannot read the version from branch ${branch}: ${error.message}` });
+        }
+        check.latestCommit = dlResult.commit;
+        check.hasUpdate = true;
+        if (check.current === check.latest) {
+          const preview = check.latestCommit ? ` (previewed commit ${check.latestCommit.slice(0, 7)})` : '';
+          branchNotice = `Cannot confirm the installed commit. Confirming the upgrade will download the selected branch again${preview}.`;
+        }
+      }
+
       // Read changelog from downloaded package (more reliable than remote fetch)
       const fullChangelog = readCoreChangelog(tempDir);
       changelog = filterChangelog(fullChangelog, check.current);
+    } else if (branch) {
+      return failCheck({ success: false, error: 'download_failed', branch,
+        message: `Cannot download branch ${branch}: ${dlResult.error}` });
     } else {
       // Fallback: fetch changelog from remote
       try {
@@ -1428,7 +1476,7 @@ function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
     if (migrations?.length) {
       output.pendingMigrations = migrations;
       output.reply = pendingMigrationsReply(check.current, migrations);
-    } else output.reply = formatC4Reply('self-check', { ...check, changelog, localChanges: mappedChanges });
+    } else output.reply = formatC4Reply('self-check', { ...check, changelog, localChanges: mappedChanges, branch, beta, branchNotice });
     console.log(JSON.stringify(output, null, 2));
   } else {
     if (migrations?.length) {
@@ -1437,6 +1485,7 @@ function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
       console.log(success(`${bold('zylos-core')} is up to date (v${check.current})`));
     } else {
       console.log(`${bold('zylos-core')}: ${dim(check.current)} → ${bold(check.latest)}`);
+      if (branchNotice) console.log(branchNotice);
 
       if (allLocalChanges.length > 0) {
         console.log(`\n${warn('Local modifications:')}`);
@@ -1450,7 +1499,8 @@ function handleSelfCheckOnly({ jsonOutput, branch, beta = false, version }) {
         console.log(`\n${heading('Changelog:')}\n${changelog}`);
       }
 
-      console.log(`\n${dim('Run "zylos upgrade --self --yes" to upgrade.')}`);
+      const upgradeTarget = formatUpgradeTarget('--self', null, { branch, beta });
+      console.log(`\n${dim(`Run "zylos upgrade ${upgradeTarget} --yes" to upgrade.`)}`);
     }
   }
 

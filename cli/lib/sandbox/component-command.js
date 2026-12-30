@@ -1,15 +1,9 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertTransactionAdmission } from './admission.js';
-import { readComponentProfile } from './profile.js';
+import { componentSandboxSelected } from './component-sandbox-selection.js';
 
-export function componentSandboxSelected(root, name) {
-  try { return readComponentProfile(root, name).enabled; }
-  catch (error) {
-    // Invalid or unreadable profiles must go through runner admission too.
-    return error.code !== 'ENOENT';
-  }
-}
+export { componentSandboxSelected };
 
 export function componentSandboxCommand(root, name, skillDir, script, args = [], { opId, id, role = 'helper' } = {}) {
   // The authorized coordinator's wrapper checks ownership under the lock.

@@ -11,6 +11,7 @@ import { groupRunDir } from '../../../cli/lib/session-group-paths.js';
 import { PANE_PROCESS_FILE, writePaneProcess } from '../../../cli/lib/runtime/pane-process.js';
 import { groupRuntimeInfo } from '../src/lib/group-model-state.js';
 import { RestartRequestStore } from '../../activity-monitor/scripts/restart-request-store.js';
+import { Store } from '../src/lib/store.js';
 import { createGroupSnapshot } from '../src/lib/workbench/group-snapshot.js';
 import { createCoreCli } from '../src/lib/workbench/core-cli.js';
 import { createGroupsApi, groupKey } from '../src/lib/workbench/groups-api.js';
@@ -439,6 +440,35 @@ test('a group\'s stored message is read on request, for that exact group, redact
 
 // Real Store/API and activity fixtures: a busy sibling cannot evict another
 // child's own freshness, either now or when seeding the visible window.
+
+test('activity seeds the first bucket with a historical child tool', async t => {
+  const f = fixture(t, { hotTtlSeconds: 1800 });
+  const store = new Store(':memory:');
+  f.addCleanup(() => store.close());
+  f.store.queryEvents = store.queryEvents.bind(store);
+  const group = 'telegram:g0';
+  const start = Math.floor(f.now() / 60_000) * 60_000 - 59 * 60_000;
+  const historicalRun = 'completed-run';
+  function event(id, event_type, offset, agent_id) {
+    store.insertEvent({ id, ingest_id: id, event_type, category: 'activity',
+      timestamp: new Date(start + offset).toISOString(), session_group: group,
+      run_id: historicalRun, metadata: agent_id ? { agent_id } : {} });
+  }
+
+  // The start is too old to keep the child busy on its own. The latest
+  // unscoped seed is a sibling's tool, so only the per-child read finds ours.
+  event('child-start', 'subagent_start', -31 * 60_000, 'child');
+  event('child-tool', 'pre_tool_use', -2_000, 'child');
+  event('sibling-tool', 'pre_tool_use', -1_000, 'sibling');
+  event('child-stop', 'subagent_stop', 45_000, 'child');
+  event('run-stop', 'stop', 60_000);
+
+  const firstCell = async () => (await f.service.activity('60m', [group])).groups[group].cells[0];
+  assert.equal(await firstCell(), 'busy');
+  store.db.prepare('DELETE FROM runtime_events WHERE id = ?').run('child-tool');
+  f.advance(31_000); // Expire the cache without moving the window.
+  assert.equal(await firstCell(), 'idle');
+});
 
 // Private Store/Core fixtures only: run for working terminal-event queries or
 // reduction changes; skip unrelated UI changes. No live runtime/channel starts.

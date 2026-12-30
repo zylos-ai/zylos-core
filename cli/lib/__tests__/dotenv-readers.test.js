@@ -59,8 +59,9 @@ test('a mixed batch appends new keys, replaces changed keys and preserves other 
   const before = '\uFEFFexport CHANGED="previous" # old note\r\n# keep this adjacent comment\r\nUNCHANGED=same\nOTHER=value';
   envFixture(t, before);
   fs.chmodSync(envFile, 0o644);
-  assert.deepEqual(writeEnvEntries({ NEW: 'added', CHANGED: 'next', UNCHANGED: 'same' }, 'fixture'), {
-    written: ['NEW'], updated: ['CHANGED'], unchanged: ['UNCHANGED'],
+  const values = { NEW: 'added', CHANGED: 'next', UNCHANGED: 'same', OTHER: '', BLANK: '   ' };
+  assert.deepEqual(writeEnvEntries(values, 'fixture'), {
+    written: ['NEW'], updated: ['CHANGED'], unchanged: ['UNCHANGED', 'OTHER', 'BLANK'],
   });
   assert.equal(fs.readFileSync(envFile, 'utf8'),
     before.replace('export CHANGED="previous" # old note', 'CHANGED=next') + '\n# fixture\nNEW=added\n');
@@ -83,7 +84,7 @@ test('dotenv reads back trimmed values and literal special characters', t => {
   const values = {
     DOLLAR: 'p$ss', DOUBLE_QUOTE: 'a"b', BACKSLASH: 'back\\slash', APOSTROPHE: "it's",
     HASH: 'x#y', PADDED: '  trimmed  ', BOTH_QUOTES: `it's "quoted"`,
-    HASH_AND_APOSTROPHE: "it's # quoted", EMPTY: '',
+    HASH_AND_APOSTROPHE: "it's # quoted",
   };
   assert.deepEqual(writeEnvEntries(values, 'fixture'), { written: Object.keys(values), updated: [], unchanged: [] });
   assert.deepEqual(Object.fromEntries(readEnvFile()), { ...values, PADDED: 'trimmed' });
@@ -94,11 +95,11 @@ test('one unrepresentable value rejects the entire batch without exposing values
   envFixture(t, before);
   const values = {
     EXISTING: 'now', MULTILINE: 'sensitive\nmultiline', CONTROL: 'sensitive\tcontrol',
-    UNENCODABLE: `has # ' " \x5cn`,
+    UNENCODABLE: `has # ' " \x5cn`, TAB_ONLY: '\t',
   };
   assert.deepEqual(writeEnvEntries(values, 'fixture'), {
     written: [], updated: [], unchanged: [],
-    error: { code: 'ENV_VALUE_UNREPRESENTABLE', keys: ['MULTILINE', 'CONTROL', 'UNENCODABLE'] },
+    error: { code: 'ENV_VALUE_UNREPRESENTABLE', keys: ['MULTILINE', 'CONTROL', 'UNENCODABLE', 'TAB_ONLY'] },
   });
   assert.equal(fs.readFileSync(envFile, 'utf8'), before);
 });

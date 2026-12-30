@@ -15,6 +15,7 @@ import { inspectLocalSource, releaseTag, resolveLocalPath } from './download.js'
 import { isLocalPathSpecifier } from './fs-utils.js';
 
 export { isLocalPathSpecifier };
+export { componentSkillDirectory } from './component-skill-directory.js';
 
 /**
  * Load installed components from components.json
@@ -28,10 +29,6 @@ export function loadComponents(file = COMPONENTS_FILE) {
     }
   }
   return {};
-}
-
-export function componentSkillDirectory(root, name, record) {
-  return record?.skillDir || path.join(root, '.claude/skills', name);
 }
 
 /**
