@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { configCommand } from '../config.js';
 
 test('the operational alert switch stores booleans and rejects invalid values without writing', async t => {
-  const config = path.join(process.env.ZYLOS_DIR, '.zylos', 'config.json');
+  const root = process.env.ZYLOS_DIR;
+  const liveHome = os.userInfo().homedir;
+  assert.ok(root && root !== liveHome && !root.startsWith(liveHome + path.sep));
+  const testRoot = fs.realpathSync(root);
+  assert.ok(testRoot !== liveHome && !testRoot.startsWith(liveHome + path.sep));
+  const config = path.join(testRoot, '.zylos', 'config.json');
   fs.mkdirSync(path.dirname(config), { recursive: true });
   fs.writeFileSync(config, '{}\n');
 

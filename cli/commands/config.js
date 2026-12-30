@@ -124,7 +124,6 @@ async function showConfig() {
   for (const [key, value] of Object.entries(await displayValues(config, keys))) {
     console.log(`${bold(key)} = ${cyan(value)}`);
   }
-  console.log(dim('Set ops_alerts_to_target to true to send operational alerts to alert_target.'));
 }
 
 async function getConfig(key) {

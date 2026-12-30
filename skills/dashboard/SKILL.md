@@ -98,8 +98,9 @@ EOF_MESSAGE
 
 - It is writable in single mode too: single's only session is Origin. Other
   conversations stay read-only in single, and "new conversation" stays hidden.
-- System alerts land here when `alert_target` is not set, is `default`, cannot
-  be parsed, or its channel fails to send.
+- Operational alerts land here by default. Other system alerts also use Origin
+  when their configured destination is unavailable or delivery definitely
+  fails. See [system alert destinations](../../docs/status-notices.md).
 - It shows the owner's messages, Origin's replies, alerts, and internal messages
   between Origin and other sessions (in both directions). Scheduled tasks
   without a reply address and system messages are not shown there. What the

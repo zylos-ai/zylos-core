@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { mock, test } from 'node:test';
 
@@ -22,7 +23,12 @@ const { notifyComponentUpgradeApproval } = await import('../sandbox/component-up
 const { notifySettingsRequest } = await import('../../../skills/dashboard/src/lib/settings-request-notice.js');
 
 test('approval notices use the configured user destination only if queuing fails', async t => {
-  const configPath = path.join(process.env.ZYLOS_DIR, '.zylos', 'config.json');
+  const root = process.env.ZYLOS_DIR;
+  const liveHome = os.userInfo().homedir;
+  assert.ok(root && root !== liveHome && !root.startsWith(liveHome + path.sep));
+  const testRoot = fs.realpathSync(root);
+  assert.ok(testRoot !== liveHome && !testRoot.startsWith(liveHome + path.sep));
+  const configPath = path.join(testRoot, '.zylos', 'config.json');
   const config = { alert_target: 'telegram:owner' };
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   fs.writeFileSync(configPath, JSON.stringify(config));
