@@ -17,6 +17,7 @@ export async function notifyComponentUpgradeFailure({
 }, {
   execute = promisify(execFile),
   log = console.error,
+  readOpsToTarget = () => readZylosConfigOrThrow()?.ops_alerts_to_target,
   owner = message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, reportUnknown: true, log }),
 } = {}) {
   const detail = `${field(name)} (${field(current)} → ${field(latest)}, ${field(code)})`;
@@ -41,7 +42,13 @@ export async function notifyComponentUpgradeFailure({
   let ownerStatus = 'The existing owner alert was triggered. Delivery is unconfirmed.';
   let ownerCovered = ownerAlerted;
   let skipped = false;
-  if (!ownerAlerted) {
+  if (ownerAlerted) {
+    let enabled = false;
+    try { enabled = (await readOpsToTarget()) === true; }
+    catch { /* Operational notifications remain off if configuration cannot be read. */ }
+    skipped = !enabled;
+    if (skipped) ownerStatus = OPERATIONAL_NOTICE_OFF_TEXT;
+  } else {
     try {
       const result = await owner(message);
       skipped = result === OPS_NOTICE_OFF;

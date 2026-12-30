@@ -22,11 +22,17 @@ function useAlertTarget(value) {
   sends.length = 0;
 }
 
-test('the sandbox runner default alert is skipped by default', async () => {
+test('the sandbox runner logs the skipped alert without sending', { timeout: 5_000 }, async t => {
   useAlertTarget('telegram:owner-chat');
+  const skipped = new Promise(resolve => {
+    t.mock.method(console, 'error', message => {
+      if (typeof message === 'string' && message.startsWith('Operational alert skipped')) resolve();
+    });
+  });
   await assert.rejects(runComponentSandbox({ root: ZYLOS_DIR, name: 'demo', id: 'demo-run', staging: 'demo-staging', command: 'true' }, {
     probe: () => ({ ok: false, code: 'SANDBOX_UNSUPPORTED', stderr: 'sandbox unsupported' }),
   }), /sandbox unsupported/);
+  await skipped;
   assert.deepEqual(sends, []);
 });
 
