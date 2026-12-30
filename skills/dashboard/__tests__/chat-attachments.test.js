@@ -70,7 +70,7 @@ test('attachment schema migrates an existing database without removing custom ob
   const f = fixture(t);
   assert.equal(inspectDatabase(f.store.db).needsMigration, false);
   f.store.db.exec('CREATE TABLE custom_attachment_owner(value TEXT); INSERT INTO custom_attachment_owner VALUES(\'keep\')');
-  f.store.db.exec('DROP TABLE chat_attachment_messages; DROP TABLE chat_attachments; DELETE FROM schema_migrations WHERE version>=26');
+  f.store.db.exec('DROP TABLE chat_attachment_messages; DROP TABLE chat_attachments; DROP INDEX idx_events_group_run_type_agent; DELETE FROM schema_migrations WHERE version>=26');
   assert.equal(inspectDatabase(f.store.db).currentVersion, 25);
   migrateDatabase(f.store.db);
   assert.equal(inspectDatabase(f.store.db).currentVersion, TARGET_SCHEMA_VERSION);
