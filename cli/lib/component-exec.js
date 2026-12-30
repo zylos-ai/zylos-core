@@ -5,12 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeBinExecutable, resolveBinTarget, validBinEntry } from './bin.js';
 import { collisionMessage, commandProviders, isCoreCommandEntry, readCommandRegistry } from './bin-entries.js';
-import { componentSkillDirectory, loadComponents } from './components.js';
+import { componentSkillDirectory } from './component-skill-directory.js';
 import { parseSkillMd } from './skill.js';
-import { UPGRADE_BLOCKED_EXIT } from './sandbox/admission.js';
-import { componentSandboxSelected } from './sandbox/component-command.js';
+import { EXEC_UNAVAILABLE, UPGRADE_BLOCKED_EXIT } from './sandbox/exit-codes.js';
+import { componentSandboxSelected } from './sandbox/component-sandbox-selection.js';
 import { validateSandboxName } from './sandbox/profile-storage.js';
-import { EXEC_UNAVAILABLE } from './sandbox/service-exec.js';
 import { componentShareDirectory } from './sandbox/share.js';
 
 export const componentExecUsage = 'zylos component exec <name> -- <command> [args...]';
@@ -53,7 +52,7 @@ export async function componentExec(root, invocation) {
     validateSandboxName(name);
     const components = declared
       ? readCommandRegistry(root)
-      : loadComponents(path.join(root, '.zylos/components.json'));
+      : (await import('./components.js')).loadComponents(path.join(root, '.zylos/components.json'));
     let skillDir, target;
     if (declared) {
       const { commands, failures } = commandProviders(root, components, command);
