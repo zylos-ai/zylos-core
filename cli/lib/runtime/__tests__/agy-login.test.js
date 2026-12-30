@@ -73,8 +73,10 @@ test('subscription account checking rejects a missing or out-of-directory accoun
   const cwd = path.join(root, 'work');
   fs.mkdirSync(cwd);
   const credential = { kind: 'login', meta: { account: 'a@example.test' } };
-  const adapter = { credentials: { accountIdentity() { assert.fail('Account checked outside the work directory'); } } };
+  let called = 0;
+  const adapter = { credentials: { accountIdentity() { called++; } } };
   for (const accountContext of [undefined, { dir: root, env: {} }]) {
     await assert.rejects(checkAccount(adapter, credential, { cwd, accountContext }), { reason: 'account_unverified' });
   }
+  assert.equal(called, 0);
 });

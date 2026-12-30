@@ -3,14 +3,14 @@
 
 case "$4" in
   --status)
-    printf '%s\n' "${HTTPS_PROXY:+status:$HTTPS_PROXY}" | sed 's/^$/status/' >> "$AGY_FIXTURE_LOG"
+    printf 'status%s%s\n' "${HTTPS_PROXY:+:$HTTPS_PROXY}" "${GEMINI_API_KEY:+:key}" >> "$AGY_FIXTURE_LOG"
     case "$AGY_FIXTURE_STATUS" in
       mismatch) printf 'Signed in as other@example.test\n' ;;
       match) printf 'Signed in as saved@example.test\n' ;;
     esac
     ;;
   --no-browser)
-    printf 'login:%s\n' "$HTTPS_PROXY" >> "$AGY_FIXTURE_LOG"
+    printf 'login:%s\n' "$HTTPS_PROXY${GEMINI_API_KEY:+:key}" >> "$AGY_FIXTURE_LOG"
     printf '%s\n' 'https://accounts.google.com/o/oauth2/auth' 'Paste the authorization code (or full callback URL) and press Enter:'
     read -r code
     ;;

@@ -38,6 +38,11 @@ test('subscription account checks stop foreground and background launches', { ti
   fs.copyFileSync(fileURLToPath(new URL('./fixtures/agy-subscription-status.sh', import.meta.url)), executable);
   fs.chmodSync(executable, 0o700);
   const log = path.join(root, 'status.log');
+  const previousProxy = process.env.HTTPS_PROXY;
+  delete process.env.HTTPS_PROXY;
+  t.after(() => {
+    if (previousProxy !== undefined) process.env.HTTPS_PROXY = previousProxy;
+  });
   const values = { AGY_BIN: executable, AGY_FIXTURE_LOG: log, AGY_FIXTURE_STATUS: 'mismatch' };
   fs.writeFileSync(path.join(root, '.env'), 'ZYLOS_TMUX_INHERIT=AGY_BIN,AGY_FIXTURE_LOG,AGY_FIXTURE_STATUS\n');
   for (const [key, value] of Object.entries(values)) {
@@ -128,7 +133,7 @@ test('Antigravity account checks and login use the proxy from the instance envir
   fs.writeFileSync(path.join(root, '.env'), [
     'ZYLOS_TMUX_ENV=AGY_BIN,AGY_FIXTURE_LOG,AGY_FIXTURE_STATUS',
     'AGY_BIN=' + executable, 'AGY_FIXTURE_LOG=' + log, 'AGY_FIXTURE_STATUS=match',
-    'HTTPS_PROXY=' + proxy,
+    'HTTPS_PROXY=' + proxy, 'GEMINI_API_KEY=fixture-env-key',
   ].join('\n') + '\n');
 
   const id = 'fixture00001';
