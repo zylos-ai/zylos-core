@@ -36,6 +36,6 @@ export function notifySessionHostAllowlist(channel, allowed) {
 function send(templates, values) {
   return notifyOwner(renderProgramNotice(locale => templates[locale]?.(values), { separator: '\n\n' }), {
     readConfig: readZylosConfigOrThrow,
-    log: error => console.error(`Session hosting notification attempt failed: ${error.code ?? 'SEND_FAILED'}`),
+    log: error => console.error(typeof error === 'string' ? error : `Session hosting notification attempt failed: ${error.code ?? 'SEND_FAILED'}`),
   });
 }

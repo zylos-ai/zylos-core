@@ -52,8 +52,8 @@ Agent corrections go to `memory/reference/corrections.jsonl` before coverage adv
 Owner principles are appended to
 `memory/users/<owner-id>/thinking-patterns.md`, with reinforcing
 evidence appended to the matching entries. When dreaming detects a change, it
-sends a summary to Dashboard Origin as an operational alert. Enabling
-`ops_alerts_to_target` makes it use the configured alert destination.
+sends a summary as an operational alert if `ops_alerts_to_target` is enabled.
+The summary uses the same destination and fallback as user alerts.
 The summary reports malformed reinforcement headers, missing pattern numbers, and
 dangling pattern references in entries added or reinforced in that round.
 

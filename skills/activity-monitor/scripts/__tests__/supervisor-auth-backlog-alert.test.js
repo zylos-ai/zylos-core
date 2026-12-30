@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { OPS_NOTICE_OFF } from '../../../comm-bridge/scripts/c4-owner-alert.js';
 import { startSupervisor } from '../supervisor-main.js';
 
 // Real supervisor entry with injected alert transport. Run for entry alert
@@ -11,7 +12,6 @@ import { startSupervisor } from '../supervisor-main.js';
 // scenes/database/sender; no live tmux/PM2/network. Stop before owned-file cleanup.
 const oldestAt = 1795226404;
 const target = { channel: 'telegram', endpoint: 'owner' };
-const origin = { channel: 'dashboard', endpoint: 'origin' };
 
 async function startAlertFixture(t) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'origin-alert-entry-'));
@@ -83,15 +83,16 @@ test('supervisor routes alerts by audience and reloads the operational alert swi
   await startupAlert({ event: 'restart_requests_unreadable' });
   await service.stop();
   assert.deepEqual(messages.map(({ target: destination }) => destination), [
-    target, origin, target, target, origin, target, origin, target,
+    target, target, target, target, target,
   ]);
 });
 
-test('supervisor routes operational alerts only to Origin when the configured switch is a string', { timeout: 5000 }, async t => {
+test('supervisor skips operational alerts when the configured switch is a string', { timeout: 5000 }, async t => {
   const fixture = await startAlertFixture(t);
   fixture.opsToTarget = 'true';
   const { service, messages } = fixture;
   await service.supervisor.loop.tick();
-  await service.supervisor.loop.deps.startupAlert({ event: 'restart_requests_unreadable' });
-  assert.deepEqual(messages.map(message => message.target), [origin]);
+  const outcome = await service.supervisor.loop.deps.startupAlert({ event: 'restart_requests_unreadable' });
+  assert.equal(outcome, OPS_NOTICE_OFF);
+  assert.deepEqual(messages, []);
 });

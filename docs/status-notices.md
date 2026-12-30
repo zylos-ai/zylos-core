@@ -13,7 +13,7 @@ requests for component upgrade approval or instance settings also use this route
 If the destination is unset or sending definitely fails,
 Core uses Dashboard Origin. If delivery is unconfirmed, Core stops sending.
 
-Operational alerts go to Dashboard Origin by default. Run
+Operational alerts are off by default. Run
 `zylos config set ops_alerts_to_target true` to use the same destination and
 fallback as user alerts. Use `zylos config get ops_alerts_to_target` to read the
 stored value and `zylos config unset ops_alerts_to_target` to restore the default.
@@ -308,8 +308,8 @@ The `capacity` context has one ID: `memory_low` (valid memory readings reach or
 exceed the danger line for two consecutive calculations, in automatic or fixed
 mode). This is a complete notice without inbound or first-failure suffixes or
 template variables. The Supervisor sends it as an operational alert at most once
-every 30 minutes. It goes to Dashboard Origin by default and uses the configured
-alert destination when `ops_alerts_to_target` is enabled. If
+every 30 minutes when `ops_alerts_to_target` is enabled, using the same
+destination and fallback as user alerts. If
 configuration cannot be read, that round does not read memory, judge pressure,
 or send a capacity notice. Group names, memory readings, and error text remain
 diagnostics and are not inserted into the message.

@@ -1,5 +1,5 @@
 import { renderProgramNotice } from '../../comm-bridge/scripts/notice-language.js';
-import { OWNER_NOTICE_SEND_UNKNOWN } from '../../comm-bridge/scripts/c4-owner-alert.js';
+import { OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../comm-bridge/scripts/c4-owner-alert.js';
 
 /** Where alerts go when the owner has set no other destination: the pinned Origin conversation in Dashboard. */
 export const DEFAULT_ALERT_DESTINATION = Object.freeze({ channel: 'dashboard', endpoint: 'origin' });
@@ -27,12 +27,14 @@ export class SupervisorServerHealth {
   async notify(message, { reportUnknown = false, audience = 'ops' } = {}) {
     let useTarget = audience === 'user';
     if (!useTarget) {
-      try { useTarget = (await this.readOpsToTarget()) === true; } catch { /* Origin is the default. */ }
+      try { useTarget = (await this.readOpsToTarget()) === true; } catch { /* Leave operational alerts off. */ }
+      if (!useTarget) {
+        this.log(`Operational alert skipped because ops_alerts_to_target is off: ${JSON.stringify(message)}`);
+        return OPS_NOTICE_OFF;
+      }
     }
     let target;
-    if (useTarget) {
-      try { target = await this.readAlertTarget(); } catch { /* Use Origin. */ }
-    }
+    try { target = await this.readAlertTarget(); } catch { /* Use Origin. */ }
     const valid = target && typeof target.channel === 'string' && target.channel && typeof target.endpoint === 'string' && target.endpoint;
     const isOrigin = target?.channel === DEFAULT_ALERT_DESTINATION.channel &&
       target.endpoint === DEFAULT_ALERT_DESTINATION.endpoint;

@@ -69,14 +69,19 @@ try {
   const scheduled = run(worker, schedulerArgs);
   assert.equal(scheduled.status, 0, scheduled.stdout + scheduled.stderr);
   assert.equal(JSON.parse(scheduled.stdout).sessionGroup, requester);
+  assert.deepEqual(captured(), []);
+  host(['detach', 'telegram:one']);
+  assert.equal(inbound('one', 'after detach'), 'telegram:one');
+  assert.deepEqual(captured(), []);
+
+  mode('multi', 'telegram:owner', true);
+  host(['attach', 'telegram:one', '--to', 'telegram:team']);
   assert.equal(captured().length, 1);
   let [channel, endpoint, text] = captured()[0];
-  assert.equal(channel, 'dashboard');
-  assert.equal(endpoint, 'origin');
+  assert.deepEqual([channel, endpoint], ['telegram', 'owner']);
   for (const expected of ['telegram:one → telegram:team', '发起方：telegram:team', 'Started by telegram:team',
     'zylos host detach telegram:one', 'Dashboard']) assert.ok(text.includes(expected), expected);
   host(['detach', 'telegram:one']);
-  assert.equal(inbound('one', 'after detach'), 'telegram:one');
   assert.equal(captured().length, 1);
 
   for (const [target, source] of [[undefined, 'unset'], ['default', 'default'], ['telegram:unreachable', 'fallback']]) {
