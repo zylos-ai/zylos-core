@@ -213,6 +213,8 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       actionCalls.push({ deletion: target, preview: options.preview }); return { ok: true, preview: options.preview, operationId: 'fixture-operation', cutoffId: 1 };
     } }),
   } });
+  // One health record per engine credential, as in production: the status view and each session's own read see the same one.
+  const rateLimited = () => ({ health: 'rate_limited', cooldownUntil: clock / 1000 + 60, updatedAt: clock });
   const reader = { readSessionState: async key => {
     const runtime = isOrigin(key) ? originRuntime : key === 'telegram:working' ? workingRuntime : 'claude';
     const usage = key === 'telegram:working' && runtime === 'codex'
@@ -228,7 +230,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     };
   },
     readLiveIdentity: async key => ({ ...(await reader.readSessionState(key)).identity, tmuxName: 'zylos-group-origin' }),
-    readRuntimeHealth: async () => ({ missing: true }), readAccountUsage: async () => null,
+    readRuntimeHealth: async () => rateLimited(), readAccountUsage: async () => null,
     resolveTargetRuntime: async () => 'claude' };
   reader.readSessionStates = async (groups, { includeAllLive }) => {
     const keys = includeAllLive ? [...new Set([...groups, 'origin', 'telegram:working', 'telegram:child'])] : groups;
@@ -290,7 +292,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
           if (!groupListReadable) throw new Error('fixture group list unavailable');
           return [{ sessionGroup: 'telegram:working' }, { sessionGroup: 'telegram:child' }];
         },
-        facts: () => ({ originNeed: null }), health: () => ({ health: 'rate_limited', cooldownUntil: clock / 1000 + 60, updatedAt: clock }),
+        facts: () => ({ originNeed: null }), health: () => rateLimited(),
       }) } : name === 'config.js' ? { readSessionMode: () => ({ mode }) }
         : name === 'session-pool-config.js' ? { readPoolCapacity: () => ({ k: 3, valid: true, fresh: true }) } : core(name),
     }),
