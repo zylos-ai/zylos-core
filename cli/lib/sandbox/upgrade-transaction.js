@@ -33,6 +33,7 @@ import { componentServiceMode, reconcilePublicWebRoutes } from './profile-contro
 const exec = promisify(execFile);
 const active = new Set();
 const recoveryAlerts = new Map();
+const restartGiveUpMs = 10 * 60_000;
 const recoveryReminderMs = 24 * 60 * 60_000;
 const phases = ['draining', 'pre_upgrade', 'switching', 'post_upgrade', 'probing', 'rollback', 'publishing', 'restoring'];
 const copyOptions = { recursive: true, verbatimSymlinks: true, preserveTimestamps: true };
@@ -255,6 +256,7 @@ export async function waitForUpgradeProbe(root, txn, id, run, {
 function dependencies(overrides) {
   return {
     now: () => performance.now(),
+    wallNow: Date.now,
     admission: withComponentAdmission, advanceComponentOperation, ownerIsLive: upgradeOwnerIsLive, boot: readBootId, stat: readProcStat,
     drain: (root, name) => drainComponentRuns(root, name, { release: async record => {
       await sandboxGatewayRequest(root, 'unregister', record.id);
@@ -354,17 +356,49 @@ async function finishRestart(root, paths, txn, deps, serviceSnapshot) {
     if (txn.restartService) {
       const host = txn.kind === 'switch' && txn.restartProfileHash === txn.oldProfileHash;
       const restart = host ? deps.startHostService : deps.startService;
-      let snapshot = serviceSnapshot;
-      if (snapshot === undefined) {
-        const record = await deps.findService(root, txn.restartService, txn.name, undefined, host ? hostService : undefined);
-        snapshot = record ? serviceEnvironmentSnapshot([record], txn.restartService) : null;
-        if (!snapshot && txn.previousServiceName) {
-          deps.log('Recovering ' + txn.restartService + ' with the gateway environment: PM2 service record is missing');
+      try {
+        let snapshot = serviceSnapshot;
+        if (snapshot === undefined) {
+          const record = await deps.findService(root, txn.restartService, txn.name, undefined, host ? hostService : undefined);
+          snapshot = record ? serviceEnvironmentSnapshot([record], txn.restartService) : null;
+          if (!snapshot && txn.previousServiceName) {
+            deps.log('Recovering ' + txn.restartService + ' with the gateway environment: PM2 service record is missing');
+          }
         }
+        const fallback = host ? componentPm2Environment() : systemSendEnvironment();
+        const env = serviceStartEnvironment(snapshot, { fallback, host, overrides: { ZYLOS_DIR: root } });
+        await restart(root, txn.restartService, txn.name, env);
+      } catch (error) {
+        const failedAt = deps.wallNow();
+        if (txn.restartFailedAt == null) {
+          try {
+            publishJson(paths.receipt, { ...txn, restartFailedAt: failedAt });
+          } catch (writeError) {
+            deps.log('Could not record the first restart failure for ' + txn.name + ': ' + writeError.message);
+          }
+          throw error;
+        }
+        if (failedAt - txn.restartFailedAt < restartGiveUpMs) throw error;
+
+        const service = txn.restartService;
+        let stopResult = 'The service was stopped or has no PM2 entry.';
+        try {
+          await deps.stopService(root, service, txn.name, host ? hostService : undefined);
+        } catch (stopError) {
+          const failure = 'Could not stop ' + service + ': ' + stopError.message;
+          deps.log(failure);
+          stopResult = failure + '. Check the service state in PM2.';
+        }
+        deps.alert(
+          'Component ' + txn.name + ' service ' + service + ' failed to restart for 10 minutes. Restart retries have stopped. ' +
+          stopResult + ' Once the restart record is cleared, you can retry Core and component upgrades. ' +
+          'Check pm2 logs ' + service + ', upgrade to a fixed version, then run ' +
+          'pm2 start ~/zylos/pm2/ecosystem.config.cjs --only ' + service + '.',
+        );
+        const abandoned = { restartService: null, restartAbandonedAt: failedAt };
+        publishJson(paths.receipt, { ...txn, ...abandoned });
+        Object.assign(txn, abandoned);
       }
-      const fallback = host ? componentPm2Environment() : systemSendEnvironment();
-      const env = serviceStartEnvironment(snapshot, { fallback, host, overrides: { ZYLOS_DIR: root } });
-      await restart(root, txn.restartService, txn.name, env);
     }
   }
   for (const directory of [paths.previousDir, paths.stagingDir, paths.dataSnapshot, paths.restoring, paths.discarded]) {
