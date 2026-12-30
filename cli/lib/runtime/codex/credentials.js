@@ -109,10 +109,10 @@ export function codexCredentialArgs(credential) {
   }
   const { official, baseUrl } = effectiveAddress(credential);
   return official
-    ? ['-c', 'model_provider="openai"', '-c', `openai_base_url=${JSON.stringify(baseUrl)}`]
+    ? ['-c', 'model_provider="openai"', '-c', `openai_base_url=${JSON.stringify(baseUrl)}`, ...fileStorageArgs]
     : ['-c', 'model_provider="zcred"', '-c', 'model_providers.zcred.name="Credential"',
         '-c', `model_providers.zcred.base_url=${JSON.stringify(baseUrl)}`,
-        '-c', 'model_providers.zcred.wire_api="responses"', '-c', 'model_providers.zcred.requires_openai_auth=true'];
+        '-c', 'model_providers.zcred.wire_api="responses"', '-c', 'model_providers.zcred.requires_openai_auth=true', ...fileStorageArgs];
 }
 
 function launch(credential) {

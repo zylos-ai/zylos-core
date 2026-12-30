@@ -118,6 +118,7 @@ test('Codex background execution uses the same explicit credential provider as l
       const { args } = await adapter.prepare({ ...options, credential });
       assert.ok(launchArgs.includes(provider));
       assert.ok(launchArgs.includes(address));
+      assert.equal(launchArgs.filter(arg => arg === 'cli_auth_credentials_store="file"').length, 1);
       assert.equal(args.filter(arg => arg.startsWith('model_provider=')).length, 1);
       const start = args.indexOf(provider) - 1;
       assert.deepEqual(args.slice(start, start + launchArgs.length), launchArgs);
