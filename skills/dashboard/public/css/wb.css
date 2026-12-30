@@ -382,7 +382,6 @@ html[data-detail=plain] .wb-tech-col { display: none; }
 .wb-queue b { color: var(--text); font-weight: var(--fw-strong); }
 .wb-context { display: inline-grid; place-content: center; width: 32px; height: 32px; color: var(--text-muted); font-size: var(--fs-badge); font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; }
 .wb-model { color: var(--text-dim); font-size: var(--fs-small); overflow: hidden; text-overflow: ellipsis; }
-.wb-pend { display: block; color: var(--warn-text); font-size: var(--fs-caption); }
 
 /* Activity strip: full-height bars for activity, a 2px baseline when not running, a dot for inbound messages. */
 .wb-activity { display: flex; gap: 1px; height: 24px; align-items: stretch; }
