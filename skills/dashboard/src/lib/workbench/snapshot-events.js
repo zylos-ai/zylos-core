@@ -104,12 +104,13 @@ function mergeWorkingRows(previous, rows, query, since) {
 function readCachedWorkingEvents(store, filter, counts, state, next, watermark, bounds) {
   const key = JSON.stringify([filter.sessionGroup ?? null, filter.runId ?? null, filter.includeLegacyOrigin === true,
     filter.sessionGroup === undefined, filter.runId === undefined]);
-  const previous = next.invalidated ? null : state.entries.get(key);
+  const previous = state.entries.get(key);
   const fullRead = (cause, uncached = false) => fullWorkingRead(store, filter, counts, uncached ? cause : null,
     { ...next, reason: cause }, key, watermark.sequence, bounds.until);
+  if (next.invalidated) return fullRead('deletion', true);
   if (next.duplicates) return fullRead('duplicateSequence', true);
   if (!Number.isSafeInteger(watermark.sequence)) return fullRead('unsafeSequence', true);
-  if (!previous) return fullRead(next.invalidated ? 'deletion' : 'cold');
+  if (!previous) return fullRead('cold');
   if (next.at < state.at) return fullRead('clockRollback');
 
   const added = store.readRawWorkingEvents(filter, { afterSequence: previous.sequence, limit: MAX_INCREMENTAL_ROWS + 1 });
@@ -144,9 +145,11 @@ export function createSnapshotEventReader(store) {
   const read = store.db.transaction(options => {
     const watermark = store.readEventWatermark();
     const invalidated = state.revision !== undefined && state.revision !== watermark.revision;
+    // Deletion can only remove duplicates, and inserts allocate sequences above MAX(event_seq).
+    const checkDuplicates = state.revision === undefined || (state.duplicates && invalidated);
     const next = {
       at: options.at, entries: new Map(), invalidated, revision: watermark.revision,
-      duplicates: state.revision === undefined || invalidated ? store.hasDuplicateEventSequences() : state.duplicates,
+      duplicates: checkDuplicates ? store.hasDuplicateEventSequences() : state.duplicates,
     };
     return { snapshot: readSnapshotEvents(store, options, { state, next, watermark }), next };
   });

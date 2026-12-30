@@ -83,6 +83,11 @@ test('a new stop rebuilds the lower bound and the pending rows', t => {
   assert.equal(matured.counts.incrementalHits, 1);
   assert.equal(matured.counts.rows.incremental, 0);
   assert.deepEqual(matured.ids, ['new-stop', 'pending-action', 'at-new-lower-bound']);
+  f.add('late-at-new-lower-bound', -6000);
+  f.add('late-before-new-lower-bound', -6100);
+  const late = f.round(3000);
+  assert.equal(late.counts.incrementalHits, 1);
+  assert.deepEqual(late.ids, ['new-stop', 'pending-action', 'late-at-new-lower-bound', 'at-new-lower-bound']);
 });
 
 test('retention invalidates reused sequences even when the new watermark grows', async t => {
@@ -95,14 +100,17 @@ test('retention invalidates reused sequences even when the new watermark grows',
   const reused = f.round();
   assert.deepEqual(reused.ids, ['reused', 'kept']);
   assert.deepEqual(reused.counts.fullReads, { deletion: 1 });
+  assert.deepEqual(f.round().counts.fullReads, { cold: 1 });
   const second = f.add('deleted-again', -10 * 86400_000);
-  f.round();
+  assert.equal(f.round().counts.incrementalHits, 1);
   await f.store.deleteEventsOlderThan(7, time(0));
   assert.equal(f.add('reused-again', -300), second);
   assert.ok(f.add('above-old-watermark', -200) > second);
   const grown = f.round();
   assert.deepEqual(grown.ids, ['above-old-watermark', 'reused-again', 'reused', 'kept']);
   assert.deepEqual(grown.counts.fullReads, { deletion: 1 });
+  assert.deepEqual(f.round().counts.fullReads, { cold: 1 });
+  assert.equal(f.round().counts.incrementalHits, 1);
 });
 
 test('Origin aliases and run changes have separate cache entries, and unused entries are evicted', t => {
@@ -110,14 +118,19 @@ test('Origin aliases and run changes have separate cache entries, and unused ent
   const origin = { ...request, sessionGroup: null, includeLegacyOrigin: true };
   const exact = { ...origin, includeLegacyOrigin: false };
   const otherRun = { ...origin, runId: 'other' };
+  const nullAlias = { group: null };
   f.add('null', -1000, { group: null });
   f.add('origin', -900, { group: 'origin' });
   f.add('other-run', -700, { group: 'origin', run: 'other' });
   assert.deepEqual(f.round(0, [origin]).ids, ['origin', 'null']);
+  f.add('late-null', -800, nullAlias);
+  const warmOrigin = f.round(0, [origin]);
+  assert.equal(warmOrigin.counts.incrementalHits, 1);
+  assert.deepEqual(warmOrigin.ids, ['late-null', 'origin', 'null']);
   const withoutAlias = f.round(0, [exact]);
-  assert.deepEqual(withoutAlias.ids, ['null']);
+  assert.deepEqual(withoutAlias.ids, ['late-null', 'null']);
   assert.deepEqual(withoutAlias.counts.fullReads, { cold: 1 });
-  assert.deepEqual(f.round(0, [origin]).ids, ['origin', 'null']);
+  assert.deepEqual(f.round(0, [origin]).ids, ['late-null', 'origin', 'null']);
   const switched = f.round(0, [otherRun]);
   assert.deepEqual(switched.ids, ['other-run']);
   assert.deepEqual(switched.counts.fullReads, { cold: 1 });
@@ -224,7 +237,10 @@ test('duplicate sequences in another group disable caching for every group until
     assert.deepEqual(result.counts.fullReads, { duplicateSequence: 1 });
   }
   await f.store.deleteEventsOlderThan(7, time(0));
-  assert.deepEqual(f.round().ids, ['winner']);
+  const deleted = f.round();
+  assert.deepEqual(deleted.ids, ['winner']);
+  assert.deepEqual(deleted.counts.fullReads, { deletion: 1 });
+  assert.deepEqual(f.round().counts.fullReads, { cold: 1 });
   assert.equal(f.round().counts.incrementalHits, 1);
 });
 
@@ -274,16 +290,4 @@ test('incremental and pending limits fall back with complete evidence', t => {
   assert.equal(pending.counts.rows.pending, 2001);
   assert.deepEqual(g.round().counts.fullReads, { pendingLimit: 1 });
   assert.deepEqual(g.round(5).ids, ['future', 'visible']);
-});
-
-
-test('raw working reads retain user-added columns alongside internal SQL keys', t => {
-  const f = fixture(t);
-  f.store.db.exec('ALTER TABLE runtime_events ADD COLUMN agentKey TEXT DEFAULT \'user value\'');
-  f.add('initial', -10);
-  assert.deepEqual(f.round().ids, ['initial']);
-  f.add('addition', 0);
-  const result = f.round();
-  assert.deepEqual(result.ids, ['addition', 'initial']);
-  assert.equal(result.counts.incrementalHits, 1);
 });

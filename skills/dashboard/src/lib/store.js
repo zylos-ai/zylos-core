@@ -47,7 +47,7 @@ const FIXED_EVENT_TIME = `(${EVENT_TIME} IS NOT NULL
 // Hex preserves SQLite's bytewise text equality through the JS boundary.
 const TEXT_AGENT_KEY = `CASE WHEN typeof(${EVENT_AGENT_ID}) = 'text' THEN hex(${EVENT_AGENT_ID}) END`;
 const SAFE_EVENT_SEQUENCE = "typeof(event_seq) = 'integer' AND event_seq BETWEEN -9007199254740991 AND 9007199254740991";
-const WORKING_EVENT_COLUMNS = `runtime_events.*, (rowid + 0) AS eventRowId, ${EVENT_TIME} AS eventTime,
+const WORKING_EVENT_COLUMNS = `runtime_events.*, ${EVENT_TIME} AS eventTime,
   ${TEXT_AGENT_KEY} AS agentKey, ${FIXED_EVENT_TIME} AS fixedTime, (${SAFE_EVENT_SEQUENCE}) AS safeSequence`;
 
 function rawWorkingRow({ runtime_events: row, '$': keys }) {
