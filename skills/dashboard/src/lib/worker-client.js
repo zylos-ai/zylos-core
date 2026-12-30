@@ -4,6 +4,7 @@ import { Worker } from 'node:worker_threads';
 // execution. A stuck worker is replaced before the next queued request starts.
 export function createWorkerClient({ workerURL, workerData, timeoutMs, failure, waitForExit = false }) {
   let worker;
+  let recycleTarget;
   let active;
   let retiring;
   let sequence = 0;
@@ -14,6 +15,7 @@ export function createWorkerClient({ workerURL, workerData, timeoutMs, failure, 
     const previous = worker;
     worker = undefined;
     if (!previous) return;
+    if (recycleTarget === previous) recycleTarget = undefined;
     const termination = previous.terminate();
     if (waitForExit) {
       retiring = termination.then(() => {
@@ -41,6 +43,7 @@ export function createWorkerClient({ workerURL, workerData, timeoutMs, failure, 
     current.on('message', (message) => {
       if (worker !== current || !active || message.id !== active.id) return;
       finish(active, message.result);
+      if (recycleTarget === current) retire();
       pump();
     });
     const failed = () => {
@@ -87,6 +90,11 @@ export function createWorkerClient({ workerURL, workerData, timeoutMs, failure, 
         queue.push(job);
         pump();
       });
+    },
+    recycle() {
+      if (!worker) return;
+      if (active) recycleTarget = worker;
+      else retire();
     },
     close() {
       closed = true;
