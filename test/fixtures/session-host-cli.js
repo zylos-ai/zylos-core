@@ -29,8 +29,8 @@ for (const channel of ['telegram', 'multica', 'dashboard']) {
   `);
 }
 
-function mode(session_mode, alert_target) {
-  write(config, JSON.stringify({ runtime: 'codex', session_mode, alert_target }));
+function mode(session_mode, alert_target, ops_alerts_to_target) {
+  write(config, JSON.stringify({ runtime: 'codex', session_mode, alert_target, ops_alerts_to_target }));
 }
 
 function run(file, args, env = {}) {
@@ -71,8 +71,8 @@ try {
   assert.equal(JSON.parse(scheduled.stdout).sessionGroup, requester);
   assert.equal(captured().length, 1);
   let [channel, endpoint, text] = captured()[0];
-  assert.equal(channel, 'telegram');
-  assert.equal(endpoint, 'owner');
+  assert.equal(channel, 'dashboard');
+  assert.equal(endpoint, 'origin');
   for (const expected of ['telegram:one → telegram:team', '发起方：telegram:team', 'Started by telegram:team',
     'zylos host detach telegram:one', 'Dashboard']) assert.ok(text.includes(expected), expected);
   host(['detach', 'telegram:one']);
@@ -80,7 +80,7 @@ try {
   assert.equal(captured().length, 1);
 
   for (const [target, source] of [[undefined, 'unset'], ['default', 'default'], ['telegram:unreachable', 'fallback']]) {
-    mode('multi', target);
+    mode('multi', target, true);
     const before = captured().length;
     host(['attach', `telegram:${source}`, '--to', 'telegram:team']);
     assert.equal(captured().length, before + 1);
@@ -92,10 +92,11 @@ try {
   assert.equal(recent.session_group, 'origin');
   assert.equal(recent.delivery_action, 'system_notice');
 
-  mode('multi', 'telegram:owner');
+  mode('multi', 'telegram:owner', true);
   let before = captured().length;
   host(['allow', 'multica']);
   assert.equal(captured().length, before + 1);
+  assert.deepEqual(captured().at(-1).slice(0, 2), ['telegram', 'owner']);
   assert.match(captured().at(-1)[2], /加入 multica.*multica was added/s);
   before = captured().length;
   host(['attach', 'multica:issue', '--to', 'telegram:middle']);
