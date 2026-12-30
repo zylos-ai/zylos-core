@@ -688,6 +688,12 @@ test('interrupted switch recovery resumes only tasks still paused by that switch
   assert.deepEqual(statuses(), ['paused', 'paused']);
   const { stamp } = readRecord(f.root, name).pausedTasks;
   withScheduleDatabase(f.root, db => db.prepare("UPDATE tasks SET updated_at = ? WHERE id = 'edited'").run(stamp + 1));
+  const startHostService = f.deps.startHostService;
+  f.deps.startHostService = async (...args) => {
+    assert.equal(read(f.root, name).status, 'failed');
+    assert.deepEqual(statuses(), ['paused', 'pending']);
+    return startHostService(...args);
+  };
   await recoverComponentUpgrades(f.root, f.deps);
   assert.deepEqual(statuses(), ['paused', 'pending']);
   assert.equal(readComponentProfile(f.root, name).enabled, false);

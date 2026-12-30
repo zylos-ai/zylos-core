@@ -1381,9 +1381,16 @@ test('a failed schedule reconciliation alerts the owner and completes the commit
   const scheduler = path.join(f.root, 'scheduler');
   fs.mkdirSync(scheduler);
   fs.writeFileSync(path.join(scheduler, 'scheduler.db'), 'invalid SQLite database');
+  const startService = f.deps.startService;
+  f.deps.startService = async () => {
+    throw new Error('Restart temporarily unavailable');
+  };
   const result = await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
-  assert.equal(result.status, 'upgraded');
+  assert.equal(result.status, 'restart_pending');
+  assert.equal(JSON.parse(fs.readFileSync(f.receipt, 'utf8')).schedulesReconciled, true);
+  f.deps.startService = startService;
+  await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(f.events.at(-1), 'start');
-  assert.ok(f.events.some(event => event.includes('scheduled tasks could not be reconciled')));
+  assert.equal(f.events.filter(event => event.includes('scheduled tasks could not be reconciled')).length, 1);
   assert.equal(fs.existsSync(f.receipt), false);
 });

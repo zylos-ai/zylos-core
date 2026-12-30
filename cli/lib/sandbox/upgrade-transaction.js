@@ -420,36 +420,42 @@ function unlinkIfPresent(file) {
 async function finishReceipt(root, paths, txn, deps, serviceSnapshot) {
   let caddy;
   if (txn.rollbackNotice !== 'ready') {
-    if (!txn.kind && !txn.rollbackNotice && txn.phase === 'publishing') {
+    if (!txn.kind && !txn.rollbackNotice && txn.phase === 'publishing' && !txn.schedulesReconciled) {
+      let reconciliationError;
       try {
         reconcileComponentSchedules(root, txn.name, componentScheduleDeclarations(parseSkillMd(paths.liveDir)));
       } catch (error) {
-        deps.alert('Component ' + txn.name + ' was upgraded, but scheduled tasks could not be reconciled: ' + error.message);
+        reconciliationError = error;
+      }
+      txn = { ...txn, schedulesReconciled: true };
+      publishJson(paths.receipt, txn);
+      if (reconciliationError) {
+        deps.alert('Component ' + txn.name + ' was upgraded, but scheduled tasks could not be reconciled: ' + reconciliationError.message);
+      }
+    }
+    let remainingPausedTasks;
+    if (txn.rollbackNotice === 'pending' && txn.kind === 'switch') {
+      let paused;
+      try {
+        const operation = readComponentOperation(root, txn.name);
+        if (operation?.opId === txn.opId) paused = operation.pausedTasks;
+        if (paused?.ids.length) resumeSwitchSchedules(root, paused);
+      } catch {
+        remainingPausedTasks = paused?.ids;
+        deps.log('Could not restore scheduled tasks for the interrupted switch of ' + txn.name);
+      }
+      try {
+        deps.advanceComponentOperation(root, txn.name, txn.opId, {
+          phase: 'failed', failure: 'SANDBOX_SWITCH_INTERRUPTED', rollback: 'succeeded',
+          remainingPausedTasks,
+        }, deps.admission);
+      } catch {
+        deps.log('Could not record interrupted sandbox switch for ' + txn.name);
       }
     }
     caddy = await finishRestart(root, paths, txn, deps, serviceSnapshot);
     if (txn.rollbackNotice === 'pending') {
       // Once the restart and cleanup complete, a retry only has to send the notice.
-      let remainingPausedTasks;
-      if (txn.kind === 'switch') {
-        let paused;
-        try {
-          const operation = readComponentOperation(root, txn.name);
-          if (operation?.opId === txn.opId) paused = operation.pausedTasks;
-          if (paused?.ids.length) resumeSwitchSchedules(root, paused);
-        } catch {
-          remainingPausedTasks = paused?.ids;
-          deps.log('Could not restore scheduled tasks for the interrupted switch of ' + txn.name);
-        }
-        try {
-          deps.advanceComponentOperation(root, txn.name, txn.opId, {
-            phase: 'failed', failure: 'SANDBOX_SWITCH_INTERRUPTED', rollback: 'succeeded',
-            remainingPausedTasks,
-          }, deps.admission);
-        } catch {
-          deps.log('Could not record interrupted sandbox switch for ' + txn.name);
-        }
-      }
       txn = { ...txn, rollbackNotice: 'ready', remainingPausedTasks };
       publishJson(paths.receipt, txn);
     }
