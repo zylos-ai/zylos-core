@@ -6,8 +6,6 @@ import { toolLabel } from './view-mode.js';
 import { activityStrip } from './activity-strip.js';
 import { createFetchGuard } from './fetch-guard.js';
 import { visibleEffort } from '../runtime-ui.js';
-const same = (a, b) => a.runtime === b.runtime && a.mode === b.mode &&
-  (a.mode === 'default' || (a.model === b.model && a.effort === b.effort));
 export function customModelText(runtime, custom, t) {
   return [runtimeName(runtime), t(custom.label), ...custom.labels].filter(Boolean).join(' · ');
 }
@@ -22,10 +20,6 @@ export function modelCell(row, t = key => key) {
   const value = ['running', 'starting'].includes(row.presence) && row.launchConfig ? row.launchConfig : row.target?.runtime ? row.target : null;
   return value ? [runtimeName(value.runtime), row.model ?? (typeof value.model === 'object' ? value.model?.model : value.model ?? value.mode),
     visibleEffort(value.effort ?? value.model?.effort)].filter(Boolean).join(' · ') : '—';
-}
-export function pendingModel(row) {
-  return !row.target?.onlyMulti && Boolean(row.presence === 'running' && row.launchConfig && row.desired &&
-    !same(row.launchConfig, row.desired));
 }
 /** Compact elapsed time: 42s, 4m12s, 41m, 2h05m. */
 export function shortDuration(seconds) {
@@ -189,11 +183,6 @@ export function renderRow(row, { document, level = 'plain', activity, single = f
     else queue.append(element(document, 'b', row.queue.pending?.count ?? 0), element(document, 'span', ` · ${row.queue.running?.count ?? 0}`));
     queue.title = t('wb.board.queueHint');
     const model = element(document, 'span', modelCell(row, t), 'wb-model');
-    if (!single && pendingModel(row)) {
-      const desired = row.desired;
-      const value = desired?.mode === 'override' ? [desired.model, visibleEffort(desired.effort)].filter(Boolean).join(' · ') : desired ? t('wb.term.inherit') : '';
-      model.append(element(document, 'small', t('wb.pending') + (value ? '：' + value : ''), 'wb-pend'));
-    }
     const context = contextBar(document, row.contextPct);
     context.title = row.contextPct == null ? t('wb.unknown') : t('wb.board.contextOfModel', { value: Math.round(row.contextPct) });
     // At 80% or more the bar turns amber and says High in words (visual standard, colour roles).

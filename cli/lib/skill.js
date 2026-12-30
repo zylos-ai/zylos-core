@@ -21,6 +21,10 @@ export function parseSkillMd(dir, { strict = false } = {}) {
 
   const content = fs.readFileSync(skillPath, 'utf8');
 
+  return parseSkillContent(content, { strict });
+}
+
+export function parseSkillContent(content, { strict = false } = {}) {
   // Extract YAML frontmatter between --- delimiters
   const fmMatch = content.match(strict ? /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/ : /^---\n([\s\S]*?)\n---/);
   if (!fmMatch) {

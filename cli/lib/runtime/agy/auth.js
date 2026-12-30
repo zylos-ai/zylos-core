@@ -1,3 +1,4 @@
+import { protectedPaths } from './protected-paths.js';
 import { createIdentity } from '../shared/identity.js';
 import { writeEnvFile } from '../../env.js';
 import fs from 'node:fs';
@@ -162,6 +163,7 @@ export const auth = Object.freeze({
   },
   remedy,
   credentialFiles,
+  protectedPaths,
   credentialKinds: Object.freeze({ apiKey: '<key>' }),
   saveCredential,
   saveBaseUrl: UNSUPPORTED,
