@@ -1349,3 +1349,26 @@ test('restart receipt recovery reconciles committed schedules and keeps the roll
     assert.deepEqual(scheduleIds(), [rollback ? 'old' : 'new']);
   }
 });
+
+test('the upgrade coordinator marks publication only after writing its transaction record', async t => {
+  const before = fixture(t);
+  const beforeRecovery = {};
+  await assert.rejects(commitComponentUpgrade(before.root, before.name, {
+    ...before.options, recovery: beforeRecovery,
+    checkEligibility() { throw new Error('Component stopped being eligible'); },
+  }, before.deps), /Component stopped being eligible/);
+  assert.equal(fs.existsSync(before.marker), false);
+  assert.notEqual(beforeRecovery.published, true);
+
+  const after = fixture(t);
+  const afterRecovery = {};
+  after.deps.drain = async () => {
+    assert.equal(fs.existsSync(after.marker), true);
+    throw new Error('Could not drain the component');
+  };
+  await assert.rejects(commitComponentUpgrade(after.root, after.name, {
+    ...after.options, recovery: afterRecovery,
+  }, after.deps), /recovery is pending/);
+  assert.equal(afterRecovery.published, true);
+  assert.equal(afterRecovery.rollback, 'failed');
+});
