@@ -157,4 +157,18 @@ test('Antigravity account checks and login use the proxy from the instance envir
   } finally {
     await login.cancelLogin(started.data);
   }
+
+  const runtime = await getRuntime('agy');
+  const { PassThrough } = await import('node:stream');
+  const proxyValues = [];
+  const verified = await runtime.credentials.verify({ kind: 'api-key', secret: 'fixture-key' }, {
+    root,
+    execFile(_command, _args, { env }, callback) {
+      proxyValues.push(env.https_proxy);
+      queueMicrotask(() => callback(null, '200'));
+      return { stdin: new PassThrough() };
+    },
+  });
+  assert.deepEqual(verified, { ok: true });
+  assert.deepEqual(proxyValues, [proxy]);
 });

@@ -3,10 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { ZYLOS_DIR } from '../../config.js';
-import { env as runtimeEnv } from './models.js';
-import { launchEnvironment, runtimeExecutable } from '../session-command.js';
+import { runtimeExecutable } from '../session-command.js';
 import { credentialUnavailable } from '../../credentials/store.js';
+import { agyCredentialEnvironment } from './credential-environment.js';
 import { agyConfigurationPaths } from './hooks.js';
 
 export const fileTokenEnv = Object.freeze({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true' });
@@ -104,10 +103,10 @@ export const login = Object.freeze({
 });
 
 export async function accountIdentity(credential, {
-  accountContext, env, root = ZYLOS_DIR, signal, execFile: run = execute,
+  accountContext, env, root, signal, execFile: run = execute,
 } = {}) {
   try {
-    const childEnv = { ...(accountContext?.env ?? env ?? launchEnvironment(root, process.env, { runtimeEnv })), ...fileTokenEnv };
+    const childEnv = { ...(accountContext?.env ?? agyCredentialEnvironment({ env, root })), ...fileTokenEnv };
     delete childEnv.GEMINI_API_KEY;
     delete childEnv.GOOGLE_GEMINI_BASE_URL;
     const dir = accountContext?.dir ?? credential.dir;

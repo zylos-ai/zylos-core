@@ -1,5 +1,6 @@
 import { UNSUPPORTED } from '../contract.js';
 import { accountIdentity, fileTokenEnv, login } from './login.js';
+import { agyCredentialEnvironment } from './credential-environment.js';
 import { agyModelsUrl, requestAgyModels } from './auth.js';
 
 function launch(credential) {
@@ -25,11 +26,11 @@ export const credentials = Object.freeze({
       return result.ok || result.reason === 'signed_out' ? { ok: false, reason: 'unauthorized' }
         : { ok: false, reason: 'unavailable', uncertain: true };
     }
-    const env = { ...(ctx.env ?? process.env), ...launch(credential).env };
-    if (!credential.baseUrl) delete env.GOOGLE_GEMINI_BASE_URL;
-    const url = agyModelsUrl(env);
-    if (!url) return { ok: false, reason: 'bad_response' };
     try {
+      const env = { ...agyCredentialEnvironment(ctx), ...launch(credential).env };
+      if (!credential.baseUrl) delete env.GOOGLE_GEMINI_BASE_URL;
+      const url = agyModelsUrl(env);
+      if (!url) return { ok: false, reason: 'bad_response' };
       const status = await requestAgyModels({ env, key: credential.secret, url, execute: ctx.execFile });
       if (status === 200) return { ok: true };
       if (status === 401 || status === 403) return { ok: false, reason: status === 401 ? 'unauthorized' : 'forbidden' };
