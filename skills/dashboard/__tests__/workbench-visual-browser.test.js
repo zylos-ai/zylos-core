@@ -1,6 +1,6 @@
 // Boundary: real Chromium rendering the Dashboard's public/ files from the fixture server: measured control
 // geometry against visual-design.md sections 5.4 and 8.2 (conversation layout and shared controls),
-// plus the Overview live line on failed reads.
+// plus the Overview live line on failed reads and the Components page view switcher on phones and desktop.
 // Run when: the top bar, Overview, Conversations, the Scheduled tasks timeline, the Components page view switcher
 // or shared control CSS change, or section 8.2 changes.
 // Skip when: none of the above changed.
@@ -24,7 +24,6 @@ import { startPage } from './helpers/workbench-browser.js';
 const options = { skip: !chatEnabled(), timeout: 25_000 };
 // The run label follows the shipped English text rather than a copy of it.
 const en = JSON.parse(fs.readFileSync(new URL('../public/i18n/wb.en.json', import.meta.url), 'utf8'));
-const zh = JSON.parse(fs.readFileSync(new URL('../public/i18n/wb.zh.json', import.meta.url), 'utf8'));
 
 async function openPage(t, width, { failGroupRead = () => false, seed, fixtureRoute, locale = 'en', theme = 'light' } = {}) {
   const sandbox = createChatSandbox(t);
@@ -656,12 +655,12 @@ const SWITCHER_LABELS = {
   skills: ['wb.cs.view.skills', 'wb.cs.view.skills'],
 };
 
-async function openViewSwitcher(t, width, { locale = 'en', fixtureRoute = serveSandboxReads, views } = {}) {
-  const page = await openPage(t, width, { locale, fixtureRoute });
+async function openViewSwitcher(t, width) {
+  const page = await openPage(t, width, { fixtureRoute: serveSandboxReads });
   await page.locator('#wb-board .wb-row').first().waitFor();
   await openDashboardTab(page, 'components');
   // Measure once every count has loaded and the fonts are ready, not the loading state.
-  for (const view of views) await page.locator(`.cs-view-seg button[data-cs-view="${view}"] .wb-n:not(:empty)`).waitFor();
+  for (const view of Object.keys(SWITCHER_LABELS)) await page.locator(`.cs-view-seg button[data-cs-view="${view}"] .wb-n:not(:empty)`).waitFor();
   await page.evaluate(() => document.fonts.ready);
   return page;
 }
@@ -680,36 +679,33 @@ const readSwitcher = page => page.evaluate(() => {
   };
 });
 
-for (const [locale, labels] of [['en', en], ['zh', zh]]) {
-  for (const width of [360, 390, 430]) {
-    test(`Components view switcher fits a ${width}px phone in ${locale}`, options, async t => {
-      const page = await openViewSwitcher(t, width, { locale, views: ['components', 'denied', 'skills'] });
-      const got = await readSwitcher(page);
-      const where = `${locale} at ${width}px`;
-      // The set width, not innerWidth alone: an emulated phone widens innerWidth along with the page.
-      assert.deepEqual({ innerWidth: got.innerWidth, scrollWidth: got.scrollWidth }, { innerWidth: width, scrollWidth: width },
-        `${where}: the page must not grow wider than the screen`);
-      assert.ok(got.seg.left >= 0 && got.seg.right <= width, `${where}: switcher inside the screen ${JSON.stringify(got.seg)}`);
-      for (const button of got.buttons) {
-        assert.ok(button.shown, `${where}: ${button.view} is shown`);
-        assert.ok(button.left >= got.seg.left && button.right <= got.seg.right, `${where}: ${button.view} inside the switcher`);
-        // Phones show the short label, and only one label per button.
-        assert.deepEqual(button.labels.map(label => label.text), [labels[SWITCHER_LABELS[button.view][1]]], `${where}: ${button.view} label`);
-        for (const label of button.labels) {
-          assert.ok(label.scrollWidth <= label.clientWidth, `${where}: "${label.text}" is cut off (${label.scrollWidth} > ${label.clientWidth})`);
-        }
+// 390 px is the phone width of section 6; 360 px is a narrower common phone. English needs the most room.
+for (const width of [360, 390]) {
+  test(`Components view switcher fits a ${width}px phone`, options, async t => {
+    const page = await openViewSwitcher(t, width);
+    const got = await readSwitcher(page);
+    const where = `at ${width}px`;
+    // The set width, not innerWidth alone: an emulated phone widens innerWidth along with the page.
+    assert.deepEqual({ innerWidth: got.innerWidth, scrollWidth: got.scrollWidth }, { innerWidth: width, scrollWidth: width },
+      `${where}: the page must not grow wider than the screen`);
+    assert.ok(got.seg.left >= 0 && got.seg.right <= width, `${where}: switcher inside the screen ${JSON.stringify(got.seg)}`);
+    for (const button of got.buttons) {
+      assert.ok(button.shown, `${where}: ${button.view} is shown`);
+      assert.ok(button.left >= got.seg.left && button.right <= got.seg.right, `${where}: ${button.view} inside the switcher`);
+      // Phones show the short label, and only one label per button.
+      assert.deepEqual(button.labels.map(label => label.text), [en[SWITCHER_LABELS[button.view][1]]], `${where}: ${button.view} label`);
+      for (const label of button.labels) {
+        assert.ok(label.scrollWidth <= label.clientWidth, `${where}: "${label.text}" is cut off (${label.scrollWidth} > ${label.clientWidth})`);
       }
-      if (locale === 'en') {
-        // The hidden full label is not part of the name a screen reader announces.
-        const tree = await page.locator('.cs-view-seg').ariaSnapshot();
-        for (const view of ['components', 'denied']) assert.ok(!tree.includes(labels[SWITCHER_LABELS[view][0]]), `${where}: ${tree}`);
-      }
-    });
-  }
+    }
+    // The hidden full label is not part of the name a screen reader announces.
+    const tree = await page.locator('.cs-view-seg').ariaSnapshot();
+    for (const view of ['components', 'denied']) assert.ok(!tree.includes(en[SWITCHER_LABELS[view][0]]), `${where}: ${tree}`);
+  });
 }
 
 test('Components view switcher keeps the full labels on desktop', options, async t => {
-  const page = await openViewSwitcher(t, 1292, { views: ['components', 'denied', 'skills'] });
+  const page = await openViewSwitcher(t, 1292);
   const got = await readSwitcher(page);
   assert.deepEqual(got.buttons.map(button => button.labels.map(label => label.text)),
     Object.values(SWITCHER_LABELS).map(([full]) => [en[full]]));
