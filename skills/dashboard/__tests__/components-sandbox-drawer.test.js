@@ -916,8 +916,9 @@ test('after Core refuses a changed preview, the next switch dialog shows the cur
   current = switchDetail({ switch: { ...current.switch, tasksDigest: 'tasks-digest-2',
     legacySchedules: [{ id: 'task-new', name: 'late', command: '~/zylos/bin/openmax-sync', status: 'pending', updated_at: 4 }] } });
   const first = await confirmSwitch(f);
+  // The refusal text itself is checked with the real translations in the refused-switch test.
   assert.equal(first.closed, false);
-  assert.equal(first.result.textContent, 'wb.cs.sbx.err.switch_tasks_changed');
+  assert.equal(first.result.hidden, false);
   await tick();
 
   const second = await confirmSwitch(f);
