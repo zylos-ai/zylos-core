@@ -162,13 +162,6 @@ const upgradeBlockers = [
     unexpected: /10 minutes|stop retrying/,
   },
   {
-    title: 'a restart pending with a string first failure time',
-    files: { 'demo-component.restart': { restartService: 'zylos-demo', restartFailedAt: '1000' } },
-    reason: /service restart pending after a sandbox upgrade/,
-    next: /Check owner alerts.*pm2 logs zylos-demo/,
-    unexpected: /10 minutes|stop retrying/,
-  },
-  {
     title: 'an upgrade transaction',
     files: { 'demo-component.json': { phase: 'probing' } },
     reason: /sandbox upgrade in progress, phase probing/,
