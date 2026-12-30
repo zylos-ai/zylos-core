@@ -573,7 +573,7 @@ const switchDetail = (overrides = {}) => hostDetail({
     { id: 'env:API_TOKEN', kind: 'env', value: 'API_TOKEN', sensitive: false },
     { id: 'domain:*', kind: 'domain', value: '*', sensitive: false, wildcard: true },
     { id: 'dashboard:memory.write', kind: 'dashboard', value: { action: 'memory.write' }, sensitive: true },
-  ] },
+  ], schedules: [], legacySchedules: [], tasksDigest: 'tasks-digest-1' },
   operation: null,
   ...overrides,
 });
@@ -664,7 +664,7 @@ test('the switch dialog checks every item, gates sensitive ones and sends every 
   change(f.checkbox(row('env:API_TOKEN')), false);
   ok.dispatch('click');
   await tick();
-  assert.deepEqual(f.posts, [{ target: '/api/sandbox/components/openmax/switch', body: { items: ids, decline: ['env:API_TOKEN'] } }]);
+  assert.deepEqual(f.posts, [{ target: '/api/sandbox/components/openmax/switch', body: { items: ids, decline: ['env:API_TOKEN'], tasksDigest: 'tasks-digest-1' } }]);
   assert.equal(f.puts.length, 0);
   assert.equal(dialog.closed, true, 'an accepted switch closes the dialog');
 });
@@ -691,6 +691,48 @@ test('the switch dialog shows Core\'s upstream proxy warning before confirming, 
     await quiet.ui.openComponent('openmax');
     buttonNamed(quiet.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
     assert.equal(allNodes(quiet.dialogs.at(-1).content).find(el => el.dataset.switchProxyWarning !== undefined), undefined, lang);
+  }
+});
+
+test('the switch dialog lists the declared schedules and the host tasks it pauses, in both locales, and only when there are some', async () => {
+  const schedules = [
+    { id: 'sync', run: 'openmax-sync', args: ['--quiet'], cron: '0 * * * *', timeout: '5m', timeoutSeconds: 300, mode: 'sandbox' },
+    { id: 'poll', run: 'openmax-poll', args: [], every: '10m', intervalSeconds: 600, mode: 'sandbox' },
+  ];
+  const legacySchedules = [
+    { id: 'task-a', name: 'nightly', command: '~/zylos/bin/openmax-sync', status: 'pending', updated_at: 1 },
+    { id: 'task-b', name: 'busy', command: 'node ~/zylos/.claude/skills/openmax/run.js', status: 'running', updated_at: 2 },
+    { id: 'task-c', name: 'stopped', command: 'node ~/zylos/.claude/skills/openmax/old.js', status: 'paused', updated_at: 3 },
+  ];
+  for (const lang of ['en', 'zh']) {
+    const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
+    const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
+    const base = switchDetail();
+    const f = drawer(switchDetail({ switch: { ...base.switch, schedules, legacySchedules } }), { t, allowDialogs: true });
+    await f.ui.openComponent('openmax');
+    buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+    const nodes = allNodes(f.dialogs.at(-1).content);
+    const text = nodes.map(el => el.textContent).join('\n');
+    for (const key of ['wb.cs.sbx.switch.schedules', 'wb.cs.sbx.switch.legacy']) assert.ok(messages[key] && text.includes(messages[key]), `${lang} ${key}`);
+    assert.ok(text.includes(t('wb.cs.sbx.switch.legacyLead', { name: 'openmax' })), lang);
+
+    const declared = id => nodes.find(el => el.dataset.switchSchedule === id).textContent;
+    assert.ok(declared('sync').includes(t('wb.cs.sbx.switch.cron', { cron: '0 * * * *' })), lang);
+    assert.ok(declared('sync').includes(t('wb.cs.sbx.switch.timeout', { timeout: '5m' })), lang);
+    assert.ok(declared('sync').includes('openmax-sync --quiet'), lang);
+    assert.ok(declared('poll').includes(t('wb.cs.sbx.switch.every', { every: '10m' })), lang);
+
+    // Core pauses only pending tasks and waits for a running one, so only a task that is neither says it stays as is.
+    const legacy = id => nodes.find(el => el.dataset.switchLegacyTask === id).textContent;
+    for (const { id, name, command } of legacySchedules) assert.ok(legacy(id).includes(name) && legacy(id).includes(command), `${lang} ${id}`);
+    const notPaused = messages['wb.cs.sbx.switch.notPaused'];
+    assert.deepEqual(legacySchedules.map(({ id }) => legacy(id).includes(notPaused)), [false, false, true], lang);
+
+    const quiet = drawer(switchDetail(), { t, allowDialogs: true });
+    await quiet.ui.openComponent('openmax');
+    buttonNamed(quiet.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+    const quietText = allNodes(quiet.dialogs.at(-1).content).map(el => el.textContent).join('\n');
+    for (const key of ['wb.cs.sbx.switch.schedules', 'wb.cs.sbx.switch.legacy']) assert.ok(!quietText.includes(messages[key]), `${lang} ${key}`);
   }
 });
 
@@ -797,6 +839,7 @@ test('a failed switch says whether the component is back on the host, why in pla
     return opLine(f).textContent;
   };
   assert.ok((await reasonOf('SYSTEM_PACKAGES_DECLARED')).includes('wb.cs.sbx.switch.reason.SYSTEM_PACKAGES_DECLARED'));
+  assert.ok((await reasonOf('SCHEDULE_RUNNING')).includes('wb.cs.sbx.op.why.SCHEDULE_RUNNING'));
   const generic = await reasonOf('sandbox_switch_failed');
   assert.ok(!generic.includes('sandbox_switch_failed') && !generic.includes('wb.cs.sbx.op.why'));
   assert.ok((await reasonOf('ENOSPC')).includes(`wb.cs.sbx.op.code${JSON.stringify({ code: 'ENOSPC' })}`));
@@ -825,7 +868,7 @@ test('a finished switch the drawer did not watch leaves no notice behind', async
 test('a refused switch shows its reason in both locales and keeps the dialog open and usable', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   // Each refusal as the route sends it: invalid_request is a bare string, the others carry a code and a message.
-  const refusals = [[400, 'invalid_request'], [409, 'already_sandboxed'], [409, 'switch_items_changed'],
+  const refusals = [[400, 'invalid_request'], [409, 'already_sandboxed'], [409, 'switch_items_changed'], [409, 'switch_tasks_changed'],
     [400, 'unknown_item'], [409, 'operation_in_progress'], [409, 'UPGRADE_IN_PROGRESS'], [409, 'UPGRADE_IN_PROGRESS', { phase: 'install' }, 'wb.cs.sbx.err.core_upgrading'],
     [409, 'UPGRADE_IN_PROGRESS', { phase: 'restart', waiting: 2 }, 'wb.cs.sbx.err.core_upgrading'],
     [503, 'UPGRADE_STATE_UNREADABLE', {}, 'result.upgrade_state_unreadable'],

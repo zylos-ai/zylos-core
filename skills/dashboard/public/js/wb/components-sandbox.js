@@ -33,7 +33,7 @@ const SWITCH_PHASES = { pending: 'preparing', preparing: 'preparing', installing
 // Failure codes Core records on a switch that have a plain-language reason under `wb.cs.sbx.op.why.`. Core's catch-all
 // `sandbox_switch_failed` adds nothing to the failed line; any other code is shown as is, so it can still be looked up.
 const SWITCH_FAILURES = ['npm_install_failed', 'SANDBOX_SOURCE_CHANGED', 'approval_mismatch', 'UPGRADE_IN_PROGRESS',
-  'SANDBOX_SWITCH_INTERRUPTED', 'SWITCH_START_FAILED', 'PUBLIC_WEB_ROUTE_CONFLICT', 'UPGRADE_DRAIN_UNVERIFIABLE'];
+  'SANDBOX_SWITCH_INTERRUPTED', 'SWITCH_START_FAILED', 'PUBLIC_WEB_ROUTE_CONFLICT', 'UPGRADE_DRAIN_UNVERIFIABLE', 'SCHEDULE_RUNNING'];
 
 /**
  * How the drawer shows the component's latest switch, read from the detail's `operation`. Core records it on the
@@ -664,6 +664,42 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     return lock;
   }
 
+  // The switch preview's scheduled tasks: the ones the component declares, which keep running and move into the sandbox
+  // with it, and the owner's tasks that run its code directly on the host, which the switch pauses if they are pending.
+  function switchSchedules(name, { schedules = [], legacySchedules = [] }) {
+    const nodes = [];
+    const row = (list, iconName, ...parts) => {
+      const li = node('li');
+      const body = node('span');
+      body.append(...parts);
+      li.append(icon(document, iconName, 'xs'), body);
+      list.append(li);
+      return li;
+    };
+    if (schedules.length) {
+      const list = node('ul', undefined, 'cs-will');
+      for (const { id, cron, every, run, args = [], timeout } of schedules) {
+        const when = cron != null ? t('wb.cs.sbx.switch.cron', { cron }) : t('wb.cs.sbx.switch.every', { every });
+        const li = row(list, 'clock', node('span', [when, timeout ? t('wb.cs.sbx.switch.timeout', { timeout }) : null]
+          .filter(Boolean).join(' · ') + ' '), node('span', [run, ...args].join(' '), 'wb-mono'));
+        li.dataset.switchSchedule = id;
+      }
+      nodes.push(node('h4', t('wb.cs.sbx.switch.schedules')), node('p', t('wb.cs.sbx.switch.schedulesLead'), 'cs-dlg-lead'), list);
+    }
+    if (legacySchedules.length) {
+      const list = node('ul', undefined, 'cs-will');
+      for (const task of legacySchedules) {
+        const title = node('span', task.name + ' ');
+        // Core pauses only pending tasks; a running one makes the switch wait until it finishes, so it is not tagged.
+        if (!['pending', 'running'].includes(task.status)) title.append(node('span', t('wb.cs.sbx.switch.notPaused'), 'wb-tag'));
+        const li = row(list, 'pause', title, node('div', task.command, 'wb-mono'));
+        li.dataset.switchLegacyTask = task.id;
+      }
+      nodes.push(node('h4', t('wb.cs.sbx.switch.legacy')), node('p', t('wb.cs.sbx.switch.legacyLead', { name }), 'cs-dlg-lead'), list);
+    }
+    return nodes;
+  }
+
   // Lists what the switch would grant, all checked. Confirming sends every listed item and the unchecked ones; Core
   // refuses the request if the list changed, otherwise starts the switch on the machine and answers at once. The
   // drawer then follows the switch (see watchSwitch).
@@ -695,6 +731,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         return { id: item.id, box, warning };
       });
       const lock = gateOnAcks(picks, nodes, ok);
+      nodes.push(...switchSchedules(name, detail.switch));
       nodes.push(node('p', t('wb.cs.sbx.switch.home', { name }), 'cs-dlg-lead'));
       // Core's upstream proxy warning, shown before the owner confirms so the proxy can be fixed first.
       const proxyWarning = detail.switch.proxyWarning;
@@ -710,7 +747,9 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
         lock(true); ok.setAttribute('aria-busy', 'true');
         const decline = picks.filter(item => !item.box.checked).map(item => item.id);
         const at = epoch;
-        const answer = await post(`/api/sandbox/components/${encoded(name)}/switch`, { items: picks.map(item => item.id), decline });
+        // Core refuses the switch when the scheduled tasks listed here changed after this preview.
+        const answer = await post(`/api/sandbox/components/${encoded(name)}/switch`,
+          { items: picks.map(item => item.id), decline, tasksDigest: detail.switch.tasksDigest });
         ok.removeAttribute('aria-busy');
         if (!answer.ok) {
           result.hidden = false; result.className = 'cs-dlg-result cs-error';
