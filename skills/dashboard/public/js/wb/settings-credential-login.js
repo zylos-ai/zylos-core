@@ -50,7 +50,6 @@ export function loginFailure(code, { engine, needsCode = false, submitted = fals
 
 const errorCode = answer => answer?.ok === false && typeof answer.data?.error?.code === 'string' ? answer.data.error.code : null;
 const succeeded = answer => answer?.ok === true && answer.data?.ok === true;
-const httpsLink = value => typeof value === 'string' && value.startsWith('https://') ? value : null;
 
 /**
  * One sign-in, from asking for the link to its end, drawn into `box`.
@@ -67,7 +66,7 @@ const httpsLink = value => typeof value === 'string' && value.startsWith('https:
  * `detach` stops drawing and polling without cancelling, as when the page goes away.
  */
 export function runLogin(box, { document, t, request, engine, start, confirmRestart = async () => false, finish }) {
-  let login = null, done = false, abandoned = false, timer = null, ticker = null, failedPolls = 0, submitted = false;
+  let login = null, done = false, abandoned = false, timer = null, ticker = null, submitted = false;
   // `starting` while a start is in flight; `settleLate` ends the cancel of a start still in flight once that start has
   // answered. A code on its way is marked on its own sign-in (`login.sending`), so an older sign-in's late answer
   // touches nothing of the current one.
@@ -215,7 +214,6 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
     catch { answer = undefined; }
     if (done || login !== current) return;
     if (succeeded(answer)) {
-      failedPolls = 0;
       error.hidden = true;
       const state = answer.data.state;
       if (state === 'succeeded') { end({ state: 'succeeded', restart: answer.data.restart ?? null }); return; }
@@ -237,7 +235,6 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
     }
     if (errorCode(answer) === 'LOGIN_NOT_FOUND') { fail('LOGIN_NOT_FOUND'); return; }
     // Any other failure to read the state is taken as a passing interruption: keep asking, do not judge it expired.
-    failedPolls += 1;
     error.textContent = t('wb.cred.login.reconnecting');
     error.hidden = false;
     schedulePoll();
@@ -284,7 +281,7 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
 
   async function begin() {
     stopTimers();
-    login = null; submitted = false; failedPolls = 0;
+    login = null; submitted = false;
     panel.classList.remove('is-verifying');
     steps.replaceChildren();
     show(t('wb.cred.login.preparing'));
@@ -295,7 +292,7 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
       // only the request made right after this start's own confirmation carries it.
       answer = await request('POST', LOGINS, { ...start });
       if (!done && !abandoned && errorCode(answer) === 'CONFIRMATION_REQUIRED') {
-        if (!(await confirmRestart(answer.data.error))) { starting = false; end({ state: 'closed', declined: true }); return; }
+        if (!(await confirmRestart(answer.data.error))) { starting = false; end({ state: 'closed' }); return; }
         if (!done && !abandoned) answer = await request('POST', LOGINS, { ...start, confirmed: true });
         else answer = undefined;
       }
@@ -312,13 +309,8 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
     // The page went away: the sign-in goes on until it expires, as one whose link is already shown does.
     if (done) return;
     if (!started) { fail(errorCode(answer) ?? 'CREDENTIAL_ERROR'); return; }
-    const url = httpsLink(started.url);
-    if (!url) {
-      void request('DELETE', LOGINS + '/' + encodeURIComponent(started.loginId)).catch(() => {});
-      fail('CREDENTIAL_ERROR');
-      return;
-    }
-    login = { loginId: started.loginId, url, userCode: typeof started.userCode === 'string' ? started.userCode : undefined,
+    // The link is the server's: it answers a fixed error instead of a link that does not start with https://.
+    login = { loginId: started.loginId, url: started.url, userCode: typeof started.userCode === 'string' ? started.userCode : undefined,
       needsCode: started.needsCode === true, expiresAt: started.expiresAt };
     drawWaiting();
     schedulePoll();
