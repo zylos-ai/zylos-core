@@ -5,19 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { startSupervisor } from '../supervisor-main.js';
 
-// Real entry -> runtime backlog -> owner alert text. Run for entry alert
+// Real supervisor entry with injected alert transport. Run for entry alert
 // formatting or wiring; skip unrelated lifecycle work. The runner isolates HOME,
 // ZYLOS_DIR, PM2_HOME and short TMPDIR/TMUX_TMPDIR. Private am.sock, injected
 // scenes/database/sender; no live tmux/PM2/network. Stop before owned-file cleanup.
-test('fresh non-Origin auth backlog alerts immediately, once per outage, and after recovery', {timeout:5000}, async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'origin-alert-entry-'));
-  const oldestAt=1795226404, messages=[];
-  let now = oldestAt * 1000;
-  let usedBytes = 2 * 1024 ** 3;
-  let pending=false;
-  let opsToTarget = false;
-  const destinations = { target: { channel: 'telegram', endpoint: 'owner' }, origin: { channel: 'dashboard', endpoint: 'origin' } };
+const oldestAt = 1795226404;
+const target = { channel: 'telegram', endpoint: 'owner' };
+const origin = { channel: 'dashboard', endpoint: 'origin' };
 
+async function startAlertFixture(t) {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'origin-alert-entry-'));
+  const messages = [];
+  const fixture = { messages, now: oldestAt * 1000, usedBytes: 2 * 1024 ** 3, pending: false, opsToTarget: false };
   let service;
   t.after(async()=>{try{await service?.stop();}finally{fs.rmSync(root,{recursive:true,force:true});}});
   const db={getModeTransition:()=>null,listDrainFences:()=>[],getDrainFence:()=>null,
@@ -25,25 +24,31 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
     listSessionRuns: () => [], listSlotOccupancy:()=>[],pruneSlots:()=>({deletedHeld:0,deletedOrphans:[]}),
     getLastCompletedModeTransition:()=>null,getControlById:()=>null,
     getOriginNeed:()=>({inbound:{count:0,oldestAt:null},controls:{count:0,oldestAt:null}}),
-    listOldPendingInboundGroups:cutoff=>pending && oldestAt<=cutoff?[{sessionGroup:'telegram:waiting',oldestAt}]:[],
+    listOldPendingInboundGroups:cutoff=>fixture.pending && oldestAt<=cutoff?[{sessionGroup:'telegram:waiting',oldestAt}]:[],
     resolveSessionLaunchConfig:()=>({runtime:'claude',mode:'default'})};
   const scenes={observe:async()=>[],readIdentity:async()=>({present:false}),
     observeGroup:async()=>({present:false}),listRuns:async()=>[],readRun:async()=>null};
   service=await startSupervisor({env:{...process.env,HOME:root,ZYLOS_DIR:root,PM2_HOME:path.join(root,'.pm2')},
-    db,scenes,now:()=>now,readMode:()=>({mode:'multi',keyPresent:true}),
-    readConfig:()=>({session_mode:'multi',runtime:'claude',session_pool_size:2,alert_target:'telegram:owner',ops_alerts_to_target:opsToTarget,statusNotices:{timeZone:'Asia/Singapore'}}),
-    readMemoryInputs:async()=>({source:'host',limitBytes:8*1024**3,usedBytes}),
+    db,scenes,now:()=>fixture.now,readMode:()=>({mode:'multi',keyPresent:true}),
+    readConfig:()=>({session_mode:'multi',runtime:'claude',session_pool_size:2,alert_target:'telegram:owner',ops_alerts_to_target:fixture.opsToTarget,statusNotices:{timeZone:'Asia/Singapore'}}),
+    readMemoryInputs:async()=>({source:'host',limitBytes:8*1024**3,usedBytes:fixture.usedBytes}),
     legacyStatus:{tick(){},close(){}},machineTasks:{tick(){},stop(){}},
     sendAlert:async(target,message)=>{messages.push({target,message});return true;},
     log:()=>{},loopOptions:{schedule:()=>1,cancel(){}}});
+  return Object.assign(fixture, { service });
+}
+
+test('fresh non-Origin auth backlog alerts immediately, once per outage, and after recovery', {timeout:5000}, async t=>{
+  const fixture = await startAlertFixture(t);
+  const { service, messages } = fixture;
   const store=service.supervisor.health.store('claude'),health=store.read();
   health.health='auth_failed';health.reason='authentication_failed';store.write(health);
   await service.supervisor.loop.tick();
   assert.equal(messages.length,0);
-  pending=true;
+  fixture.pending = true;
   await service.supervisor.loop.tick();
   assert.equal(messages.length,1);
-  assert.deepEqual(messages[0].target, destinations.target);
+  assert.deepEqual(messages[0].target, target);
   assert.equal(messages[0].message, [
     '[Zylos] Claude 登录失效，最早一条待处理消息从 2026-11-21 10:00 Asia/Singapore 起排队。请重新登录 Claude，恢复后会继续投递。',
     '[Zylos] Claude sign-in has failed. The oldest message has been queued since 2026-11-21 10:00 Asia/Singapore. Sign in to Claude again to resume delivery.',
@@ -56,26 +61,29 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
   store.write({...store.read(),health:'auth_failed'});
   await service.supervisor.loop.tick();
   assert.deepEqual(messages,[messages[0],messages[0]]);
+});
 
+test('supervisor routes alerts by audience and reloads the operational alert switch', { timeout: 5000 }, async t => {
+  const fixture = await startAlertFixture(t);
+  const { service, messages } = fixture;
+  await service.supervisor.loop.tick();
   const { startupAlert } = service.supervisor.loop.deps;
   await startupAlert({ event: 'repeated_unexpected_run_end', sessionGroup: 'telegram:waiting', count: 3 });
   for (const status of ['no_slot', 'retained', 'deleted', 'unexpected']) {
     await startupAlert({ event: 'run_ending_reconciliation_failed', status });
   }
   await startupAlert({ event: 'startup_configuration_unreadable' });
-  usedBytes = 8 * 1024 ** 3;
+  fixture.usedBytes = 8 * 1024 ** 3;
   for (let round = 0; round < 2; round++) {
-    now += 10000;
+    fixture.now += 10000;
     await service.supervisor.loop.tick();
   }
-  opsToTarget = true;
+  fixture.opsToTarget = true;
   await service.supervisor.loop.tick();
   await startupAlert({ event: 'restart_requests_unreadable' });
   await service.stop();
-  const { target, origin } = destinations;
   assert.deepEqual(messages.map(({ target: destination }) => destination), [
-    target, target, target, origin, target, target, origin, target, origin, target,
+    target, origin, target, target, origin, target, origin, target,
   ]);
-
 });
 
