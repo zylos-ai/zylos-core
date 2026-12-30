@@ -571,18 +571,26 @@ test('switch previews and pauses legacy schedules, keeping already paused tasks 
     insert.run('one', 'absolute', 'node ' + f.live + '/main.js', 'pending');
     insert.run('two', 'tilde', 'node ~/zylos/.claude/skills/demo/main.js', 'pending');
     insert.run('three', 'variable', 'node "$ZYLOS_DIR/components/demo/data"', 'paused');
+    insert.run('five', 'braced', 'node "${ZYLOS_DIR}/.claude/skills/demo/main.js"', 'pending');
+    insert.run('six', 'data', 'node ~/zylos/components/demo/data', 'pending');
     insert.run('four', 'other', 'node ~/zylos/.claude/skills/demolition/main.js', 'pending');
   }, { create: true });
   const plan = f.preview();
-  assert.deepEqual(plan.legacySchedules.map(task => task.id), ['one', 'three', 'two']);
+  assert.deepEqual(plan.legacySchedules.map(task => task.id), ['five', 'one', 'six', 'three', 'two']);
+  const log = t.mock.method(console, 'log', () => {});
+  await sandboxCommand(['enable', name], { root: f.root, previewSwitch: f.options.preview });
+  const reply = JSON.parse(log.mock.calls.at(-1).arguments[0]).reply;
+  log.mock.restore();
+  assert.match(reply, /Scheduled task to pause: absolute \(one\)/);
+  assert.match(reply, /Scheduled task left unchanged: variable \(three\)/);
   const result = await f.execute(plan.approvalDigest, []);
-  assert.deepEqual(result.pausedTasks, ['one', 'two']);
+  assert.deepEqual(result.pausedTasks, ['five', 'one', 'six', 'two']);
   withScheduleDatabase(f.root, db => {
     const rows = db.prepare('SELECT id,status,updated_at FROM tasks ORDER BY id').all();
     assert.deepEqual(rows.map(({ id, status }) => [id, status]), [
-      ['four', 'pending'], ['one', 'paused'], ['three', 'paused'], ['two', 'paused'],
+      ['five', 'paused'], ['four', 'pending'], ['one', 'paused'], ['six', 'paused'], ['three', 'paused'], ['two', 'paused'],
     ]);
-    assert.equal(rows[2].updated_at, 1);
+    assert.equal(rows.find(row => row.id === 'three').updated_at, 1);
   });
 });
 
@@ -608,9 +616,9 @@ test('switch rechecks the scheduler set and in-flight tasks immediately before p
   }
 });
 
-test('failed switch restores tasks before transaction publication and preserves pauses after failed rollback', async t => {
+test('failed switch restores tasks before publication or after a confirmed rollback', async t => {
   const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
-  for (const published of [false, true]) {
+  for (const [published, rollback] of [[false, 'none'], [true, 'failed'], [true, 'succeeded']]) {
     const f = fixture(t);
     f.options.install = async () => {};
     withScheduleDatabase(f.root, db => db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,next_run_at,created_at,updated_at)
@@ -622,16 +630,17 @@ test('failed switch restores tasks before transaction publication and preserves 
       assert.equal(status(), 'paused');
       if (published) {
         recovery.published = true;
-        recovery.rollback = 'failed';
+        recovery.rollback = rollback;
       }
       throw new Error('switch interrupted');
     };
     await assert.rejects(f.execute(f.preview().approvalDigest, []), error => {
       assert.equal(error.message, 'switch interrupted');
-      assert.deepEqual(error.pausedTasks, published ? ['legacy'] : undefined);
+      assert.deepEqual(error.pausedTasks, rollback === 'failed' ? ['legacy'] : undefined);
       return true;
     });
-    assert.equal(status(), published ? 'paused' : 'pending');
+    assert.equal(status(), rollback === 'failed' ? 'paused' : 'pending');
+    if (rollback === 'succeeded') assert.equal(Object.hasOwn(readRecord(f.root, name), 'remainingPausedTasks'), false);
   }
 });
 

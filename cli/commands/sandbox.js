@@ -137,7 +137,12 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
           reply: [
             'Installation mode: Sandbox',
             ...formatComponentSchedules(schedules),
-            ...legacySchedules.map(task => 'Scheduled task to pause: ' + task.name + ' (' + task.id + ')'),
+            ...legacySchedules.map(task => {
+              const label = task.status === 'pending' ? 'Scheduled task to pause'
+                : task.status === 'running' ? 'Running task blocks the switch'
+                  : 'Scheduled task left unchanged';
+              return label + ': ' + task.name + ' (' + task.id + ')';
+            }),
             items.length ? 'Requested permissions:\n' + formatPermissionItems(items, decline) : 'No additional permissions requested.',
             'The component will use its own HOME in the sandbox. You may need to sign in again.',
             'Pass --approve with the preview digest and the same --decline options to confirm.',

@@ -301,21 +301,30 @@ test('Host exec refuses an active sandbox switch and allows a finished switch or
   assert.equal(run(f, args).stdout, 'started\n');
 });
 
-test('structured sandbox execution distinguishes rejection from a disconnected command', { timeout: 8000 }, async t => {
+test('structured sandbox execution reports job exits, refusals, disconnects and upgrade blocks', { timeout: 8000 }, async t => {
   const f = fixture(t, { sandbox: true });
   declareBin(f, 'run.sh');
   fs.writeFileSync(path.join(f.skillDir, 'run.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  let disconnect = false;
+  let response = 'refused';
   await executionSocket(t, f, async socket => {
     await readFrames(socket).next();
-    if (!disconnect) {
+    if (response === 'refused') {
       await writeFrame(socket, frame.rejected, { message: 'Service refused the command' });
     } else {
       await writeFrame(socket, frame.started);
-      socket.end();
+      if (response === 'job') await writeFrame(socket, frame.exit, { code: 69, signal: null });
+      else socket.end();
     }
   });
-  for (const expected of ['refused', 'unknown']) {
+  for (const [expected, exitCode] of [
+    ['refused', 69], ['unknown', 137], ['job', 69], ['upgrade', UPGRADE_BLOCKED_EXIT],
+  ]) {
+    response = expected;
+    if (expected === 'upgrade') {
+      const transaction = upgradeTransactionPath(f.root, 'sample');
+      fs.mkdirSync(path.dirname(transaction), { mode: 0o700 });
+      fs.writeFileSync(transaction, '{}', { mode: 0o600 });
+    }
     const child = spawn(process.execPath, [cli, 'component', 'exec', '--declared', '--schedule-result',
       'sample', '--', 'demo-cli'], {
       env: f.env, stdio: ['ignore', 'ignore', 'ignore', 'pipe'], timeout: 3500, killSignal: 'SIGKILL',
@@ -331,8 +340,7 @@ test('structured sandbox execution distinguishes rejection from a disconnected c
     });
     const [code, signal] = await closed;
     assert.equal(signal, null);
-    assert.equal(code, expected === 'refused' ? 69 : 137);
+    assert.equal(code, exitCode);
     assert.equal(result, JSON.stringify({ source: expected }) + '\n');
-    disconnect = true;
   }
 });

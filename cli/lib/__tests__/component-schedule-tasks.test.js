@@ -70,19 +70,31 @@ test('only a verified generated entry is exempt from pause and it is included in
   fs.writeFileSync(path.join(directory, 'SKILL.md'), '---\nname: demo\nbin:\n  rollup: run.sh\n---\n');
   fs.writeFileSync(path.join(directory, 'run.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   withScheduleDatabase(root, db => {
-    db.exec(`INSERT INTO tasks (id,name,prompt,type,command,status,next_run_at,created_at,updated_at)
-      VALUES('legacy','rollup','','interval','rollup','running',1,1,1)`);
+    const commands = ['rollup', '~/zylos/bin/rollup', path.join(root, 'bin/rollup'),
+      '${ZYLOS_DIR}/bin/rollup'];
+    const insert = db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,status,next_run_at,created_at,updated_at)
+      VALUES(?,'rollup','','interval',?,'running',1,1,1)`);
+    const ids = commands.map((command, index) => {
+      const id = 'legacy-' + index;
+      insert.run(id, command);
+      return id;
+    });
     const inspect = () => switchScheduleMatches(root, 'demo', directory, registry, registry.demo.commandBins)(db);
-    assert.equal(inspect().affected.length, 1);
+    const checkUnverified = () => {
+      const { affected, running } = inspect();
+      assert.deepEqual(affected.map(task => task.id), ids);
+      assert.deepEqual(running, ids);
+    };
+    checkUnverified();
     rebuildCommandEntries(root);
-    assert.deepEqual(inspect(), { affected: [], running: ['legacy'] });
+    assert.deepEqual(inspect(), { affected: [], running: ids });
     const file = path.join(root, 'bin/rollup');
     fs.unlinkSync(file);
     fs.symlinkSync(path.join(directory, 'run.sh'), file);
-    assert.equal(inspect().affected.length, 1);
+    checkUnverified();
     fs.unlinkSync(file);
     fs.writeFileSync(file, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    assert.equal(inspect().affected.length, 1);
+    checkUnverified();
   }, { create: true });
 });
 
