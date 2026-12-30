@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When a sandbox component's service does not start after an upgrade, the sandbox gateway now stops retrying once the restart has kept failing for 10 minutes and notifies the owner, and Core and component upgrades are no longer blocked. Until then, `zylos upgrade --self` names the blocking component and what it is waiting for. See the component sandbox design (`docs/component-sandbox.md`, section 3.4). [#2426](https://github.com/zylos-ai/zylos-core/issues/2426)
 - Repeated startup failures with the same error no longer flood the owner with sandbox alerts. A successful sandbox startup resets the alert cooldown. [#2439](https://github.com/zylos-ai/zylos-core/issues/2439)
 - Host component upgrades now reject a new version whose `SKILL.md` declares `bin` as something other than a mapping. The installed files stay at the current version.
 - Changing the default runtime or default model now also restarts sessions that were still starting at the time, once they are ready, so they pick up the change. `zylos runtime <name>` waits for them by default.
