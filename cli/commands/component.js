@@ -682,6 +682,15 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
           return;
         }
 
+        if (!sandbox) {
+          try {
+            hostRegistrationCommands(tempDir);
+          } catch (error) {
+            cleanupTemp(tempDir);
+            return failCheck({ error: error.syscall ? error.code : 'INVALID_SKILL_MD', message: error.message });
+          }
+        }
+
         // When using --branch, read version from the downloaded package.json
         if (branch && result.source?.type === 'git') {
           result.latest = readComponentVersion(tempDir);
@@ -914,6 +923,16 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       }, jsonOutput);
     }
 
+    try {
+      hostRegistrationCommands(tempDir);
+    } catch (error) {
+      return reportComponentFailure('upgrade', component, {
+        error: error.syscall ? error.code : 'INVALID_SKILL_MD',
+        message: error.message,
+        ...(automaticHost ? { latest: check.latest } : {}),
+      }, jsonOutput);
+    }
+
     let permissions;
     if (automaticHost || approval || declines.length || !skipConfirm) {
       try {
@@ -1063,9 +1082,11 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
         // An earlier file delivery no longer describes the installed bytes.
         delete components[component].deliveredVia;
 
-        components[component].commandBins = hostRegistrationCommands(skillDir) ?? {};
+        components[component].commandBins = result.commandBins;
         updateComponentRegistry({ set: { [component]: components[component] } });
       }
+
+      delete result.commandBins;
 
       // Clean old backups (keep only the latest)
       cleanOldBackups(skillDir);
