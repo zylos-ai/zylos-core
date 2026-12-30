@@ -208,6 +208,7 @@ Core self-upgrade forwards the target script’s structured JSON directly and do
 | Install approval by card or explicit text confirmation | `zylos add <name> [--sandbox] --json --approve <approvalDigest> [--decline <id> …]`. If the user unchecks any items, first preview again with the same mode and `--decline` arguments and use the new digest. |
 | upgrade zylos | `zylos upgrade --self --check --json` **(CHECK ONLY)** |
 | upgrade zylos confirm | `zylos upgrade --self --yes --json` |
+| upgrade zylos --branch \<b\> confirm | `zylos upgrade --self --branch <b> --yes --json` |
 | upgrade zylos beta | `zylos upgrade --self --check --beta --json` **(CHECK ONLY)** |
 | upgrade zylos beta confirm | `zylos upgrade --self --yes --beta --json` |
 | uninstall \<name\> | `zylos uninstall <name> --check --json` **(CHECK ONLY)** |
