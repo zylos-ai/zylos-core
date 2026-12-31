@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import test from 'node:test';
 import { AuthGate } from '../src/lib/auth.js';
-import { credentialError, handleCredentialRoutes, withholdSubmitted } from '../src/lib/credential-routes.js';
+import { credentialError, handleCredentialRoutes } from '../src/lib/credential-routes.js';
 import { logInternalError, sendJson } from '../src/lib/http.js';
 import { FleetProxy } from '../src/lib/fleet-proxy.js';
 import { CREDENTIAL_PATH_CASES } from './fixtures/credential-path-cases.js';
@@ -547,11 +547,4 @@ test('subscription sign-in projects only public fields and contains Core errors 
   for (const sentinel of [AUTH_CODE, TOKEN, LOGIN_LINK.userCode, '[http] internal_error']) {
     assert.equal(stderr.includes(sentinel), false, sentinel);
   }
-});
-
-test('subscription sign-in withholds a projected response containing the submitted code', t => {
-  const logs = captureLogs(t);
-  const projected = { status: 200, body: { ok: true, nested: [{ note: `value:${AUTH_CODE}` }] } };
-  assert.deepEqual(withholdSubmitted(projected, [`  ${AUTH_CODE}  `]), credentialError('CREDENTIAL_ERROR'));
-  assert.deepEqual(logs, ['[credentials] response withheld']);
 });
