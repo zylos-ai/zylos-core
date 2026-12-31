@@ -36,7 +36,7 @@ The dispatcher remains the writer of `delivered` through `markDelivered()`.
 Control messages and inputs without reply endpoints are excluded. Sending never
 retargets the frozen original channel and endpoint. No delivery table is created.
 
-Old, malformed and pre-recovery failures do not create
+Old or malformed failures and hook failures from before a confirmed recovery do not create
 new first-failure intents. Billing errors require a verified full quota window
 or an explicit quota diagnostic before claiming exhausted quota; otherwise they
 get factual billing-error copy. Authentication, model, service and unknown

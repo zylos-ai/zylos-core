@@ -19,7 +19,7 @@ Subsequent inbound notices use the new message's own channel and endpoint, prese
 
 ## First Failure: Triggers and State
 
-All cases below require valid terminal failure evidence that passes source, session, process, and freshness checks, plus a target that can receive a reply. Old or duplicate events, and events no later than confirmed recovery, do not trigger new notices; after recovery, a valid failure in the next turn of the same process and session can re-enter failure state. Actual sending is also constrained by cooldown and send state.
+All cases below require valid terminal failure evidence that passes source, session, process, and freshness checks, plus a target that can receive a reply. Old or duplicate events, and hook events no later than confirmed recovery, do not trigger new notices; after recovery, a valid failure in the next turn of the same process and session can re-enter failure state. Actual sending is also constrained by cooldown and send state.
 
 | Failure evidence | Message selection | Effect on persistent state |
 | --- | --- | --- |
