@@ -5,6 +5,12 @@ export function displayGroupRow(row, side) {
     ...(!row.state && (side === 'offline' || row.id != null) ? { state: { kind: 'offline' } } : {}) };
 }
 
+/** Older Dashboards omit health; a current row's explicit null is authoritative. */
+export function groupHealth(row, instance, runtime = row?.runtime ?? row?.target?.runtime ?? row?.live?.runtime) {
+  if (row && Object.hasOwn(row, 'health')) return row.health;
+  return runtime ? instance?.runtimeHealth?.[runtime]?.health ?? null : null;
+}
+
 export const CHANNEL_RESTART_THRESHOLD = 3;
 
 export function groupAttention(instance, counts, rows, failedRows = [], failures = []) {

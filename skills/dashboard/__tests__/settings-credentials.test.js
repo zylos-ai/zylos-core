@@ -13,7 +13,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { mountCredentials } = await import('../public/js/wb/settings-credentials.js');
+const { healthText, mountCredentials } = await import('../public/js/wb/settings-credentials.js');
 
 const SAVED = 'SAVED-SENTINEL-9f2c';
 const SUBMIT = 'SUBMIT-SENTINEL-"\\</é-41ab';
@@ -108,7 +108,18 @@ test('adding: the types follow the engine and neither keys nor sign-in codes are
     const { request, writes } = requests((method, path, body) => body.name === 'Taken'
       ? { ok: false, data: { ok: false, error: { code: 'CREDENTIAL_NAME_TAKEN', message: 'x' } } }
       : { ok: true, data: { ok: true, credential: { id: 'newnewnewnew' } } });
-    const { root, document, dialog } = await mount({ request });
+    const now = Date.parse('2026-12-31T22:00:00Z');
+    const showLimit = until => healthText({ state: 'rate_limited', until }, (_key, { time }) => time, { locale: 'en-GB', now });
+    assert.equal(showLimit('2026-12-31T23:30:00Z'), '23:30');
+    assert.equal(showLimit('2027-01-01T00:30:00Z'), '01/01, 00:30');
+    const fiveHour = { usedPercent: 10 };
+    const quota = { fiveHour, pools: [{ label: 'First', fiveHour }, { label: 'Second', sevenDay: { usedPercent: 20 } }, { label: 'Empty' }] };
+    const row = credential({ quota });
+    const { root, document, dialog } = await mount({ request: async (...args) =>
+      args[0] === 'GET' && args[1] === BASE ? { ok: true, data: list([builtin, row]) } : request(...args) });
+    const quotaText = texts(root).find(text => text.startsWith('First:'));
+    assert.equal(quotaText, 'First: ' + t('wb.cred.quota.fiveHour', { value: '10%' }) +
+      '\nSecond: ' + t('wb.cred.quota.sevenDay', { value: '20%' }));
     byId(root, 'settings-credential-add').dispatch('click');
     const box = dialog();
     const inputs = allNodes(box).filter(node => node.tagName === 'INPUT');

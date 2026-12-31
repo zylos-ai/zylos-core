@@ -92,7 +92,7 @@ function projectWindow(window) {
 }
 
 /**
- * A credential's quota in the shape the quota PR's listCredentials gives (numbers and times only); every value is
+ * A credential's quota in the shape Core's listCredentials gives (numbers and times only); every value is
  * checked and any other field is dropped. A sample without a time is not a quota.
  */
 export function projectQuota(quota) {

@@ -168,6 +168,20 @@ test('Codex subscription commands keep the file store and ChatGPT endpoint', asy
   assert.equal(start.userCode, 'ABCD-EFGHI');
 });
 
+test('Codex creates a private shared sessions directory before linking credential storage', async t => {
+  const { ensureCredentialLinks } = await import('../codex/credentials.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-link-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, 'credential');
+  fs.mkdirSync(dir);
+  ensureCredentialLinks(dir, { HOME: home });
+  const shared = path.join(home, '.codex');
+  const sessions = path.join(shared, 'sessions');
+  assert.equal(fs.realpathSync(path.join(dir, 'sessions')), sessions);
+  assert.equal(fs.statSync(sessions).mode & 0o777, 0o700);
+  assert.equal(fs.existsSync(path.join(shared, 'config.toml')), false);
+});
+
 test('Codex cleans up failed link replacements and probes the saved address', async t => {
   const { credentials, ensureCredentialLinks } = await import('../codex/credentials.js');
   const home = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'codex-credential-address-'));

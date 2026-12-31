@@ -13,13 +13,24 @@ This also applies to credential flags used as part of a switch.
 
 - `AUTH_FAILED` (`authStatus=failure`): credentials were explicitly rejected or
   the runtime is not logged in (including a missing key in API-key mode).
-  Replace the credentials or log in again using the target's steps below.
+  If the error names a saved credential, have the user run the suggested
+  `zylos credential add … --replace …` command in their terminal (with
+  `--login` for a saved login), or replace the credential in Dashboard, then
+  retry the switch. Keep keys out of chat. The engine login steps below affect
+  only the built-in login, so a retry still checks the rejected saved
+  credential. Avoid `--save-apikey` and other built-in credential flags in
+  this case. They can make the switch succeed while sessions still use the
+  rejected default.
   Do not retry the same rejected credentials unchanged.
 - `AUTH_NOT_CONFIRMED` (`authStatus=uncertain`): authentication could not be
   confirmed. Check network/proxy connectivity and CLI/tool availability first,
   then retry `zylos runtime <target> --yes`. This is not evidence of a bad key. If
   network/proxy connectivity is confirmed healthy but the result remains
   `AUTH_NOT_CONFIRMED`, follow the corresponding runtime's credential steps below.
+  These steps apply only when the target's default credential is the built-in
+  login. Check the `Default` column of `zylos credential list` first. If the
+  default is a saved credential, have the user replace it as described under
+  `AUTH_FAILED`, then retry the switch.
 
 Credential storage depends on the runtime and authentication method. Claude
 and Codex API credentials can be saved in their runtime settings and

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { Writable } from 'node:stream';
 import { assertIsolatedTestHome } from '../../test-home-guard.js';
 import { checkAccount } from '../../credentials/account.js';
 import { launchEnvironment } from '../session-command.js';
@@ -14,6 +15,16 @@ import { removeOwnedTree } from '../../../../skills/comm-bridge/scripts/remove-o
 
 assertIsolatedTestHome();
 const stem = 'antigravity-oauth-token';
+
+test('Antigravity treats an HTTP 400 key response as unauthorized', async () => {
+  const result = await credentials.verify({ kind: 'api-key', secret: 'fixture' }, {
+    execFile(_command, _args, _options, done) {
+      done(null, '400');
+      return { stdin: new Writable({ write(_chunk, _encoding, next) { next(); } }) };
+    },
+  });
+  assert.deepEqual(result, { ok: false, reason: 'unauthorized' });
+});
 
 test('Antigravity uses subscription settings, copies only saved token files and marks onboarding complete', async t => {
   const root = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'agy-login-'));

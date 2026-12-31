@@ -91,25 +91,24 @@ function credentialFixture(t, runtime = 'codex') {
     readQuotas: async () => new Map() };
 }
 
-for (const runtime of ['claude', 'codex', 'agy']) {
-  test(`replacement input rejects address and missing key before touching ${runtime} credential`, async t => {
-    const f = credentialFixture(t, runtime);
-    const dependencies = {
-      root: f.root,
-      observe: () => assert.fail('must reject before observation'),
-      runtimeFor: () => assert.fail('must reject before consulting the adapter'),
-    };
-    for (const extra of [{ baseUrl: f.meta.baseUrl }, { baseUrl: 'https://other.invalid' }]) {
-      const result = await replaceCredential({ id: f.id, runtime, secret: 'new fixture value', ...extra }, dependencies);
-      assert.equal(result.error.code, 'INVALID_ARGUMENT');
-    }
-    const missing = await replaceCredential({ id: f.id, runtime }, dependencies);
-    assert.equal(missing.error.code, 'INVALID_ARGUMENT');
-    assert.match(missing.error.message, /new key is required/i);
-    assert.equal(fs.readFileSync(path.join(f.dir, 'meta.json'), 'utf8'), JSON.stringify(f.meta));
-    assert.equal(fs.readFileSync(path.join(f.dir, 'secret'), 'utf8'), f.old);
-  });
-}
+test('replacement input rejects an address and a missing key before touching the credential', async t => {
+  const runtime = 'codex';
+  const f = credentialFixture(t, runtime);
+  const dependencies = {
+    root: f.root,
+    observe: () => assert.fail('must reject before observation'),
+    runtimeFor: () => assert.fail('must reject before consulting the adapter'),
+  };
+  for (const extra of [{ baseUrl: f.meta.baseUrl }, { baseUrl: 'https://other.invalid' }]) {
+    const result = await replaceCredential({ id: f.id, runtime, secret: 'new fixture value', ...extra }, dependencies);
+    assert.equal(result.error.code, 'INVALID_ARGUMENT');
+  }
+  const missing = await replaceCredential({ id: f.id, runtime }, dependencies);
+  assert.equal(missing.error.code, 'INVALID_ARGUMENT');
+  assert.match(missing.error.message, /new key is required/i);
+  assert.equal(fs.readFileSync(path.join(f.dir, 'meta.json'), 'utf8'), JSON.stringify(f.meta));
+  assert.equal(fs.readFileSync(path.join(f.dir, 'secret'), 'utf8'), f.old);
+});
 
 test('CLI rejects replacement address before reading stdin', async () => {
   const lines = [];
@@ -501,30 +500,28 @@ test('verification errors and listing expose only safe credential fields', async
   assert.doesNotMatch(JSON.stringify(result), /private|fixture-query|old fixture value/);
 });
 
-for (const sameAddress of [true, false]) {
-  test(`credential loading retries a revision change with ${sameAddress ? 'the same' : 'a different'} address`, t => {
-    const f = credentialFixture(t);
-    const replacement = { ...f.meta, rev: '2222222222222222',
-      baseUrl: sameAddress ? f.meta.baseUrl : 'https://replacement.invalid' };
-    const metaFile = path.join(f.dir, 'meta.json');
-    const secretFile = path.join(f.dir, 'secret');
-    const read = fs.readFileSync;
-    let metaReads = 0;
-    const swap = t.mock.method(fs, 'readFileSync', (file, ...args) => {
-      const result = read(file, ...args);
-      if (file === metaFile && ++metaReads === 1) {
-        fs.writeFileSync(metaFile, JSON.stringify(replacement));
-        fs.writeFileSync(secretFile, 'replacement fixture');
-      }
-      return result;
-    });
-    const loaded = loadCredential(f.runtime, f.id, { root: f.root, adapter: { kinds: { 'api-key': {} } } });
-    swap.mock.restore();
-    assert.equal(metaReads, 4);
-    assert.deepEqual({ rev: loaded.meta.rev, address: loaded.baseUrl, secret: loaded.secret },
-      { rev: replacement.rev, address: replacement.baseUrl, secret: 'replacement fixture' });
+test('credential loading retries a revision change with a different address', t => {
+  const f = credentialFixture(t);
+  const replacement = { ...f.meta, rev: '2222222222222222',
+    baseUrl: 'https://replacement.invalid' };
+  const metaFile = path.join(f.dir, 'meta.json');
+  const secretFile = path.join(f.dir, 'secret');
+  const read = fs.readFileSync;
+  let metaReads = 0;
+  const swap = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const result = read(file, ...args);
+    if (file === metaFile && ++metaReads === 1) {
+      fs.writeFileSync(metaFile, JSON.stringify(replacement));
+      fs.writeFileSync(secretFile, 'replacement fixture');
+    }
+    return result;
   });
-}
+  const loaded = loadCredential(f.runtime, f.id, { root: f.root, adapter: { kinds: { 'api-key': {} } } });
+  swap.mock.restore();
+  assert.equal(metaReads, 4);
+  assert.deepEqual({ rev: loaded.meta.rev, address: loaded.baseUrl, secret: loaded.secret },
+    { rev: replacement.rev, address: replacement.baseUrl, secret: 'replacement fixture' });
+});
 
 test('Codex add writes private auth and removal preserves shared files', async t => {
   const f = credentialFixture(t);

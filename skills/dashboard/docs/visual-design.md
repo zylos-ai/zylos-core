@@ -494,7 +494,9 @@ last four characters after ••••; then state, quota (five-hour and seven-
 as percentages, or unknown), the number of session groups using it, and actions. The name
 cell takes the width the other cells leave, but never less than 10em: a long name ends in an ellipsis and
 the details wrap. State and use may wrap, each keeping 9em so they take at most two lines and a column never shrinks to one
-character per line; quota and actions stay on one line, and a table wider than the
+character per line. Quota shows each pool on a separate line when the engine reports pools. Desktop quota lines do not wrap.
+A rate-limit end time shows the date when it falls outside today in the instance time zone.
+Actions stay on one line, and a table wider than the
 card scrolls sideways with the fade hint. On phones each credential stacks: name and details, then state and use on
 one line, then quota on its own line, labelled because the header is hidden, then the actions. The local login has no Replace or Delete and a note says it is
 managed with zylos auth. The first load shows placeholder bars of the table's

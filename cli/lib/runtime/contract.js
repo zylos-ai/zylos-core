@@ -39,7 +39,6 @@ export const RUNTIME_CONTRACT = Object.freeze({
     store: 'optional',
     verify: 'required',
     launch: 'required',
-    background: 'optional',
     overrideWarnings: 'required',
     login: 'optional',
     accountIdentity: 'optional',

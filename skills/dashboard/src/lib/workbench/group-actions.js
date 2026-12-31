@@ -27,7 +27,7 @@ function validateStartBody(body) {
 }
 
 // A start that names a credential answers only with these codes and this wording; anything else is
-// GROUP_START_FAILED. The list follows Core's start replies and is checked again against Core's final contract.
+// GROUP_START_FAILED. The list follows Core's start replies.
 export const CREDENTIAL_START_ERRORS = Object.freeze({
   CREDENTIAL_NOT_FOUND: 'The selected credential no longer exists',
   CREDENTIAL_RUNTIME_MISMATCH: 'The selected credential belongs to a different engine',

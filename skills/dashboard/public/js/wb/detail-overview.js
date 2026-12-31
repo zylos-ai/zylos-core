@@ -9,6 +9,7 @@ import { displayTime, eventLabel, timeValue } from './event-labels.js';
 import { eventRows, newestFirst, plainActivityRows, recentRows } from './timeline-rows.js';
 import { formatDuration, stepText } from './conversation-activity.js';
 import { formatZoned, zonedDay } from './instance-zone.js';
+import { groupHealth } from './group-data.js';
 
 export function activeSubagents(events, runId) {
   const agents = new Map();
@@ -29,9 +30,9 @@ const HEALTH_LABELS = { rate_limited: 'chat.page.rateLimited', recovering: 'chat
 
 export function detailEvidence(row, snapshot = {}) {
   const wait = row.wait;
-  const runtime = wait?.runtime ?? row.target?.runtime;
-  // The health of the credential this session runs, starts or would start with, not the engine default's.
-  const health = runtime && typeof row.health === 'string' ? { health: row.health } : null;
+  const runtime = wait?.runtime ?? row.runtime ?? row.target?.runtime ?? row.live?.runtime;
+  const status = groupHealth(row, snapshot.instance, runtime);
+  const health = runtime && typeof status === 'string' ? { health: status } : null;
   const headline = health && ['rate_wait', 'auth_wait'].includes(wait?.kind)
     ? `${runtime} · ${health.health}`
     : wait?.reasonCode ?? wait?.reason ?? wait?.fenceReason ?? row.state?.reasonCode ?? row.state?.reason ?? row.reason ?? 'no_rule';
@@ -283,7 +284,8 @@ function nowCard(document, row, data, { level, t, snapshot, onRaw, showLastRecei
     if (row.duration != null && !['offline', 'unknown'].includes(kind)) title.append(element(document, 'span', shortDuration(row.duration), 'wb-dur'));
   }
   // Unless a credential wait already says so, the session shows a credential that would stop its next message.
-  const health = !['auth_wait', 'rate_wait'].includes(row.wait?.kind) && Object.hasOwn(HEALTH_LABELS, row.health) ? row.health : null;
+  const status = groupHealth(row, snapshot.instance, row.wait?.runtime ?? undefined);
+  const health = !['auth_wait', 'rate_wait'].includes(row.wait?.kind) && Object.hasOwn(HEALTH_LABELS, status) ? status : null;
   if (health) {
     card.append(element(document, 'p', t('wb.detail.credentialHealth', { state: t(HEALTH_LABELS[health]) }), 'wb-now-sub'));
     if (!['wb-now-work', 'wb-now-err', 'wb-now-unk'].some(name => card.classList.contains(name))) card.classList.add('wb-now-wait');

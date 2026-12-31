@@ -1,5 +1,5 @@
 import { countLabel } from '../count-label.js';
-import { formatZoned } from './instance-zone.js';
+import { formatZoned, zonedDay } from './instance-zone.js';
 import { element, icon, runtimeName } from './plain-text.js';
 import { runLogin } from './settings-credential-login.js';
 import { watchScrollHint } from './scroll-hint.js';
@@ -28,11 +28,13 @@ export function addressText(baseHost) {
 }
 
 /** A credential's state as shown in its row; a rate limit names the time it ends when that is known. */
-export function healthText(health, t = key => key) {
+export function healthText(health, t = key => key, { locale, now = Date.now() } = {}) {
   const state = ['ok', 'rate_limited', 'auth_failed'].includes(health?.state) ? health.state : 'unknown';
   const until = typeof health?.until === 'string' ? Date.parse(health.until) : NaN;
   if (state === 'rate_limited' && Number.isFinite(until)) {
-    const time = formatZoned(until, undefined, { hour: '2-digit', minute: '2-digit' });
+    const clock = { hour: '2-digit', minute: '2-digit' };
+    const fields = zonedDay(until) === zonedDay(now) ? clock : { month: 'numeric', day: 'numeric', ...clock };
+    const time = formatZoned(until, locale, fields);
     if (time) return t('wb.cred.health.rate_limitedUntil', { time });
   }
   return t('wb.cred.health.' + state);
@@ -70,6 +72,10 @@ export function confirmRestartText(affected, t = key => key) {
 const windowText = window => Number.isFinite(window?.usedPercent) ? Math.round(window.usedPercent) + '%' : null;
 /** A credential's quota as shown in its row: the five-hour and seven-day use, or unknown. */
 export function quotaText(quota, t = key => key) {
+  if (Array.isArray(quota?.pools)) {
+    const pools = quota.pools.filter(pool => windowText(pool.fiveHour) !== null || windowText(pool.sevenDay) !== null);
+    return pools.length ? pools.map(pool => pool.label + ': ' + quotaText(pool, t)).join('\n') : t('wb.unknown');
+  }
   const fiveHour = windowText(quota?.fiveHour), sevenDay = windowText(quota?.sevenDay);
   if (fiveHour === null && sevenDay === null) return t('wb.unknown');
   return [fiveHour === null ? null : t('wb.cred.quota.fiveHour', { value: fiveHour }),
@@ -191,7 +197,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
       facts.forEach((fact, index) => line.append(...(index ? [' · ', fact] : [fact])));
       name.append(line);
     }
-    const state = element(document, 'td', healthText(item.health, t), 'wb-cred-state');
+    const state = element(document, 'td', healthText(item.health, t, { locale: document.documentElement?.lang }), 'wb-cred-state');
     const quota = element(document, 'td', quotaText(item.quota, t), 'wb-cred-quota');
     quota.dataset.label = t('wb.cred.col.quota');
     const count = item.users?.count;
