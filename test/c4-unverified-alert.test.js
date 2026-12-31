@@ -185,6 +185,31 @@ for (const [name, candidate, audience] of replies) {
   });
 }
 
+for (const addressedReply of [true, false]) {
+  test(`Dashboard ${addressedReply ? 'message reply is ops' : 'conversation-only send leaves the user alert due'}`, async t => {
+    const x = await setup(t);
+    t.after(() => x.dispatcher.stop());
+    const row = x.f.store.insertConversation('in', 'dashboard', 'conversation_a', 'request');
+    assert.equal(row.endpoint_id, 'conversation_a');
+    await x.dispatcher.initialize();
+    let pastedAt;
+    await x.settle(row, fact => { pastedAt = fact.pastedAt; });
+    const endpoint = addressedReply ? `conversation_a|msg:${row.id}` : 'conversation_a';
+    x.reply({ channel: 'dashboard', endpoint, at: x.f.now() });
+    x.f.advance(WAIT_MS);
+    await x.timer.fireDue();
+
+    assert.deepEqual(x.lookups, [['dashboard', `conversation_a|msg:${row.id}`, Math.floor(pastedAt / 1000)]]);
+    const skipped = x.logs.filter(line => String(line).startsWith('Operational alert skipped'));
+    assert.equal(skipped.length, addressedReply ? 1 : 0);
+    assert.equal(x.sends.length, addressedReply ? 0 : 1);
+    if (!addressedReply) {
+      assert.deepEqual(x.sends[0].target, OWNER);
+      assert.match(x.sends[0].text, new RegExp(`#${row.id}\\b`));
+    }
+  });
+}
+
 for (const opsEnabled of [false, true]) {
   test(`an answered check preserves the user cooldown with ops ${opsEnabled ? 'enabled' : 'off'}`, async t => {
     const x = await setup(t, { opsEnabled });

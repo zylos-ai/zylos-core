@@ -1,4 +1,5 @@
 import { messageForFailureAlert } from './failure-receipt-template.js';
+import { replyEndpoint } from './dashboard-endpoint.js';
 
 const REPLY_WAIT_MS = 5 * 60 * 1000;
 
@@ -20,7 +21,7 @@ export function createFailureAlertSender({ db, notifyOwner, log, now = Date.now 
   function timedAudience(record, pastedAt) {
     if (!record.endpoint_id) return 'ops';
     try {
-      return db.hasDeliveredOutboundTo(record.channel, record.endpoint_id, Math.floor(pastedAt / 1000))
+      return db.hasDeliveredOutboundTo(record.channel, replyEndpoint(record), Math.floor(pastedAt / 1000))
         ? 'ops' : 'user';
     } catch (error) {
       log(error);
