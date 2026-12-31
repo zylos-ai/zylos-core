@@ -93,9 +93,7 @@ export function createHealthAlerts({ dataDir, readEnabled, sendAlert, sendToOrig
       }
       if (!episode.queueOnly && episode.queueAccepted !== undefined) return;
       const prompt = `${content}${diagnostics} Investigate the cause and fix it if you can. ` +
-        (episode.queueOnly ? 'Operational alerts are disabled. ' :
-          'Core handles the initial alert. Report only new findings with zylos alert --audience ops. ') +
-        'If a feature the owner is using is affected, use zylos alert --audience user and explain the impact in plain language.';
+        'If a feature the owner is using is affected, use zylos alert and explain the impact in plain language.';
       episode.queueAccepted = false;
       try {
         const result = await sendToOrigin(prompt, {

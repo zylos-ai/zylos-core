@@ -3,66 +3,76 @@ import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { alertCommand } from '../alert.js';
-import { notifyOwner, OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { notifyOwner, OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 
-test('zylos alert dispatch rejects missing, invalid and extra arguments and an empty message', () => {
+const invalidInputs = [
+  { args: [], input: ' \n' },
+  { args: ['--audience', 'ops'], input: 'one alert' },
+  { args: ['--audience', 'user'], input: 'one alert' },
+  { args: ['message'], input: 'one alert' },
+];
+
+test('zylos alert rejects arguments and empty input through the CLI', () => {
   const cli = fileURLToPath(new URL('../../zylos.js', import.meta.url));
-  for (const args of [[], ['--audience', 'external'], ['--audience', 'ops', 'channel:room'], ['--audience', 'ops']]) {
-    const result = spawnSync(process.execPath, [cli, 'alert', ...args], { input: ' \n', encoding: 'utf8' });
+  for (const { args, input } of invalidInputs) {
+    const result = spawnSync(process.execPath, [cli, 'alert', ...args], { input, encoding: 'utf8' });
     assert.equal(result.status, 64, result.stderr);
     assert.match(result.stderr, /Usage: zylos alert/);
+  }
+
+  for (const flag of ['--help', '-h']) {
+    const result = spawnSync(process.execPath, [cli, 'alert', flag], { input: '', encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Usage: zylos alert \(read message from stdin\)/);
   }
 });
 
 test('usage errors never invoke the sender', async () => {
-  for (const args of [[], ['--audience', 'external'], ['--audience', 'ops']]) {
+  for (const { args, input } of invalidInputs) {
+    let sends = 0;
     assert.equal(await alertCommand(args, {
-      notify: () => assert.fail('unexpected send'),
-      readInput: async () => '\n',
+      notify: () => { sends += 1; },
+      readInput: async () => input,
       error: () => {},
     }), 64);
+    assert.equal(sends, 0);
   }
 });
 
-test('alert exit status distinguishes a definite failure and unconfirmed delivery', async () => {
-  const errors = [];
-  const options = { readInput: async () => 'one alert', error: message => errors.push(message) };
-  const args = ['--audience', 'ops'];
-  assert.equal(await alertCommand(args, { ...options, notify: async () => false }), 1);
-  assert.match(errors.shift(), /Alert delivery failed|告警发送失败/);
-  assert.equal(await alertCommand(args, { ...options, notify: async () => {
-    throw Object.assign(new Error('timeout'), { code: OWNER_NOTICE_SEND_UNKNOWN });
-  } }), 2);
-  assert.match(errors.shift(), /Do not resend|请勿重发/);
-  assert.deepEqual(errors, []);
-});
-
-test('notifyOwner routing follows the full sequence for each requested audience', async () => {
+test('zylos alert uses user routing even when operational alerts are disabled', async () => {
   const origin = { channel: 'dashboard', endpoint: 'origin' };
   const target = { channel: 'fixture', endpoint: 'owner' };
-  for (const [audience, enabled, sent, expectedCode, expected] of [
-    ['ops', false, true, 3, []],
-    ['ops', true, true, 0, [target]],
-    ['user', false, true, 0, [target]],
-    ['user', false, 'fallback', 0, [target, origin]],
-    ['user', false, false, 1, [target, origin]],
-    ['user', false, 'unknown', 2, [target]],
+  for (const [outcome, expectedCode, expectedDestinations, expectedError] of [
+    ['sent', 0, [target]],
+    ['fallback', 0, [target, origin]],
+    ['failed', 1, [target, origin], /Alert delivery failed|告警发送失败/],
+    ['unknown', 2, [target], /Do not resend|请勿重发/],
   ]) {
-    const actual = [], messages = [], errors = [];
-    const status = await alertCommand(['--audience', audience], {
+    const deliveries = [];
+    const errors = [];
+    const status = await alertCommand([], {
       readInput: async () => '  test \n',
-      readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts: enabled }),
+      readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts: false }),
       error: message => errors.push(message),
-      notify: (message, options) => notifyOwner(message, { ...options, sendAlert: async (destination, message) => {
-        messages.push(message);
-        actual.push(destination);
-        if (sent === 'unknown') throw Object.assign(new Error('timeout'), { code: OWNER_NOTICE_SEND_UNKNOWN });
-        return sent === 'fallback' ? destination.channel === 'dashboard' : sent;
-      } }),
+      notify: (message, options) => notifyOwner(message, {
+        ...options,
+        log() {},
+        sendAlert: async (destination, content) => {
+          deliveries.push({ destination, content });
+          if (outcome === 'unknown') {
+            throw Object.assign(new Error('timeout'), { code: OWNER_NOTICE_SEND_UNKNOWN });
+          }
+          return outcome === 'sent' || outcome === 'fallback' && destination.channel === 'dashboard';
+        },
+      }),
     });
-    assert.equal(status, expectedCode, audience);
-    assert.deepEqual(actual, expected, audience);
-    assert.deepEqual(messages, expected.map(() => 'test'), audience);
-    if (expectedCode === 3) assert.deepEqual(errors, [OPS_NOTICE_OFF]);
+    assert.equal(status, expectedCode, outcome);
+    assert.deepEqual(deliveries, expectedDestinations.map(destination => ({ destination, content: 'test' })), outcome);
+    if (expectedError) {
+      assert.equal(errors.length, 1, outcome);
+      assert.match(errors[0], expectedError, outcome);
+    } else {
+      assert.deepEqual(errors, [], outcome);
+    }
   }
 });

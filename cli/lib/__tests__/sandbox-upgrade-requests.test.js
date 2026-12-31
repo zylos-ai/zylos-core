@@ -670,7 +670,7 @@ test('delivery failures are logged independently without exposing receiver error
   });
   assert.equal(logs.length, 2);
   assert.doesNotMatch(logs.join(), /private/);
-  assert.match(prompt, /The operational alert failed\. Use zylos alert --audience ops to report it\./);
+  assert.match(prompt, /The operational alert could not be delivered\. Do not resend it\./);
 });
 
 test('an upgrade failure with unconfirmed owner delivery suppresses a second notice', async () => {

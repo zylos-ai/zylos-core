@@ -168,13 +168,13 @@ test('the default upgrade success sender asks the agent to suppress a second not
   assert.deepEqual(calls().map(([target]) => target), [['test-channel', 'owner']]);
 });
 
-test('the default upgrade success sender asks the agent to report an operational alert after delivery fails', t => {
+test('the default upgrade success sender asks the agent not to resend after delivery fails', t => {
   const { root, runScript, calls } = fixture(t);
   fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner","ops_alerts":true}');
   const script = fileURLToPath(new URL('./fixtures/upgrade-owner-notice.mjs', import.meta.url));
   const result = runScript(script, '', { args: ['success'], SEND_MODE: 'fail-all' });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /The operational alert failed\. Use zylos alert --audience ops to report it\./);
+  assert.match(result.stdout, /The operational alert could not be delivered\. Do not resend it\./);
   assert.deepEqual(calls().map(([target]) => target), [['test-channel', 'owner'], ['dashboard', 'origin']]);
 
   fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner"}');

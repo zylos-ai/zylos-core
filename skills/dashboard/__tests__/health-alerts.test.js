@@ -107,7 +107,9 @@ test('disk alerts only above 90%', async t => {
   await f.system(30_000, diskPressure);
   assert.equal(f.messages.length, 1);
   assert.match(f.messages[0], /Disk usage: 91%/);
-  assert.match(f.messages[0], /Report only new findings with zylos alert --audience ops/);
+  assert.match(f.messages[0], /Investigate the cause and fix it if you can/);
+  assert.match(f.messages[0], /use zylos alert and explain the impact in plain language/);
+  assert.doesNotMatch(f.messages[0], /--audience|Core handles the initial alert/);
   assert.doesNotMatch(f.messages[0], /pm2/i);
 });
 
@@ -240,9 +242,9 @@ test('health alerts respect operational routing while investigation still queues
   assert.deepEqual(deliveries, []);
   assert.deepEqual(f.persisted(), ['disk']);
   assert.equal(f.messages.length, 1);
-  assert.match(f.messages[0], /Operational alerts are disabled/);
-  assert.doesNotMatch(f.messages[0], /--audience ops/);
-  assert.match(f.messages[0], /--audience user/);
+  assert.match(f.messages[0], /Investigate the cause and fix it if you can/);
+  assert.match(f.messages[0], /use zylos alert and explain the impact in plain language/);
+  assert.doesNotMatch(f.messages[0], /--audience|Operational alerts are disabled/);
 
   f.restart();
   await f.system(300_000, diskPressure);
@@ -258,6 +260,7 @@ test('health alerts respect operational routing while investigation still queues
   assert.match(deliveries[0].content, /Disk/);
   assert.deepEqual(f.persisted(), ['disk']);
   assert.deepEqual(f.attempts, [direct, queue, direct, queue]);
+  assert.equal(f.messages[1], f.messages[0]);
 });
 
 test('disabled operational delivery retries only a definite queue failure at five minutes', async t => {

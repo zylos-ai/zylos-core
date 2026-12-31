@@ -357,8 +357,6 @@ only the text changes. Neither counter nor cooldown is persisted.
 
 ## Sending an alert from the CLI
 
-Use `zylos alert --audience user|ops` and provide the message on stdin.
-The command exits with status 0 after delivery, 1 after a definite delivery
-failure, 2 if delivery is unconfirmed, or 64 for invalid input. When
-operational alerts are disabled, `--audience ops` sends nothing, prints
-`OPS_NOTICE_OFF` to stderr, and exits with status 3.
+Use `zylos alert` to send a user alert to the owner. Provide the message on
+stdin. The command exits with status 0 after delivery, 1 after a definite
+delivery failure, 2 if delivery is unconfirmed, or 64 for invalid input.

@@ -639,7 +639,7 @@ test('host upgrade success is retained if the owner notice fails', async t => {
   const { result, notices } = await runWorker(root, { upgrade, failSuccessNotice: true });
   assert.deepEqual(result, upgrade);
   assert.deepEqual(notices.map(([target]) => target), ['success owner', 'log', 'success agent']);
-  assert.match(notices[2][1].at(-1), /Use zylos alert --audience ops to report it/);
+  assert.match(notices[2][1].at(-1), /The operational alert could not be delivered\. Do not resend it\./);
 });
 
 test('Host worker reports command entry errors on a committed upgrade', async t => {
@@ -725,7 +725,7 @@ test('Host worker tells the agent what to report when a hook cannot start and ow
   };
   const upgrade = { success: true, from: '1.0.0', to: '1.1.0', steps: [hook] };
   for (const [options, delivery] of [
-    [{ failSuccessNotice: true }, /Use zylos alert --audience ops to report it/],
+    [{ failSuccessNotice: true }, /The operational alert could not be delivered\. Do not resend it\./],
     [{ unknownSuccessNotice: true }, /Operational alert delivery is unconfirmed\. Do not resend it\./],
   ]) {
     const { notices } = await runWorker(root, { upgrade, ...options });
@@ -746,5 +746,5 @@ test('Host worker keeps the exact success text when no post-upgrade hook is decl
   const { notices } = await runWorker(root, { upgrade });
   assert.deepEqual(notices.map(([target]) => target), ['success owner', 'success agent']);
   assert.equal(notices[0][1], 'Component example was automatically upgraded from 1.0.0 → 1.1.0.');
-  assert.equal(notices[1][1].at(-1), notices[0][1] + ' Core sent the operational alert. Do not resend it. If you find that a feature the owner is using is affected, use zylos alert --audience user and explain the impact in plain language.');
+  assert.equal(notices[1][1].at(-1), notices[0][1] + ' Core sent the operational alert. Do not resend it. If you find that a feature the owner is using is affected, use zylos alert and explain the impact in plain language.');
 });

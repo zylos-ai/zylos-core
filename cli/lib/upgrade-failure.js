@@ -85,9 +85,9 @@ export function upgradeAlertInstruction(delivery) {
     [OPS_NOTICE_OFF]: OPERATIONAL_NOTICE_OFF_TEXT,
     sent: 'Core sent the operational alert. Do not resend it.',
     unknown: 'Operational alert delivery is unconfirmed. Do not resend it.',
-    failed: 'The operational alert failed. Use zylos alert --audience ops to report it.',
+    failed: 'The operational alert could not be delivered. Do not resend it.',
   }[delivery];
-  return status + ' If you find that a feature the owner is using is affected, use zylos alert --audience user and explain the impact in plain language.';
+  return status + ' If you find that a feature the owner is using is affected, use zylos alert and explain the impact in plain language.';
 }
 
 export { field as formatUpgradeField };
