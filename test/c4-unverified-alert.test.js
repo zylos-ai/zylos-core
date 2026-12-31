@@ -12,8 +12,10 @@ import { createFailureAlertSender } from '../skills/comm-bridge/scripts/failure-
 // Real Router, C4 store and owner notifier, from terminal settlement through
 // reply lookup, audience routing and shutdown. Run for changes to those paths.
 // Unrelated UI work can skip this file. Run through the isolated Node test
-// runner with private HOME, ZYLOS_DIR, PM2_HOME and short TMPDIR. The fixture
-// owns its SQLite store and substitutes terminal I/O, timers and channel sends.
+// runner as a dedicated test OS user with private HOME, ZYLOS_DIR, PM2_HOME,
+// short TMPDIR and TZ=Asia/Singapore. Keep the run disconnected from live
+// resources. The fixture owns its SQLite store and substitutes terminal I/O,
+// timers and channel sends.
 const WAIT_MS = 300_000;
 const CHANNEL = 'telegram';
 const ENDPOINT = 'room|msg:31';

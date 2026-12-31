@@ -48,7 +48,7 @@ test('multi terminal delivery recovery respects open admission', { timeout: 8000
   fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
   fs.writeFileSync(CONFIG_FILE, JSON.stringify({ runtime: 'codex', session_mode: 'multi' }));
   let clock = Date.now(), stops = 0, pastes = 0;
-  const ownerAlerts = [];
+  const ownerAlerts = [], dispatcherLogs = [];
   const alertTimers = new Set();
   let resolveAlert;
   const realSetTimeout = globalThis.setTimeout;
@@ -106,7 +106,8 @@ test('multi terminal delivery recovery respects open admission', { timeout: 8000
     PM2_HOME: process.env.PM2_HOME, TMPDIR: process.env.TMPDIR, socketPath, database: path.join(root, 'comm-bridge', 'c4.db'), tmux: 'unused' }));
   server.listen(socketPath); await once(server, 'listening');
   const target = { ...live, runtimeSessionId: live.sessionId, sessionId: '$1', serverGeneration: '1:1', paneId: '%1' };
-  dispatcher = createDispatcher({ env: process.env, db: database, now: () => clock, log() {},
+  dispatcher = createDispatcher({ env: process.env, db: database, now: () => clock,
+    log: entry => dispatcherLogs.push(entry),
     sendAlert: async (target, message) => {
       ownerAlerts.push({ target, message });
       resolveAlert();
@@ -152,4 +153,6 @@ test('multi terminal delivery recovery respects open admission', { timeout: 8000
   assert.equal(ownerAlerts.length, 1, 'the owner alert follows the reply check');
   assert.deepEqual(ownerAlerts[0].target, { channel: 'dashboard', endpoint: 'origin' });
   assert.match(ownerAlerts[0].message, new RegExp(`#${row.id}\\b`));
+  const dispatcherError = dispatcherLogs.find(entry => entry instanceof Error);
+  assert.equal(dispatcherError, undefined, 'the production reply lookup and alert must complete without errors');
 });
