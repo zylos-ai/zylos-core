@@ -353,6 +353,8 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
       save.disabled = submitting || !complete();
       cancel.disabled = submitting;
       for (const control of [name, kind, baseUrl, secret]) control.disabled = submitting;
+      // A hidden address keeps its value but leaves form validation, which could block the submit without showing why.
+      if (addressField?.hidden) baseUrl.disabled = true;
     };
     for (const control of [name, kind, baseUrl, secret]) {
       control.addEventListener('input', () => { error.hidden = true; sync(); });
