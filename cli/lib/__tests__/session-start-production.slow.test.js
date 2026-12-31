@@ -13,7 +13,7 @@ import { coreSessionStartHooks } from '../runtime/codex/hooks.js';
 import { buildChain, withinBudget } from '../../../skills/activity-monitor/scripts/shard-registry.js';
 import { shardSpillPath } from '../../../skills/activity-monitor/scripts/session-start-orchestrator.js';
 import { DEFAULT_T_LINK_MS, flagPath, flagRoot, sessionFlagDir, sweepStaleFlags } from '../../../skills/activity-monitor/scripts/shard-sequencer.js';
-import { contentShardBackstopMs, contentShardDeadlinesMs, readyWindowMs } from '../../../skills/activity-monitor/scripts/startup-clock.js';
+import { contentShardBackstopMs, contentShardDeadlinesMs, readyWindowMs, STARTUP_FIXED_BOUNDARIES } from '../../../skills/activity-monitor/scripts/startup-clock.js';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const preload = new URL('./fixtures/session-start-hook-preload.mjs', import.meta.url).href;
@@ -414,8 +414,16 @@ describe('SessionStart output ordering', () => {
     assertContentOrder(chain, closeOrder, { missing: 'references' });
   });
 
-  it('releases at G and logs a predecessor that never registers', { timeout: 27_000 }, async t => {
-    const { chain, root, run } = fixture(t, claudeHooks, { declarationsCount: 4 });
+  const unregisteredPredecessorChainLength = 10;
+  const unregisteredPredecessorTailGateMs = contentShardDeadlinesMs(
+    unregisteredPredecessorChainLength, unregisteredPredecessorChainLength - 1,
+    { fixedBoundaries: STARTUP_FIXED_BOUNDARIES },
+  ).gateMs;
+  it('releases at G and logs a predecessor that never registers', { timeout: unregisteredPredecessorTailGateMs + 5000 }, async t => {
+    const { chain, root, run } = fixture(t, claudeHooks, {
+      declarationsCount: unregisteredPredecessorChainLength - 6,
+    });
+    assert.equal(chain.length, unregisteredPredecessorChainLength);
     const { results, closeOrder } = await run({ source: 'compact', skipped: ['identity'] });
     const gate = contentShardDeadlinesMs(chain.length, 1, { fixedBoundaries: 1 }).gateMs;
     assert.ok(results.references.elapsedMs >= gate - 25);
