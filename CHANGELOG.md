@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Component commands start faster.
-- Core waits five minutes after an unconfirmed delivery before checking for a reply. By default, it alerts the owner when an attributable reply is missing and the message has a reply address. Turn on `ops_alerts_to_target` to also see alerts for messages with a reply or without a reply address, subject to the alert cooldown. If the paste time is unavailable, the alert is evaluated immediately. [#2526](https://github.com/zylos-ai/zylos-core/issues/2526)
+- When Core cannot confirm that a message reached a session, it normally waits five minutes, then alerts the owner only if the message has a reply address and got no reply. Set `ops_alerts` to `true` to be alerted in the other cases too. [#2526](https://github.com/zylos-ai/zylos-core/issues/2526)
 
 - The agent investigates system health issues and tells you when they affect a feature you use. Component upgrade reminders are shown when the verified owner next sends a message.
 

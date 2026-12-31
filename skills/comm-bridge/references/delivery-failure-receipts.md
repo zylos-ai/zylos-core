@@ -20,7 +20,7 @@ Core finds no attributable reply or cannot complete the lookup. A missing
 paste time is handled immediately as a user alert, even without a reply
 address. Other terminal delivery failure reasons are also handled immediately.
 
-Run `zylos config set ops_alerts_to_target true` to receive operational alerts
+Run `zylos config set ops_alerts true` to receive operational alerts
 at your configured alert destination. This includes unconfirmed deliveries
 that have an attributable reply or lack a reply address. Each audience has a
 separate ten-minute cooldown per session group and failure reason. A Router

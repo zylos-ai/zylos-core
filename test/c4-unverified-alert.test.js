@@ -9,6 +9,11 @@ import { buildReceiveArgs } from '../skills/scheduler/scripts/runtime.js';
 import { deferred, flush, routerFixture } from '../skills/comm-bridge/scripts/__tests__/helpers/router-fixture.js';
 import { createFailureAlertSender } from '../skills/comm-bridge/scripts/failure-alert.js';
 
+// Real Router, C4 store and owner notifier, from terminal settlement through
+// reply lookup, audience routing and shutdown. Run for changes to those paths.
+// Unrelated UI work can skip this file. Run through the isolated Node test
+// runner with private HOME, ZYLOS_DIR, PM2_HOME and short TMPDIR. The fixture
+// owns its SQLite store and substitutes terminal I/O, timers and channel sends.
 const WAIT_MS = 300_000;
 const CHANNEL = 'telegram';
 const ENDPOINT = 'room|msg:31';
@@ -68,7 +73,7 @@ async function setup(t, { opsEnabled = false, lookupFails = false, beforeClose =
     diagnostics: { diagnostic: providers.diagnostic, maintain() {} },
     log: entry => logs.push(entry),
     readZylosConfigStrict: () => ({ state: 'ok', config: {
-      alert_target: 'telegram:owner', ...(opsEnabled ? { ops_alerts_to_target: true } : {}),
+      alert_target: 'telegram:owner', ...(opsEnabled ? { ops_alerts: true } : {}),
     } }),
     sendAlert: async (target, text) => { sends.push({ target, text }); return true; },
     readSessionState: async () => ({ identity: live, status: {
