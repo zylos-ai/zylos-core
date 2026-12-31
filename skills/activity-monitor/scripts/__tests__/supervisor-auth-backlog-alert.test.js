@@ -25,7 +25,7 @@ async function startAlertFixture(t) {
     listSessionRuns: () => [], listSlotOccupancy:()=>[],pruneSlots:()=>({deletedHeld:0,deletedOrphans:[]}),
     getLastCompletedModeTransition:()=>null,getControlById:()=>null,
     getOriginNeed:()=>({inbound:{count:0,oldestAt:null},controls:{count:0,oldestAt:null}}),
-    listOldPendingInboundGroups:cutoff=>fixture.pending && oldestAt<=cutoff?[{sessionGroup:'telegram:waiting',oldestAt}]:[],
+    listOldPendingInboundGroups:cutoff=>fixture.pending && oldestAt<=cutoff?[{sessionGroup:'telegram:waiting',oldestAt,count:1}]:[],
     resolveSessionLaunchConfig:()=>({runtime:'claude',mode:'default'})};
   const scenes={observe:async()=>[],readIdentity:async()=>({present:false}),
     observeGroup:async()=>({present:false}),listRuns:async()=>[],readRun:async()=>null};
@@ -51,8 +51,8 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
   assert.equal(messages.length,1);
   assert.deepEqual(messages[0].target, target);
   assert.equal(messages[0].message, [
-    '[Zylos] Claude 登录失效，最早一条待处理消息从 2026-11-21 10:00 Asia/Singapore 起排队。请重新登录 Claude，恢复后会继续投递。',
-    '[Zylos] Claude sign-in has failed. The oldest message has been queued since 2026-11-21 10:00 Asia/Singapore. Sign in to Claude again to resume delivery.',
+    '[Zylos] 登录已失效。最早一条待处理消息从 2026-11-21 10:00 Asia/Singapore 起排队。需要重新登录才能恢复。托管的智能体请联系平台。',
+    '[Zylos] Sign-in has expired or become invalid. The oldest waiting message has been queued since 2026-11-21 10:00 Asia/Singapore. Sign in again to resume delivery. If your agent is hosted, contact the platform.',
   ].join('\n'));
   await service.supervisor.loop.tick();
   assert.equal(messages.length,1);
@@ -73,7 +73,11 @@ test('supervisor routes alerts by audience and reloads the operational alert swi
   for (const status of ['no_slot', 'retained', 'deleted', 'unexpected']) {
     await startupAlert({ event: 'run_ending_reconciliation_failed', status });
   }
+  const beforeUnreadable = messages.length;
   await startupAlert({ event: 'startup_configuration_unreadable' });
+  const unreadable = messages[beforeUnreadable]?.message ?? '';
+  assert.match(unreadable, /无法读取设置/);
+  assert.match(unreadable, /could not read its settings/);
   fixture.usedBytes = 8 * 1024 ** 3;
   for (let round = 0; round < 2; round++) {
     fixture.now += 10000;
@@ -96,4 +100,14 @@ test('supervisor skips operational alerts when the configured switch is a string
   const outcome = await service.supervisor.loop.deps.startupAlert({ event: 'restart_requests_unreadable' });
   assert.equal(outcome, OPS_NOTICE_OFF);
   assert.deepEqual(messages, []);
+});
+
+test('overdue messages reach the configured owner with operational alerts disabled', async t => {
+  const fixture = await startAlertFixture(t);
+  fixture.pending = true;
+  fixture.now += 60 * 60_000;
+  await fixture.service.supervisor.loop.tick();
+  await fixture.service.supervisor.loop.tick();
+  assert.deepEqual(fixture.messages.map(({ target }) => target), [target]);
+  assert.match(fixture.messages[0].message, /1 message has been queued/);
 });

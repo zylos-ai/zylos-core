@@ -11,8 +11,10 @@ import { parse as parseDotenv } from 'dotenv';
 import { ZYLOS_DIR, readZylosConfigOrThrow } from '../config.js';
 import { readEnvFile } from '../env.js';
 import { parseSkillMd } from '../skill.js';
+import { loadComponents } from '../components.js';
 import { resolvePublicWebSelection } from '../caddy.js';
-import { notifyOwner, OPS_NOTICE_OFF } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { renderProgramNotice } from '../../../skills/comm-bridge/scripts/notice-language.js';
+import { notifyOwner, OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { hashComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
 import { assertTransactionAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS, withComponentAdmission } from './admission.js';
 import { stagingProfileHash } from './staging.js';
@@ -190,8 +192,35 @@ export function classifySandboxExit(name, { code, signal, stopped }) {
   return { exitCode, stderr: `Component ${name} exited with status ${code ?? signal}` };
 }
 
+async function notifyChannelStartupFailure(root, name, reason, { startAlerts, userAlert }) {
+  try {
+    const installed = loadComponents(path.join(root, '.zylos/components.json'));
+    if (!Object.hasOwn(installed, name)) return;
+    const directory = sandboxComponentCodeDirectory(root, name);
+    if (parseSkillMd(directory)?.frontmatter?.type !== 'communication') return;
+    // Best-effort cooldown. Concurrent failures can both send before either records.
+    if (await startAlerts.reported(name, null)) return;
+    const message = renderProgramNotice({
+      zh: `${name} 组件没能启动，通过它收发的消息暂时不可用。`,
+      en: `The ${name} component could not start. Sending and receiving messages through it is temporarily unavailable.`,
+    });
+    try {
+      if (await userAlert(message) !== true) return;
+    } catch (error) {
+      if (error?.code !== OWNER_NOTICE_SEND_UNKNOWN) throw error;
+    }
+    await startAlerts.record(name, null, reason);
+  } catch (error) {
+    console.error('Could not report channel startup failure:', error?.message ?? error);
+  }
+}
+
 export async function runComponentSandbox({ root, name, id, staging, stagingDomains = [], opId, hook, role = staging || hook ? 'helper' : 'service', command, args = [] }, {
   alert = message => process.env.ZYLOS_SYSTEM_SEND === '1' ? undefined : notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
+  userAlert = message => notifyOwner(message, {
+    readConfig: readZylosConfigOrThrow, log: console.error,
+    audience: 'user', reportUnknown: true,
+  }),
   probe = probeSandboxSupport, gateway = sandboxGatewayRequest, startupTimeout = 10000,
   startAlerts = defaultStartAlerts,
 } = {}) {
@@ -388,6 +417,9 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
         try { await startAlerts.record(name, message, reason); }
         catch (dbError) { console.error('Could not record sandbox start alert cooldown:', dbError?.message ?? dbError); }
       }
+    }
+    if (dedupe && !stop.signal.aborted) {
+      await notifyChannelStartupFailure(root, name, reason, { startAlerts, userAlert });
     }
     throw error;
   } finally {

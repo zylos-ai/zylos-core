@@ -118,6 +118,7 @@ export const RUNTIME_CONTRACT = Object.freeze({
     screen: 'optional',
     hookHealth: 'optional', // Normalized rate-limit hooks may supply quota_pool matching usage.healthQuota pool IDs.
     toolWatchdog: 'optional',
+    turnFailure: 'optional', // Source and allowed normalized errors for recorded turn failures.
     noticeRules: 'optional',
   }) }),
   usage: Object.freeze({ required: false, members: Object.freeze({

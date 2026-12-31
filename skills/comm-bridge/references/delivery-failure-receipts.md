@@ -7,6 +7,25 @@ An error before the message is pasted into the session leaves it queued for
 another delivery attempt, so do not treat it as a terminal failure. Only an
 error after paste starts, or an interrupted delivery, can become terminal.
 
+## Unconfirmed delivery alerts
+
+Core waits five minutes after the final unconfirmed delivery failure before
+checking for an attributable reply. A reply is an outbound message with the
+same channel and full reply address, recorded at or after the last paste at
+one-second precision. Failed sends and system notices do not qualify. A send
+still in progress may qualify if the channel has yet to report a failure.
+
+By default, Core alerts the owner if the message has a reply address and
+Core finds no attributable reply or cannot complete the lookup. A missing
+paste time is handled immediately as a user alert, even without a reply
+address. Other terminal delivery failure reasons are also handled immediately.
+
+Run `zylos config set ops_alerts true` to receive operational alerts
+at your configured alert destination. This includes unconfirmed deliveries
+that have an attributable reply or lack a reply address. Each audience has a
+separate ten-minute cooldown per session group and failure reason. A Router
+restart during the five-minute wait discards pending checks.
+
 ## Investigating an alert
 
 1. Resolve an unclear short owner reply using
