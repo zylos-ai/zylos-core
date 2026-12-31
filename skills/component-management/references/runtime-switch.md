@@ -27,6 +27,10 @@ This also applies to credential flags used as part of a switch.
   then retry `zylos runtime <target> --yes`. This is not evidence of a bad key. If
   network/proxy connectivity is confirmed healthy but the result remains
   `AUTH_NOT_CONFIRMED`, follow the corresponding runtime's credential steps below.
+  These steps apply only when the target's default credential is the built-in
+  login. Check the `Default` column of `zylos credential list` first. If the
+  default is a saved credential, have the user replace it as described under
+  `AUTH_FAILED`, then retry the switch.
 
 Credential storage depends on the runtime and authentication method. Claude
 and Codex API credentials can be saved in their runtime settings and
