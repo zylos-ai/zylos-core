@@ -14,7 +14,8 @@ import { collectDiagnostics } from '../../commands/doctor.js';
 import { HealthStore } from '../../../skills/activity-monitor/scripts/health-store.js';
 import { healthTarget } from '../runtime-credential.js';
 import { UNSUPPORTED } from '../runtime/contract.js';
-import { readOriginFacts, readOriginHealth, describeOrigin } from '../origin-presence.js';
+import { credentialDirectory } from '../credentials/store.js';
+import { readOriginFacts, readOriginHealth, describeOrigin, formatOriginDescription } from '../origin-presence.js';
 
 const base = { view: 'multi', origin: { presence: 'not_running' },
   originNeed: { inbound: 1, controls: 0, oldestAt: 600 }, runtimeHealth: {}, targetRuntime: 'codex', nowSec: 1000 };
@@ -36,6 +37,29 @@ for (const [name, input, state, failure] of [
   ['missing target ignores unrelated auth', { targetRuntime: null, runtimeHealth: { codex: { health: 'auth_failed' } } }, 'wake_overdue', true],
   ['unavailable health keeps time based wake decision', { runtimeHealth: { codex: { health: 'unavailable' } } }, 'wake_overdue', true],
 ]) test(name, () => assert.deepEqual(describeOrigin({ ...base, ...input }), { state, failure }));
+
+test('Origin authentication guidance gives a sign-in command for a saved login', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'origin-login-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = 'fixture00001';
+  const runtime = 'codex';
+  const dir = credentialDirectory(root, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
+    v: 1, id, runtime, name: 'Saved subscription', kind: 'login', rev: '0000000000000001', baseUrl: null,
+  }));
+  const health = new HealthStore({ zylosDir: root, target: healthTarget(runtime, id) });
+  health.write({ ...health.read(), health: 'auth_failed' });
+
+  const origin = { presence: 'running' };
+  const target = await readOriginHealth({ origin, launchConfig: { runtime, credential: id }, zylosDir: root });
+  const description = describeOrigin({
+    ...base, origin, targetRuntime: target.runtime, originCredential: target.credential, originHealth: target.record,
+  });
+  assert.ok(formatOriginDescription(description, target.runtime, base.originNeed)?.includes(
+    'zylos credential add codex --replace fixture00001 --login',
+  ));
+});
 
 // Covers the shared CLI/Dashboard reader against a temporary C4 database. Run
 // when its connection or queries change; skip for presentation-only changes.
