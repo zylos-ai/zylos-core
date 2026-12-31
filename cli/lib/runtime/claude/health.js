@@ -1,3 +1,4 @@
+import { UNSUPPORTED } from '../contract.js';
 import { hookCapabilities } from './hook-capabilities.js';
 import { detectApiErrorText } from '../shared/api-error-patterns.js';
 
@@ -33,5 +34,6 @@ export const health = Object.freeze({
   screen: Object.freeze({ match: matchScreen }),
   hookHealth: Object.freeze({ hookFailureHasPromptId: true }),
   toolWatchdog: Object.freeze({ tools: Object.freeze(['WebFetch', 'WebSearch']), interruptKey: 'Escape' }),
+  turnFailure: UNSUPPORTED,
   noticeRules: hookCapabilities.health.noticeRules,
 });

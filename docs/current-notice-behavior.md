@@ -19,9 +19,9 @@ Subsequent inbound notices use the new message's own channel and endpoint, prese
 
 ## First Failure: Triggers and State
 
-All cases below require a valid StopFailure event that passes source, session, process, and freshness checks, plus a target that can receive a reply. Old or duplicate events, and events no later than confirmed recovery, do not trigger new notices; after recovery, a valid failure in the next turn of the same process and session can re-enter failure state. Actual sending is also constrained by cooldown and send state.
+All cases below require valid terminal failure evidence that passes source, session, process, and freshness checks, plus a target that can receive a reply. Old or duplicate events, and events no later than confirmed recovery, do not trigger new notices; after recovery, a valid failure in the next turn of the same process and session can re-enter failure state. Actual sending is also constrained by cooldown and send state.
 
-| Hook error/evidence | Message selection | Effect on persistent state |
+| Failure evidence | Message selection | Effect on persistent state |
 | --- | --- | --- |
 | rate_limit, valid window at 100% and every full window has a reliable future time | quota_exhausted_reset | rate_limited |
 | rate_limit, valid window at 100% but incomplete times | quota_exhausted | rate_limited |
@@ -30,11 +30,13 @@ All cases below require a valid StopFailure event that passes source, session, p
 | billing_error, reliable full window or explicit quota error | Corresponding quota ID | This Hook does not directly set persistent rate limiting; retain the existing health policy |
 | billing_error, no quota evidence | billing_error; do not guess balances or reasons for unpaid charges | Retain the existing health policy |
 | authentication_failed | auth_failed | Switch directly to auth_failed without waiting for screen detection |
-| model_not_found | model_unavailable | Retain the existing health policy |
+| model_not_found from a hook or from a Codex turn completion with a structured model_not_found error or a 404 matching the model-retirement wording | model_unavailable | Retain the existing health policy |
 | overloaded / server_error | service_error | Retain the existing health policy |
 | Other valid but unrecognized error types | Generic unavailable failure | Retain the existing health policy |
 
 "Retain the existing health policy" does not force a healthy state: this event does not clear an existing valid block, and subsequent screen detection and controlled recovery may still determine persistent unavailability.
+
+Codex applies the same per-session-group replay cutoff to rollout failures. It accepts at most one terminal failure with the same millisecond timestamp and skips failures recorded before the current run began.
 
 ## Quota Matching Rules
 

@@ -316,7 +316,7 @@ export function createSupervisor(deps) {
         if(!matches(scene,first.get(scene.sessionGroup)))continue;
         try {
           const activity=readActivity(scene);
-          const awaitingAuth=await deps.consumeHealthEvents?.(scene,health);
+          const awaitingAuth=await deps.consumeHealthEvents?.(scene,health,activities.get(scene.sessionGroup));
           context.publicationActivities.set(scene.sessionGroup,{activity,awaitingAuth});
         } catch(error) { await reportError(error,{phase:'observe',sessionGroup:scene.sessionGroup}); }
       }
@@ -334,7 +334,7 @@ export function createSupervisor(deps) {
       } else {
         if(!matches(await scenes.readIdentity(scene.sessionGroup)))return;
         activity=readActivity(scene);
-        awaitingAuth=await deps.consumeHealthEvents?.(scene,health);
+        awaitingAuth=await deps.consumeHealthEvents?.(scene,health,activities.get(scene.sessionGroup));
         if(!matches(await scenes.readIdentity(scene.sessionGroup)))return;
       }
       const observeBeforePublication=activity.quietTurnDue;

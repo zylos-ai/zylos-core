@@ -230,14 +230,19 @@ export class HealthStore {
     const healthChanged = result.state !== prior;
     result.state = { ...result.state, revision: prior.revision + (healthChanged ? 1 : 0),
       last_processed: { received_at: event.received_at, event_id: event.event_id },
-      last_hook: { event_id: event.event_id, event: event.event, error: event.error, observed_at: event.received_at,
-        session_id:event.session_id, claude_pid:event.claude_pid } };
+      ...(event.source === 'hook' && { last_hook: { event_id: event.event_id, event: event.event,
+        error: event.error, observed_at: event.received_at, session_id: event.session_id, claude_pid: event.claude_pid } }) };
     // A completed probe supplies the final notice classification. A null
     // frozen intent also belongs to the original event and must not reselect.
     const pending = frozenNotice === undefined
       ? this.freezeNotice({ runtime: this.runtime, state: result.state, identity, event, result, sessionGroup })
       : frozenNotice && result.notice?.eligible && { ...frozenNotice, notice: result.notice,
         health: authConfirmed ? 'auth_failed' : 'unavailable', reason: result.notice.reason || event.error };
+    if (event.source === 'transcript') {
+      if (pending) result.state.pending_notice = pending;
+      this.write(result.state,sessionGroup);
+      return result;
+    }
     reduceFailureContinuation(result.state,{event,identity,runId,pending,control:retryControl,eligible:!result.verify && result.notice?.eligible});
     result.state.rateLimitActive = result.state.health === 'rate_limited' || (result.state.health !== 'ok' && prior.rateLimitActive);
     // Expire an older pending retry before publishing this failure's replay

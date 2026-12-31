@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { loadCoreModule } from './core-modules.js';
 const { EventLogReader } = await loadCoreModule('event-log.js');
@@ -32,7 +33,7 @@ export class HealthEventReader {
         results.push({status:'awaiting_auth'});
         break;
       }
-      if(event.type==='runtime_health' && event.runtime===scene.runtime) {
+      if(event.type==='runtime_health' && event.runtime===scene.runtime && event.source!=='transcript') {
         const retry=['stop','stop_failure'].includes(event.event)
           ? this.coordinator.store?.(scene.runtime).read(scene.sessionGroup).failure_retry : null;
         const control=retry?.controlId ? this.getControl(retry.controlId) : null;
@@ -56,6 +57,26 @@ export class HealthEventReader {
       delete stream.auth;
     }
     return results;
+  }
+  async consumeTurnFailures(activity, scene, identity) {
+    const { turnFailures } = activity;
+    if (!scene?.present || !scene.ready || activity.runId !== scene.runId ||
+        activity.sessionId !== identity.session_id || scene.sessionId !== identity.session_id ||
+        activity.runtime !== identity.runtime || scene.runtime !== identity.runtime) {
+      turnFailures.length = 0;
+      return;
+    }
+    while (turnFailures.length) {
+      const { turnId, failedAt, error, position, noticeMatch } = turnFailures[0];
+      const digest = createHash('sha256').update(JSON.stringify([identity.session_id, turnId ?? position])).digest('hex').slice(0, 32);
+      const eventId = digest.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
+      await this.coordinator.consumeHook(identity.runtime, {
+        ...identity, schema_version: 1, source: 'transcript', event: 'stop_failure',
+        event_id: eventId, received_at: failedAt, prompt_id: turnId, error, notice_match: noticeMatch,
+      }, { identity, sessionGroup: scene.sessionGroup });
+      // A failed publication keeps this exact fact at the head for retry.
+      turnFailures.shift();
+    }
   }
   close(){for(const stream of this.streams.values())stream.reader.close();this.streams.clear();}
 }
