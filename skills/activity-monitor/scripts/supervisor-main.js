@@ -123,7 +123,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     if (userNotice) {
       audience = 'user';
       log(event);
-      message = renderProgramNotice(userNotice, { legacy: ['en'] });
+      message = renderProgramNotice(userNotice);
     } else if (event.event === 'repeated_unexpected_run_end') {
       audience = 'user';
       log(event);

@@ -36,7 +36,7 @@ supervisor restarts. The wait threshold follows the configured maximum queue
 age, minus five minutes for ages over ten minutes or half the maximum for
 shorter ages.
 
-If an installed chat component fails while starting its regular service,
+If the sandbox for an installed chat channel component fails to start,
 the owner gets a notice that sending and receiving through that channel is
 temporarily unavailable. The notice is limited to once every 24 hours per
 component, subject to concurrent startup attempts. A successful start
@@ -361,6 +361,7 @@ wording is operator configuration, not content accepted from an incoming user.
 | `could_not_restart_launch_error` | `{code}` | Localized reason; only launch error code, or `unknown`, never error message text |
 | `could_not_restart_timeout` | `{seconds}` | Localized reason; elapsed wait in whole seconds |
 | `ended_unexpectedly` | `{group}`, `{count}` | Consecutive ready runs ending within ten minutes |
+| `pending_backlog` | `{count}`, `{minutes}`, `{oldestAt}` | Summary of overdue incoming user messages |
 
 These notices use the common brand prefix once per language, Chinese then English,
 without inbound/failure suffixes. Invalid overrides use defaults under the same

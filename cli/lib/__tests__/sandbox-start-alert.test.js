@@ -250,6 +250,17 @@ function installNoticeComponent(t, name, type) {
   t.after(() => fs.unlinkSync(registry));
 }
 
+test('channel sandbox startup failures use user alert delivery by default', async t => {
+  const name = 'channel-default-audience';
+  installNoticeComponent(t, name, 'communication');
+  const notify = t.mock.method(SupervisorServerHealth.prototype, 'notify', () => true);
+  await assert.rejects(failStartup(name, () => false), originalError);
+  assert.equal(notify.mock.callCount(), 1);
+  const [, options] = notify.mock.calls[0].arguments;
+  assert.equal(options?.audience, 'user');
+  assert.equal(options?.reportUnknown, true);
+});
+
 test('a channel startup notice uses its own cooldown, which a successful start clears', linuxOnly, async t => {
   const name = 'test-channel';
   installNoticeComponent(t, name, 'communication');

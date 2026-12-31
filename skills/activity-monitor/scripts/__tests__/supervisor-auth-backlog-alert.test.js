@@ -72,7 +72,11 @@ test('supervisor routes alerts by audience and reloads the operational alert swi
   for (const status of ['no_slot', 'retained', 'deleted', 'unexpected']) {
     await startupAlert({ event: 'run_ending_reconciliation_failed', status });
   }
+  const beforeUnreadable = messages.length;
   await startupAlert({ event: 'startup_configuration_unreadable' });
+  const unreadable = messages[beforeUnreadable]?.message ?? '';
+  assert.match(unreadable, /无法读取设置/);
+  assert.match(unreadable, /could not read its settings/);
   fixture.usedBytes = 8 * 1024 ** 3;
   for (let round = 0; round < 2; round++) {
     fixture.now += 10000;

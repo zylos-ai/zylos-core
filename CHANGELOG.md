@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Owners receive a summary when messages have been waiting to be delivered for more than 25 minutes by default. Owners also receive a notice when an installed chat channel fails to start.
+- Owners receive a summary when messages have been waiting to be delivered for more than 25 minutes by default. Owners also receive a notice when the sandbox for an installed chat channel component fails to start.
 
 ### Changed
 
