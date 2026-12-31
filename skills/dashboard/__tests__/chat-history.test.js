@@ -321,6 +321,7 @@ test('multi-session Mine shows internal-only conversations without a preview or 
 
   assert.deepEqual(history.messages(id).items.map(row => [row.id, row.internal.content]), [[3, 'Brief']]);
   const { items, summary } = history.list({ includeSummary: true });
+  assert.deepEqual(items.map(item => item.id), [ORIGIN_ID, id, groupId(sender)]);
   const row = items.find(item => item.id === id);
   assert.ok(row);
   assert.deepEqual([row.channel, row.endpoint_id, row.preview, row.previewDirection, row.previewChannel, row.unreadCount],
