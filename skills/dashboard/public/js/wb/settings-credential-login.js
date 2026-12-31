@@ -24,8 +24,9 @@ function remainingText(expiresAt, now = Date.now()) {
 
 /**
  * What the panel shows for a failed sign-in, and what it offers next: `restart` (start again), `rename` (back to the
- * name), `close` (close, read the list again and say why on the card), or `stay` (keep the panel as it is). `hint` is
- * the machine's advice for entering the device code, when it gave one.
+ * name), `close` (close, read the list again and say why on the card), or `stay` (the request was refused: adding goes
+ * back to the name, signing in again offers to start again). `hint` is the machine's advice for entering the device
+ * code, when it gave one.
  */
 function loginFailure(code, { hint = null, needsCode = false, submitted = false } = {}, t = key => key) {
   switch (code) {
@@ -114,6 +115,9 @@ export function runLogin(box, { document, t, request, start, confirmRestart = as
     error.textContent = alert;
     error.hidden = !alert;
     acts.replaceChildren(...buttons);
+    // Moving the buttons takes focus off Cancel, so it is put back after each redraw; the code field takes it next
+    // when one is shown.
+    cancelButton.focus?.();
   }
 
   function restartButton() {
