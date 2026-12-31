@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When Core saves `zylos component setup` values to `.env`, an empty value no longer clears an existing key, and empty values are not written.
 - Dashboard now keeps SQLite's query planner statistics up to date, checking after startup and every hour, so long-running instances with a large event history read less data each time the workbench refreshes.
 - Dashboard workbench refreshes read less event data when groups are busy.
+- In multi-session mode, you can now open Agent-started Dashboard conversations and find them in My Conversations before the first ordinary message. After upgrading, previously hidden conversations containing only internal messages also appear in the list.
 
 ## [1.4.0-beta.1] - 2026-12-29
 
