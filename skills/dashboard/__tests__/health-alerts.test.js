@@ -231,7 +231,7 @@ test('health alerts respect operational routing while investigation still queues
   const f = fixture(t, {
     sendAlert: (message, options) => notifyOwner(message, {
       ...options,
-      readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts_to_target: opsToTarget }),
+      readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts: opsToTarget }),
       sendAlert: async (target, content) => { deliveries.push({ target, content }); return true; },
       log() {},
     }),

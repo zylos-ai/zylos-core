@@ -44,7 +44,7 @@ export async function notifyOwner(message, { readConfig, sendAlert = sendOwnerAl
   ]);
   const guard = new SupervisorServerHealth({
     readAlertTarget: () => parseServerAlertTarget(readConfig()?.alert_target),
-    readOpsToTarget: () => readConfig()?.ops_alerts_to_target === true,
+    readOpsToTarget: () => readConfig()?.ops_alerts === true,
     sendAlert,
     log: log ?? (entry => { if (typeof entry === 'string') console.error(entry); }),
   });

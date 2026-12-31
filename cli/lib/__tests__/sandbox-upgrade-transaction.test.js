@@ -1095,7 +1095,7 @@ test('only restart abandonment reaches the configured owner when operational ale
     notify: (message, options) => {
       const result = notifyOwner(message, {
         ...options,
-        readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts_to_target: false }),
+        readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts: false }),
         sendAlert: async (target, message) => { deliveries.push({ target, message }); return true; },
       });
       results.push(result);

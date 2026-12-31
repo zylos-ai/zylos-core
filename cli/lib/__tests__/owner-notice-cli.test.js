@@ -150,7 +150,7 @@ test('an owner notice returns by its deadline when a channel subprocess holds th
 
 test('the default upgrade failure sender asks the agent to suppress a second notice after a timeout', t => {
   const { root, runScript, calls } = fixture(t);
-  fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner","ops_alerts_to_target":true}');
+  fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner","ops_alerts":true}');
   const script = fileURLToPath(new URL('./fixtures/upgrade-owner-notice.mjs', import.meta.url));
   const result = runScript(script, '', { SEND_MODE: 'timeout' });
   assert.equal(result.status, 0, result.stderr);
@@ -160,7 +160,7 @@ test('the default upgrade failure sender asks the agent to suppress a second not
 
 test('the default upgrade success sender asks the agent to suppress a second notice after a timeout', t => {
   const { root, runScript, calls } = fixture(t);
-  fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner","ops_alerts_to_target":true}');
+  fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner","ops_alerts":true}');
   const script = fileURLToPath(new URL('./fixtures/upgrade-owner-notice.mjs', import.meta.url));
   const result = runScript(script, '', { args: ['success'], SEND_MODE: 'timeout' });
   assert.equal(result.status, 0, result.stderr);
@@ -170,7 +170,7 @@ test('the default upgrade success sender asks the agent to suppress a second not
 
 test('the default upgrade success sender asks the agent to report an operational alert after delivery fails', t => {
   const { root, runScript, calls } = fixture(t);
-  fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner","ops_alerts_to_target":true}');
+  fs.writeFileSync(path.join(root, '.zylos/config.json'), '{"alert_target":"test-channel:owner","ops_alerts":true}');
   const script = fileURLToPath(new URL('./fixtures/upgrade-owner-notice.mjs', import.meta.url));
   const result = runScript(script, '', { args: ['success'], SEND_MODE: 'fail-all' });
   assert.equal(result.status, 0, result.stderr);

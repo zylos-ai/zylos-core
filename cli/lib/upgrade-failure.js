@@ -17,7 +17,7 @@ export async function notifyComponentUpgradeFailure({
 }, {
   execute = promisify(execFile),
   log = console.error,
-  readOpsToTarget = () => readZylosConfigOrThrow()?.ops_alerts_to_target,
+  readOpsToTarget = () => readZylosConfigOrThrow()?.ops_alerts,
   owner = message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, reportUnknown: true, log }),
 } = {}) {
   const detail = `${field(name)} (${field(current)} → ${field(latest)}, ${field(code)})`;

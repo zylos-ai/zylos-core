@@ -51,7 +51,7 @@ test('notifyOwner routing follows the full sequence for each requested audience'
     const actual = [], messages = [], errors = [];
     const status = await alertCommand(['--audience', audience], {
       readInput: async () => '  test \n',
-      readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts_to_target: enabled }),
+      readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts: enabled }),
       error: message => errors.push(message),
       notify: (message, options) => notifyOwner(message, { ...options, sendAlert: async (destination, message) => {
         messages.push(message);

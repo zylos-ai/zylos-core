@@ -22,7 +22,7 @@ import { switchProtocol, isCaddyAvailable } from '../lib/caddy.js';
 import { parseServerAlertTarget } from '../../skills/activity-monitor/scripts/supervisor-server-observation.js';
 import { bold, dim, green, red, yellow, cyan, success, error, warn, heading } from '../lib/colors.js';
 
-const OPS_ALERTS_TO_TARGET = 'ops_alerts_to_target';
+const OPS_ALERTS = 'ops_alerts';
 
 /** Keys that trigger side effects when changed */
 const SIDE_EFFECTS = {
@@ -174,7 +174,7 @@ async function setConfig(key, value) {
   if (Object.hasOwn(calendarLimit, key) && (!/^\d+$/.test(value) || Number(value) > calendarLimit[key])) {
     throw Object.assign(new Error(`${key} must be an integer from 0 to ${calendarLimit[key]}`), { code: 'CONFIG_VALUE_INVALID' });
   }
-  const booleanKey = key === DREAM_ENABLED_KEY || key === 'memory_dream_skip_owner_approval' || key === OPS_ALERTS_TO_TARGET;
+  const booleanKey = key === DREAM_ENABLED_KEY || key === 'memory_dream_skip_owner_approval' || key === OPS_ALERTS;
   if (booleanKey && !['true', 'false'].includes(value)) {
     throw Object.assign(new Error(`${key} must be true or false`), { code: 'CONFIG_VALUE_INVALID' });
   }
@@ -225,7 +225,7 @@ async function writeDreamSetting(key, value) {
 }
 
 /** Keys `zylos config unset` may remove; removing others would change how the instance runs. */
-const UNSETTABLE = new Set(['alert_target', OPS_ALERTS_TO_TARGET, 'language', 'memory_dream_skip_owner_approval', 'infer_runtime_concurrency', ...Object.values(DREAM_SETTING_KEYS), ...toolKeys]);
+const UNSETTABLE = new Set(['alert_target', OPS_ALERTS, 'language', 'memory_dream_skip_owner_approval', 'infer_runtime_concurrency', ...Object.values(DREAM_SETTING_KEYS), ...toolKeys]);
 
 async function unsetConfig(key) {
   if (Object.hasOwn(DREAM_KIND, key)) return writeDreamSetting(key, null);
