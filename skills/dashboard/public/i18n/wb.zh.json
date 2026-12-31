@@ -283,8 +283,6 @@
   "wb.cred.login.relogged": "已重新登录",
   "wb.cred.login.confirmTitle": "重新登录？",
   "wb.cred.login.confirmRelogin": "重新登录「{name}」。正在用它的会话组会重启。",
-  "wb.cred.login.deviceHint.codex": "先在 ChatGPT 安全设置里打开「设备码登录」，否则登录会失败。",
-  "wb.cred.login.failedHint.codex": "请确认已在 ChatGPT 安全设置里打开「设备码登录」。",
   "wb.config.saveFailed": "{setting}保存失败（{reason}）。",
   "wb.config.sessionStarting": "{setting}未保存。请等 {group} 启动完成后重试。",
   "wb.config.sessionChanged": "{setting}未保存。{group} 的状态已变，请重试。",

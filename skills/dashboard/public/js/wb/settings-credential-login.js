@@ -22,17 +22,14 @@ function remainingText(expiresAt, now = Date.now()) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 
-/** A translation that exists, or null: engine-specific hints are written only for the engines that need one. */
-const optional = (t, key) => { const text = t(key); return text && text !== key ? text : null; };
-
 /**
  * What the panel shows for a failed sign-in, and what it offers next: `restart` (start again), `rename` (back to the
- * name), `close` (close, read the list again and say why on the card), or `stay` (keep the panel as it is).
+ * name), `close` (close, read the list again and say why on the card), or `stay` (keep the panel as it is). `hint` is
+ * the machine's advice for entering the device code, when it gave one.
  */
-function loginFailure(code, { engine, needsCode = false, submitted = false } = {}, t = key => key) {
+function loginFailure(code, { hint = null, needsCode = false, submitted = false } = {}, t = key => key) {
   switch (code) {
     case 'LOGIN_FAILED': {
-      const hint = optional(t, 'wb.cred.login.failedHint.' + engine);
       const next = needsCode && submitted ? t('wb.cred.login.codeOnce') : hint ?? t('wb.cred.login.startAgain');
       return { text: [t('wb.cred.login.failed'), next].join(''), next: 'restart' };
     }
@@ -65,7 +62,7 @@ const succeeded = answer => answer?.ok === true && answer.data?.ok === true;
  * Returns `{ cancel(), detach() }`: `cancel` is the person closing the panel (the sign-in is cancelled on the machine);
  * `detach` stops drawing and polling without cancelling, as when the page goes away.
  */
-export function runLogin(box, { document, t, request, engine, start, confirmRestart = async () => false, finish }) {
+export function runLogin(box, { document, t, request, start, confirmRestart = async () => false, finish }) {
   let login = null, done = false, abandoned = false, timer = null, ticker = null, submitted = false;
   // `starting` while a start is in flight; `settleLate` ends the cancel of a start still in flight once that start has
   // answered. A code on its way is marked on its own sign-in (`login.sending`), so an older sign-in's late answer
@@ -128,7 +125,7 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
 
   function fail(code) {
     stopTimers();
-    const failure = loginFailure(code, { engine, needsCode: login?.needsCode === true, submitted }, t);
+    const failure = loginFailure(code, { hint: login?.hint ?? null, needsCode: login?.needsCode === true, submitted }, t);
     // A refused start of a new credential goes back to its name, where what was typed can be corrected.
     const next = failure.next === 'stay' && 'name' in start ? 'rename' : failure.next;
     if (next === 'rename' || next === 'close') { end({ state: next, text: failure.text }); return; }
@@ -150,8 +147,7 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     const parts = [];
-    const hint = typeof login.userCode === 'string' ? optional(t, 'wb.cred.login.deviceHint.' + engine) : null;
-    if (hint) parts.push(element(document, 'p', hint, 'wb-note wb-cred-login-hint'));
+    if (login.hint) parts.push(element(document, 'p', login.hint, 'wb-note wb-cred-login-hint'));
     if (typeof login.userCode === 'string') {
       parts.push(step(1, t('wb.cred.login.openLink'), link));
       const row = element(document, 'div', undefined, 'wb-cred-login-coderow');
@@ -309,9 +305,11 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
     // The page went away: the sign-in goes on until it expires, as one whose link is already shown does.
     if (done) return;
     if (!started) { fail(errorCode(answer) ?? 'CREDENTIAL_ERROR'); return; }
-    // The link is the server's: it answers a fixed error instead of a link that does not start with https://.
+    // The link is the server's: it answers a fixed error instead of a link that does not start with https://. The hint
+    // comes with the device code in both of the page's languages; the one shown follows the page.
+    const hint = started.userCodeHint?.[document.documentElement?.lang?.startsWith('en') ? 'en' : 'zh'];
     login = { loginId: started.loginId, url: started.url, userCode: typeof started.userCode === 'string' ? started.userCode : undefined,
-      needsCode: started.needsCode === true, expiresAt: started.expiresAt };
+      hint: typeof hint === 'string' && hint ? hint : null, needsCode: started.needsCode === true, expiresAt: started.expiresAt };
     drawWaiting();
     schedulePoll();
   }
@@ -323,8 +321,8 @@ export function runLogin(box, { document, t, request, engine, start, confirmRest
       const failure = errorCode(answer);
       // Already gone is what the person asked for.
       if (failure === 'LOGIN_NOT_FOUND') return null;
-      return loginFailure(failure ?? 'CREDENTIAL_ERROR', { engine }, t).text;
-    }, () => loginFailure('CREDENTIAL_ERROR', { engine }, t).text);
+      return loginFailure(failure ?? 'CREDENTIAL_ERROR', {}, t).text;
+    }, () => loginFailure('CREDENTIAL_ERROR', {}, t).text);
   }
 
   // The panel closes at once; the list is read again only after the machine has handled the cancel, since a code sent

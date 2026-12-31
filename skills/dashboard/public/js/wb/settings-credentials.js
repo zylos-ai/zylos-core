@@ -409,7 +409,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     const startSignIn = (start, done) => {
       form.hidden = true;
       panel = runLogin(box, {
-        document, t, request, engine, start, finish: signInFinished(done),
+        document, t, request, start, finish: signInFinished(done),
         confirmRestart: async answer => !destroyed && await confirm([t('wb.cred.login.confirmRelogin', { name: shownName(item) }),
           ...confirmRestartText(answer?.affected, t)].join('\n'), { title: t('wb.cred.login.confirmTitle'), ok: t('btn.confirm'), danger: true }),
       });

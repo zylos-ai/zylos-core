@@ -284,8 +284,6 @@
   "wb.cred.login.relogged": "Signed in again",
   "wb.cred.login.confirmTitle": "Sign in again?",
   "wb.cred.login.confirmRelogin": "Sign in to “{name}” again. Session groups using it will restart.",
-  "wb.cred.login.deviceHint.codex": "First turn on device code sign-in in ChatGPT's security settings, or the sign-in will fail.",
-  "wb.cred.login.failedHint.codex": "Check that device code sign-in is turned on in ChatGPT's security settings.",
   "wb.config.saveFailed": "Could not save {setting} ({reason}).",
   "wb.config.sessionStarting": "{setting} was not saved. Wait for {group} to finish starting, then retry.",
   "wb.config.sessionChanged": "{setting} was not saved. The state of {group} changed. Please retry.",
