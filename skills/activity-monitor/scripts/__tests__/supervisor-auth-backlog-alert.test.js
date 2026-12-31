@@ -31,7 +31,7 @@ async function startAlertFixture(t) {
     observeGroup:async()=>({present:false}),listRuns:async()=>[],readRun:async()=>null};
   service=await startSupervisor({env:{...process.env,HOME:root,ZYLOS_DIR:root,PM2_HOME:path.join(root,'.pm2')},
     db,scenes,now:()=>fixture.now,readMode:()=>({mode:'multi',keyPresent:true}),
-    readConfig:()=>({session_mode:'multi',runtime:'claude',session_pool_size:2,alert_target:'telegram:owner',ops_alerts_to_target:fixture.opsToTarget,statusNotices:{timeZone:'Asia/Singapore'}}),
+    readConfig:()=>({session_mode:'multi',runtime:'claude',session_pool_size:2,alert_target:'telegram:owner',ops_alerts:fixture.opsToTarget,statusNotices:{timeZone:'Asia/Singapore'}}),
     readMemoryInputs:async()=>({source:'host',limitBytes:8*1024**3,usedBytes:fixture.usedBytes}),
     legacyStatus:{tick(){},close(){}},machineTasks:{tick(){},stop(){}},
     sendAlert:async(target,message)=>{messages.push({target,message});return true;},

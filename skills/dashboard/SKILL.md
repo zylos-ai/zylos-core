@@ -375,9 +375,13 @@ unknown: do not treat it as proof of a fault or that a login never happened.
 
 ## System health alerts
 
-Dashboard alerts Origin when it samples memory pressure, disk usage above 90%,
+Dashboard sends an operational alert when it detects memory pressure, disk usage above 90%,
 or a PM2 service entering `errored`. Memory pressure thresholds are in
 [Data Sources](docs/modules/data-sources.md#system-health-alerts).
 
-Each issue is reported once until 30 minutes of continuous normal samples.
+Direct delivery follows the operational alert switch, which defaults to off.
+Dashboard queues an investigation for each issue. Investigate the cause and
+fix it if you can. If a feature the owner uses is affected, report the impact
+in plain language with `zylos alert`. Dashboard starts a
+new episode after 30 minutes of continuous normal samples.
 Disable alerting with `zylos config set health_check_enabled false`.
