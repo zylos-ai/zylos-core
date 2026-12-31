@@ -467,7 +467,8 @@ test('through the fleet, the remote receives the request and no reply or log on 
 test('subscription sign-in projects only public fields and contains Core errors before HTTP logs', async t => {
   const ok = data => ({ ok: true, data: { ...data, token: TOKEN, authorization: AUTH_CODE } });
   const denied = (code, fields = {}) => ({ ok: false, error: { code, message: TOKEN, ...fields } });
-  let start = ok({ loginId: LOGIN_ID, ...LOGIN_LINK, ...LOGIN_TIME });
+  const userCodeHint = { en: 'English hint', zh: '中文提示' };
+  let start = ok({ loginId: LOGIN_ID, ...LOGIN_LINK, ...LOGIN_TIME, userCodeHint });
   let status = ok({ state: 'waiting', ...LOGIN_LINK, ...LOGIN_TIME });
   let submit = ok({});
   let cancellations = 0;
@@ -493,9 +494,9 @@ test('subscription sign-in projects only public fields and contains Core errors 
     }
   };
   const requestBody = { runtime: 'codex', name: 'Work' };
-  await check('POST', LOGIN_PATH, 200, { ok: true, loginId: LOGIN_ID, ...LOGIN_EXPIRES, ...LOGIN_LINK }, requestBody);
+  await check('POST', LOGIN_PATH, 200, { ok: true, loginId: LOGIN_ID, ...LOGIN_EXPIRES, ...LOGIN_LINK, userCodeHint }, requestBody);
   for (const phase of ['waiting', 'verifying']) {
-    status = ok({ state: phase, ...LOGIN_LINK, ...LOGIN_TIME });
+    status = ok({ state: phase, ...LOGIN_LINK, ...LOGIN_TIME, userCodeHint });
     await check('GET', LOGIN_ITEM, 200, { ok: true, state: phase, ...LOGIN_EXPIRES, ...LOGIN_LINK });
   }
   await check('POST', LOGIN_ITEM + '/code', 200, { ok: true }, { code: AUTH_CODE });
@@ -520,13 +521,24 @@ test('subscription sign-in projects only public fields and contains Core errors 
   }
   start = denied('LOGIN_FAILED', { url: 'https://rejected.example.test/' });
   await check('POST', LOGIN_PATH, 422, failure('LOGIN_FAILED'), requestBody);
-  for (const badLink of [{ url: 'http://login.example.test/' }, { userCode: 'x'.repeat(17) }]) {
-    start = ok({ loginId: LOGIN_ID, ...LOGIN_TIME, ...LOGIN_LINK, ...badLink });
-    status = ok({ state: 'waiting', ...LOGIN_TIME, ...LOGIN_LINK, ...badLink });
+  for (const badField of [
+    { url: 'http://login.example.test/' },
+    { userCode: 'x'.repeat(17) },
+    { userCodeHint: 'hint' },
+    { userCodeHint: { en: 'hint' } },
+    { userCodeHint: { ...userCodeHint, zh: 'x'.repeat(257) } },
+    { userCodeHint: { ...userCodeHint, extra: TOKEN } },
+  ]) {
+    start = ok({ loginId: LOGIN_ID, ...LOGIN_TIME, ...LOGIN_LINK, ...badField });
+    status = ok({ state: 'waiting', ...LOGIN_TIME, ...LOGIN_LINK, ...badField });
     const before = cancellations;
     await check('POST', LOGIN_PATH, 500, failure('CREDENTIAL_ERROR'), requestBody);
     assert.equal(cancellations, before + 1);
-    await check('GET', LOGIN_ITEM, 500, failure('CREDENTIAL_ERROR'));
+    if (Object.hasOwn(badField, 'userCodeHint')) {
+      await check('GET', LOGIN_ITEM, 200, { ok: true, state: 'waiting', ...LOGIN_EXPIRES, ...LOGIN_LINK });
+    } else {
+      await check('GET', LOGIN_ITEM, 500, failure('CREDENTIAL_ERROR'));
+    }
     assert.equal(cancellations, before + 1);
   }
   f.state.module.startLogin = () => { throw new Error(TOKEN); };

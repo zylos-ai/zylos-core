@@ -3,7 +3,6 @@ import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promptSecret } from '../lib/prompts.js';
 import { addCredential, listCredentials, removeCredential, replaceCredential, setDefaultCredential, startLogin, submitLoginCode, loginStatus, cancelLogin } from '../lib/credentials/api.js';
-import { getRuntime } from '../lib/runtime/index.js';
 
 const usage = 'Usage: zylos credential <add|list|remove|default> [runtime] [options]';
 
@@ -89,7 +88,7 @@ async function loginCommand(input, io) {
     const { url, userCode, needsCode, expiresAt } = start.data;
     io.stderr.write(`Open ${url} (expires in ${Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000))} seconds).\n`);
     if (userCode) {
-      const hint = (await getRuntime(input.runtime)).credentials?.login?.userCodeHint;
+      const hint = start.data.userCodeHint?.en;
       io.stderr.write(`${hint ? hint + ' ' : ''}Device code ${userCode}\n`);
     }
     if (needsCode) {

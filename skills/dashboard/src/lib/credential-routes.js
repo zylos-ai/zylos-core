@@ -380,6 +380,13 @@ async function run(route, body, { credentials, runtimes, displayName, logins }) 
       try {
         if (typeof loginId !== 'string' || !LOGIN_ID.test(loginId)) throw new Error();
         const projected = { loginId, ...projectLoginTime(data), ...projectLoginLink(data) };
+        const { userCodeHint } = data;
+        if (userCodeHint !== undefined) {
+          const languages = ['en', 'zh'];
+          if (!only(userCodeHint, languages, languages) ||
+              str(userCodeHint.en) === null || str(userCodeHint.zh) === null) throw new Error();
+          projected.userCodeHint = { en: userCodeHint.en, zh: userCodeHint.zh };
+        }
         if (logins && !logins.add(loginId)) throw new Error();
         return { status: 200, body: { ok: true, ...projected } };
       } catch {
