@@ -33,7 +33,7 @@ export class HealthEventReader {
         results.push({status:'awaiting_auth'});
         break;
       }
-      if(event.type==='runtime_health' && event.runtime===scene.runtime && event.source!=='transcript') {
+      if(event.type==='runtime_health' && event.runtime===scene.runtime) {
         const retry=['stop','stop_failure'].includes(event.event)
           ? this.coordinator.store?.(scene.runtime).read(scene.sessionGroup).failure_retry : null;
         const control=retry?.controlId ? this.getControl(retry.controlId) : null;
@@ -58,7 +58,7 @@ export class HealthEventReader {
     }
     return results;
   }
-  async consumeTurnFailures(activity, scene, identity) {
+  async consumeTurnFailures(activity, scene, identity, { turnFailure } = {}) {
     const { turnFailures } = activity;
     if (!scene?.present || !scene.ready || activity.runId !== scene.runId ||
         activity.sessionId !== identity.session_id || scene.sessionId !== identity.session_id ||
@@ -73,7 +73,7 @@ export class HealthEventReader {
       await this.coordinator.consumeHook(identity.runtime, {
         ...identity, schema_version: 1, source: 'transcript', event: 'stop_failure',
         event_id: eventId, received_at: failedAt, prompt_id: turnId, error, notice_match: noticeMatch,
-      }, { identity, sessionGroup: scene.sessionGroup });
+      }, { identity, turnFailure, sessionGroup: scene.sessionGroup });
       // A failed publication keeps this exact fact at the head for retry.
       turnFailures.shift();
     }

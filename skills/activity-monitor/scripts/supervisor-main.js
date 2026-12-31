@@ -172,7 +172,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
     log({ error: 'DEPENDENCY_UNAVAILABLE', dependency: 'Reference reorganization prompt' });
   }
-  const healthIdentity=scene=>Number.isSafeInteger(scene.runtimePid) && scene.runtimePid>0?{runtime:scene.runtime,session_id:scene.sessionId,claude_pid:scene.runtimePid}:null;
+  const healthIdentity=scene=>Number.isSafeInteger(scene.runtimePid)?{runtime:scene.runtime,session_id:scene.sessionId,claude_pid:scene.runtimePid}:null;
   supervisor=createSupervisor({env,zylosDir:root,db,scenes,readMode,requestStore:new RestartRequestStore({file:path.join(directory,'restart-requests.json')}),
     readReclaimConfiguration:async()=>parseSupervisorConfiguration(await readConfig(),env),
     readConfiguration:async()=>{
@@ -235,12 +235,13 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     consumeHealthEvents:async(scene,coordinator,activity)=>{
       const identity=healthIdentity(scene);if(!identity)return;
       events ??= new HealthEventReader({coordinator,zylosDir:root,warn:log,getControl:db.getControlById,expireControl:id=>{try{db.expireControlById(id);}catch(error){if(error.code!=='CONTROL_NOT_ACTIVE')throw error;}},quota:(identity,current)=>readScopedHealthQuota({runDir:current.runDir,runId:current.runId,identity,read:healthQuotaReader(identity.runtime)})});
-      const hook=healthOf(scene.runtime)?.hookHealth;
+      const health=healthOf(scene.runtime);
+      const hook=health?.hookHealth;
       const hookHealth=hook===UNSUPPORTED ? null : hook;
       const results=await events.consumeScene(scene,identity,{hookHealth});
       if (activity?.turnFailures.length) {
         const current = await scenes.readIdentity(scene.sessionGroup);
-        await events.consumeTurnFailures(activity, current, identity);
+        await events.consumeTurnFailures(activity, current, identity, { turnFailure: health?.turnFailure });
       }
       if(results.some(result=>result?.verify))void supervisor.observer.requestVerification(scene.runtime);
       const awaitingAuth=results.some(result=>result?.status==='awaiting_auth');

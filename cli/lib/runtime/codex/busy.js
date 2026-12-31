@@ -9,7 +9,7 @@ function createParser({ sessionId, startedAt }) {
     const payload = value.payload;
     if (value.type === 'session_meta') {
       matches = payload?.id === sessionId;
-      subagent = payload?.thread_source === 'subagent' || payload?.source === 'subagent' ||
+      subagent = payload?.thread_source === 'subagent' ||
         Object.hasOwn(payload?.source ?? {}, 'subagent');
     }
     if (!matches || !Number.isFinite(ts) || ts < startedAt || value.isMeta || payload?.isMeta) return {};

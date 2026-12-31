@@ -12,7 +12,7 @@ import { startSupervisor } from '../skills/activity-monitor/scripts/supervisor-m
 import { freezeFirstFailureNotice } from '../skills/comm-bridge/scripts/first-failure-notice.js';
 import { fixture } from '../skills/comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
 
-const { busy: codexBusy } = await getRuntime('codex');
+const { busy: codexBusy, health: { turnFailure } } = await getRuntime('codex');
 const now = 1_000_000;
 const retirement = 'unexpected status 404 Not Found: Model "fixture-model" targets Fixture Model, which retired yesterday';
 const http = (status, message = retirement) => ({
@@ -54,12 +54,15 @@ function setup(t, { runStart = now - 500 } = {}) {
   return { root, db, c4: store, inbound, scene, identity, setTranscript, open };
 }
 
+// Supervisor batch publication, rollout parsing and C4 notice staging.
+// Run for changes to supervisor publication, turn-failure parsing or first-failure
+// notices. Skip for unrelated runtime UI or CLI changes.
 for (const [label, error, sourceId] of [['retirement 404', http(404), 1], ['structured model_not_found', structured, null]]) {
   test(`Codex supervisor stages a model notice for ${label}`, async t => {
     const f = setup(t);
     f.setTranscript(metadata(), completion(error));
     let current = [], pending;
-    const logs = [];
+    let firstError;
     const database = {
       prepare(sql) {
         // The target exists at freeze time. Suppress actual channel I/O at drain.
@@ -69,14 +72,22 @@ for (const [label, error, sourceId] of [['retirement 404', http(404), 1], ['stru
     };
     const db = { ...f.c4, getDb: () => database };
     const readIdentity = async () => current[0] ?? { present: false };
-    const scenes = { observe: async () => current, readIdentity, readRun: readIdentity, listRuns: async () => current };
+    const scenes = {
+      observe: async () => current,
+      readIdentity,
+      readIdentities: async groups => new Map(groups.map(group => [
+        group, current.find(scene => scene.sessionGroup === group) ?? { present: false },
+      ])),
+      readRun: readIdentity,
+      listRuns: async () => current,
+    };
     const service = await startSupervisor({
       env: { ...process.env, ZYLOS_DIR: f.root }, now: () => now, db, scenes,
       readMode: () => ({ mode: 'multi', keyPresent: true }),
       readConfiguration: () => ({ mode: 'multi', runtime: 'codex', capacity: 3 }),
       resolveTargetRuntime: () => 'codex', matchScreen: () => ({}),
       legacyStatus: { tick() {}, close() {} }, machineTasks: { tick() {}, stop() {} },
-      log: entry => logs.push(entry), loopOptions: { schedule: () => 1, cancel() {} },
+      log: entry => { if (entry?.error) firstError ??= entry; }, loopOptions: { schedule: () => 1, cancel() {} },
     });
     try {
       const store = service.supervisor.health.store('codex');
@@ -87,8 +98,8 @@ for (const [label, error, sourceId] of [['retirement 404', http(404), 1], ['stru
       };
       current = [f.scene];
       await service.supervisor.loop.tick();
-      assert.deepEqual(logs.filter(entry => entry?.error), []);
-      assert.equal(pending?.notice.noticeCode, 'model_unavailable', JSON.stringify(logs));
+      assert.equal(firstError, undefined, JSON.stringify(firstError));
+      assert.equal(pending?.notice.noticeCode, 'model_unavailable');
       assert.equal(pending.notice.sourceId, sourceId);
       assert.equal(pending.conversation_id, f.inbound.id);
       assert.equal(pending.endpoint, 'fixture-endpoint');
@@ -120,11 +131,11 @@ test('failed publication stays queued and a restarted reader cannot restage a se
   const original = f.open();
   const write = original.store.write.bind(original.store);
   original.store.write = () => { throw new Error('disk failed'); };
-  await assert.rejects(original.reader.consumeTurnFailures(original.activity, f.scene, f.identity), /disk failed/);
+  await assert.rejects(original.reader.consumeTurnFailures(original.activity, f.scene, f.identity, { turnFailure }), /disk failed/);
   assert.equal(original.activity.turnFailures.length, 1);
   assert.equal(original.store.read(f.scene.sessionGroup).pending_notice, undefined);
   original.store.write = write;
-  await original.reader.consumeTurnFailures(original.activity, f.scene, f.identity);
+  await original.reader.consumeTurnFailures(original.activity, f.scene, f.identity, { turnFailure });
   const first = original.store.read(f.scene.sessionGroup).pending_notice;
   assert.equal(first?.notice.noticeCode, 'model_unavailable');
   assert.equal(original.activity.turnFailures.length, 0);
@@ -132,7 +143,7 @@ test('failed publication stays queued and a restarted reader cannot restage a se
   assert.equal(original.store.read(f.scene.sessionGroup).pending_notice, undefined);
   const restarted = f.open(now + 1000);
   assert.equal(restarted.activity.turnFailures.length, 1);
-  await restarted.reader.consumeTurnFailures(restarted.activity, f.scene, f.identity);
+  await restarted.reader.consumeTurnFailures(restarted.activity, f.scene, f.identity, { turnFailure });
   assert.equal(restarted.store.read(f.scene.sessionGroup).pending_notice, undefined);
   assert.equal(restarted.store.read(f.scene.sessionGroup).last_notice_outcome.status, 'sent');
 });
@@ -147,7 +158,7 @@ for (const [label, at, current] of [
     f.setTranscript(metadata(), completion(structured));
     const { reader, activity, store } = f.open(at);
     assert.equal(activity.turnFailures.length, 1);
-    await reader.consumeTurnFailures(activity, { ...f.scene, ...current }, f.identity);
+    await reader.consumeTurnFailures(activity, { ...f.scene, ...current }, f.identity, { turnFailure });
     assert.equal(activity.turnFailures.length, 0);
     assert.equal(store.read(f.scene.sessionGroup).pending_notice, undefined);
     assert.equal(store.read(f.scene.sessionGroup).last_processed, undefined);
@@ -163,7 +174,7 @@ test('transcript events require a declared source and error category', async t =
     const result = await coordinator.consumeHook(runtime, {
       ...identity, schema_version: 1, source: 'transcript', event: 'stop_failure',
       event_id: '11111111-1111-4111-8111-111111111111', received_at: now, prompt_id: 'turn-1', error,
-    }, { identity, sessionGroup: f.scene.sessionGroup });
+    }, { identity, turnFailure: (await getRuntime(runtime)).health.turnFailure, sessionGroup: f.scene.sessionGroup });
     assert.equal(result.status, 'ignored');
     assert.equal(coordinator.store(runtime).read(f.scene.sessionGroup).pending_notice, undefined);
   }
