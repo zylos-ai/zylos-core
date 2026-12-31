@@ -36,7 +36,7 @@ supervisor restarts. The wait threshold follows the configured maximum queue
 age, minus five minutes for ages over ten minutes or half the maximum for
 shorter ages.
 
-If the sandbox for an installed chat channel component fails to start,
+If the sandbox that runs an installed chat channel component's service fails to start,
 the owner gets a notice that sending and receiving through that channel is
 temporarily unavailable. The notice is limited to once every 24 hours per
 component, subject to concurrent startup attempts. A successful start
@@ -269,9 +269,9 @@ wording. Dashboard display language has its own setting.
 
 The next newly rendered program notice uses the saved setting without a service
 restart. This includes delivery receipts, owner alerts, and memory dreaming
-warnings. An unset or invalid value, or an unreadable config file, uses the
-original output: Chinese followed by English for bilingual notices and English
-for notices that were English-only. A supported language without a translation
+warnings. An unset or invalid value, or an unreadable config file, uses each
+notice's default output: Chinese followed by English for bilingual notices and
+English for notices that default to English. A supported language without a translation
 for a notice uses English. Previously rendered, queued messages keep their text.
 
 To add a language, add its code and native display name to

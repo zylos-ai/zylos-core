@@ -246,7 +246,7 @@ test('supervisor maintenance removes expired outbound media copies', async t => 
 
 test('overdue external messages produce one owner notice per backlog episode', async t => {
   const { db, store } = c4Fixture(t);
-  const oldestAt = Date.parse('2026-01-01T10:05:00+08:00') / 1000;
+  const oldestAt = Date.parse('2026-01-01T10:05:30+08:00') / 1000;
   const age = PENDING_MAX_AGE_SECONDS - 300;
   const attempts = [];
   const { supervisor } = fixture(t, {
@@ -291,11 +291,12 @@ test('overdue external messages produce one owner notice per backlog episode', a
   const pending = [
     enqueue({ group: 'openmax:topic', channel: 'openmax', content: 'User quoted [Scheduled Task: reminder]' }),
     enqueue({ group: '' }),
-    enqueue({ at: oldestAt + 1 }),
+    enqueue({ at: oldestAt + 40 }),
+    enqueue({ group: 'openmax:topic', channel: 'openmax' }),
   ];
   await round();
   assert.deepEqual(attempts.map(item => item.options), [{ audience: 'user' }]);
-  assert.match(attempts[0].message, new RegExp(`3 messages have been queued for more than ${age / 60} minutes.*2025-12-31 18:05 America/Los_Angeles`));
+  assert.match(attempts[0].message, new RegExp(`4 messages have been queued for more than ${age / 60} minutes.*2025-12-31 18:05 America/Los_Angeles`));
   await round();
   assert.equal(attempts.length, 1);
   for (const id of pending) db.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(id);
