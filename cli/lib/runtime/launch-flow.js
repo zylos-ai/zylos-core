@@ -173,7 +173,13 @@ export async function launchSession({runtime,sessionGroup,runId,launchConfig,ses
     }
 
     const cleanEnv = launchEnvironment(root,env,{ runtimeEnv: impl.launch.env });
-    const context = { root, help, env: cleanEnv, command };
+    const sessionIdentity = {
+      ZYLOS_RUN_ID: runId,
+      ZYLOS_DIR: root,
+      ZYLOS_MODEL_CONFIG: JSON.stringify(launchConfig),
+      ...(sessionGroup === null ? {} : { ZYLOS_SESSION_GROUP: sessionGroup }),
+    };
+    const context = { root, help, env: cleanEnv, command, sessionIdentity };
     if (launchConfig.mode === 'default' && impl.launch.passesDefaultModel === true &&
         typeof impl.launch.modelConfig?.read === 'function') {
       context.defaultModel = impl.launch.modelConfig.read(root);

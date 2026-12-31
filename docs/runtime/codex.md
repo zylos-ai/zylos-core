@@ -3,6 +3,10 @@
 Zylos cannot answer interactive sign-in or approval prompts over IM. Any prompt
 that requires manual confirmation will stall the session.
 
+Core passes session identity to the Codex command environment. If you use a
+`shell_environment_policy` allow-list (`include_only` or `filters`), include
+`ZYLOS_SESSION_GROUP`, `ZYLOS_RUN_ID`, `ZYLOS_DIR`, and `ZYLOS_MODEL_CONFIG`.
+
 ## Codex Apps
 
 Zylos disables Apps by default for new Codex sessions. The opt-in applies to

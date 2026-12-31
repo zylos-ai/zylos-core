@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { stringify } from 'smol-toml';
 import { detectConfigLockCapability, configLockArgs } from '../../config-lock.js';
 import { ZYLOS_DIR } from '../../config.js';
 import { buildKickPrompt } from '../kick-prompt.js';
@@ -21,7 +22,7 @@ export const efforts = Object.freeze(['none', 'minimal', 'low', 'medium', 'high'
 export const overrideHelpFlags = Object.freeze(['--model']);
 const PROJECT_DOC_MAX_BYTES = 65_536;
 
-export function buildArgs(config, { help = '', bypassPermissions = true, env: sessionEnv }) {
+export function buildArgs(config, { help = '', bypassPermissions = true, env: sessionEnv, sessionIdentity = {} }) {
   const args = ['-c', 'tools.experimental_request_user_input.enabled=false',
     '-c', 'features.goals=false'];
   if (sessionEnv?.CODEX_APPS_MODE !== 'inherit') args.push('-c', 'features.apps=false');
@@ -32,6 +33,10 @@ export function buildArgs(config, { help = '', bypassPermissions = true, env: se
   if (config.mode === 'override') {
     args.push('--model', config.model);
     if (config.effort !== null) args.push('-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`);
+  }
+  for (const [name, value] of Object.entries(sessionIdentity)) {
+    const setting = stringify({ [name]: value }).trimEnd();
+    args.push('-c', `shell_environment_policy.set.${setting}`);
   }
   args.push('-c', `project_doc_max_bytes=${PROJECT_DOC_MAX_BYTES}`, buildKickPrompt());
   return args;
