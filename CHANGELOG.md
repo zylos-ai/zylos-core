@@ -35,15 +35,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - After a key is replaced, quota and quota alerts can still reflect the previous account while sessions started with it are running.
   - The Workbench attention banner reflects each engine's default credential. A group whose own credential fails shows the failure on the group itself.
 
+- Owners receive a summary when messages have been waiting to be delivered for more than 25 minutes by default. Owners also receive a notice when the sandbox for an installed chat channel component fails to start.
+
 ### Changed
 
 - Repeated failed Origin starts now count toward the existing repeated-start alert, as continuation starts already did. See [Status notices](docs/status-notices.md).
+
+- Session and delivery alerts explain how messages are affected and when the owner needs to act.
+
 - Component commands start faster.
+- When Core cannot confirm that a message reached a session, it normally waits five minutes, then alerts the owner only if the message has a reply address and got no reply. Set `ops_alerts` to `true` to be alerted in the other cases too. [#2526](https://github.com/zylos-ai/zylos-core/issues/2526)
 
 - The agent investigates system health issues and tells you when they affect a feature you use. Component upgrade reminders are shown when the verified owner next sends a message.
 
 ### Fixed
 
+- When Codex reports that the selected model is unavailable or retired, the conversation now receives a notice asking to check or switch the model. [#2514](https://github.com/zylos-ai/zylos-core/issues/2514)
 - When a sandbox component's service does not start after an upgrade, the sandbox gateway now stops retrying once the restart has kept failing for 10 minutes, attempts to stop the service and notify the owner; Core and component upgrades can be retried once its restart record is cleared. This does not release an instance that is already blocked by such a restart. While upgrades are blocked, `zylos upgrade --self` names the blocking component and what it is waiting for. See the component sandbox design (`docs/component-sandbox.md`, section 3.4). [#2426](https://github.com/zylos-ai/zylos-core/issues/2426)
 - Repeated startup failures with the same error no longer flood the owner with sandbox alerts. A successful sandbox startup resets the alert cooldown. [#2439](https://github.com/zylos-ai/zylos-core/issues/2439)
 - Host component upgrades now reject a new version whose `SKILL.md` declares `bin` as something other than a mapping. The installed files stay at the current version.
@@ -58,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When Core saves `zylos component setup` values to `.env`, an empty value no longer clears an existing key, and empty values are not written.
 - Dashboard now keeps SQLite's query planner statistics up to date, checking after startup and every hour, so long-running instances with a large event history read less data each time the workbench refreshes.
 - Dashboard workbench refreshes read less event data when groups are busy.
+- In multi-session mode, you can now open Agent-started Dashboard conversations and find them in My conversations before the first ordinary message. After upgrading, previously hidden conversations containing only internal messages also appear in the list.
 
 ## [1.4.0-beta.1] - 2026-12-29
 
