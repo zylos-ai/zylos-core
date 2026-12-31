@@ -50,7 +50,21 @@ test('multi terminal delivery recovery respects open admission', { timeout: 8000
   fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
   fs.writeFileSync(CONFIG_FILE, JSON.stringify({ runtime: 'codex', session_mode: 'multi' }));
   let clock = Date.now(), stops = 0, pastes = 0;
-  const ownerAlerts = [];
+  const ownerAlerts = [], dispatcherLogs = [];
+  const alertTimers = new Set();
+  let resolveAlert;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+    if (delay !== 300_000) return realSetTimeout(callback, delay, ...args);
+    const timer = { callback, unref() {} };
+    alertTimers.add(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', timer => {
+    if (!alertTimers.delete(timer)) realClearTimeout(timer);
+  });
+  const alertSent = new Promise(resolve => { resolveAlert = resolve; });
   const live = { sessionGroup: group, present: true, ready: true, runtime: 'codex',
     runId: 'silent-run', sessionId: 'runtime-session', runDir, currentSessionTs: clock - 10000 };
   const scenes = {
@@ -94,8 +108,13 @@ test('multi terminal delivery recovery respects open admission', { timeout: 8000
     PM2_HOME: process.env.PM2_HOME, TMPDIR: process.env.TMPDIR, socketPath, database: path.join(root, 'comm-bridge', 'c4.db'), tmux: 'unused' }));
   server.listen(socketPath); await once(server, 'listening');
   const target = { ...live, runtimeSessionId: live.sessionId, sessionId: '$1', serverGeneration: '1:1', paneId: '%1' };
-  dispatcher = createDispatcher({ env: process.env, db: database, now: () => clock, log() {},
-    sendAlert: async (target, message) => { ownerAlerts.push({ target, message }); return true; },
+  dispatcher = createDispatcher({ env: process.env, db: database, now: () => clock,
+    log: entry => dispatcherLogs.push(entry),
+    sendAlert: async (target, message) => {
+      ownerAlerts.push({ target, message });
+      resolveAlert();
+      return true;
+    },
     diagnostics: { diagnostic() {}, maintain() {} },
     listGroupTmuxSessions: async () => [{ ...live, sessionGroup: 'origin' }],
     readLiveIdentities: async groups => new Map(groups.map(scope => [scope, live])), readLiveIdentity: async () => live,
@@ -124,10 +143,18 @@ test('multi terminal delivery recovery respects open admission', { timeout: 8000
   await supervisor.connectionHandler.drain();
   const facts = received.filter(event => event.type === 'notify_delivery_failed');
   assert.equal(facts.length, 1, 'factory default failure notifier is connected');
-  assert.equal(ownerAlerts.length, 1, 'owner alert and Supervisor recovery are independent');
-  assert.deepEqual(ownerAlerts[0].target, { channel: 'dashboard', endpoint: 'origin' });
-  assert.ok(ownerAlerts[0].message.includes(String(row.id)));
   assert.equal(facts[0].sessionGroup, group);
   assert.equal(replies.some(reply => reply.code === 'invalid_request'), false);
   assert.equal(stops, 1, 'Supervisor default failure callback reaches the existing stop path');
+  assert.deepEqual(ownerAlerts, [], 'Supervisor recovery does not wait for the owner alert');
+  assert.equal(alertTimers.size, 1);
+  const [timer] = alertTimers;
+  alertTimers.delete(timer);
+  timer.callback();
+  await alertSent;
+  assert.equal(ownerAlerts.length, 1, 'the owner alert follows the reply check');
+  assert.deepEqual(ownerAlerts[0].target, { channel: 'dashboard', endpoint: 'origin' });
+  assert.match(ownerAlerts[0].message, new RegExp(`#${row.id}\\b`));
+  const dispatcherError = dispatcherLogs.find(entry => entry instanceof Error);
+  assert.equal(dispatcherError, undefined, 'the production reply lookup and alert must complete without errors');
 });

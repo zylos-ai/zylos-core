@@ -299,6 +299,71 @@ test('an internal-only session group is an external conversation', t => {
     [['out', 'Work completed'], ['in', 'Thanks']]);
   assert.deepEqual(history.replacePins([id], 'external'), [id]);
   assert.equal(history.list({ tab: 'external' }).items[0].pinOrder, 0);
+
+  add({ channel: 'internal', endpoint_id: group, session_group: peer, direction: 'out', id: 3, content: 'Thanks' });
+  const [reply] = history.messages(groupId(peer), { tab: 'external' }).items;
+  assert.deepEqual([reply.internal.peerExists, reply.internal.peerChannel], [true, null]);
+});
+
+test('multi-session Mine shows internal-only conversations without a preview or unread replies', t => {
+  const { add, history, store } = fixture(t, true, () => 'multi');
+  history.conversations = new ChatConversations({ store });
+  const group = 'dash-owned:x';
+  const id = groupId(group);
+  const sender = 'dash-owned:sender';
+  const ordinaryTime = '2026-01-01 12:00:00';
+  add({ id: 1, channel: 'dashboard', endpoint_id: 'sender', session_group: sender,
+    timestamp: ordinaryTime, content: 'Earlier ordinary message' });
+  add({ id: 2, channel: 'internal', direction: 'out', endpoint_id: group, session_group: sender,
+    timestamp: '2026-01-01 12:01:00', content: 'Brief' });
+  add({ id: 3, channel: 'internal', direction: 'in', endpoint_id: sender, session_group: group,
+    timestamp: '2026-01-01 12:01:00', content: `[internal] Yourself, from your "${sender}" session group, said: Brief` });
+
+  assert.deepEqual(history.messages(id).items.map(row => [row.id, row.internal.content]), [[3, 'Brief']]);
+  const { items, summary } = history.list({ includeSummary: true });
+  assert.deepEqual(items.map(item => item.id), [ORIGIN_ID, id, groupId(sender)]);
+  const row = items.find(item => item.id === id);
+  assert.ok(row);
+  assert.deepEqual([row.channel, row.endpoint_id, row.preview, row.previewDirection, row.previewChannel, row.unreadCount],
+    ['dashboard', 'x', '', null, null, 0]);
+  assert.deepEqual(summary, {
+    latest: { at: '2026-01-01T12:00:00.000Z', title: 'sender', preview: 'Earlier ordinary message' },
+    unread_conversations: 0,
+  });
+  assert.deepEqual(history.replacePins([id]), [id]);
+  assert.equal(history.list().items.find(item => item.id === id).pinOrder, 0);
+  const peer = () => history.messages(groupId(sender)).items.find(item => item.id === 2).internal;
+  assert.deepEqual([peer().peerExists, peer().peerChannel], [true, 'dashboard']);
+
+  assert.throws(() => history.messages(id, { tab: 'external' }), { code: 'chat_conversation_not_found', statusCode: 404 });
+  assert.throws(() => history.replacePins([id], 'external'), { code: 'invalid_chat_pin' });
+  assert.ok(!history.list({ tab: 'external' }).items.some(item => item.id === id));
+
+  history.readSessionMode = () => 'single';
+  assert.throws(() => history.messages(id), { code: 'chat_conversation_not_found', statusCode: 404 });
+  assert.throws(() => history.replacePins([id]), { code: 'invalid_chat_pin' });
+  assert.ok(!history.list().items.some(item => item.id === id));
+  assert.deepEqual([peer().peerExists, peer().peerChannel], [false, null]);
+
+  history.readSessionMode = () => 'multi';
+  add({ id: 4, channel: 'dashboard', endpoint_id: 'x', session_group: group,
+    timestamp: '2026-01-01 12:02:00', content: 'First owner message' });
+  assert.deepEqual(history.messages(id).items.map(item => item.id), [3, 4]);
+  const ordinaryRow = history.list().items.find(item => item.id === id);
+  assert.deepEqual([ordinaryRow.preview, ordinaryRow.previewDirection, ordinaryRow.previewChannel, ordinaryRow.unreadCount],
+    ['First owner message', 'in', 'dashboard', 0]);
+});
+
+test('multi-session Mine excludes missing groups and groups with only system traffic', t => {
+  const { add, history, store } = fixture(t, true, () => 'multi');
+  history.conversations = new ChatConversations({ store });
+  for (const [index, channel] of ['system', 'scheduler', 'control'].entries()) {
+    const group = `dash-owned:${channel}-only`;
+    add({ id: index + 1, channel, session_group: group });
+    assert.throws(() => history.messages(groupId(group)), { code: 'chat_conversation_not_found', statusCode: 404 });
+  }
+  assert.throws(() => history.messages(groupId('dash-owned:missing')), { code: 'chat_conversation_not_found', statusCode: 404 });
+  assert.deepEqual(history.list().items.map(row => row.id), [ORIGIN_ID]);
 });
 
 test('mine requires the Dashboard namespace binding and exact local endpoint routing', t => {

@@ -52,16 +52,9 @@ export function createDispatcher(overrides = {}, options = {}) {
   const alertController = new AbortController();
   const sendAlert = overrides.sendAlert ?? ((target, message) =>
     sendOwnerAlert(target, message, { env, signal: alertController.signal }));
-  const notifyOwner = message => sendNotification(message, { readConfig, sendAlert, log, audience: 'user' });
-  const failureAlert = createFailureAlertSender({
-    db, notifyOwner, now: () => Math.floor(now() / 1000) });
-  const sendFailureAlert = (row, reason) => {
-    // No replay queue: a crash after the failure commit may lose this alert.
-    void Promise.resolve().then(() => {
-      const record = typeof row === 'number' ? db.getConversationsByRange(row, row)[0] : row;
-      if (record) return failureAlert({ ...record, reason });
-    }).catch(log);
-  };
+  const notifyOwner = (message, audience = 'user') => sendNotification(message, { readConfig, sendAlert, log, audience });
+  const failureAlerts = createFailureAlertSender({ db, notifyOwner, log, now });
+  const sendFailureAlert = failureAlerts.send;
   const alert = (event, fields) => {
     if (event !== 'continuation_start_failed' && event !== 'delivery_backoff') { log(`Router alert: ${event} ${JSON.stringify(fields)}`); return; }
     // Notification I/O must neither join scheduler lanes nor delay Router stop.
@@ -101,6 +94,7 @@ export function createDispatcher(overrides = {}, options = {}) {
     deliverConversation: overrides.deliverConversation ?? delivery.deliverConversation,
   }, { launchConcurrency: resolveSessionLaunchConcurrency({ env }), ...options, poolSize });
   return { ...router, async stop() {
+    failureAlerts.stop();
     alertController.abort();
     // Prevent new lanes first; outstanding delivery drains before DB closure.
     const stopping = router.stop();

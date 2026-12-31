@@ -510,6 +510,7 @@ export const listOldPendingInboundGroups = (...args) => store.listOldPendingInbo
 export const countRunningConversations = (...args) => store.countRunningConversations(...args);
 export const countGlobalRunningConversations = (...args) => store.countGlobalRunningConversations(...args);
 export const hasOutboundAfter = (...args) => store.hasOutboundAfter(...args);
+export const hasDeliveredOutboundTo = (...args) => store.hasDeliveredOutboundTo(...args);
 export const getLastActivity = (...args) => store.getLastActivity(...args);
 export const markStatusNoticeSuppressed = (...args) => store.markStatusNoticeSuppressed(...args);
 export const getSessionCredentialConfig = (...args) => store.getSessionCredentialConfig(...args);

@@ -444,7 +444,7 @@ export function createDelivery(deps, configuration = {}) {
       } else {
         const reason = code === 'ENTER_UNVERIFIED' ? 'delivery_unverified' : 'delivery_failed';
         const transition = deps.db.failDelivery(row.id, { maxRetries: MAX_RETRIES, reason });
-        if (transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(row, reason);
+        if (transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(row, reason, pastedAt);
         if (!transition.changed) emit('conditional_write_lost', { operation: 'failDelivery' });
         else if (transition.status === 'failed' && code === 'ENTER_UNVERIFIED' && pastedAt !== null) {
           try { Promise.resolve(deps.notifyDeliveryFailed?.({ conversationId: row.id, sessionGroup: group,

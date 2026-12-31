@@ -3,6 +3,12 @@ import { classifyHealthNotice, sanitizeNoticeMatch } from './health-notice-class
 import { loadCoreModule } from './core-modules.js';
 
 const { runtimesWith } = await loadCoreModule('runtime/descriptors.js');
+const { UNSUPPORTED } = await loadCoreModule('runtime/contract.js');
+
+function allowsTurnFailure(event, capability) {
+  return capability && capability !== UNSUPPORTED && capability.source === event.source &&
+    event.event === 'stop_failure' && capability.errors.includes(event.error);
+}
 
 export const HOOK_ERRORS = new Set(['rate_limit', 'authentication_failed', 'billing_error', 'overloaded', 'server_error', 'network_error', 'model_not_found']);
 const id = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value);
@@ -10,8 +16,8 @@ const uuid = value => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value
 export const HEALTH_EVENT_MAX_AGE_MS = 300000;
 export const QUOTA_MAX_AGE_MS = 60000;
 
-export function sanitizeHealthEvent(raw, fallbackId) {
-  if (!raw || raw.schema_version !== 1 || raw.source !== 'hook' || !runtimesWith('hookHealth').includes(raw.runtime) || !uuid(raw.event_id) || !id(raw.session_id) || (raw.prompt_id !== null && !id(raw.prompt_id)) || !['session_start','prompt_submit','stop_failure','stop'].includes(raw.event) || !Number.isSafeInteger(raw.received_at) || !Number.isSafeInteger(raw.claude_pid) || raw.claude_pid <= 0 || (raw.event === 'stop_failure' && !id(raw.error))) {
+export function sanitizeHealthEvent(raw, fallbackId, { turnFailure } = {}) {
+  if (!raw || raw.schema_version !== 1 || (raw.source === 'hook' ? !runtimesWith('hookHealth').includes(raw.runtime) : !allowsTurnFailure(raw, turnFailure)) || !uuid(raw.event_id) || !id(raw.session_id) || (raw.prompt_id !== null && !id(raw.prompt_id)) || !['session_start','prompt_submit','stop_failure','stop'].includes(raw.event) || !Number.isSafeInteger(raw.received_at) || !Number.isSafeInteger(raw.claude_pid) || raw.claude_pid <= 0 || (raw.event === 'stop_failure' && !id(raw.error))) {
     return { event_id: `invalid:${createHash('sha256').update(String(fallbackId)).digest('hex')}`, source: 'invalid', received_at: 0 };
   }
   const event = Object.fromEntries(['schema_version','event_id','source','runtime','session_id','prompt_id','event','received_at','claude_pid'].map(key => [key,raw[key]]));
@@ -46,10 +52,14 @@ export function safeHealthReason(health, reason) {
   return 'runtime_unavailable';
 }
 
-export function reduceHealthEvidence(state, event, { identity, now, quota = null, authConfirmed = false, hookHealth, maxAgeMs = HEALTH_EVENT_MAX_AGE_MS } = {}) {
+export function reduceHealthEvidence(state, event, { identity, now, quota = null, authConfirmed = false, hookHealth, turnFailure, maxAgeMs = HEALTH_EVENT_MAX_AGE_MS } = {}) {
   const ignored = reason => ({ state, status: 'ignored', reason });
   if (event.source === 'invalid') return ignored('invalid_event');
-  if (!hookHealth || !identity || !identity.session_id || !Number.isSafeInteger(identity.claude_pid) || identity.claude_pid<=0 || !runtimesWith('hookHealth').includes(identity.runtime)) return ignored('missing_runtime_proof');
+  const fromTranscript = event.source === 'transcript';
+  if (!identity?.session_id || !Number.isSafeInteger(identity.claude_pid) || identity.claude_pid <= 0 ||
+      (fromTranscript ? !allowsTurnFailure(event, turnFailure) : !hookHealth || !runtimesWith('hookHealth').includes(identity.runtime))) {
+    return ignored('missing_runtime_proof');
+  }
   if (event.runtime !== identity.runtime) return ignored('foreign_runtime_or_session');
   if (event.session_id !== identity.session_id || event.claude_pid !== identity.claude_pid) return ignored('foreign_runtime_or_session');
   if (now-event.received_at < 0 || now-event.received_at > maxAgeMs) return ignored('stale_event');
@@ -61,6 +71,10 @@ export function reduceHealthEvidence(state, event, { identity, now, quota = null
   // replays; recovery's timestamp additionally excludes already-written events
   // that were still waiting in the stream when recovery completed.
   if (next.recovered && event.received_at <= (next.recovered.observed_at ?? next.last_processed?.received_at ?? 0)) return ignored('pre_recovery_event');
+  if (fromTranscript) {
+    const notice = classifyHealthNotice(event, now);
+    return { state, status: 'processed', notice, reason: notice.reason };
+  }
   if (event.event === 'stop') {
     // Stop proves a completed response, not ordering against an existing outage.
     // It establishes authority while already OK, but never clears a failure.
