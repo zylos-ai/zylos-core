@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   assertComponentAdmission, upgradeOwnerIsLive, upgradeTransactionPath, withComponentAdmission,
 } from './admission.js';
+import { renderProgramNotice } from '../../../skills/comm-bridge/scripts/notice-language.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readZylosConfigOrThrow } from '../config.js';
@@ -250,7 +251,7 @@ export async function waitForUpgradeProbe(root, txn, id, run, {
   throw new Error('Component upgrade probe did not become healthy');
 }
 
-function dependencies(overrides) {
+function dependencies({ notify = notifyOwner, ...overrides } = {}) {
   return {
     now: () => performance.now(),
     wallNow: Date.now,
@@ -263,9 +264,10 @@ function dependencies(overrides) {
     reload: reloadSandboxGateway, spawnRun: spawnUpgradeRun,
     probe: waitForUpgradeProbe, hookTimeoutMs: 60_000, hookWait: sleep,
     reconcile: reconcilePublicWebRoutes, notifyFailure: notifyComponentUpgradeFailure, log: console.error,
-    alert: message => {
-      console.error(message);
-      notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }).catch(console.error);
+    alert: (message, audience = 'ops') => {
+      const log = overrides.log ?? console.error;
+      log(message);
+      notify(message, { audience, readConfig: readZylosConfigOrThrow, log }).catch(log);
     },
     ...overrides,
   };
@@ -378,20 +380,21 @@ async function finishRestart(root, paths, txn, deps, serviceSnapshot) {
         if (failedAt - txn.restartFailedAt < restartGiveUpMs) throw error;
 
         const service = txn.restartService;
-        let stopResult = 'The service was stopped or has no PM2 entry.';
+        let stopped = true;
         try {
           await deps.stopService(root, service, txn.name, host ? hostService : undefined);
         } catch (stopError) {
-          const failure = 'Could not stop ' + service + ': ' + stopError.message;
-          deps.log(failure);
-          stopResult = failure + '. Check the service state in PM2.';
+          stopped = false;
+          deps.log('Could not stop ' + service + ': ' + stopError.message);
         }
-        deps.alert(
-          'Component ' + txn.name + ' service ' + service + ' failed to restart for 10 minutes. Restart retries have stopped. ' +
-          stopResult + ' Once the restart record is cleared, you can retry Core and component upgrades. ' +
-          'Check pm2 logs ' + service + ', upgrade to a fixed version, then run ' +
-          'pm2 start ~/zylos/pm2/ecosystem.config.cjs --only ' + service + '.',
-        );
+        deps.alert(renderProgramNotice({
+          en: `The service for component ${txn.name} (${service}) failed to restart for 10 minutes. Restart retries have stopped. ` +
+            (stopped ? 'The service is stopped. ' : 'The service could not be stopped. Ask your agent to first confirm whether it is still running. ') +
+            'Once cleanup finishes, you can retry Core and component upgrades. Ask your agent to check the service logs and upgrade the component to a fixed version, then start the service again.',
+          zh: `组件 ${txn.name} 的服务（${service}）连续 10 分钟未能重启，系统已停止重试。` +
+            (stopped ? '服务已停止。' : '服务未能停止，请先让智能体确认服务是否仍在运行。') +
+            '清理完成后，可以重试 Core 和组件升级。请让智能体检查服务日志并将组件升级到修复版本，然后重新启动服务。',
+        }, { legacy: ['en'] }), 'user');
         const abandoned = { restartService: null, restartAbandonedAt: failedAt };
         publishJson(paths.receipt, { ...txn, ...abandoned });
         Object.assign(txn, abandoned);

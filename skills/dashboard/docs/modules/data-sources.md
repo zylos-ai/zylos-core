@@ -34,7 +34,7 @@ Collectors write normalized historical samples to `dashboard.db`. Usage readers 
 
 ## System health alerts
 
-Health alerts to Origin are evaluated on system and PM2 samples
+Health alerts are evaluated on system and PM2 samples
 (`src/lib/collectors/health-alerts.js`). The agent-facing summary is in
 [SKILL.md](../../SKILL.md#system-health-alerts).
 
@@ -45,8 +45,18 @@ Health alerts to Origin are evaluated on system and PM2 samples
 - Disk: usage above 90% on the filesystem containing the Zylos directory.
 - PM2: a service entering `errored`.
 
-Swap usage is shown in the host panel. Dashboard keeps the active alert keys in
-`health-alerts.json` in its data directory across restarts.
+Dashboard sends an operational alert through the system alert routing and
+queues one investigation for the agent. Direct delivery follows
+`ops_alerts`, which defaults to off. Dashboard still queues the
+investigation when direct delivery is disabled. A confirmed or unconfirmed
+queue result is recorded across Dashboard restarts. A definite queue failure
+can retry at five-minute intervals. Enabling operational alerts during an
+episode handled this way takes effect for the next episode. With direct
+delivery enabled, a definite direct-send failure can retry at five-minute
+intervals.
+
+Swap usage is shown in the host panel. Dashboard keeps the reported alert keys
+in `health-alerts.json` in its data directory across restarts.
 
 ## Hook Boundaries
 

@@ -152,14 +152,14 @@ const upgradeBlockers = [
     title: 'a restart pending with a recorded first failure time',
     files: { 'demo-component.restart': { restartService: 'zylos-demo', restartFailedAt: 1_000 } },
     reason: /service restart pending after a sandbox upgrade/,
-    next: /10 minutes.*pm2 logs zylos-demo/,
+    next: /10 minutes.*notify the owner.*pm2 logs zylos-demo/,
   },
   {
     title: 'a restart pending without a first failure time',
     files: { 'demo-component.restart': { restartService: 'zylos-demo' } },
     reason: /service restart pending after a sandbox upgrade/,
-    next: /Check owner alerts.*pm2 logs zylos-demo/,
-    unexpected: /10 minutes|stop retrying/,
+    next: /Check zylos sandbox upgrade-status demo-component.*pm2 logs zylos-demo/,
+    unexpected: /10 minutes|stop retrying|owner alerts/,
   },
   {
     title: 'an upgrade transaction',
@@ -200,7 +200,7 @@ const upgradeBlockers = [
     title: 'a rollback notice ready to send',
     files: { 'demo-component.restart': { restartService: 'zylos-demo', rollbackNotice: 'ready' } },
     reason: /rollback notice pending/,
-    next: /rollback is complete.*retry the owner notice/i,
+    next: /rollback is complete.*retry processing the rollback notice/i,
     unexpected: /service restart|pm2 logs zylos-demo/,
   },
 ];

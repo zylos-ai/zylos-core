@@ -72,7 +72,9 @@ registered private copy.
 ## Component owner notices
 
 Components can send a plain-text notice without a permission declaration.
-Use the same command on the host and in the sandbox.
+Send information the owner needs to know, using words they understand.
+Write diagnostic details to the component logs. Use the same command on the
+host and in the sandbox.
 
 ```bash
 printf '%s\n' 'Sync paused until quota resets.' | node "$ZYLOS_DIR/.claude/skills/comm-bridge/scripts/c4-owner-notice.js"

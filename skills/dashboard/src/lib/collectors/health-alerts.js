@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../../../comm-bridge/scripts/c4-owner-alert.js';
 
 const MEMORY_WINDOW_MS = 5 * 60_000;
+const ALERT_RETRY_MS = 5 * 60_000;
 const RECOVERY_MS = 30 * 60_000;
 // Allow timer drift and PM2 command latency, while breaking a window on a missed sample.
 const SYSTEM_MAX_GAP_MS = 45_000;
@@ -10,11 +12,11 @@ const PM2_PREFIX = 'pm2:';
 const PM2_DIAGNOSTICS = 'Use pm2 list to inspect status and pm2 logs <name> --lines 100 --nostream to read recent logs. Never run pm2 jlist, pm2 prettylist, pm2 describe, or pm2 env because they can expose process environment variables.';
 const describe = value => Number.isFinite(value) ? String(value) : 'unavailable';
 
-export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = () => performance.now(),
+export function createHealthAlerts({ dataDir, readEnabled, sendAlert, sendToOrigin, now = () => performance.now(),
   log = message => console.error(message) }) {
   const file = path.join(dataDir, 'health-alerts.json');
-  const reported = new Map();
-  const pending = new Map();
+  const reported = new Set();
+  const episodes = new Map();
   let dirty = false;
   let lastSystem = null, lastPm2 = null, swapSince = null, pressureSince = null;
   try {
@@ -22,7 +24,8 @@ export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = (
     if (!Array.isArray(keys)) throw new Error('expected a list of rule keys');
     for (const key of keys) {
       if (key === 'memory' || key === 'disk' || typeof key === 'string' && key.startsWith(PM2_PREFIX)) {
-        reported.set(key, null);
+        reported.add(key);
+        episodes.set(key, { normalSince: null });
       }
     }
   } catch (error) {
@@ -41,36 +44,76 @@ export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = (
     }
   }
 
+  function markReported(key) {
+    reported.add(key);
+    dirty = true;
+    save();
+  }
+
   function forget(key) {
-    pending.delete(key);
+    episodes.delete(key);
     if (reported.delete(key)) dirty = true;
   }
 
-  function updateRule(key, hit, details, at, continuous) {
-    if (reported.has(key)) {
-      const normalSince = !continuous ? null : reported.get(key);
-      if (hit !== false) reported.set(key, null);
-      else if (normalSince === null) reported.set(key, at);
-      else if (at - normalSince >= RECOVERY_MS) forget(key);
+  function updateRule(key, hit, details, at, continuous, diagnostics = '') {
+    let episode = episodes.get(key);
+    if (!episode) {
+      if (!hit) return;
+      episode = { normalSince: null, lastAttempt: -Infinity, queueOnly: false, pending: null };
+      episodes.set(key, episode);
+    }
+
+    if (!continuous || hit !== false) episode.normalSince = null;
+    if (hit === false) {
+      episode.normalSince ??= at;
+      if (at - episode.normalSince >= RECOVERY_MS) forget(key);
       return;
     }
-    if (!hit || pending.has(key)) return;
-    const content = `Dashboard system health alert. ${details} Investigate the cause and fix it if you can. If you cannot resolve it, notify the owner.`;
-    const attempt = Promise.resolve().then(() => sendToOrigin(content, {
-      rejected: 'Could not queue the system health alert.',
-      logLabel: 'system health alert',
-    })).then(result => {
-      if (pending.get(key) !== attempt) return;
-      // An unknown result may already have committed to C4.
-      if (result.ok || result.unknown) {
-        reported.set(key, null);
-        dirty = true;
-        save();
+    if (!hit || reported.has(key) || episode.pending || at - episode.lastAttempt < ALERT_RETRY_MS) return;
+
+    episode.lastAttempt = at;
+    const content = `Dashboard system health alert. ${details}`;
+    episode.pending = Promise.resolve().then(async () => {
+      if (!episode.queueOnly) {
+        let delivery = false;
+        try {
+          delivery = await sendAlert(content, { audience: 'ops', reportUnknown: true });
+        } catch (error) {
+          delivery = error?.code === OWNER_NOTICE_SEND_UNKNOWN;
+        }
+        if (episodes.get(key) !== episode) return;
+        episode.queueOnly = delivery === OPS_NOTICE_OFF;
+        if (delivery === true) markReported(key);
+        else if (!episode.queueOnly) log('[dashboard] Could not send system health alert.');
       }
-    }).catch(error => log(`[dashboard] Could not send health alert: ${error.message}`)).finally(() => {
-      if (pending.get(key) === attempt) pending.delete(key);
+
+      if (episode.queueOnly && episode.queueAccepted) {
+        markReported(key);
+        return;
+      }
+      if (!episode.queueOnly && episode.queueAccepted !== undefined) return;
+      const prompt = `${content}${diagnostics} Investigate the cause and fix it if you can. ` +
+        'If a feature the owner is using is affected, use zylos alert and explain the impact in plain language.';
+      episode.queueAccepted = false;
+      try {
+        const result = await sendToOrigin(prompt, {
+          rejected: 'Could not queue the system health alert.',
+          logLabel: 'system health alert',
+        });
+        // An unknown result may already have committed to C4.
+        episode.queueAccepted = Boolean(result.ok || result.unknown);
+        if (!episode.queueAccepted) log('[dashboard] Could not queue the system health alert.');
+        else if (episode.queueOnly && episodes.get(key) === episode) markReported(key);
+      } catch {
+        log('[dashboard] Could not queue the system health alert.');
+      }
+    }).finally(() => {
+      episode.pending = null;
     });
-    pending.set(key, attempt);
+  }
+
+  function waitForAlerts() {
+    return Promise.all([...episodes.values()].map(episode => episode.pending));
   }
 
   function observeSystem(sample) {
@@ -99,7 +142,7 @@ export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = (
     updateRule('memory', enabled && memoryKnown ? memoryHit : null, memoryDetails, at, continuous);
     updateRule('disk', enabled && Number.isFinite(disk) ? disk > 90 : null, `Disk usage: ${describe(disk)}% on the filesystem containing the Zylos directory.`, at, continuous);
     save();
-    return Promise.all(pending.values());
+    return waitForAlerts();
   }
 
   function observePm2({ processes }) {
@@ -115,7 +158,7 @@ export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = (
       const previous = services.get(key);
       if (!previous?.status || previous.status !== 'errored' && env?.status === 'errored') services.set(key, env);
     }
-    for (const key of [...reported.keys(), ...pending.keys()]) {
+    for (const key of episodes.keys()) {
       if (key.startsWith(PM2_PREFIX) && !services.has(key)) forget(key);
     }
     for (const [key, service] of services) {
@@ -123,10 +166,10 @@ export function createHealthAlerts({ dataDir, readEnabled, sendToOrigin, now = (
       const hit = enabled && status === 'errored' ? true : enabled && ['online', 'stopped'].includes(status) ? false : null;
       const label = key.slice(PM2_PREFIX.length).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '?').slice(0, 100);
       const name = JSON.stringify(label);
-      updateRule(key, hit, `PM2 service ${name} is errored (restart count: ${describe(service?.restart_time)}). ${PM2_DIAGNOSTICS}`, at, continuous);
+      updateRule(key, hit, `PM2 service ${name} is errored (restart count: ${describe(service?.restart_time)}).`, at, continuous, ` ${PM2_DIAGNOSTICS}`);
     }
     save();
-    return Promise.all(pending.values());
+    return waitForAlerts();
   }
 
   return { observeSystem, observePm2 };

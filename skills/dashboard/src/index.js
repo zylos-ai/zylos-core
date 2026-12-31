@@ -53,6 +53,7 @@ import { Store } from './lib/store.js';
 import { Sanitizer } from './lib/sanitizer.js';
 import { CoreLogImporter } from './lib/core-log-importer.js';
 import { PM2Collector } from './lib/collectors/pm2-collector.js';
+import { notifyOwner } from '../../comm-bridge/scripts/c4-owner-alert.js';
 import { createHealthAlerts } from './lib/collectors/health-alerts.js';
 import { SystemCollector } from './lib/collectors/system-collector.js';
 import { UsageTranscripts } from './lib/collectors/usage-transcripts.js';
@@ -277,6 +278,9 @@ const healthAlerts = createHealthAlerts({
     const value = loadZylosConfig(config.zylosDir).health_check_enabled;
     return value === undefined || value === true || value === 'true';
   },
+  sendAlert: (message, options) => notifyOwner(message, {
+    ...options, readConfig: () => loadZylosConfig(config.zylosDir),
+  }),
   sendToOrigin,
 });
 const usageTranscripts = new UsageTranscripts(store, config, {

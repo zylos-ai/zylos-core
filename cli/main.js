@@ -80,6 +80,12 @@ async function main() {
     return;
   }
 
+  if (command === 'alert') {
+    const { alertCommand } = await import('./commands/alert.js');
+    process.exitCode = await alertCommand(args.slice(1));
+    return;
+  }
+
   if (commands[command]) {
     const commandArgs = args.slice(1);
     if (commandArgs.some(arg => arg === '--help' || arg === '-h')) {
@@ -164,6 +170,8 @@ Setup:
   config set <key> <value>  Set a config value
   config set language <code> Set the system notification language
   config unset language      Restore legacy system notification wording
+  config set alert_target <channel>:<endpoint>  Set where alerts are sent
+  config set ops_alerts true|false  Enable operational alerts (off by default)
   config unset alert_target  Remove the alert target (alerts go to Dashboard's Origin conversation)
   config unset memory_dream_model|memory_dream_effort  Restore the current runtime's dream default
   attach              Attach to the Claude tmux session
@@ -172,6 +180,7 @@ Setup:
                                 (an own .env is still set to 0600)
   sandbox             Inspect and reload component sandbox policy
   settings-request    List, approve or decline instance setting requests
+  alert               Send a message to the owner from stdin
   shell               Interactive CLI mode (REPL)
   runtime <name>      Set the default agent runtime (${SUPPORTED_RUNTIMES.join('|')})
   runtime upgrade <runtime> [--yes] [--json]  Upgrade the CLI and restart affected sessions
