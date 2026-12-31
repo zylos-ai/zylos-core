@@ -26,6 +26,12 @@ const completion = (error, time = now, turn_id = 'turn-1') => ({
   payload: { type: 'task_complete', turn_id, last_agent_message: null, error },
 });
 
+// Integration coverage for this file: rollout parsing, supervisor publication,
+// replay across a reader restart, and C4 notice staging.
+// Run for changes to supervisor publication, turn-failure parsing or first-failure
+// notices. Skip for unrelated runtime UI or CLI changes.
+// Run only as a separate test user with isolated HOME, ZYLOS_DIR, PM2_HOME, TMPDIR
+// and test database, never against live resources. Use TZ=Asia/Singapore.
 function setup(t, { runStart = now - 500 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'model-failure-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -54,9 +60,6 @@ function setup(t, { runStart = now - 500 } = {}) {
   return { root, db, c4: store, inbound, scene, identity, setTranscript, open };
 }
 
-// Supervisor batch publication, rollout parsing and C4 notice staging.
-// Run for changes to supervisor publication, turn-failure parsing or first-failure
-// notices. Skip for unrelated runtime UI or CLI changes.
 for (const [label, error, sourceId] of [['retirement 404', http(404), 1], ['structured model_not_found', structured, null]]) {
   test(`Codex supervisor stages a model notice for ${label}`, async t => {
     const f = setup(t);
