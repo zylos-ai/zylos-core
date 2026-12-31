@@ -233,7 +233,7 @@
   "wb.cred.inUseGroups": "在用的会话组：{groups}",
   "wb.cred.inUseDefault": "它是默认凭证。",
   "wb.cred.inUseHint": "先把这些会话组改用其他凭证，或换一个默认凭证，再删除。",
-  "wb.cred.result.accepted": "已重启：{groups}",
+  "wb.cred.result.accepted": "已发出重启请求：{groups}",
   "wb.cred.result.notRestarted": "未重启：{groups}",
   "wb.cred.result.unknown": "重启结果未知：{groups}",
   "wb.cred.result.incomplete": "没能查清哪些会话组重启了，请到对话列表确认。",
