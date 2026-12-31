@@ -337,6 +337,7 @@ test('a response holding the submitted secret is replaced as a whole, whatever i
   for (const [submitted, echoed] of [[SUBMIT, SUBMIT], [SUBMIT_SPECIAL, SUBMIT_SPECIAL], [`  ${SUBMIT}\n`, SUBMIT]]) {
     const f = await fixture(t, { module: { replaceCredential: async () => ({ ok: true, data: { id: ID,
       restart: { accepted: [{ sessionGroup: `openmax:group-${echoed}`, runId: 'run-1' }], notRestarted: [], unknown: [] } } }) } });
+    f.logs.length = 0;
     const response = await f.request(ROUTES.replace, { body: { secret: submitted } });
     assert.deepEqual([response.status, response.body], [500, failure('CREDENTIAL_ERROR')], JSON.stringify(submitted));
     assert.equal(response.text.includes('SUBMIT-SENTINEL'), false);
