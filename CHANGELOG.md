@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Session and delivery alerts explain how messages are affected and when the owner needs to act.
 
 - Component commands start faster.
+- When Core cannot confirm that a message reached a session, it normally waits five minutes, then alerts the owner only if the message has a reply address and got no reply. Set `ops_alerts` to `true` to be alerted in the other cases too. [#2526](https://github.com/zylos-ai/zylos-core/issues/2526)
 
 - The agent investigates system health issues and tells you when they affect a feature you use. Component upgrade reminders are shown when the verified owner next sends a message.
 

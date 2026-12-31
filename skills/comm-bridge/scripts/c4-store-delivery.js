@@ -180,6 +180,12 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
     countRunningConversations: group => { requireGroup(group); return read(c => get(c, "SELECT count(*) AS n FROM conversations WHERE session_group=? AND direction='in' AND status='running'", group).n); },
     countGlobalRunningConversations: () => read(c => get(c, "SELECT count(*) AS n FROM conversations WHERE direction='in' AND status='running'").n),
     hasOutboundAfter: (group, id) => { requireGroup(group); return read(c => !!get(c, "SELECT 1 FROM conversations WHERE session_group=? AND id>? AND direction='out' LIMIT 1", group, id)); },
+    hasDeliveredOutboundTo: (channel, endpoint, sinceSeconds) => read(c => !!get(c, `
+      SELECT 1 FROM conversations
+      WHERE direction='out' AND channel=? AND endpoint_id=? AND status='delivered'
+        AND delivery_action IS NOT 'system_notice' AND timestamp>=datetime(?,'unixepoch')
+      LIMIT 1
+    `, channel, endpoint, sinceSeconds)),
     listOldPendingInboundGroups: (cutoff, { externalOnly = false } = {}) => read(c => all(c, `
       SELECT session_group AS sessionGroup, MIN(unixepoch(timestamp)) AS oldestAt${externalOnly ? ', COUNT(*) AS count' : ''}
       FROM conversations

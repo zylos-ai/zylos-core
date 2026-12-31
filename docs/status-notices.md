@@ -6,8 +6,9 @@ Complete scenario and bilingual-message reference:
 ## System alert destinations
 
 User alerts go to the configured `alert_target`. They include repeated session
-failures, messages queued while a runtime is unavailable, router delivery
-alerts, run-ending reconciliation failures with a retained or deleted session,
+failures, messages queued while a runtime is unavailable, user-facing
+[terminal delivery alerts](../skills/comm-bridge/references/delivery-failure-receipts.md#unconfirmed-delivery-alerts),
+run-ending reconciliation failures with a retained or deleted session,
 failures to read configuration at startup, and sandbox component service
 restarts abandoned after 10 minutes of failures following an upgrade.
 Component owner notices and
@@ -20,7 +21,9 @@ Operational alerts are off by default. Run
 fallback as user alerts. Use `zylos config get ops_alerts` to read the
 stored value and `zylos config unset ops_alerts` to restore the default.
 An absent or invalid value uses the default. Core treats an unspecified or
-unrecognized alert audience as operational.
+unrecognized alert audience as operational. Some
+[unconfirmed delivery alerts](../skills/comm-bridge/references/delivery-failure-receipts.md#unconfirmed-delivery-alerts)
+are operational.
 
 ## Long waits and chat channel outages
 
