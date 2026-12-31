@@ -719,7 +719,9 @@ async function runClaudeFix(diagnosticJson, runtimeId) {
     'Rules:',
     '- For missing packages (tmux, PM2): install via apt-get or brew',
     '- For Claude CLI missing: curl -fsSL https://claude.ai/install.sh | bash',
-    '- For services offline: ' + servicePrefix + 'pm2 start ~/zylos/pm2/ecosystem.config.cjs && pm2 save',
+    '- For services offline: ' + servicePrefix + 'pm2 start ~/zylos/pm2/ecosystem.config.cjs && ' + servicePrefix + 'pm2 save',
+    ...(servicePrefix ? ['- Prefix every pm2 and zylos command with ' + servicePrefix.trimEnd() +
+      ', including commands suggested in the diagnostic report and verification commands. Apply the prefix to each command in a chain.'] : []),
     '- For autonomous mode: set skipDangerousModePermissionPrompt:true in ~/.claude/settings.json',
     '- For auth issues: you cannot fix these — just note it',
     '',
