@@ -78,7 +78,7 @@ async function deliverAlert(t, { alertTarget, channelName, endpoint, group }) {
   };
   service = await startSupervisor({
     env, db, scenes, readMode: () => ({ mode: 'single', keyPresent: true }),
-    readConfig: () => ({ session_mode: 'single', runtime: 'claude', ...(alertTarget ? { alert_target: alertTarget } : {}) }),
+    readConfig: () => ({ session_mode: 'single', runtime: 'claude', ops_alerts_to_target: true, ...(alertTarget ? { alert_target: alertTarget } : {}) }),
     legacyStatus: { tick() {}, close() {} }, machineTasks: { tick() {}, stop() {} },
     loopOptions: { schedule: () => 1, cancel() {} }, log: () => {},
   });

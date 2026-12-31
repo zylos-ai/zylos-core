@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { withComponentAdmission } from '../sandbox/admission.js';
 import { begin } from '../sandbox/component-operation.js';
 import { componentUpgradeAdmin, createComponentUpgrades, notifyComponentUpgradeApproval } from '../sandbox/component-upgrades.js';
@@ -14,6 +14,7 @@ import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { approveComponentHook, describeComponentHook } from '../component-hook-approvals.js';
 import { componentShardHook, loadComponentShardDeclarations } from '../../../skills/activity-monitor/scripts/shard-registry.js';
 import { emitComponentHook } from '../../../skills/activity-monitor/scripts/component-session-start.js';
+import { OPS_NOTICE_OFF } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 
 const name = 'channel';
 const manifest = extra => '---\nname: channel\nversion: 1.0.0\n' + (extra || '') + '---\n';
@@ -603,6 +604,7 @@ for (const scenario of ['restored', 'hook failed', 'recovery pending']) {
         probe: async () => { throw Object.assign(new Error('private'), { code: 'PROBE_FAILED' }); },
       },
       notifyFailure: info => notifyComponentUpgradeFailure(info, {
+        readOpsToTarget: () => true,
         owner: message => owners.push(message),
         execute: async (_node, args) => {
           agents.push(args);
@@ -686,6 +688,38 @@ test('an upgrade failure with unconfirmed owner delivery suppresses a second not
   });
   assert.match(prompt, /The existing owner alert was triggered\. Delivery is unconfirmed\.\nDo not repeat this notice to the owner unless asked\./);
   assert.deepEqual(logs, []);
+});
+
+test('upgrade and switch failures respect disabled operational alerts', async () => {
+  for (const readOpsToTarget of [() => false, () => 'true', () => { throw new Error('config unreadable'); }]) {
+    const owner = mock.fn();
+    let prompt;
+    await notifyComponentUpgradeFailure({ name, code: 'FAILED', rollback: 'failed', ownerAlerted: true }, {
+      readOpsToTarget,
+      owner,
+      execute: async (_node, args) => {
+        prompt = args.at(-1);
+        return { stdout: '{"action":"queued"}' };
+      },
+    });
+    assert.equal(owner.mock.callCount(), 0);
+    assert.match(prompt, /Rollback failed/);
+    assert.match(prompt, /Operational notifications are disabled. The owner was not notified/);
+    assert.doesNotMatch(prompt, /was triggered|Do not repeat|Tell the owner/i);
+  }
+
+  let prompt;
+  await notifyComponentUpgradeFailure({ name, code: 'SANDBOX_SWITCH_TASKS_PAUSED', pausedTasks: ['task-1'] }, {
+    owner: async () => OPS_NOTICE_OFF,
+    execute: async (_node, args) => {
+      prompt = args.at(-1);
+      return { stdout: '{"action":"queued"}' };
+    },
+  });
+  assert.match(prompt, /Switch to Sandbox failed.*Scheduled tasks may still be paused: task-1/);
+  assert.match(prompt, /Operational notifications are disabled. The owner was not notified/);
+  assert.match(prompt, /Inspect sandbox state with zylos sandbox status/);
+  assert.doesNotMatch(prompt, /Tell the owner|Do not repeat/i);
 });
 
 const beforeSend = 'c4:\n  before_send:\n    hook_id: before-send\n    entry: upgrade.js\n    timeout_ms: 1000\n';

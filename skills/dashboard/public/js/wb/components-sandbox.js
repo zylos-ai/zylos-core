@@ -692,8 +692,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       const list = node('ul', undefined, 'cs-will');
       for (const task of legacySchedules) {
         const title = node('span', task.name + ' ');
-        // Core pauses only pending tasks. A running one makes Core refuse the switch until it finishes, so it is not
-        // tagged either: once it finishes it is pending again and a new preview lists it as one to pause.
+        // A running task blocks the switch. Once it returns to pending, Core pauses it using the existing approval
+        // as long as the reviewed task details still match.
         if (!['pending', 'running'].includes(task.status)) title.append(node('span', t('wb.cs.sbx.switch.notPaused'), 'wb-tag'));
         const li = row(list, 'pause', title, node('div', task.command, 'wb-mono'));
         li.dataset.switchLegacyTask = task.id;
