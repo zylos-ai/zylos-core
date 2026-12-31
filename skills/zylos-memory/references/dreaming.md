@@ -51,8 +51,9 @@ Work extractions can go to both reference pages and rule review.
 Agent corrections go to `memory/reference/corrections.jsonl` before coverage advances.
 Owner principles are appended to
 `memory/users/<owner-id>/thinking-patterns.md`, with reinforcing
-evidence appended to the matching entries. Dreaming sends the owner a summary
-when it detects a change, using `alert_target` or Dashboard Origin if unset.
+evidence appended to the matching entries. When dreaming detects a change, it
+sends a summary as an operational alert if `ops_alerts_to_target` is enabled.
+The summary uses the same destination and fallback as user alerts.
 The summary reports malformed reinforcement headers, missing pattern numbers, and
 dangling pattern references in entries added or reinforced in that round.
 
@@ -75,7 +76,7 @@ The next round to reach review collects these from earlier pending rounds,
 including same-day retry directories. It uses the current unreviewed
 corrections for recovered identity types. If a round ends before it updates
 the ledger, a saved type can still be reviewed when the ledger already has
-unreviewed evidence for it on two dates. If enqueue fails, the owner alert
+unreviewed evidence for it on two dates. If enqueue fails, the operational alert
 includes the material path and dreaming retries at the next review step.
 A successful enqueue is recorded after the queue accepts the control, so a
 crash or an uncertain queue response can cause a repeat submission.

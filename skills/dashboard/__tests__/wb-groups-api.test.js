@@ -11,10 +11,12 @@ import { groupRunDir } from '../../../cli/lib/session-group-paths.js';
 import { PANE_PROCESS_FILE, writePaneProcess } from '../../../cli/lib/runtime/pane-process.js';
 import { groupRuntimeInfo } from '../src/lib/group-model-state.js';
 import { RestartRequestStore } from '../../activity-monitor/scripts/restart-request-store.js';
+import { publicationKey } from '../src/lib/sse.js';
 import { Store } from '../src/lib/store.js';
 import { createGroupSnapshot } from '../src/lib/workbench/group-snapshot.js';
 import { createCoreCli } from '../src/lib/workbench/core-cli.js';
-import { createGroupsApi, groupKey } from '../src/lib/workbench/groups-api.js';
+import { createSnapshotEventReader, readSnapshotEvents } from '../src/lib/workbench/snapshot-events.js';
+import { createGroupsApi, groupCounts, groupKey, groupListRows } from '../src/lib/workbench/groups-api.js';
 
 const browserDescriptors = new URL('../public/runtime-descriptors.js', import.meta.url).pathname;
 const sourceDescriptors = new URL('../../../cli/lib/runtime/descriptors.js', import.meta.url).href;
@@ -51,7 +53,7 @@ test('custom launched models have a readable description when native observation
 });
 
 function fixture(t, { count = 1, statusError = false, modeError = false, overrideError = false,
-  c4Error = false, queueError = false, groupListError = false, noSample = false, readPm2 = () => null, readSystem = () => null, groupKeys, displayNames, hotTtlSeconds } = {}) {
+  c4Error = false, queueError = false, groupListError = false, noSample = false, readPm2 = () => null, readSystem = () => null, groupKeys, displayNames, hotTtlSeconds, readEvents } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-snapshot-'));
   if (hotTtlSeconds !== undefined) {
     fs.mkdirSync(path.join(root, '.zylos'));
@@ -106,7 +108,7 @@ function fixture(t, { count = 1, statusError = false, modeError = false, overrid
     },
     peek() { return lastBatch ?? null; },
   };
-  const service = createGroupSnapshot({ zylosDir: root, store, core, now: () => clock, readPm2, readSystem, displayNames, sessionObservations,
+  const service = createGroupSnapshot({ zylosDir: root, store, core, readEvents, now: () => clock, readPm2, readSystem, displayNames, sessionObservations,
     readChannels: () => [{ channel: 'telegram', service: 'zylos-telegram' }],
     c4Reader, readConfigRuntime: () => { if (configFailure) throw new Error('config'); return configRuntime; }, loadCoreModule: async name => {
       if (name === 'config.js') return { readSessionMode: () => { if (modeError) throw new Error('config'); return { mode }; } };
@@ -130,6 +132,47 @@ function fixture(t, { count = 1, statusError = false, modeError = false, overrid
     setNow: value => { clock = value; }, advance: value => { clock += value; }, setMode: value => { mode = value; },
     failUnexpected: value => { unexpected = value; }, now: () => clock };
 }
+
+test('incremental events preserve the group snapshot and its publication key', async t => {
+  const events = new Store(':memory:');
+  t.after(() => events.close());
+  const incrementalReader = createSnapshotEventReader(events);
+  const reference = fixture(t, { readEvents: options => readSnapshotEvents(events, options) });
+  let counts;
+  const incremental = fixture(t, { readEvents: options => {
+    const result = incrementalReader(options);
+    counts = result.counts;
+    return result;
+  } });
+  const at = reference.now();
+  incremental.setNow(at);
+  const observation = reference.live.get('telegram:g0');
+  const add = (id, offset, eventType, metadata) => events.insertEvent({
+    id, ingest_id: id, session_group: 'telegram:g0', run_id: observation.identity.runId,
+    timestamp: new Date(at + offset).toISOString(), event_type: eventType, category: 'activity', metadata,
+  });
+  const snapshot = f => f.service.getSnapshot(f.now(), { fresh: true });
+  const key = value => publicationKey({
+    counts: groupCounts(value, { allowUnreadable: true }), running: groupListRows(value, 'running'),
+  });
+  add('input', -1000, 'user_prompt_submit');
+  const before = await snapshot(incremental);
+  const beforeReference = await snapshot(reference);
+  assert.deepEqual(before, beforeReference);
+  assert.equal(key(before), key(beforeReference));
+  assert.deepEqual(counts.fullReads, { cold: 1 });
+
+  add('child', 500, 'subagent_start', { agent_id: 'child' });
+  add('tool', 1000, 'pre_tool_use', { agent_id: 'child' });
+  for (const f of [incremental, reference]) f.advance(1000);
+  const after = await snapshot(incremental);
+  const afterReference = await snapshot(reference);
+  assert.deepEqual(after, afterReference);
+  assert.equal(key(after), key(afterReference));
+  assert.notEqual(key(after), key(before));
+  assert.equal(counts.incrementalHits, 1);
+  assert.equal(counts.rows.incremental, 2);
+});
 
 test('snapshot reuses samples that differ only in volatile idle status fields', async t => {
   const f = fixture(t);

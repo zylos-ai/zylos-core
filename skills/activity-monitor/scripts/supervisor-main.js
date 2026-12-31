@@ -84,12 +84,17 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     pending.finally(() => pendingNotices.delete(pending)).catch(log);
   };
   const sendAlert=overrides.sendAlert ?? ((target,message)=>sendOwnerAlert(target,message,{env}));
-  const guard=new SupervisorServerHealth({readAlertTarget:()=>parseServerAlertTarget(configuration?.alert_target),sendAlert,log});
+  const guard = new SupervisorServerHealth({
+    readAlertTarget: () => parseServerAlertTarget(configuration?.alert_target),
+    readOpsToTarget: () => configuration?.ops_alerts_to_target === true,
+    sendAlert,
+    log,
+  });
   const capacityAlert=()=>{
     const options={context:'capacity',noticeCode:'memory_low'};
     const pending=(async()=>{
       const message=messageForStatus(options,configuration?.statusNotices ?? {});
-      await guard.notify(message);
+      await guard.notify(message, { audience: 'ops' });
     })();
     pendingAlerts.add(pending);pending.finally(()=>pendingAlerts.delete(pending)).catch(log);
   };
@@ -111,13 +116,16 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
   const alert=event=>{
     const statusNotices = configuration?.statusNotices ?? {};
     let message;
+    let audience = 'ops';
     const userNotice = event.event === 'startup_configuration_unreadable' ? SUPERVISOR_USER_NOTICES.startup_configuration_unreadable
       : event.event === 'run_ending_reconciliation_failed' && ['retained', 'deleted'].includes(event.status)
         ? SUPERVISOR_USER_NOTICES['run_ending_' + event.status] : null;
     if (userNotice) {
+      audience = 'user';
       log(event);
       message = renderProgramNotice(userNotice, { legacy: ['en'] });
     } else if (event.event === 'repeated_unexpected_run_end') {
+      audience = 'user';
       log(event);
       message = messageForStatus({context:'repeated_failure',noticeCode:'ended_unexpectedly',group:event.sessionGroup ?? event.session_group,count:event.count},statusNotices);
     } else if (event.event === 'launch_reservation_expired') {
@@ -127,6 +135,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         en: `Session group ${group}: ${event.message}`,
       }, { legacy: ['en'] });
     } else if (event.event === 'runtime_backlog') {
+      audience = 'user';
       message = messageForStatus({
         context: 'repeated_failure',
         noticeCode: event.health === 'auth_failed' ? 'runtime_backlog_auth_failed' : 'runtime_backlog',
@@ -151,7 +160,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         en: `Supervisor: ${event.event ?? 'lifecycle requires attention'} (${group ?? 'global'}). ${details}`.trim(),
       }, { legacy: ['en'] });
     }
-    const pending=guard.notify(message);
+    const pending=guard.notify(message, { audience });
     pendingAlerts.add(pending);pending.finally(()=>pendingAlerts.delete(pending)).catch(log);return pending;
   };
   const prompts={

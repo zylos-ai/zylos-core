@@ -65,10 +65,11 @@ async function setup(t, { readConfig = () => ({ state: 'ok', config: {} }), send
 }
 
 test('queued launch errors send the bilingual restart notice on the second failure only', async t => {
-  const f = await setup(t, { inbound: true });
+  const target = { channel: 'telegram', endpoint: 'owner' };
+  const f = await setup(t, { inbound: true, readConfig: () => ({ state: 'ok', config: { alert_target: 'telegram:owner' } }) });
   assert.equal(f.sends.length, 0);
   await f.failAfter(60000);
-  assert.deepEqual(f.sends, [{ target: originTarget, message: defaultMessage(2) }]);
+  assert.deepEqual(f.sends, [{ target, message: defaultMessage(2) }]);
   await f.failAfter(300000);
   assert.equal(f.sends.length, 1);
   assert.equal(f.row(f.message.id).status, 'pending');

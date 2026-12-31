@@ -97,3 +97,21 @@ for (const phase of ['paste','enter','idle','backoff']) test(`factory: ${phase} 
   assert.equal(f.row(first.id).session_id, `business-${f.a}`);
   assert.ok(f.calls.find(c => c[0] === 'paste' && c[1] === f.a)[2].includes('---- reply via:'));
 });
+
+test('a terminal delivery failure sends one notice to the configured alert target', async t => {
+  const f = setup(t);
+  const target = { channel: 'telegram', endpoint: 'owner' };
+  f.overrides.readZylosConfigStrict = () => ({ state: 'ok', config: { alert_target: 'telegram:owner' } });
+  f.overrides.session.sendText = async () => { throw new Error('paste failed'); };
+  const row = f.add();
+  const dispatcher = f.create();
+  await dispatcher.initialize();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    dispatcher.tick();
+    await dispatcher.idle();
+  }
+  const alerts = () => f.calls.filter(([kind]) => kind === 'owner_alert');
+  await until(() => alerts().length > 0, 'the terminal delivery failure did not send an alert');
+  assert.equal(f.row(row.id).status, 'failed');
+  assert.deepEqual(alerts().map(([, destination]) => destination), [target]);
+});

@@ -142,28 +142,61 @@ function sandboxEntries(root, directory) {
 }
 
 function activeComponentOperations(root) {
-  const components = new Map();
+  const operations = new Map();
+  const checkGateway = 'Check pm2 logs sandbox-gateway and owner alerts.';
+  const recover = 'The gateway will complete or roll back the upgrade automatically. Retry shortly. If the record persists, ' +
+    'check pm2 logs sandbox-gateway and owner alerts.';
   for (const entry of sandboxEntries(root, 'upgrades')) {
     if (!entry.isFile() || entry.name.endsWith('.prev-profile.json')) continue;
     const extension = path.extname(entry.name);
     if (extension !== '.json' && extension !== '.restart') continue;
     const name = entry.name.slice(0, -extension.length);
-    if (validIdentifier(name)) components.set(name, name);
+    if (!validIdentifier(name) || (extension === '.restart' && operations.has(name))) continue;
+
+    let record;
+    try {
+      record = JSON.parse(fs.readFileSync(path.join(root, 'sandbox/upgrades', entry.name), 'utf8'));
+    } catch {}
+    if (extension === '.json') {
+      const reason = typeof record?.phase === 'string' && record.phase
+        ? 'sandbox upgrade in progress, phase ' + record.phase
+        : 'sandbox upgrade record unreadable';
+      operations.set(name, { name, reason, next: recover });
+    } else if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      operations.set(name, { name, reason: 'sandbox restart record unreadable', next: checkGateway });
+    } else if (record.rollbackNotice === 'ready') {
+      operations.set(name, { name, reason: 'rollback notice pending',
+        next: 'The rollback is complete. The gateway will retry the owner notice. If the record persists, check pm2 logs sandbox-gateway.' });
+    } else if (record.restartService) {
+      const restartAdvice = Number.isFinite(record.restartFailedAt)
+        ? 'A first failure is recorded. Once 10 minutes have passed since that failure, a gateway that supports this rule ' +
+          'will stop retrying at its next failed restart, attempt to stop the service and notify the owner.'
+        : 'Check owner alerts.';
+      operations.set(name, { name, reason: 'service restart pending after a sandbox upgrade',
+        next: 'The gateway is retrying the service restart. ' + restartAdvice + ' ' +
+          'Retry the upgrade after the restart record is cleared. Check pm2 logs ' + record.restartService + '.' });
+    } else {
+      operations.set(name, { name, reason: 'sandbox upgrade cleanup pending',
+        next: 'The gateway will retry cleanup. Retry shortly. If the record persists, check pm2 logs sandbox-gateway and owner alerts.' });
+    }
   }
   for (const entry of sandboxEntries(root, 'operations')) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
     const name = entry.name.slice(0, -'.json'.length);
-    if (!validIdentifier(name)) continue;
+    if (!validIdentifier(name) || operations.has(name)) continue;
     let record;
     try {
       record = readRecord(root, name);
     } catch {
-      components.set(name, name + ' (record unreadable)');
+      operations.set(name, { name, reason: 'sandbox mode switch record unreadable', next: checkGateway });
       continue;
     }
-    if (recordIsActive(record)) components.set(name, name);
+    if (recordIsActive(record)) {
+      operations.set(name, { name, reason: 'sandbox mode switch in progress',
+        next: 'Wait for the mode switch command to finish, then retry.' });
+    }
   }
-  return [...components.values()].sort();
+  return [...operations.keys()].sort().map(name => operations.get(name));
 }
 
 export async function runUpgradeEntry(input, deps = {}) {
@@ -189,7 +222,9 @@ export async function runUpgradeEntry(input, deps = {}) {
     const activeComponents = (deps.activeComponentOperations ?? activeComponentOperations)(input.zylosDir);
     if (activeComponents.length) {
       const code = 'COMPONENT_OPERATION_IN_PROGRESS';
-      throw Object.assign(new Error(`Component operations are in progress (${code}): ${activeComponents.join(', ')}.`), { code });
+      const details = activeComponents.map(({ name, reason }) => name + ' (' + reason + ')');
+      const next = [...new Set(activeComponents.map(operation => operation.next))].join(' ');
+      throw Object.assign(new Error(`Component operations are in progress (${code}): ${details.join(', ')}.`), { code, next });
     }
     (deps.begin ?? beginUpgrade)(ctx, {zylosDir:ctx.zylosDir, skillsDir:ctx.skillsDir});
     (deps.savePackage ?? saveOriginalPackage)(ctx);
