@@ -109,7 +109,7 @@ The JSON output includes:
 
 The hook and recovery steps below apply to components that run on the host. For a component that runs in the sandbox, the CLI requests a sandbox upgrade instead, which runs as a separate transaction; check its progress with `zylos sandbox upgrade-status <component>`.
 
-If recovery is blocked, the sandbox gateway keeps retrying. It attempts to alert the owner on the first failure for each component, whenever the error changes, and on the first failed retry at least 24 hours after the last attempt if the error persists. Successful recovery clears the alert state, and restarting the gateway starts the count again.
+If recovery is blocked, the sandbox gateway keeps retrying. It raises an operational alert on the first failure for each component, whenever the error changes, and on the first failed retry at least 24 hours after the last attempt if the error persists. Successful recovery clears the alert state, and restarting the gateway starts the count again. See [system alert destinations](https://github.com/zylos-ai/zylos-core/blob/main/docs/status-notices.md#system-alert-destinations).
 
 Before it backs up or replaces any files, the CLI runs the `lifecycle.hooks.pre-upgrade` script of the release being installed, read from its staged copy, if declared, reported as step 0 (`pre_upgrade_hook`). A hook first added in a release therefore runs when upgrading to that release. If the script is missing, escapes the skill directory, cannot start, or exits non-zero, the upgrade aborts with `failedStep: 0` and the CLI attempts to restart any service it stopped. Editing the installed SKILL.md does not fix a broken hook; upgrade to a release whose hook works.
 

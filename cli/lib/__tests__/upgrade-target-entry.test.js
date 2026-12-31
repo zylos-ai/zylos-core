@@ -120,7 +120,7 @@ test('entry refuses ambiguous prior transactions without inspecting, installing,
 function writeSandboxEntry(input, directory, filename, data = {}) {
   const dir = path.join(input.zylosDir, 'sandbox', directory);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, filename), JSON.stringify(data));
+  fs.writeFileSync(path.join(dir, filename), typeof data === 'string' ? data : JSON.stringify(data));
 }
 
 function liveOperationOwner() {
@@ -140,18 +140,83 @@ test('entry refuses recent pending and running switches before opening a transac
   const result = await runUpgradeEntry(input, f.deps);
   assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
   assert.match(result.error, /demo-pending/);
-  assert.match(result.error, /demo-running/);
+  assert.match(result.error, /demo-running.*sandbox mode switch in progress/);
+  assert.match(result.next, /wait for the mode switch/i);
+  assert.doesNotMatch(result.next, /gateway/i);
   assert.deepEqual(f.calls, []);
   assert.equal(result.rollback.performed, false);
 });
 
-for (const suffix of ['json', 'restart']) {
-  test(`entry refuses a component with a retained ${suffix} upgrade file`, async t => {
+const upgradeBlockers = [
+  {
+    title: 'a restart pending with a recorded first failure time',
+    files: { 'demo-component.restart': { restartService: 'zylos-demo', restartFailedAt: 1_000 } },
+    reason: /service restart pending after a sandbox upgrade/,
+    next: /10 minutes.*pm2 logs zylos-demo/,
+  },
+  {
+    title: 'a restart pending without a first failure time',
+    files: { 'demo-component.restart': { restartService: 'zylos-demo' } },
+    reason: /service restart pending after a sandbox upgrade/,
+    next: /Check owner alerts.*pm2 logs zylos-demo/,
+    unexpected: /10 minutes|stop retrying/,
+  },
+  {
+    title: 'an upgrade transaction',
+    files: { 'demo-component.json': { phase: 'probing' } },
+    reason: /sandbox upgrade in progress, phase probing/,
+    next: /gateway will complete or roll back the upgrade automatically/,
+  },
+  {
+    title: 'an unreadable upgrade transaction',
+    files: { 'demo-component.json': '{' },
+    reason: /sandbox upgrade record unreadable/,
+    next: /pm2 logs sandbox-gateway/,
+  },
+  {
+    title: 'an upgrade transaction and a restart receipt',
+    files: {
+      'demo-component.json': { phase: 'publishing' },
+      'demo-component.restart': { restartService: 'zylos-demo' },
+    },
+    reason: /sandbox upgrade in progress, phase publishing/,
+    next: /gateway will complete or roll back/,
+    unexpected: /restart pending|pm2 logs zylos-demo/,
+  },
+  {
+    title: 'cleanup pending',
+    files: { 'demo-component.restart': { restartService: null } },
+    reason: /sandbox upgrade cleanup pending/,
+    next: /gateway will retry cleanup/,
+    unexpected: /service restart|pm2 logs zylos-demo/,
+  },
+  {
+    title: 'an unreadable restart receipt',
+    files: { 'demo-component.restart': '{' },
+    reason: /sandbox restart record unreadable/,
+    next: /pm2 logs sandbox-gateway/,
+  },
+  {
+    title: 'a rollback notice ready to send',
+    files: { 'demo-component.restart': { restartService: 'zylos-demo', rollbackNotice: 'ready' } },
+    reason: /rollback notice pending/,
+    next: /rollback is complete.*retry the owner notice/i,
+    unexpected: /service restart|pm2 logs zylos-demo/,
+  },
+];
+
+for (const { title, files, reason, next, unexpected } of upgradeBlockers) {
+  test('entry refuses a component with ' + title, async t => {
     const input = fixture(t), f = pipeline(input);
-    writeSandboxEntry(input, 'upgrades', `demo-component.${suffix}`);
+    for (const [file, record] of Object.entries(files)) {
+      writeSandboxEntry(input, 'upgrades', file, record);
+    }
     const result = await runUpgradeEntry(input, f.deps);
     assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
     assert.match(result.error, /demo-component/);
+    assert.match(result.error, reason);
+    assert.match(result.next, next);
+    if (unexpected) assert.doesNotMatch(result.error + ' ' + result.next, unexpected);
     assert.deepEqual(f.calls, []);
     assert.equal(result.rollback.performed, false);
   });
@@ -205,8 +270,7 @@ test('entry reaches begin when an ended operation has an invalid profile', async
 
 test('entry refuses to upgrade when a component operation record is unreadable', async t => {
   const input = fixture(t), f = pipeline(input);
-  writeSandboxEntry(input, 'operations', 'broken-record.json');
-  fs.writeFileSync(path.join(input.zylosDir, 'sandbox/operations/broken-record.json'), '{');
+  writeSandboxEntry(input, 'operations', 'broken-record.json', '{');
 
   const result = await runUpgradeEntry(input, f.deps);
   assert.equal(result.code, 'COMPONENT_OPERATION_IN_PROGRESS');
