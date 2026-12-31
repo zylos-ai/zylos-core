@@ -691,11 +691,19 @@ async function runClaudeFix(diagnosticJson, runtimeId) {
       assertCredentialNotOverridden(runtime.credentials, credential);
       env = launchEnvironment(ZYLOS_DIR, process.env, { runtimeEnv: runtime.launch.env, credential, adapter: runtime });
       command = runtime.identity.findExecutable(env);
-      if (!command) return { ok: false, error: 'Automatic repair could not find the runtime executable' };
+      if (!command) {
+        const error = 'Automatic repair could not find the runtime executable';
+        logToFile('claude-fix: ' + error);
+        return { ok: false, error };
+      }
       servicePrefix = 'env ' + runtime.credentials.envKeys.map(key => '-u ' + key).join(' ') + ' ';
     }
-  } catch {
-    return { ok: false, error: 'Automatic repair could not use the default credential' };
+  } catch (cause) {
+    const error = cause.code === 'CREDENTIAL_OVERRIDDEN'
+      ? cause.message.replaceAll(credential.secret, '[redacted]')
+      : 'Automatic repair could not use the default credential';
+    logToFile('claude-fix: ' + error);
+    return { ok: false, error };
   }
   const redact = value => credential.secret ? value.replaceAll(credential.secret, '[redacted]') : value;
   const issueList = diagnosticJson.issues.map(i => `- ${i.label}`).join('\n');

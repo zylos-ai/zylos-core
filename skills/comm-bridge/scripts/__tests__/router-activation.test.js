@@ -101,13 +101,14 @@ test('activation reads the credentials of Origin, queued groups and continuation
     return { ...launch, launchConfig: { ...launch.launchConfig, credential: credentials.get(input.sessionGroup) } };
   };
   const reads = [], submissions = [];
+  let blockedHealth = 'rate_limited';
   f.deps.submit = async request => {
     submissions.push(request);
     return { kind: 'rejected', sent: true, reply: { ...request, ok: false, code: 'probe_inflight' } };
   };
   f.deps.readRuntimeHealth = (runtime, credential) => {
     reads.push([runtime, credential]);
-    return { health: blockedCredentials.has(credential) ? 'rate_limited' : 'ok' };
+    return { health: blockedCredentials.has(credential) ? blockedHealth : 'ok' };
   };
   await f.create().initialize();
   await f.rounds(2);
@@ -122,6 +123,14 @@ test('activation reads the credentials of Origin, queued groups and continuation
   assert.deepEqual(requested, new Map([['origin', 'x'], ['a', 'y'], ['c', 'z']]));
   assert.ok(f.events.some(event => event.session_group === 'c' && event.code === 'probe_inflight'));
   assert.ok(f.events.some(event => event.session_group === 'origin' && event.code === 'probe_inflight'));
+  blockedHealth = 'auth_failed';
+  const before = submissions.length;
+  const launches = calls(f, 'launch').length;
+  f.advance(5000);
+  await f.rounds(4);
+  assert.ok(f.events.some(event => event.session_group === 'origin' && event.code === 'auth_blocked'));
+  assert.equal(submissions.length, before);
+  assert.equal(calls(f, 'launch').length, launches);
 });
 
 test('activation rechecks the credential after claiming a launch', async t => {

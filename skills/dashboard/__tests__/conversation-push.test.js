@@ -82,7 +82,26 @@ test('cancelled messages and receipts are terminal and status polling only fetch
 });
 
 test('stream readiness immediately fetches truth and uses a thirty second fallback without trusting event state', async t => {
-  const f = fixture(t); await f.open();
+  let modern = false;
+  const group = 'dashboard:fixture';
+  const f = fixture(t, url => {
+    if (url.pathname === '/api/instance') return {
+      session_mode: { sessionMode: 'multi' }, runtimeHealth: { claude: { health: 'rate_limited' } },
+    };
+    if (url.pathname === '/api/conversations/g%3AAA') return {
+      conversation: { id: 'g:AA', state: 'active', sessionGroup: group },
+    };
+    if (url.pathname === '/api/groups/' + encodeURIComponent(group)) return {
+      id: group, runtime: 'claude', presence: 'running', state: { kind: 'idle' },
+      readAt: '2026-12-31T00:00:00Z', ...(modern && { health: null }),
+    };
+  });
+  await f.open();
+  await flush();
+  const instanceReads = () => f.calls.filter(call => call.u.pathname === '/api/instance').length;
+  assert.equal(f.state.snapshot().groupHealth, 'rate_limited');
+  assert.equal(instanceReads(), 2); // Page metadata plus the legacy health fallback.
+  modern = true;
   const before = f.reads().length;
   await f.event('chat_ready', { status: 'delivered', content: 'untrusted' });
   assert.equal(f.state.snapshot().streamState, 'live');
@@ -92,6 +111,8 @@ test('stream readiness immediately fetches truth and uses a thirty second fallba
   const live = f.reads().length;
   await f.timer.advance(29999); assert.equal(f.reads().length, live);
   await f.timer.advance(1); assert.equal(f.reads().length, live + 1);
+  assert.equal(f.state.snapshot().groupHealth, null);
+  assert.equal(instanceReads(), 2);
 });
 
 /** A live activity read as the server answers it: the group works (`running`) or is done, with these steps. */
