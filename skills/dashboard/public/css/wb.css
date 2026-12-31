@@ -1658,6 +1658,8 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .wb-ktable.wb-cred-table td.wb-cred-state { min-width: 9em; white-space: normal; }
 .wb-ktable.wb-cred-table td.wb-cred-users { min-width: 9em; white-space: normal; }
 .wb-modal.wb-cred-dialog { width: min(480px, 100%); max-height: min(86dvh, 720px); overflow-y: auto; }
+/* Dialog paragraphs (.wb-modal p) would otherwise win over the single-class rules below. */
+.wb-cred-dialog .wb-txt-warn { color: var(--warn-text); }
 .wb-cred-form { display: flex; flex-direction: column; gap: 12px; }
 .wb-cred-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .wb-cred-field[hidden] { display: none; }
@@ -1667,6 +1669,22 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .wb-cred-fixed { color: var(--text); font-size: var(--fs-body-sm); overflow-wrap: anywhere; }
 .wb-cred-form > .wb-note { margin: 0; }
 .wb-cred-form > .wb-modal-acts { margin-top: 4px; }
+.wb-cred-form[hidden] { display: none; }
+.wb-cred-login { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wb-cred-dialog .wb-cred-login-msg { margin: 0; color: var(--text); font-size: var(--fs-body-sm); }
+.wb-cred-login > .wb-note, .wb-cred-dialog .wb-cred-login-hint { margin: 0; }
+.wb-cred-login-msg[hidden], .wb-cred-login > .wb-note[hidden] { display: none; }
+.wb-cred-login-steps { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wb-cred-login-steps:empty { display: none; }
+.wb-cred-login-step { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wb-cred-login-step .wb-input { width: 100%; height: var(--wb-control-large); }
+.wb-cred-login-step .wb-note { margin: 0; color: var(--text-muted); font-size: var(--fs-caption); }
+.wb-cred-login-link { color: var(--accent); font-size: var(--fs-body-sm); overflow-wrap: anywhere; word-break: break-all; }
+.wb-cred-login-coderow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.wb-cred-login-code { min-width: 0; color: var(--text); font-family: "JetBrains Mono", ui-monospace, monospace; font-size: var(--fs-title); line-height: var(--lh-title); letter-spacing: 0.08em; overflow-wrap: anywhere; }
+.wb-cred-login-coderow .wb-btn { display: inline-flex; align-items: center; gap: 4px; }
+.wb-cred-dialog .wb-cred-login-countdown { margin: 0; font-variant-numeric: tabular-nums; }
+.wb-cred-login > .wb-modal-acts { margin-top: 4px; }
 .wb-self-machine { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .wb-self-machine[hidden] { display: none; }
 /* A card another machine opened here cannot change: the lock line sits between its header and its content. */
@@ -2002,6 +2020,12 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   #wb-auto-name { height: var(--wb-control-touch); }
   .app-header .header-icon-btn { width: 44px; min-width: 44px; min-height: 44px; }
   .wb-group-head .wb-d-acts > * { height: var(--wb-control-touch); }
+  /* Sign-in panel: 44px targets. The link is plain text, so its box grows without changing how it looks; the buttons
+     keep their 36px frame inside a transparent 44px target; the code field is 44px like other phone inputs. */
+  .wb-cred-login-link { display: flex; align-items: center; min-height: 44px; }
+  .wb-cred-login .wb-btn { position: relative; }
+  .wb-cred-login .wb-btn::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+  .wb-cred-login .wb-input[class] { height: 44px; }
   /* Switch-style buttons keep their 36×20 look inside a transparent 40px frame. */
   .fleet-sound-toggle.wb-switch-btn { box-sizing: content-box; border: 10px solid transparent; background-clip: padding-box; }
   .fleet-sound-toggle.wb-switch-btn:hover { border: 10px solid transparent; }

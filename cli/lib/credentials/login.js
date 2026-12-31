@@ -297,7 +297,9 @@ export function createLoginOperations({
         session.expiry = schedule(() => close(session, { state: 'expired' }), expiresAt - now());
         if (handle.exited) drive(session);
         else void handle.closed.then(() => drive(session));
-        return success({ loginId, url, ...(userCode !== undefined && { userCode }), needsCode, expiresAt });
+        const { userCodeHint } = login;
+        return success({ loginId, url, ...(userCode !== undefined && { userCode }), needsCode, expiresAt,
+          ...(userCode !== undefined && userCodeHint !== undefined && { userCodeHint }) });
       } catch {
         session.abort.abort();
         await session.handle?.closed;

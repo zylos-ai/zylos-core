@@ -1,6 +1,7 @@
 import { countLabel } from '../count-label.js';
 import { formatZoned } from './instance-zone.js';
 import { element, icon, runtimeName } from './plain-text.js';
+import { runLogin } from './settings-credential-login.js';
 import { watchScrollHint } from './scroll-hint.js';
 import { settingsCard } from './settings.js';
 
@@ -77,7 +78,8 @@ export function quotaText(quota, t = key => key) {
 
 /**
  * The credentials card of the AI settings: the chosen engine's credentials (its own login included), and, where the
- * page may write, adding, replacing the key of, choosing the default among and deleting them. A change that restarts
+ * page may write, adding (with a key or token, or by signing in to a subscription), replacing the key of, signing in
+ * again to, choosing the default among and deleting them. A change that restarts
  * session groups lists them for confirmation first. Keys and tokens live only in the open dialog's field: never in
  * the page's state, its drafts or storage, and the field is emptied when the dialog closes.
  *
@@ -124,7 +126,8 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
   // A name the list could not pass (too long, missing) reads as the id, so every row stays tellable apart.
   const shownName = item => item.id === 'builtin' ? t('wb.cred.builtin') : (item.name ?? item.id);
   const kindText = kind => kind ? t('wb.cred.kind.' + kind) : '';
-  const engineKinds = () => (data?.engines?.[view]?.kinds ?? []).filter(kind => kind?.input === 'secret');
+  // The types a credential can be added as: with a key or token, or by signing in where the engine offers it.
+  const engineKinds = () => (data?.engines?.[view]?.kinds ?? []).filter(kind => kind?.input === 'secret' || kind?.input === 'login');
   const items = () => (data?.items ?? []).filter(item => item.runtime === view);
 
   function draw() {
@@ -205,6 +208,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     if (writable()) {
       if (!item.isDefault) action('wb.cred.setDefault', () => setDefault(item));
       if (!builtin && item.kind !== 'login') action('wb.cred.replace', () => openForm({ mode: 'replace', item }));
+      if (!builtin && item.kind === 'login') action('wb.cred.login.relogin', () => openForm({ mode: 'relogin', item }));
       if (!builtin) action('wb.cred.remove', () => remove(item), ' wb-btn-danger-text');
     }
     actions.append(box);
@@ -268,10 +272,13 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     });
   }
 
-  // Adding and replacing share one dialog. Replacing changes only the key or token: name, type and address stay.
+  // Adding, replacing and signing in again share one dialog. Replacing changes only the key or token: name, type and
+  // address stay. Adding by sign-in asks only for the name, then the dialog becomes the sign-in panel; signing in again
+  // goes straight to the panel.
   function openForm({ mode, item }) {
     if (dialog || !writable()) return;
     const replacing = mode === 'replace';
+    const relogging = mode === 'relogin';
     // The dialog belongs to the engine it was opened for, even if the page switches engines meanwhile.
     const engine = view;
     const kinds = engineKinds();
@@ -279,7 +286,8 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     const box = element(document, 'div', undefined, 'wb-modal wb-cred-dialog');
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-modal', 'true');
-    const title = element(document, 'h3', replacing ? t('wb.cred.replaceTitle', { name: shownName(item) }) : t('wb.cred.addTitle', { engine: runtimeName(engine) }));
+    const title = element(document, 'h3', replacing ? t('wb.cred.replaceTitle', { name: shownName(item) })
+      : relogging ? t('wb.cred.login.title', { engine: runtimeName(engine) }) : t('wb.cred.addTitle', { engine: runtimeName(engine) }));
     title.id = 'settings-credential-dialog-title';
     box.setAttribute('aria-labelledby', title.id);
     const form = element(document, 'form', undefined, 'wb-cred-form');
@@ -315,7 +323,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
       field(t('wb.cred.kindLabel'), kindWrap);
       addressField = field(t('wb.cred.baseUrl'), baseUrl);
     }
-    field(t('wb.cred.secret'), secret, t('wb.cred.secretNote'));
+    const secretField = field(t('wb.cred.secret'), secret, t('wb.cred.secretNote'));
     const error = element(document, 'p', '', 'wb-note wb-txt-warn');
     error.setAttribute('role', 'alert');
     error.hidden = true;
@@ -328,17 +336,25 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     box.append(title, form);
     backdrop.append(box);
     let submitting = false;
+    let panel = null;
     const policy = () => kinds.find(entry => entry.kind === kind.value)?.baseUrl ?? 'none';
-    const complete = () => Boolean(secret.value.trim()) && (replacing ||
+    // A sign-in type asks for no key and no address: the engine's own sign-in makes the credential.
+    const signIn = () => !replacing && kinds.find(entry => entry.kind === kind.value)?.input === 'login';
+    const complete = () => signIn() ? Boolean(name.value.trim()) : Boolean(secret.value.trim()) && (replacing ||
       (Boolean(name.value.trim()) && Boolean(kind.value) && (policy() !== 'required' || Boolean(baseUrl.value.trim()))));
     const sync = () => {
       if (addressField) {
-        addressField.hidden = policy() === 'none';
-        baseUrl.required = policy() === 'required';
+        addressField.hidden = policy() === 'none' || signIn();
+        baseUrl.required = policy() === 'required' && !signIn();
       }
+      secretField.hidden = signIn();
+      if (signIn()) secret.value = '';
+      save.textContent = t(replacing ? 'wb.cred.replace' : signIn() ? 'wb.cred.login.start' : 'wb.cred.add');
       save.disabled = submitting || !complete();
       cancel.disabled = submitting;
       for (const control of [name, kind, baseUrl, secret]) control.disabled = submitting;
+      // A hidden address keeps its value but leaves form validation, which could block the submit without showing why.
+      if (addressField?.hidden) baseUrl.disabled = true;
     };
     for (const control of [name, kind, baseUrl, secret]) {
       control.addEventListener('input', () => { error.hidden = true; sync(); });
@@ -347,23 +363,75 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     const previous = document.activeElement;
     const close = () => {
       if (!dialog) return;
-      // The key or token leaves with the dialog.
+      // The key or token leaves with the dialog; a sign-in still drawing stops without being cancelled.
       secret.value = '';
+      panel?.detach();
+      panel = null;
       document.removeEventListener('keydown', keydown, true);
       backdrop.remove();
       dialog = null;
       previous?.focus?.();
     };
+    // Closing by the person while signing in cancels the sign-in; its end then closes the dialog.
+    const dismiss = () => { if (panel) panel.cancel(); else close(); };
     // A confirmation opened over this dialog takes Escape first.
     const keydown = event => {
       if (event.key !== 'Escape' || document.body.lastElementChild !== backdrop || submitting) return;
-      event.preventDefault(); event.stopPropagation(); close();
+      event.preventDefault(); event.stopPropagation(); dismiss();
     };
     cancel.addEventListener('click', () => { if (!submitting) close(); });
-    backdrop.addEventListener('click', event => { if (event.target === backdrop && !submitting) close(); });
+    // Only a press and a release both on the backdrop close the dialog: a drag between the dialog and the backdrop, either
+    // way (selecting the link or the device code), does not. Its click lands on the backdrop as their common ancestor.
+    let downOnBackdrop = false, upOnBackdrop = false;
+    backdrop.addEventListener('pointerdown', event => { downOnBackdrop = event.target === backdrop; });
+    backdrop.addEventListener('pointerup', event => { upOnBackdrop = event.target === backdrop; });
+    backdrop.addEventListener('click', event => {
+      if (event.target === backdrop && downOnBackdrop && upOnBackdrop && !submitting) dismiss();
+    });
+
+    // The sign-in panel takes the form's place. Its end closes the dialog and reads the list again, or, for a name
+    // already taken, brings the form back with the name kept.
+    const signInFinished = done => result => {
+      panel = null;
+      if (destroyed) { close(); return; }
+      if (result.state === 'rename') {
+        form.hidden = false;
+        error.textContent = result.text;
+        error.hidden = false;
+        sync();
+        name.focus?.();
+        return;
+      }
+      close();
+      if (result.state === 'succeeded') {
+        notice = { text: [t(done), ...restartText(result.restart, t)].join('\n'), ok: true };
+      } else if (result.state === 'close') notice = { text: result.text, ok: false };
+      draw();
+      if (!result.settled) { void load(); return; }
+      // A cancel: the list is read once the machine has handled it, and a cancel it refused is said on the card.
+      void result.settled.then(text => {
+        if (destroyed) return;
+        if (text) { notice = { text, ok: false }; draw(); }
+        void load();
+      });
+    };
+    const startSignIn = (start, done) => {
+      form.hidden = true;
+      panel = runLogin(box, {
+        document, t, request, start, finish: signInFinished(done),
+        confirmRestart: async answer => !destroyed && await confirm([t('wb.cred.login.confirmRelogin', { name: shownName(item) }),
+          ...confirmRestartText(answer?.affected, t)].join('\n'), { title: t('wb.cred.login.confirmTitle'), ok: t('btn.confirm'), danger: true }),
+      });
+    };
+
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (submitting || !complete()) return;
+      if (signIn()) {
+        error.hidden = true;
+        startSignIn({ runtime: engine, name: name.value.trim() }, 'wb.cred.added');
+        return;
+      }
       submitting = true; error.hidden = true; sync();
       let answer;
       try {
@@ -396,7 +464,8 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     sync();
     document.addEventListener('keydown', keydown, true);
     document.body.append(backdrop);
-    (replacing ? secret : name).focus?.();
+    if (relogging) startSignIn({ runtime: engine, replaceId: item.id }, 'wb.cred.login.relogged');
+    else (replacing ? secret : name).focus?.();
   }
 
   draw();

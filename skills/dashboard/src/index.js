@@ -76,7 +76,7 @@ import { ObserverManager } from './lib/observer-manager.js';
 import { ObserverService } from './lib/observer-service.js';
 import { HistoryService } from './lib/history/history-service.js';
 import { rejectObserverUpgrade } from './lib/observer-websocket.js';
-import { shutdownDashboardTransports } from './lib/dashboard-shutdown.js';
+import { settleByDeadline, shutdownDashboardTransports } from './lib/dashboard-shutdown.js';
 import { ThreadpoolWake } from './lib/threadpool-wake.js';
 import { ThreadpoolWatchdog } from './lib/threadpool-watchdog.js';
 import { MemoryBrowser, memoryErrorPayload } from './lib/memory-browser.js';
@@ -129,7 +129,7 @@ import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent 
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
-import { handleCredentialRoutes } from './lib/credential-routes.js';
+import { createDashboardLoginTracker, handleCredentialRoutes } from './lib/credential-routes.js';
 import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-requests.js';
 import { notifySettingsRequest } from './lib/settings-request-notice.js';
 import { dreamEnabledSetting, handleAction } from './lib/actions.js';
@@ -1508,7 +1508,9 @@ async function handleMemoryApi(req, res, pathname, url) {
   }
 }
 
-export function createServer() {
+const loadCredentials = () => loadCoreModule('credentials/api.js');
+
+export function createServer({ logins = createDashboardLoginTracker(loadCredentials) } = {}) {
   const speechTickets = createSpeechTickets(auth);
   const speechStream = createSttStream({ auth, root: config.zylosDir, tickets: speechTickets });
   const conversations = new ChatConversations({ store, isUsed: localId => isChatLocalIdUsed(c4Reader, localId) });
@@ -1684,7 +1686,7 @@ export function createServer() {
     }
 
     if (await handleCredentialRoutes(req, res, url, { auth, runtimes: SUPPORTED_RUNTIMES,
-      credentials: () => loadCoreModule('credentials/api.js'),
+      credentials: loadCredentials, logins,
       displayNames: () => { const names = displayNames.listAll(); return key => names.get(key)?.displayName ?? null; } })) return;
     if (await handleInstanceTimezone(req, res, url, { auth, timezone: instanceTimezone })) return;
     if (await handleInstanceTimezoneRestart(req, res, url, { auth, timezone: instanceTimezone,
@@ -2020,7 +2022,8 @@ if (isMain && process.argv.includes('--smoke')) {
       process.stderr.write(`[observer] control startup failed: ${error.code || 'control_failed'}\n`);
     }
   }
-  const server = createServer();
+  const logins = createDashboardLoginTracker(loadCredentials);
+  const server = createServer({ logins });
   server.on('error', (err) => {
     console.error(`[dashboard] Failed to start: ${err.message}`);
     process.exit(1);
@@ -2106,6 +2109,8 @@ if (isMain && process.argv.includes('--smoke')) {
     hostServer?.closeAllConnections();
     hostServer?.close();
     workbenchReads.close();
+    const loginShutdown = await settleByDeadline(logins.close(shutdownDeadline), shutdownDeadline);
+    if (loginShutdown.error || loginShutdown.timedOut) console.error('[credentials] cancelLogin code=CREDENTIAL_ERROR');
     const shutdown = await shutdownDashboardTransports({
       server, observerService, observerControl,
       deadline: shutdownDeadline,

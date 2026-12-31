@@ -44,7 +44,7 @@ An API key's scope is `read`, `admin`, or a custom list of permissions. Read and
 | Permission | Routes |
 |---|---|
 | `instance.read` | `GET /api/instance`, `/api/instance/resources`, `/api/instance/runtime-options`, `/api/instance/core-update`, `/api/instance/avatar`, `/api/instance/credentials`; `GET /api/stream` without `chat`; the signed-in details of `GET /api/health`; `GET /api/settings/timezone`, `/api/settings/pricing`, `/api/settings/chat` |
-| `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `POST /api/instance/actions/recheck-runtime-cli`, `POST /api/instance/actions/check-runtime-auth`; `POST /api/instance/credentials`, `PUT /api/instance/credentials/default`, `PUT` and `DELETE /api/instance/credentials/:id`; `POST /api/instance/credential-logins`, `GET` and `DELETE /api/instance/credential-logins/:id`, `POST /api/instance/credential-logins/:id/code` (reserved for subscription sign-in; a read key is refused anywhere under `/api/instance/credential-logins`, even for `GET`) |
+| `instance.settings` | `PUT /api/instance/defaults`, `PUT /api/instance/name`, `PUT /api/settings/pricing`, `PUT /api/settings/timezone`, `POST /api/instance/actions/recheck-runtime-cli`, `POST /api/instance/actions/check-runtime-auth`; `POST /api/instance/credentials`, `PUT /api/instance/credentials/default`, `PUT` and `DELETE /api/instance/credentials/:id`; `POST /api/instance/credential-logins`, `GET` and `DELETE /api/instance/credential-logins/:id`, `POST /api/instance/credential-logins/:id/code` (subscription sign-in; a read key is refused anywhere under `/api/instance/credential-logins`, even for `GET`) |
 | `instance.ops` | `POST /api/instance/actions/switch-mode`, `switch-runtime`, `upgrade-runtime`; `POST /api/settings/timezone/actions/restart-services` |
 | `groups.counts` | `GET /api/groups/counts`, `GET /api/stream` without `chat` |
 | `groups.read` | Includes `groups.counts` for keys. Also covers `GET /api/groups`, `/api/groups/activity`, `/api/groups/:id`, `/api/groups/:id/runs`, `events`, `messages`, `backlog`, `usage`, `/api/groups/:id/restarts/:requestId` |
@@ -409,7 +409,7 @@ Example body: `{"runtime":"codex"}`.
 
 ### Engine credentials
 
-An engine credential is a key or token an engine can run on instead of its own login (`builtin`, the login `zylos auth` manages). Core stores them; these routes list and change them. No route returns a stored key or token, its address in full, or the engine's own error text: a credential is shown by its `baseHost` (`scheme://host[:port]`) and `last4` only, every error is one of the codes below with fixed wording, and a response that would still contain the key submitted with the request is replaced by `CREDENTIAL_ERROR`. Request bodies are JSON up to 16 KiB; unknown fields are refused with `INVALID_ARGUMENT`. Writes through the Fleet proxy need an administrator, as other allowed writes do.
+An engine credential is a key, a token or a subscription sign-in an engine can run on instead of its own login (`builtin`, the login `zylos auth` manages). Core stores them; these routes list and change them. No route returns a stored key or token, its address in full, or the engine's own error text: a credential is shown by its `baseHost` (`scheme://host[:port]`) and `last4` only, every error is one of the codes below with fixed wording, and a response that would still contain the key submitted with the request is replaced by `CREDENTIAL_ERROR`. Request bodies are JSON up to 16 KiB; unknown fields are refused with `INVALID_ARGUMENT`. Writes through the Fleet proxy need an administrator, as other allowed writes do.
 
 Errors use the common envelope with these codes: 400 `INVALID_ARGUMENT`, `INVALID_JSON`; 413 `PAYLOAD_TOO_LARGE`; 404 `CREDENTIAL_NOT_FOUND`; 409 `CREDENTIAL_NAME_TAKEN` (another credential of the engine has the name), `CREDENTIAL_RUNTIME_MISMATCH`, `CONFIRMATION_REQUIRED`, `IN_USE`, `CREDENTIAL_OVERRIDDEN` (the engine's own settings on the machine would override the credential, so nothing was changed); 422 `CREDENTIAL_VERIFY_FAILED` (the engine rejected the key; nothing was saved); 503 `CREDENTIAL_VERIFY_UNCERTAIN` (the check could not be finished, for example a network error or timeout; nothing was saved), `CREDENTIAL_UNAVAILABLE` (credential storage or the running sessions could not be read; Core also reports other failures this way, so the change may or may not have been made: read the list again); 500 `CREDENTIAL_ERROR` for anything else. A verification error may add `error.baseHost`.
 
@@ -447,6 +447,33 @@ Example body: `{"runtime":"claude","id":"builtin"}`.
 **Access:** as adding. Deletes a stored credential. A credential a session group names or is running or starting on, or that is an engine's default, returns 409 `IN_USE` with `error.references:[{sessionGroup,displayName}]` and `error.isDefault:boolean|null`. Returns `{ok:true}`.
 
 Example: `DELETE /api/instance/credentials/a1b2c3d4e5f6`.
+
+### Engine subscription sign-in
+
+All four routes require `instance.settings`. A read key receives 403, including
+on GET and through Fleet. Fleet proxy requests require admin access. Browser
+sessions require same-origin requests for POST and DELETE. JSON bodies use the
+16 KiB limit and strict field checking described above.
+
+| Method and path | Input and successful response |
+|---|---|
+| `POST /api/instance/credential-logins` | Start with `{"runtime":"codex","name":"Work"}`, or sign in again with `{"runtime":"codex","replaceId":"a1b2c3d4e5f6","confirmed":true}`. Names are nonblank and at most 64 characters. `confirmed` is an optional boolean for replacement. Returns `{ok:true,loginId,url,userCode?,userCodeHint?,needsCode,expiresAt}`. When the runtime provides a hint with the device code, `userCodeHint` is an object with `en` and `zh` strings of at most 256 characters each. |
+| `GET /api/instance/credential-logins/:loginId` | Returns `{ok:true,state,expiresAt,needsCode,...}`. States are `waiting`, `verifying`, `succeeded`, `failed`, `cancelled` and `expired`. The first two include `url` and optional `userCode`. Success includes `credentialId` and, on replacement, the same `restart` result as replacing a key. Failure includes `error:{code}`. |
+| `DELETE /api/instance/credential-logins/:loginId` | Requests cancellation and returns `{ok:true}`. Cancelling a terminal session succeeds. Check status or refresh the credential list to see whether a concurrent completion saved the credential. |
+| `POST /api/instance/credential-logins/:loginId/code` | Body `{"code":"<authorization code>"}`. The code must be a nonblank string of at most 4096 characters without carriage returns or line feeds. Returns `{ok:true}` when input is accepted. Poll GET for the outcome. |
+
+A login ID is 32 lowercase hexadecimal characters. An invalid ID returns 400
+`INVALID_ARGUMENT`. The verification URL starts with `https://`. A device
+`userCode`, when present, is at most 16 characters. `expiresAt` is the ISO time
+the authorization window ends. Use the GET response to determine whether the
+session is still verifying or has reached a terminal state after that time.
+
+Sign-in errors use the fixed credential error envelope. An unsuccessful start
+can return 422 `LOGIN_FAILED`. An expired authorization can return 410
+`LOGIN_EXPIRED`. An unknown or discarded login returns 404 `LOGIN_NOT_FOUND`.
+Restarting Dashboard interrupts in-progress sign-ins and subsequent status
+requests for their IDs return `LOGIN_NOT_FOUND`. A replacement can return 409
+`CONFIRMATION_REQUIRED` with `error.affected` as described above.
 
 ## Session Groups
 

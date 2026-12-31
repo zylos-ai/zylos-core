@@ -401,6 +401,13 @@ export function renderOverview(root, row, data = {}, { document = root.ownerDocu
     cfg.append(element(document, 'span', mismatchText(row.runtimeInfo, t), 'wb-config-mismatch wb-txt-warn'));
   } else cfg.append(element(document, 'span', t('wb.config.state.' + status), status === 'unknown' ? 'wb-txt-warn' : 'wb-cfg-state'));
   if (level !== 'technical' && row.desired?.mode) cfg.append(element(document, 'span', '· ' + t(row.desired.mode === 'override' ? 'wb.config.source.override' : 'wb.config.source.default'), 'wb-sub'));
+  // The credential the group chose for itself, whatever the engine and model follow; the technical view adds its id.
+  // A pending line that already names it, because the credential is what changes, is not repeated.
+  const chosen = row.desired?.credentialSource === 'group' ? row.desired.credential : null;
+  if (typeof chosen === 'string' && !(status === 'pending' && row.launchConfig && credentialDiffers(row.launchConfig, row.desired))) {
+    const named = chosen === 'builtin' ? t('wb.cred.builtin') : row.desired.credentialName || chosen;
+    cfg.append(element(document, 'span', '· ' + t('wb.cred.setting') + ' ' + named + (level === 'technical' && named !== chosen ? ' (' + chosen + ')' : ''), 'wb-sub'));
+  }
   const edit = element(document, 'button', t('wb.detail.modify'), 'wb-btn wb-btn-secondary wb-btn-sm'); edit.type = 'button'; listen(edit, 'click', onConfig); cfg.append(edit);
   config.append(cfg);
   if (row.rotationWarning) {

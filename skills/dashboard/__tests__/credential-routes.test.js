@@ -4,7 +4,7 @@ import http from 'node:http';
 import test from 'node:test';
 import { AuthGate } from '../src/lib/auth.js';
 import { credentialError, handleCredentialRoutes } from '../src/lib/credential-routes.js';
-import { sendJson } from '../src/lib/http.js';
+import { logInternalError, sendJson } from '../src/lib/http.js';
 import { FleetProxy } from '../src/lib/fleet-proxy.js';
 import { CREDENTIAL_PATH_CASES } from './fixtures/credential-path-cases.js';
 
@@ -19,6 +19,14 @@ const RAW = 'RAW-ADAPTER-SENTINEL-0b8c';
 const SENTINELS = [SAVED, SUBMIT, SUBMIT_SPECIAL, 'ADDR-QUERY-5d1e', '/path?k=', RAW];
 const ID = 'abcdefghijkl';
 const NEW_ID = 'n2w3c4r5d6i7';
+const LOGIN_ID = '0123456789abcdef'.repeat(2);
+const LOGIN_PATH = '/api/instance/credential-logins';
+const LOGIN_ITEM = `${LOGIN_PATH}/${LOGIN_ID}`;
+const LOGIN_EXPIRES = { expiresAt: '2025-12-29T09:20:00.000Z', needsCode: true };
+const LOGIN_TIME = { expiresAt: 1767000000000, needsCode: true };
+const LOGIN_LINK = { url: 'https://login.example.test/authorize?scope=profile%20email', userCode: 'DEVICE-PJ54' };
+const AUTH_CODE = 'AUTHORIZATION-TEST-57F3';
+const TOKEN = 'TOKEN-TEST-519D';
 
 // The expected refusal: the code with the handler's own wording (the module's wording never appears; the sentinels
 // in each module reply check that).
@@ -109,7 +117,7 @@ const ALLOWED = {
   'groups.read': [],
 };
 
-async function fixture(t, { module } = {}) {
+async function fixture(t, { module, captureStderr = false } = {}) {
   const digest = value => crypto.createHash('sha256').update(value).digest('hex');
   const cookie = 'credential-route-cookie';
   const scopes = Object.keys(ALLOWED).filter(name => name !== 'cookie');
@@ -124,20 +132,35 @@ async function fixture(t, { module } = {}) {
   };
   const auth = new AuthGate({ auth: { enabled: true, password: 'scrypt:fixture' } }, authStore);
   const calls = [];
-  const state = { module: module ?? successModule(calls) };
+  const state = { module: module ?? successModule(calls), requests: 0 };
   const server = http.createServer(async (req, res) => {
+    state.requests++;
     const url = new URL(req.url, 'http://localhost');
     // As index.js does: the raw path names the response's timestamp catalogue.
     res.apiPath = url.pathname;
     if (await auth.handle(req, res, url)) return;
-    if (await handleCredentialRoutes(req, res, url, { auth, runtimes: ['claude', 'codex'],
-      credentials: async () => state.module,
-      displayNames: () => key => ({ 'openmax:group-a': 'Group A', 'openmax:group-c': 'Group C' })[key] ?? null })) return;
+    try {
+      if (await handleCredentialRoutes(req, res, url, { auth, runtimes: ['claude', 'codex'],
+        credentials: async () => state.module,
+        displayNames: () => key => ({ 'openmax:group-a': 'Group A', 'openmax:group-c': 'Group C' })[key] ?? null })) return;
+    } catch (error) {
+      logInternalError(res, error);
+      sendJson(res, 500, { error: 'internal_error' });
+      return;
+    }
     sendJson(res, 404, { error: 'not_found' });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const logs = captureLogs(t);
+  const logs = captureStderr ? [] : captureLogs(t);
+  if (captureStderr) {
+    const write = process.stderr.write;
+    process.stderr.write = function (chunk, ...rest) {
+      logs.push(String(chunk));
+      return write.call(this, chunk, ...rest);
+    };
+    t.after(() => { process.stderr.write = write; });
+  }
   t.after(async () => {
     clearInterval(auth._cleanupTimer); server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
@@ -160,8 +183,11 @@ async function fixture(t, { module } = {}) {
 }
 
 /** Everything written to the console or the process streams while the test runs. */
+const capturedLogs = new WeakMap();
 function captureLogs(t) {
+  if (capturedLogs.has(t)) return capturedLogs.get(t);
   const lines = [];
+  capturedLogs.set(t, lines);
   const originals = { log: console.log, error: console.error, warn: console.warn, info: console.info };
   for (const name of Object.keys(originals)) console[name] = (...args) => lines.push(args.map(String).join(' '));
   const writes = { out: process.stdout.write, err: process.stderr.write };
@@ -311,6 +337,7 @@ test('a response holding the submitted secret is replaced as a whole, whatever i
   for (const [submitted, echoed] of [[SUBMIT, SUBMIT], [SUBMIT_SPECIAL, SUBMIT_SPECIAL], [`  ${SUBMIT}\n`, SUBMIT]]) {
     const f = await fixture(t, { module: { replaceCredential: async () => ({ ok: true, data: { id: ID,
       restart: { accepted: [{ sessionGroup: `openmax:group-${echoed}`, runId: 'run-1' }], notRestarted: [], unknown: [] } } }) } });
+    f.logs.length = 0;
     const response = await f.request(ROUTES.replace, { body: { secret: submitted } });
     assert.deepEqual([response.status, response.body], [500, failure('CREDENTIAL_ERROR')], JSON.stringify(submitted));
     assert.equal(response.text.includes('SUBMIT-SENTINEL'), false);
@@ -406,5 +433,118 @@ test('through the fleet, the remote receives the request and no reply or log on 
       assert.deepEqual(remote.calls, [[route.op, route.args]], `${where} reaches the remote module with the secret`);
     }
   }
+  let statusCalls = 0;
+  remote.state.module.loginStatus = () => {
+    statusCalls++;
+    return { ok: true, data: { ...LOGIN_TIME, ...LOGIN_LINK, state: 'waiting' } };
+  };
+  const route = { method: 'GET', path: LOGIN_ITEM };
+  for (const identity of ['read', 'instance.read']) {
+    const local = await remote.request(route, { identity, origin: null });
+    assert.equal(local.status, 403);
+    assert.equal(statusCalls, 0);
+    const before = remote.state.requests;
+    const fleet = await fetch(`${hubBase}/fleet/Remote${LOGIN_ITEM}`, {
+      headers: { authorization: `Bearer ${remote.tokens[identity]}` },
+    });
+    assert.equal(fleet.status, 403);
+    await fleet.text();
+    assert.equal(remote.state.requests, before);
+  }
+  const localAdmin = await remote.request(route, { identity: 'admin', origin: null });
+  assert.deepEqual([localAdmin.status, localAdmin.body],
+    [200, { ok: true, state: 'waiting', ...LOGIN_EXPIRES, ...LOGIN_LINK }]);
+  const before = remote.state.requests;
+  const fleetAdmin = await fetch(`${hubBase}/fleet/Remote${LOGIN_ITEM}`, {
+    headers: { authorization: `Bearer ${remote.tokens.admin}` },
+  });
+  assert.deepEqual([fleetAdmin.status, await fleetAdmin.json()], [200, localAdmin.body]);
+  assert.equal(remote.state.requests, before + 1);
+  assert.equal(statusCalls, 2);
   assertNoSentinel('logs of both Dashboards', remote.logs.join('\n'));
+});
+
+
+test('subscription sign-in projects only public fields and contains Core errors before HTTP logs', async t => {
+  const ok = data => ({ ok: true, data: { ...data, token: TOKEN, authorization: AUTH_CODE } });
+  const denied = (code, fields = {}) => ({ ok: false, error: { code, message: TOKEN, ...fields } });
+  const userCodeHint = { en: 'English hint', zh: '中文提示' };
+  let start = ok({ loginId: LOGIN_ID, ...LOGIN_LINK, ...LOGIN_TIME, userCodeHint });
+  let status = ok({ state: 'waiting', ...LOGIN_LINK, ...LOGIN_TIME });
+  let submit = ok({});
+  let cancellations = 0;
+  const f = await fixture(t, { captureStderr: true, module: {
+    startLogin: () => start,
+    loginStatus: () => status,
+    submitLoginCode: ({ code }) => {
+      assert.equal(code, AUTH_CODE);
+      return submit;
+    },
+    cancelLogin: ({ loginId }) => {
+      assert.equal(loginId, LOGIN_ID);
+      cancellations++;
+      return ok({});
+    },
+  } });
+  const check = async (method, path, expectedStatus, expectedBody, body) => {
+    const response = await f.request({ method, path, body }, { origin: method === 'GET' ? null : f.base });
+    assert.deepEqual([response.status, response.body], [expectedStatus, expectedBody]);
+    for (const sentinel of [AUTH_CODE, TOKEN]) {
+      assert.equal(response.text.includes(sentinel), false);
+      assert.equal(response.headers.includes(sentinel), false);
+    }
+  };
+  const requestBody = { runtime: 'codex', name: 'Work' };
+  await check('POST', LOGIN_PATH, 200, { ok: true, loginId: LOGIN_ID, ...LOGIN_EXPIRES, ...LOGIN_LINK, userCodeHint }, requestBody);
+  for (const phase of ['waiting', 'verifying']) {
+    status = ok({ state: phase, ...LOGIN_LINK, ...LOGIN_TIME, userCodeHint });
+    await check('GET', LOGIN_ITEM, 200, { ok: true, state: phase, ...LOGIN_EXPIRES, ...LOGIN_LINK });
+  }
+  await check('POST', LOGIN_ITEM + '/code', 200, { ok: true }, { code: AUTH_CODE });
+  status = ok({ state: 'succeeded', ...LOGIN_TIME, ...LOGIN_LINK, credentialId: NEW_ID,
+    restart: { accepted: [], not_restarted: [{ sessionGroup: 'openmax:group-a', token: TOKEN }], unknown: [] } });
+  await check('GET', LOGIN_ITEM, 200, { ok: true, state: 'succeeded', ...LOGIN_EXPIRES, credentialId: NEW_ID,
+    restart: { accepted: [], notRestarted: [{ sessionGroup: 'openmax:group-a', runId: null, displayName: 'Group A' }],
+      unknown: [], incomplete: false } });
+  await check('DELETE', LOGIN_ITEM, 200, { ok: true });
+  assert.equal(cancellations, 1);
+  for (const state of ['cancelled', 'expired']) {
+    status = ok({ state, ...LOGIN_TIME, ...LOGIN_LINK });
+    await check('GET', LOGIN_ITEM, 200, { ok: true, state, ...LOGIN_EXPIRES });
+  }
+  submit = denied('LOGIN_EXPIRED');
+  await check('POST', LOGIN_ITEM + '/code', 410, failure('LOGIN_EXPIRED'), { code: AUTH_CODE });
+  submit = denied('INVALID_ARGUMENT');
+  await check('POST', LOGIN_ITEM + '/code', 400, failure('INVALID_ARGUMENT'), { code: AUTH_CODE });
+  for (const [raw, code] of [['LOGIN_FAILED', 'LOGIN_FAILED'], [TOKEN, 'CREDENTIAL_ERROR']]) {
+    status = ok({ state: 'failed', ...LOGIN_TIME, error: { code: raw, message: AUTH_CODE } });
+    await check('GET', LOGIN_ITEM, 200, { ok: true, state: 'failed', ...LOGIN_EXPIRES, error: { code } });
+  }
+  start = denied('LOGIN_FAILED', { url: 'https://rejected.example.test/' });
+  await check('POST', LOGIN_PATH, 422, failure('LOGIN_FAILED'), requestBody);
+  for (const badField of [
+    { url: 'http://login.example.test/' },
+    { userCode: 'x'.repeat(17) },
+    { userCodeHint: { ...userCodeHint, zh: 'x'.repeat(257) } },
+    { userCodeHint: { ...userCodeHint, extra: TOKEN } },
+  ]) {
+    start = ok({ loginId: LOGIN_ID, ...LOGIN_TIME, ...LOGIN_LINK, ...badField });
+    status = ok({ state: 'waiting', ...LOGIN_TIME, ...LOGIN_LINK, ...badField });
+    const before = cancellations;
+    await check('POST', LOGIN_PATH, 500, failure('CREDENTIAL_ERROR'), requestBody);
+    assert.equal(cancellations, before + 1);
+    if (Object.hasOwn(badField, 'userCodeHint')) {
+      await check('GET', LOGIN_ITEM, 200, { ok: true, state: 'waiting', ...LOGIN_EXPIRES, ...LOGIN_LINK });
+    } else {
+      await check('GET', LOGIN_ITEM, 500, failure('CREDENTIAL_ERROR'));
+    }
+    assert.equal(cancellations, before + 1);
+  }
+  f.state.module.startLogin = () => { throw new Error(TOKEN); };
+  await check('POST', LOGIN_PATH, 500, failure('CREDENTIAL_ERROR'), requestBody);
+  const stderr = f.logs.join('');
+  assert.match(stderr, /\[credentials\] startLogin code=CREDENTIAL_ERROR/);
+  for (const sentinel of [AUTH_CODE, TOKEN, LOGIN_LINK.userCode, '[http] internal_error']) {
+    assert.equal(stderr.includes(sentinel), false, sentinel);
+  }
 });
