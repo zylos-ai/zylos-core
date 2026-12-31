@@ -2020,6 +2020,12 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   #wb-auto-name { height: var(--wb-control-touch); }
   .app-header .header-icon-btn { width: 44px; min-width: 44px; min-height: 44px; }
   .wb-group-head .wb-d-acts > * { height: var(--wb-control-touch); }
+  /* Sign-in panel: 44px targets. The link is plain text, so its box grows without changing how it looks; the buttons
+     keep their 36px frame inside a transparent 44px target; the code field is 44px like other phone inputs. */
+  .wb-cred-login-link { display: flex; align-items: center; min-height: 44px; }
+  .wb-cred-login .wb-btn { position: relative; }
+  .wb-cred-login .wb-btn::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+  .wb-cred-login .wb-input[class] { height: 44px; }
   /* Switch-style buttons keep their 36×20 look inside a transparent 40px frame. */
   .fleet-sound-toggle.wb-switch-btn { box-sizing: content-box; border: 10px solid transparent; background-clip: padding-box; }
   .fleet-sound-toggle.wb-switch-btn:hover { border: 10px solid transparent; }
