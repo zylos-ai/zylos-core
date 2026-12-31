@@ -299,6 +299,10 @@ test('an internal-only session group is an external conversation', t => {
     [['out', 'Work completed'], ['in', 'Thanks']]);
   assert.deepEqual(history.replacePins([id], 'external'), [id]);
   assert.equal(history.list({ tab: 'external' }).items[0].pinOrder, 0);
+
+  add({ channel: 'internal', endpoint_id: group, session_group: peer, direction: 'out', id: 3, content: 'Thanks' });
+  const [reply] = history.messages(groupId(peer), { tab: 'external' }).items;
+  assert.deepEqual([reply.internal.peerExists, reply.internal.peerChannel], [true, null]);
 });
 
 test('multi-session Mine shows internal-only conversations without a preview or unread replies', t => {

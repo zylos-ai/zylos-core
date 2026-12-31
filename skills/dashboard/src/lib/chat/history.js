@@ -458,9 +458,12 @@ export class ChatHistory {
     if (group && group !== ORIGIN) {
       const id = groupId(group);
       const multiSession = this.readSessionMode() === 'multi';
-      const mine = this._range('mine', id, multiSession);
-      peerExists = this._query(`SELECT 1 FROM ${groupIndex}
-        WHERE ${mine.where} AND ${conversationVisibility('mine', group)} LIMIT 1`, mine.parameters).length > 0;
+      const belongsToMine = this._query(`SELECT ${tabGroupScope('mine', '@group')} AS belongs`, { group })[0].belongs;
+      if (belongsToMine) {
+        const mine = this._range('mine', id, multiSession);
+        peerExists = this._query(`SELECT 1 FROM ${groupIndex}
+          WHERE ${mine.where} AND ${conversationVisibility('mine', group)} LIMIT 1`, mine.parameters).length > 0;
+      }
       if (peerExists) {
         peerChannel = 'dashboard';
       } else {
