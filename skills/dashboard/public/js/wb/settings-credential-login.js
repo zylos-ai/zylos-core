@@ -273,8 +273,8 @@ export function runLogin(box, { document, t, request, start, confirmRestart = as
       schedulePoll();
       return;
     }
-    if (failure) { fail(failure); return; }
-    // The answer is unknown: keep asking for the state.
+    if (failure === 'LOGIN_NOT_FOUND' || failure === 'LOGIN_EXPIRED') { fail(failure); return; }
+    // Any other answer leaves the outcome unknown (a relay may have lost the machine's reply): keep asking for the state.
     error.textContent = t('wb.cred.login.reconnecting'); error.hidden = false;
     schedulePoll();
   }
