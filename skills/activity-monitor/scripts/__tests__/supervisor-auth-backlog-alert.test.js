@@ -1,9 +1,11 @@
+import { credentialDirectory } from '../../../../cli/lib/credentials/store.js';
 import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PENDING_MAX_AGE_SECONDS } from '../../../comm-bridge/scripts/c4-config.js';
 import { OPS_NOTICE_OFF } from '../../../comm-bridge/scripts/c4-owner-alert.js';
 import { startSupervisor } from '../supervisor-main.js';
 
@@ -26,7 +28,7 @@ async function startAlertFixture(t) {
     getLastCompletedModeTransition:()=>null,getControlById:()=>null,
     getOriginNeed:()=>({inbound:{count:0,oldestAt:null},controls:{count:0,oldestAt:null}}),
     listOldPendingInboundGroups:cutoff=>fixture.pending && oldestAt<=cutoff?[{sessionGroup:'telegram:waiting',oldestAt,count:1}]:[],
-    resolveSessionLaunchConfig:()=>({runtime:'claude',mode:'default'})};
+    resolveSessionLaunchConfig:()=>({runtime:'claude',mode:'default', ...(fixture.credential && { credential: fixture.credential })})};
   const scenes={observe:async()=>[],readIdentity:async()=>({present:false}),
     observeGroup:async()=>({present:false}),listRuns:async()=>[],readRun:async()=>null};
   service=await startSupervisor({env:{...process.env,HOME:root,ZYLOS_DIR:root,PM2_HOME:path.join(root,'.pm2')},
@@ -36,7 +38,7 @@ async function startAlertFixture(t) {
     legacyStatus:{tick(){},close(){}},machineTasks:{tick(){},stop(){}},
     sendAlert:async(target,message)=>{messages.push({target,message});return true;},
     log:()=>{},loopOptions:{schedule:()=>1,cancel(){}}});
-  return Object.assign(fixture, { service });
+  return Object.assign(fixture, { root, service });
 }
 
 test('fresh non-Origin auth backlog alerts immediately, once per outage, and after recovery', {timeout:5000}, async t=>{
@@ -62,6 +64,33 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
   store.write({...store.read(),health:'auth_failed'});
   await service.supervisor.loop.tick();
   assert.deepEqual(messages,[messages[0],messages[0]]);
+
+  const credential = 'fixture00001';
+  const directory = credentialDirectory(fixture.root, credential);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'meta.json'), JSON.stringify({
+    v: 1, id: credential, runtime: 'claude', kind: 'oauth', name: 'Work login',
+    rev: '1111111111111111', baseUrl: null,
+  }));
+  fixture.credential = credential;
+  const savedStore = service.supervisor.health.store(healthTarget('claude', credential));
+  savedStore.write({ ...savedStore.read(), health: 'auth_failed' });
+  await service.supervisor.loop.tick();
+
+  savedStore.write({ ...savedStore.read(), health: 'ok' });
+  await service.supervisor.loop.tick();
+  savedStore.write({ ...savedStore.read(), health: 'unavailable' });
+  fixture.now += Math.max(0, PENDING_MAX_AGE_SECONDS - 300) * 1000;
+  await service.supervisor.loop.tick();
+
+  // The overdue queue notice follows the credential-specific alerts.
+  assert.deepEqual(messages.slice(2, 4).map(({ message }) => message), [
+    'Claude / Work login — ' + messages[0].message,
+    [
+      'Claude / Work login — [Zylos] 暂时无法处理消息。最早一条待处理消息从 2026-11-21 10:00 Asia/Singapore 起排队。恢复后会自动继续，无需重发。',
+      '[Zylos] Messages cannot be processed right now. The oldest waiting message has been queued since 2026-11-21 10:00 Asia/Singapore. Delivery will resume automatically after recovery. There is no need to resend it.',
+    ].join('\n'),
+  ]);
 });
 
 test('supervisor routes alerts by audience and reloads the operational alert switch', { timeout: 5000 }, async t => {

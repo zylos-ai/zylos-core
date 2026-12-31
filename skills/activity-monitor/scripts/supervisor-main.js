@@ -156,6 +156,9 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         runtime: credentialLabel(event),
         oldestAt: event.oldestAt,
       }, statusNotices);
+      if (message && event.credential !== BUILTIN_CREDENTIAL) {
+        message = credentialLabel(event) + ' — ' + message;
+      }
     } else if (event.event === 'group_fence_backlog') {
       message = messageForStatus({
         context: 'repeated_failure',

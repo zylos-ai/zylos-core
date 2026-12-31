@@ -148,9 +148,11 @@ template independently of the historical quota text rules.
 See [matching rules](health-notice-matching.md) for all diagnostic cases.
 
 Health and pending reply state live in
-`activity-monitor/runtime-health/<runtime>.json`, atomically published using
-temp-file, fsync and rename. Processing a Stop or StopFailure hook or a recorded
-Codex turn failure saves a single `received_at` high-water mark in the same write.
+`activity-monitor/runtime-health/<runtime>.json` for the built-in login, and in
+`<runtime>.<credential ID>.json` in the same directory for a saved credential.
+Each file is atomically published using temp-file, fsync and rename.
+Processing a Stop or StopFailure hook or a recorded Codex turn failure saves a
+single `received_at` high-water mark in the same write.
 Only strictly newer terminal events can be processed; event IDs are diagnostic
 only. SessionStart and UserPromptSubmit do not advance this marker. No event-ID
 set is retained.
@@ -162,8 +164,9 @@ cursor reset or rotation replay is handled by the durable time marker.
 
 ### Health file contract
 
-The persisted format is `v: 1` with a `runtime` matching the file name. Its
-top-level engine fields use camelCase: `health`, `reason`, `cooldownUntil`,
+The persisted format is `v: 1` with a `runtime` that holds only the engine name,
+without the credential ID in a saved credential's file name. Its top-level
+engine fields use camelCase: `health`, `reason`, `cooldownUntil`,
 `rateLimitResetTime`, `unavailableSince`, `recoveringStartedAt`,
 `restartFailureCount`, `lastRecoveryAt`, `lastDownCheckAt`,
 `lastUserMessageRecoveryAt`, and `updatedAt`. Engine timestamps are Unix seconds;
