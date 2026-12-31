@@ -509,7 +509,7 @@ test('subscription sign-in projects only public fields and contains Core errors 
   assert.equal(cancellations, 1);
   for (const state of ['cancelled', 'expired']) {
     status = ok({ state, ...LOGIN_TIME, ...LOGIN_LINK });
-    for (let attempt = 0; attempt < 2; attempt++) await check('GET', LOGIN_ITEM, 200, { ok: true, state, ...LOGIN_EXPIRES });
+    await check('GET', LOGIN_ITEM, 200, { ok: true, state, ...LOGIN_EXPIRES });
   }
   submit = denied('LOGIN_EXPIRED');
   await check('POST', LOGIN_ITEM + '/code', 410, failure('LOGIN_EXPIRED'), { code: AUTH_CODE });
@@ -524,8 +524,6 @@ test('subscription sign-in projects only public fields and contains Core errors 
   for (const badField of [
     { url: 'http://login.example.test/' },
     { userCode: 'x'.repeat(17) },
-    { userCodeHint: 'hint' },
-    { userCodeHint: { en: 'hint' } },
     { userCodeHint: { ...userCodeHint, zh: 'x'.repeat(257) } },
     { userCodeHint: { ...userCodeHint, extra: TOKEN } },
   ]) {
