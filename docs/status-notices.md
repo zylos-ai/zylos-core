@@ -25,6 +25,23 @@ unrecognized alert audience as operational. Some
 [unconfirmed delivery alerts](../skills/comm-bridge/references/delivery-failure-receipts.md#unconfirmed-delivery-alerts)
 are operational.
 
+## Long waits and chat channel outages
+
+The owner gets one summary when incoming messages have been waiting for
+delivery for 25 minutes by default. It gives the count and arrival time of
+the oldest message. The summary includes paused conversations. It covers
+messages with a reply address that are still pending. Scheduled tasks are
+excluded. The notice can appear again once the overdue queue clears or the
+supervisor restarts. The wait threshold follows the configured maximum queue
+age, minus five minutes for ages over ten minutes or half the maximum for
+shorter ages.
+
+If the sandbox that runs an installed chat channel component's service fails to start,
+the owner gets a notice that sending and receiving through that channel is
+temporarily unavailable. The notice is limited to once every 24 hours per
+component, subject to concurrent startup attempts. A successful start
+resets the cooldown.
+
 ## Failure replies
 
 For an eligible StopFailure hook or recorded Codex turn failure from the current
@@ -254,9 +271,9 @@ wording. Dashboard display language has its own setting.
 
 The next newly rendered program notice uses the saved setting without a service
 restart. This includes delivery receipts, owner alerts, and memory dreaming
-warnings. An unset or invalid value, or an unreadable config file, uses the
-original output: Chinese followed by English for bilingual notices and English
-for notices that were English-only. A supported language without a translation
+warnings. An unset or invalid value, or an unreadable config file, uses each
+notice's default output: Chinese followed by English for bilingual notices and
+English for notices that default to English. A supported language without a translation
 for a notice uses English. Previously rendered, queued messages keep their text.
 
 To add a language, add its code and native display name to
@@ -346,6 +363,7 @@ wording is operator configuration, not content accepted from an incoming user.
 | `could_not_restart_launch_error` | `{code}` | Localized reason; only launch error code, or `unknown`, never error message text |
 | `could_not_restart_timeout` | `{seconds}` | Localized reason; elapsed wait in whole seconds |
 | `ended_unexpectedly` | `{group}`, `{count}` | Consecutive ready runs ending within ten minutes |
+| `pending_backlog` | `{count}`, `{minutes}`, `{oldestAt}` | Summary of overdue incoming user messages |
 
 These notices use the common brand prefix once per language, Chinese then English,
 without inbound/failure suffixes. Invalid overrides use defaults under the same

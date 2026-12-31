@@ -16,7 +16,8 @@ fs.mkdirSync(profiles, { recursive: true, mode: 0o700 });
 fs.mkdirSync(path.join(root, 'components', name), { recursive: true });
 fs.mkdirSync(path.join(root, '.zylos'), { recursive: true, mode: 0o700 });
 fs.writeFileSync(path.join(root, '.zylos/components.json'), JSON.stringify({ [name]: { skillDir: component } }));
-fs.writeFileSync(path.join(component, 'SKILL.md'), '---\nname: ' + name + '\n---\n');
+const type = mode.startsWith('channel-') ? '\ntype: communication' : '';
+fs.writeFileSync(path.join(component, 'SKILL.md'), '---\nname: ' + name + type + '\n---\n');
 const { profile } = previewComponentProfile(root, name, component);
 fs.writeFileSync(path.join(profiles, name + '.json'), JSON.stringify({ ...profile, enabled: true }), { mode: 0o600 });
 
@@ -88,6 +89,13 @@ const dependencies = {
   probe: () => ({ ok: true, executable: process.execPath }),
   gateway,
 };
+if (mode === 'channel-cancelled' || mode === 'channel-failure') {
+  dependencies.userAlert = text => { sent.push(text); return true; };
+  dependencies.probe = () => {
+    if (mode === 'channel-cancelled') process.emit('SIGTERM');
+    return { ok: false, code: 'SANDBOX_UNSUPPORTED', stderr: mode };
+  };
+}
 if (mode === 'upgrade-failure') {
   dependencies.probe = () => ({ ok: false, code: 'SANDBOX_UNSUPPORTED', stderr: 'test failure' });
 }

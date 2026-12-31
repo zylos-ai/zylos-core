@@ -19,7 +19,7 @@ import { RestartRequestStore } from './restart-request-store.js';
 import { findMatchingToolRule } from './tool-rules.js';
 import { PoolCapacity } from './pool-capacity.js';
 import { renderProgramNotice } from '../../comm-bridge/scripts/notice-language.js';
-import { messageForStatus } from '../../comm-bridge/scripts/status-notice-templates.js';
+import { messageForStatus, SUPERVISOR_USER_NOTICES } from '../../comm-bridge/scripts/status-notice-templates.js';
 import { createStatusNoticeSender } from '../../comm-bridge/scripts/c4-status-notice.js';
 import { sendOwnerAlert } from '../../comm-bridge/scripts/c4-owner-alert.js';
 import { PRE_RECLAIM_CHECK_PROMPT, ROTATION_PROMPT, UPGRADE_RESTART_CHECK_PROMPT } from './reclaim-prompts.js';
@@ -117,8 +117,16 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     const statusNotices = configuration?.statusNotices ?? {};
     let message;
     let audience = 'ops';
-    if (event.event === 'repeated_unexpected_run_end') {
+    const userNotice = event.event === 'startup_configuration_unreadable' ? SUPERVISOR_USER_NOTICES.startup_configuration_unreadable
+      : event.event === 'run_ending_reconciliation_failed' && ['retained', 'deleted'].includes(event.status)
+        ? SUPERVISOR_USER_NOTICES['run_ending_' + event.status] : null;
+    if (userNotice) {
       audience = 'user';
+      log(event);
+      message = renderProgramNotice(userNotice);
+    } else if (event.event === 'repeated_unexpected_run_end') {
+      audience = 'user';
+      log(event);
       message = messageForStatus({context:'repeated_failure',noticeCode:'ended_unexpectedly',group:event.sessionGroup ?? event.session_group,count:event.count},statusNotices);
     } else if (event.event === 'launch_reservation_expired') {
       const group = event.session_group;
@@ -144,11 +152,6 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         oldestAt: event.oldestAt,
       }, statusNotices);
     } else {
-      if (event.event === 'startup_configuration_unreadable' ||
-          (event.event === 'run_ending_reconciliation_failed' &&
-            (event.status === 'retained' || event.status === 'deleted'))) {
-        audience = 'user';
-      }
       const details=[event.requestId && `requestId=${event.requestId}`,event.reason && `reason=${event.reason}`,
         event.message].filter(Boolean).join(' ');
       const group = event.sessionGroup ?? event.session_group;
@@ -259,7 +262,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         quota:current=>readScopedHealthQuota({runDir:scene.runDir,runId:scene.runId,identity:current,read:healthQuotaReader(current.runtime)}),mutate:fn=>coordinator.serial(scene.runtime,fn),database:db.getDb(),zylosDir:root});
       pendingNotices.add(pending);pending.finally(()=>pendingNotices.delete(pending)).catch(log);
       return awaitingAuth;
-    },alert,log,notifyRateLimited,...overrides,readMode,scenes,updateCapacity,afterRound:async({context})=>{await scenes.advance?.();try{await legacy.tick();}catch(error){log({error:error.code ?? error.message,phase:'legacy-status'});}await machineTasks.tick(context);await overrides.afterRound?.();},
+    },alert,log,notifyRateLimited,notifyPendingBacklog:(message, options)=>guard.notify(message, options),...overrides,readMode,scenes,updateCapacity,afterRound:async({context})=>{await scenes.advance?.();try{await legacy.tick();}catch(error){log({error:error.code ?? error.message,phase:'legacy-status'});}await machineTasks.tick(context);await overrides.afterRound?.();},
   });
   legacy=overrides.legacyStatus ?? new SupervisorLegacyStatus({env,connectionOptions:baseScenes.connectionOptions ?? {},readHealth:runtime=>supervisor.health.store(runtime).read(),log});
   machineTasks=overrides.machineTasks ?? new SupervisorMachineTasks({zylosDir:root,readMode,readConfig,resolveTargetRuntime,readHealth:runtime=>supervisor.health.store(runtime).read(),log});

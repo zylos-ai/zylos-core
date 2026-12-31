@@ -15,7 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard upgrades build a new index once, taking about two seconds per million events in testing. The database file grew by about 10% in testing.
 
+### Added
+
+- Owners receive a summary when messages have been waiting to be delivered for more than 25 minutes by default. Owners also receive a notice when the sandbox for an installed chat channel component fails to start.
+
 ### Changed
+
+- Session and delivery alerts explain how messages are affected and when the owner needs to act.
 
 - Component commands start faster.
 - When Core cannot confirm that a message reached a session, it normally waits five minutes, then alerts the owner only if the message has a reply address and got no reply. Set `ops_alerts` to `true` to be alerted in the other cases too. [#2526](https://github.com/zylos-ai/zylos-core/issues/2526)
