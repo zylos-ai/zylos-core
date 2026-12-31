@@ -29,7 +29,7 @@ export class SupervisorServerHealth {
     if (!useTarget) {
       try { useTarget = (await this.readOpsToTarget()) === true; } catch { /* Leave operational alerts off. */ }
       if (!useTarget) {
-        this.log(`Operational alert skipped because ops_alerts_to_target is off: ${JSON.stringify(message)}`);
+        this.log(`Operational alert skipped because ops_alerts is off: ${JSON.stringify(message)}`);
         return OPS_NOTICE_OFF;
       }
     }

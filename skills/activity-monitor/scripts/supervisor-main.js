@@ -88,7 +88,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
   const sendAlert=overrides.sendAlert ?? ((target,message)=>sendOwnerAlert(target,message,{env}));
   const guard = new SupervisorServerHealth({
     readAlertTarget: () => parseServerAlertTarget(configuration?.alert_target),
-    readOpsToTarget: () => configuration?.ops_alerts_to_target === true,
+    readOpsToTarget: () => configuration?.ops_alerts === true,
     sendAlert,
     log,
   });

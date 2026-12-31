@@ -29,8 +29,8 @@ for (const channel of ['telegram', 'multica', 'dashboard']) {
   `);
 }
 
-function mode(session_mode, alert_target, ops_alerts_to_target) {
-  write(config, JSON.stringify({ runtime: 'codex', session_mode, alert_target, ops_alerts_to_target }));
+function mode(session_mode, alert_target, ops_alerts) {
+  write(config, JSON.stringify({ runtime: 'codex', session_mode, alert_target, ops_alerts }));
 }
 
 function run(file, args, env = {}) {
