@@ -1075,7 +1075,7 @@ test('restart retries through 9:59 and abandons after a failed attempt at 10:00'
   assert.match(alert, /service for component demo \(zylos-demo\).*10 minutes/);
   assert.match(alert, /The service is stopped/);
   assert.match(alert, /Once cleanup finishes, you can retry Core and component upgrades/);
-  assert.match(alert, /Ask your agent to check the service logs and upgrade the component to a fixed version/);
+  assert.match(alert, /Ask your agent to check the service logs and upgrade the component to a fixed version, then start the service again/);
   assert.deepEqual(f.events, [
     'restart failed', 'stop after restart failure', 'stop', alert, 'receipt rewritten', 'cleanup', 'receipt deleted',
   ]);
@@ -1150,7 +1150,7 @@ test('restart abandonment clears the receipt when stopping the service fails', a
   f.deps.stopService = async () => { throw new Error('PM2 refused stop'); };
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(abandonmentAlerts(f).length, 1);
-  assert.match(abandonmentAlerts(f)[0], /The service could not be stopped. Ask your agent to check its status in PM2 first/);
+  assert.match(abandonmentAlerts(f)[0], /The service could not be stopped. Ask your agent to first confirm whether it is still running/);
   assert.ok(!fs.existsSync(f.receipt));
 });
 

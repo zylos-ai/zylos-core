@@ -3,7 +3,7 @@ import path from 'node:path';
 import { OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../../../comm-bridge/scripts/c4-owner-alert.js';
 
 const MEMORY_WINDOW_MS = 5 * 60_000;
-const DIRECT_RETRY_MS = 5 * 60_000;
+const ALERT_RETRY_MS = 5 * 60_000;
 const RECOVERY_MS = 30 * 60_000;
 // Allow timer drift and PM2 command latency, while breaking a window on a missed sample.
 const SYSTEM_MAX_GAP_MS = 45_000;
@@ -44,6 +44,12 @@ export function createHealthAlerts({ dataDir, readEnabled, sendAlert, sendToOrig
     }
   }
 
+  function markReported(key) {
+    reported.add(key);
+    dirty = true;
+    save();
+  }
+
   function forget(key) {
     episodes.delete(key);
     if (reported.delete(key)) dirty = true;
@@ -53,7 +59,7 @@ export function createHealthAlerts({ dataDir, readEnabled, sendAlert, sendToOrig
     let episode = episodes.get(key);
     if (!episode) {
       if (!hit) return;
-      episode = { normalSince: null, lastDirectTry: -Infinity, queueAttempted: false, pending: null };
+      episode = { normalSince: null, lastAttempt: -Infinity, queueOnly: false, pending: null };
       episodes.set(key, episode);
     }
 
@@ -63,38 +69,43 @@ export function createHealthAlerts({ dataDir, readEnabled, sendAlert, sendToOrig
       if (at - episode.normalSince >= RECOVERY_MS) forget(key);
       return;
     }
-    if (!hit || reported.has(key) || episode.pending || at - episode.lastDirectTry < DIRECT_RETRY_MS) return;
+    if (!hit || reported.has(key) || episode.pending || at - episode.lastAttempt < ALERT_RETRY_MS) return;
 
-    episode.lastDirectTry = at;
+    episode.lastAttempt = at;
     const content = `Dashboard system health alert. ${details}`;
     episode.pending = Promise.resolve().then(async () => {
-      let delivery = false;
-      try {
-        delivery = await sendAlert(content, { audience: 'ops', reportUnknown: true });
-      } catch (error) {
-        delivery = error?.code === OWNER_NOTICE_SEND_UNKNOWN;
-      }
-      if (episodes.get(key) !== episode) return;
-      if (delivery === true) {
-        reported.add(key);
-        dirty = true;
-        save();
-      } else if (delivery !== OPS_NOTICE_OFF) {
-        log('[dashboard] Could not send system health alert.');
+      if (!episode.queueOnly) {
+        let delivery = false;
+        try {
+          delivery = await sendAlert(content, { audience: 'ops', reportUnknown: true });
+        } catch (error) {
+          delivery = error?.code === OWNER_NOTICE_SEND_UNKNOWN;
+        }
+        if (episodes.get(key) !== episode) return;
+        episode.queueOnly = delivery === OPS_NOTICE_OFF;
+        if (delivery === true) markReported(key);
+        else if (!episode.queueOnly) log('[dashboard] Could not send system health alert.');
       }
 
-      if (episode.queueAttempted) return;
-      episode.queueAttempted = true;
+      if (episode.queueOnly && episode.queueAccepted) {
+        markReported(key);
+        return;
+      }
+      if (!episode.queueOnly && episode.queueAccepted !== undefined) return;
       const prompt = `${content}${diagnostics} Investigate the cause and fix it if you can. ` +
-        (delivery === OPS_NOTICE_OFF ? 'Operational alerts are disabled. ' :
+        (episode.queueOnly ? 'Operational alerts are disabled. ' :
           'Core handles the initial alert. Report only new findings with zylos alert --audience ops. ') +
         'If a feature the owner is using is affected, use zylos alert --audience user and explain the impact in plain language.';
+      episode.queueAccepted = false;
       try {
         const result = await sendToOrigin(prompt, {
           rejected: 'Could not queue the system health alert.',
           logLabel: 'system health alert',
         });
-        if (!result.ok && !result.unknown) log('[dashboard] Could not queue the system health alert.');
+        // An unknown result may already have committed to C4.
+        episode.queueAccepted = Boolean(result.ok || result.unknown);
+        if (!episode.queueAccepted) log('[dashboard] Could not queue the system health alert.');
+        else if (episode.queueOnly && episodes.get(key) === episode) markReported(key);
       } catch {
         log('[dashboard] Could not queue the system health alert.');
       }

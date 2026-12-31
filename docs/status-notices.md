@@ -8,7 +8,9 @@ Complete scenario and bilingual-message reference:
 User alerts go to the configured `alert_target`. They include repeated session
 failures, messages queued while a runtime is unavailable, router delivery
 alerts, run-ending reconciliation failures with a retained or deleted session,
-and failures to read configuration at startup. Component owner notices and
+failures to read configuration at startup, and sandbox component service
+restarts abandoned after 10 minutes of failures following an upgrade.
+Component owner notices and
 requests for component upgrade approval or instance settings also use this route.
 If the destination is unset or sending definitely fails,
 Core uses Dashboard Origin. If delivery is unconfirmed, Core stops sending.

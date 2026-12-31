@@ -24,20 +24,6 @@ test('usage errors never invoke the sender', async () => {
   }
 });
 
-for (const audience of ['user', 'ops']) {
-  test(`explicit ${audience} is forwarded with trimmed text and unknown-delivery reporting`, async () => {
-    const attempts = [];
-    const readConfig = () => ({ alert_target: 'fixture:owner' });
-    const code = await alertCommand(['--audience', audience], {
-      readInput: async () => '\n alerts \n',
-      notify: async (...args) => { attempts.push(args); return true; },
-      readConfig,
-    });
-    assert.equal(code, 0);
-    assert.deepEqual(attempts, [['alerts', { audience, reportUnknown: true, readConfig }]]);
-  });
-}
-
 test('alert exit status distinguishes a definite failure and unconfirmed delivery', async () => {
   const errors = [];
   const options = { readInput: async () => 'one alert', error: message => errors.push(message) };
@@ -62,12 +48,13 @@ test('notifyOwner routing follows the full sequence for each requested audience'
     ['user', false, false, 1, [target, origin]],
     ['user', false, 'unknown', 2, [target]],
   ]) {
-    const actual = [], errors = [];
+    const actual = [], messages = [], errors = [];
     const status = await alertCommand(['--audience', audience], {
-      readInput: async () => 'test',
+      readInput: async () => '  test \n',
       readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts_to_target: enabled }),
       error: message => errors.push(message),
-      notify: (message, options) => notifyOwner(message, { ...options, sendAlert: async destination => {
+      notify: (message, options) => notifyOwner(message, { ...options, sendAlert: async (destination, message) => {
+        messages.push(message);
         actual.push(destination);
         if (sent === 'unknown') throw Object.assign(new Error('timeout'), { code: OWNER_NOTICE_SEND_UNKNOWN });
         return sent === 'fallback' ? destination.channel === 'dashboard' : sent;
@@ -75,6 +62,7 @@ test('notifyOwner routing follows the full sequence for each requested audience'
     });
     assert.equal(status, expectedCode, audience);
     assert.deepEqual(actual, expected, audience);
+    assert.deepEqual(messages, expected.map(() => 'test'), audience);
     if (expectedCode === 3) assert.deepEqual(errors, [OPS_NOTICE_OFF]);
   }
 });

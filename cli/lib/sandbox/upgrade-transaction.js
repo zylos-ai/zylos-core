@@ -389,11 +389,11 @@ async function finishRestart(root, paths, txn, deps, serviceSnapshot) {
         }
         deps.alert(renderProgramNotice({
           en: `The service for component ${txn.name} (${service}) failed to restart for 10 minutes. Restart retries have stopped. ` +
-            (stopped ? 'The service is stopped. ' : 'The service could not be stopped. Ask your agent to check its status in PM2 first. ') +
-            'Once cleanup finishes, you can retry Core and component upgrades. Ask your agent to check the service logs and upgrade the component to a fixed version.',
+            (stopped ? 'The service is stopped. ' : 'The service could not be stopped. Ask your agent to first confirm whether it is still running. ') +
+            'Once cleanup finishes, you can retry Core and component upgrades. Ask your agent to check the service logs and upgrade the component to a fixed version, then start the service again.',
           zh: `组件 ${txn.name} 的服务（${service}）连续 10 分钟未能重启，系统已停止重试。` +
-            (stopped ? '服务已停止。' : '服务未能停止，请先让智能体在 PM2 中检查服务状态。') +
-            '清理完成后，可以重试 Core 和组件升级。请让智能体检查服务日志并将组件升级到修复版本。',
+            (stopped ? '服务已停止。' : '服务未能停止，请先让智能体确认服务是否仍在运行。') +
+            '清理完成后，可以重试 Core 和组件升级。请让智能体检查服务日志并将组件升级到修复版本，然后重新启动服务。',
         }, { legacy: ['en'] }), 'user');
         const abandoned = { restartService: null, restartAbandonedAt: failedAt };
         publishJson(paths.receipt, { ...txn, ...abandoned });
