@@ -2,8 +2,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { readZylosConfigOrThrow } from './config.js';
-import { formatUpgradeField } from './upgrade-failure.js';
-import { notifyOwner, OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { formatUpgradeField, OPERATIONAL_NOTICE_OFF_TEXT } from './upgrade-failure.js';
+import { notifyOwner, OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { renderProgramNotice } from '../../skills/comm-bridge/scripts/notice-language.js';
 
@@ -33,8 +33,13 @@ export async function notifyComponentUpgradeSuccess({ name, current, latest, com
     ? 'Owner notification failed. Tell the owner about this upgrade and the hook problem.'
     : 'Owner notification failed. Tell the owner about this upgrade.';
   let ownerStatus = ownerFailure;
+  let skipped = false;
   try {
-    if (await owner(message)) {
+    const result = await owner(message);
+    skipped = result === OPS_NOTICE_OFF;
+    if (skipped) {
+      ownerStatus = OPERATIONAL_NOTICE_OFF_TEXT;
+    } else if (result) {
       ownerStatus = postUpgradeHook
         ? 'The owner was notified of this upgrade and the hook problem. Do not repeat that notice, but do report your findings.'
         : 'The owner was notified. Do not repeat this notice unless asked.';
@@ -54,9 +59,9 @@ export async function notifyComponentUpgradeSuccess({ name, current, latest, com
     agentUpgrade = ran
       ? `${upgraded}, but its post-upgrade hook (${hookPath}) did not complete successfully. ${diagnostic} ` +
         'The component may be running without changes the hook should have made. ' +
-        'Check its configuration and logs against the hook, then tell the owner what you found.'
+        `Check its configuration and logs against the hook, ${skipped ? 'then summarize your findings.' : 'then tell the owner what you found.'}`
       : `${upgraded}, but its post-upgrade hook could not be started. ${diagnostic} ` +
-        "Check the hook declared in the component's SKILL.md and the component's configuration, then tell the owner what you found.";
+        `Check the hook declared in the component's SKILL.md and the component's configuration, ${skipped ? 'then summarize your findings.' : 'then tell the owner what you found.'}`;
   }
   const prompt = `${agentUpgrade}${entryDetails} ${ownerStatus}`;
   try {

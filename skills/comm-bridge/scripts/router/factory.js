@@ -52,7 +52,7 @@ export function createDispatcher(overrides = {}, options = {}) {
   const alertController = new AbortController();
   const sendAlert = overrides.sendAlert ?? ((target, message) =>
     sendOwnerAlert(target, message, { env, signal: alertController.signal }));
-  const notifyOwner = message => sendNotification(message, { readConfig, sendAlert, log });
+  const notifyOwner = message => sendNotification(message, { readConfig, sendAlert, log, audience: 'user' });
   const failureAlert = createFailureAlertSender({
     db, notifyOwner, now: () => Math.floor(now() / 1000) });
   const sendFailureAlert = (row, reason) => {

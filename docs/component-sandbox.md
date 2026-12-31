@@ -182,7 +182,7 @@ The manifest and the profile are stored separately, following macOS: entitlement
 
 Each sandbox is started, registered, and cleaned up by one runner process (`runner.js`); there is no separate manager process. For a service sandbox, PM2 starts the runner and restarts it automatically on crash; temporary sandboxes are started by the installer on demand.
 
-For each regular sandboxed service, Core alerts the owner at most once per distinct startup error in 24 hours after confirmed delivery. A successful sandbox startup handshake resets that service's cooldowns.
+For each regular sandboxed service, Core handles startup alerts at most once per distinct error in 24 hours after delivery or a skip with operational alerts disabled. See [system alert destinations](status-notices.md#system-alert-destinations). A successful sandbox startup handshake resets that service's cooldowns.
 
 ![](component-sandbox/fig10.svg)
 

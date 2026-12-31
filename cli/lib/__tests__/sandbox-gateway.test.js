@@ -2436,6 +2436,7 @@ test('owner notices validate text and deliver to the current host-configured des
     hostRoutes: c4HostRoutes(root, {
       notifyOwner: message => notifyOwner(message, {
         readConfig: () => ({ alert_target: alertTarget }),
+        audience: 'user',
         reportUnknown: true,
         sendAlert: (target, text) => {
           calls.push({ target, text });

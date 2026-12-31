@@ -32,7 +32,7 @@ If a component still has the same update available at least one hour after
 its automatic upgrade request was accepted, that version gets one reminder and
 is not requested again automatically.
 
-A completed automatic upgrade notifies the owner and the agent. The existing
+A completed automatic upgrade notifies the agent. The existing
 approval flow applies when a sandbox upgrade requires additional permissions.
 
 ## Result file
