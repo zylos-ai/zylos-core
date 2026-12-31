@@ -6,7 +6,7 @@ import { notifyOwner, OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../sk
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { renderProgramNotice } from '../../skills/comm-bridge/scripts/notice-language.js';
 
-export const OPERATIONAL_NOTICE_OFF_TEXT = 'Operational notifications are disabled. The owner was not notified. Keep operational details in the log.';
+export const OPERATIONAL_NOTICE_OFF_TEXT = 'Operational notifications are disabled. The owner was not notified. Do not notify the owner separately unless asked.';
 
 const receive = fileURLToPath(new URL('../../skills/comm-bridge/scripts/c4-receive.js', import.meta.url));
 const field = value => typeof value === 'string' && /^[\w.+-]{1,128}$/.test(value) && !/[a-f0-9]{64}/i.test(value)

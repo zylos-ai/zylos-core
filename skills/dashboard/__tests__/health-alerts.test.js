@@ -241,6 +241,8 @@ test('health alerts respect operational routing while investigation still queues
   assert.equal(fs.existsSync(f.file), false);
   assert.equal(f.messages.length, 1);
   assert.match(f.messages[0], /Operational alerts are disabled/);
+  assert.doesNotMatch(f.messages[0], /--audience ops/);
+  assert.match(f.messages[0], /--audience user/);
 
   opsToTarget = true;
   await f.system(300_000, diskPressure);

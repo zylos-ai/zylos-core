@@ -380,6 +380,7 @@ or a PM2 service entering `errored`. Memory pressure thresholds are in
 [Data Sources](docs/modules/data-sources.md#system-health-alerts).
 
 Direct delivery follows the operational alert switch, which defaults to off.
+When it is off, `zylos alert --audience ops` sends nothing.
 Dashboard queues one investigation for each issue. Use `zylos alert --audience ops`
 only for new findings. If a feature the owner uses is affected, report the
 impact in plain language with `zylos alert --audience user`. Dashboard starts a
