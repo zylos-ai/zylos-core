@@ -378,7 +378,11 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
       event.preventDefault(); event.stopPropagation(); dismiss();
     };
     cancel.addEventListener('click', () => { if (!submitting) close(); });
-    backdrop.addEventListener('click', event => { if (event.target === backdrop && !submitting) dismiss(); });
+    // A drag that ends outside the dialog (selecting the link or the device code) must not close it: only a press and
+    // release on the backdrop does.
+    let downOnBackdrop = false;
+    backdrop.addEventListener('pointerdown', event => { downOnBackdrop = event.target === backdrop; });
+    backdrop.addEventListener('click', event => { if (event.target === backdrop && downOnBackdrop && !submitting) dismiss(); });
 
     // The sign-in panel takes the form's place. Its end closes the dialog and reads the list again, or, for a name
     // already taken, brings the form back with the name kept.

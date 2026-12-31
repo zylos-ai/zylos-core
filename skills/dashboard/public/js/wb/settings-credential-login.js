@@ -87,6 +87,7 @@ export function runLogin(box, { document, t, request, start, confirmRestart = as
   const code = element(document, 'input', undefined, 'wb-input');
   code.type = 'password'; code.autocomplete = 'off'; code.spellcheck = false;
   code.setAttribute('autocapitalize', 'off');
+  code.setAttribute('aria-label', t('wb.cred.login.pasteCode'));
   code.maxLength = CODE_LIMIT;
   const submit = element(document, 'button', t('wb.cred.login.submit'), 'wb-btn wb-btn-primary');
   submit.type = 'button';
