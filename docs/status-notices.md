@@ -27,9 +27,10 @@ are operational.
 
 ## Failure replies
 
-For an eligible current-runtime StopFailure, AM stores health and a pending
-first-failure reply in one atomic per-runtime file. At failure receipt it freezes
-the latest inbound conversation in `running` or `delivered` with a reply endpoint.
+For an eligible StopFailure hook or recorded Codex turn failure from the current
+runtime, AM stores health and a pending first-failure reply in one atomic
+per-runtime file. At failure receipt it freezes the latest inbound conversation
+in `running` or `delivered` with a reply endpoint.
 This is the reviewer-selected latest-row policy, not proof that one prompt belongs
 to one message or that a `running` input has already been submitted.
 Input that arrives during an outage stays `pending` until it is delivered; it is
@@ -38,7 +39,7 @@ The dispatcher remains the writer of `delivered` through `markDelivered()`.
 Control messages and inputs without reply endpoints are excluded. Sending never
 retargets the frozen original channel and endpoint. No delivery table is created.
 
-Old, malformed and pre-recovery failures do not create
+Old or malformed failures and hook failures from before a confirmed recovery do not create
 new first-failure intents. Billing errors require a verified full quota window
 or an explicit quota diagnostic before claiming exhausted quota; otherwise they
 get factual billing-error copy. Authentication, model, service and unknown
@@ -131,10 +132,11 @@ See [matching rules](health-notice-matching.md) for all diagnostic cases.
 
 Health and pending reply state live in
 `activity-monitor/runtime-health/<runtime>.json`, atomically published using
-temp-file, fsync and rename. Stop/StopFailure processing saves a single
-`received_at` high-water mark in the same write. Only strictly newer terminal
-events can be processed; event IDs are diagnostic only. SessionStart and
-UserPromptSubmit do not advance this marker. No event-ID set is retained.
+temp-file, fsync and rename. Processing a Stop or StopFailure hook or a recorded
+Codex turn failure saves a single `received_at` high-water mark in the same write.
+Only strictly newer terminal events can be processed; event IDs are diagnostic
+only. SessionStart and UserPromptSubmit do not advance this marker. No event-ID
+set is retained.
 The five-minute freshness and process checks still apply. Equal timestamps,
 replays and sufficiently backward clock steps can suppress an event; this is
 an accepted simplicity tradeoff, with screen detection remaining the fallback.

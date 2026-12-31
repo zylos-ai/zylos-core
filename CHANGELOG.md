@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When Codex reports that the selected model is unavailable or retired, the conversation now receives a notice asking to check or switch the model. [#2514](https://github.com/zylos-ai/zylos-core/issues/2514)
 - When a sandbox component's service does not start after an upgrade, the sandbox gateway now stops retrying once the restart has kept failing for 10 minutes, attempts to stop the service and notify the owner; Core and component upgrades can be retried once its restart record is cleared. This does not release an instance that is already blocked by such a restart. While upgrades are blocked, `zylos upgrade --self` names the blocking component and what it is waiting for. See the component sandbox design (`docs/component-sandbox.md`, section 3.4). [#2426](https://github.com/zylos-ai/zylos-core/issues/2426)
 - Repeated startup failures with the same error no longer flood the owner with sandbox alerts. A successful sandbox startup resets the alert cooldown. [#2439](https://github.com/zylos-ai/zylos-core/issues/2439)
 - Host component upgrades now reject a new version whose `SKILL.md` declares `bin` as something other than a mapping. The installed files stay at the current version.

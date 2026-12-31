@@ -232,12 +232,17 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
       if(!['single','multi'].includes(mode))throw Object.assign(new Error('Notice mode is unavailable'),{code:'CONFIG_UNREADABLE'});
       return freezeFirstFailureNotice(db.getDb(),{...options,sessionGroup:legacy?null:options.sessionGroup});
     },
-    consumeHealthEvents:async(scene,coordinator)=>{
+    consumeHealthEvents:async(scene,coordinator,activity)=>{
       const identity=healthIdentity(scene);if(!identity)return;
       events ??= new HealthEventReader({coordinator,zylosDir:root,warn:log,getControl:db.getControlById,expireControl:id=>{try{db.expireControlById(id);}catch(error){if(error.code!=='CONTROL_NOT_ACTIVE')throw error;}},quota:(identity,current)=>readScopedHealthQuota({runDir:current.runDir,runId:current.runId,identity,read:healthQuotaReader(identity.runtime)})});
-      const hook=healthOf(scene.runtime)?.hookHealth;
+      const health=healthOf(scene.runtime);
+      const hook=health?.hookHealth;
       const hookHealth=hook===UNSUPPORTED ? null : hook;
       const results=await events.consumeScene(scene,identity,{hookHealth});
+      if (activity?.turnFailures.length) {
+        const current = await scenes.readIdentity(scene.sessionGroup);
+        await events.consumeTurnFailures(activity, current, identity, { turnFailure: health?.turnFailure });
+      }
       if(results.some(result=>result?.verify))void supervisor.observer.requestVerification(scene.runtime);
       const awaitingAuth=results.some(result=>result?.status==='awaiting_auth');
       // The queued terminal hook must supersede any continuation it replaces.
