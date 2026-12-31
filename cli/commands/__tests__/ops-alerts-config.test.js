@@ -15,7 +15,7 @@ test('the operational alert switch stores booleans and rejects invalid values wi
   fs.mkdirSync(path.dirname(config), { recursive: true });
   fs.writeFileSync(config, '{}\n');
 
-  const key = 'ops_alerts_to_target';
+  const key = 'ops_alerts';
   for (const value of ['true', 'false']) {
     await configCommand(['set', key, value]);
     const previous = fs.readFileSync(config, 'utf8');

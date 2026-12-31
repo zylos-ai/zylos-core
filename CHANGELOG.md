@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- Operational alerts are now off by default. This includes automatic component upgrade results, sandbox startup diagnostics, session hosting changes, memory dreaming summaries and warnings, and component API key changes. To enable delivery to your configured alert destination, run `zylos config set ops_alerts_to_target true`. [Status notices](docs/status-notices.md)
+- Operational alerts are now off by default. This includes automatic component upgrade results, sandbox startup diagnostics, session hosting changes, memory dreaming summaries and warnings, component API key changes, and system health alerts for memory pressure, high disk usage, and PM2 service errors. To enable delivery to your configured alert destination, run `zylos config set ops_alerts true`. [Status notices](docs/status-notices.md)
 
 - Switching a component to Sandbox now pauses matching scheduled script tasks that run the component's code directly on the host. Review the tasks listed in the CLI or Dashboard preview before approving. Paused tasks stay paused, including after switching back to Host, until you resume or replace them. While one of them is running, the switch is refused; retry after it finishes. [#2270](https://github.com/zylos-ai/zylos-core/issues/2270)
 
@@ -21,13 +21,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Components can declare periodic jobs under `schedules:` in `SKILL.md`. Core creates, updates and removes the scheduled tasks with the component's install, upgrade and uninstall, and each run follows the component's current mode: on the host in Host mode, inside its service in Sandbox mode. Install, upgrade and Sandbox switch previews list them. A failed run is recorded in the task history with its reason and does not wake the agent. See the component sandbox design (`docs/component-sandbox.md`, section 3.8). [#2270](https://github.com/zylos-ai/zylos-core/issues/2270)
 
+- Owners receive a summary when messages have been waiting to be delivered for more than 25 minutes by default. Owners also receive a notice when the sandbox for an installed chat channel component fails to start.
+
 ### Changed
 
+- Session and delivery alerts explain how messages are affected and when the owner needs to act.
+
 - Component commands start faster.
+- When Core cannot confirm that a message reached a session, it normally waits five minutes, then alerts the owner only if the message has a reply address and got no reply. Set `ops_alerts` to `true` to be alerted in the other cases too. [#2526](https://github.com/zylos-ai/zylos-core/issues/2526)
+
+- The agent investigates system health issues and tells you when they affect a feature you use. Component upgrade reminders are shown when the verified owner next sends a message.
 
 ### Fixed
 
-- When a sandbox component's service does not start after an upgrade, the sandbox gateway now stops retrying once the restart has kept failing for 10 minutes, attempts to stop the service, and sends an operational alert if enabled. Core and component upgrades can be retried once its restart record is cleared. This does not release an instance that is already blocked by such a restart. While upgrades are blocked, `zylos upgrade --self` names the blocking component and what it is waiting for. See the component sandbox design (`docs/component-sandbox.md`, section 3.4). [#2426](https://github.com/zylos-ai/zylos-core/issues/2426)
+- When Codex reports that the selected model is unavailable or retired, the conversation now receives a notice asking to check or switch the model. [#2514](https://github.com/zylos-ai/zylos-core/issues/2514)
+- When a sandbox component's service does not start after an upgrade, the sandbox gateway now stops retrying once the restart has kept failing for 10 minutes, attempts to stop the service and notify the owner; Core and component upgrades can be retried once its restart record is cleared. This does not release an instance that is already blocked by such a restart. While upgrades are blocked, `zylos upgrade --self` names the blocking component and what it is waiting for. See the component sandbox design (`docs/component-sandbox.md`, section 3.4). [#2426](https://github.com/zylos-ai/zylos-core/issues/2426)
 - Repeated startup failures with the same error no longer flood the owner with sandbox alerts. A successful sandbox startup resets the alert cooldown. [#2439](https://github.com/zylos-ai/zylos-core/issues/2439)
 - Host component upgrades now reject a new version whose `SKILL.md` declares `bin` as something other than a mapping. The installed files stay at the current version.
 - Changing the default runtime or default model now also restarts sessions that were still starting at the time, once they are ready, so they pick up the change. `zylos runtime <name>` waits for them by default.
@@ -41,6 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When Core saves `zylos component setup` values to `.env`, an empty value no longer clears an existing key, and empty values are not written.
 - Dashboard now keeps SQLite's query planner statistics up to date, checking after startup and every hour, so long-running instances with a large event history read less data each time the workbench refreshes.
 - Dashboard workbench refreshes read less event data when groups are busy.
+- In multi-session mode, you can now open Agent-started Dashboard conversations and find them in My conversations before the first ordinary message. After upgrading, previously hidden conversations containing only internal messages also appear in the list.
 
 ## [1.4.0-beta.1] - 2026-12-29
 

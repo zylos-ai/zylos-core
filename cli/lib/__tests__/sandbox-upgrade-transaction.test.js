@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { notifyOwner, OPS_NOTICE_OFF } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { assertComponentAdmission } from '../sandbox/admission.js';
 import { runUpgradeEntry } from '../upgrade-entry.js';
 import { previewComponentProfile, readComponentProfile } from '../sandbox/profile.js';
@@ -1001,6 +1002,7 @@ async function failedRestart(t, overrides = {}) {
     startService: async () => { f.events.push('restart failed'); throw restartError; },
     ...overrides,
   });
+  if (overrides.alert === undefined && overrides.notify) delete f.deps.alert;
   const stop = f.deps.stopService;
   f.deps.stopService = async (...args) => {
     // Commit stops the old service before publishing the restart receipt.
@@ -1070,10 +1072,10 @@ test('restart retries through 9:59 and abandons after a failed attempt at 10:00'
   f.wallTime = deadline;
   await recoverComponentUpgrades(f.root, f.deps);
   const [alert] = abandonmentAlerts(f);
-  assert.match(alert, /Component demo service zylos-demo.*10 minutes/);
-  assert.match(alert, /stopped or has no PM2 entry/);
-  assert.match(alert, /restart record is cleared.*retry Core and component upgrades/);
-  assert.match(alert, /pm2 logs zylos-demo.*pm2 start ~\/zylos\/pm2\/ecosystem\.config\.cjs --only zylos-demo/);
+  assert.match(alert, /service for component demo \(zylos-demo\).*10 minutes/);
+  assert.match(alert, /The service is stopped/);
+  assert.match(alert, /Once cleanup finishes, you can retry Core and component upgrades/);
+  assert.match(alert, /Ask your agent to check the service logs and upgrade the component to a fixed version, then start the service again/);
   assert.deepEqual(f.events, [
     'restart failed', 'stop after restart failure', 'stop', alert, 'receipt rewritten', 'cleanup', 'receipt deleted',
   ]);
@@ -1085,6 +1087,33 @@ test('restart retries through 9:59 and abandons after a failed attempt at 10:00'
   fs.mkdirSync(f.staged);
   f.options.checkEligibility = () => { throw new Error('Reached eligibility gate'); };
   await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps), /Reached eligibility gate/);
+});
+
+test('only restart abandonment reaches the configured owner when operational alerts are off', async t => {
+  const deliveries = [], results = [];
+  const f = await failedRestart(t, {
+    notify: (message, options) => {
+      const result = notifyOwner(message, {
+        ...options,
+        readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts: false }),
+        sendAlert: async (target, message) => { deliveries.push({ target, message }); return true; },
+      });
+      results.push(result);
+      return result;
+    },
+    log() {},
+  });
+  assert.equal(f.result.status, 'restart_pending');
+  f.wallTime = deadline - 1_000;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(await Promise.all(results), [OPS_NOTICE_OFF, OPS_NOTICE_OFF]);
+  assert.deepEqual(deliveries, []);
+
+  f.wallTime = deadline;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(await Promise.all(results), [OPS_NOTICE_OFF, OPS_NOTICE_OFF, true]);
+  assert.deepEqual(deliveries.map(({ target }) => target), [{ channel: 'fixture', endpoint: 'owner' }]);
+  assert.match(deliveries[0].message, /Restart retries have stopped/);
 });
 
 test('restart succeeds at 10:00 without abandoning', async t => {
@@ -1121,7 +1150,7 @@ test('restart abandonment clears the receipt when stopping the service fails', a
   f.deps.stopService = async () => { throw new Error('PM2 refused stop'); };
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(abandonmentAlerts(f).length, 1);
-  assert.match(abandonmentAlerts(f)[0], /Could not stop zylos-demo: PM2 refused stop.*Check the service state in PM2/);
+  assert.match(abandonmentAlerts(f)[0], /The service could not be stopped. Ask your agent to first confirm whether it is still running/);
   assert.ok(!fs.existsSync(f.receipt));
 });
 
@@ -1144,7 +1173,7 @@ test('restart abandonment tolerates a missing PM2 service entry', async t => {
   await recoverComponentUpgrades(f.root, f.deps);
   assert.doesNotMatch(fs.readFileSync(calls, 'utf8'), /^stop$/m);
   assert.equal(abandonmentAlerts(f).length, 1);
-  assert.match(abandonmentAlerts(f)[0], /stopped or has no PM2 entry/);
+  assert.match(abandonmentAlerts(f)[0], /The service is stopped/);
   assert.ok(!fs.existsSync(f.receipt));
 });
 

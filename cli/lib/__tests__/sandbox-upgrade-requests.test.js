@@ -626,16 +626,15 @@ for (const scenario of ['restored', 'hook failed', 'recovery pending']) {
     const text = agents[0].at(-1);
     assert.match(text, /channel.*1\.0\.0.*1\.0\.1.*PROBE_FAILED/);
     assert.doesNotMatch(text, /private/);
-    assert.match(text, /Do not repeat this notice to the owner unless asked/);
     assert.match(text, /zylos sandbox upgrade-status channel/);
     if (failed) {
       assert.match(text, /Rollback failed/);
-      assert.match(text, /existing owner alert was triggered/);
+      assert.match(text, /Operational alert delivery is unconfirmed\. Do not resend it\./);
       assert.match(text, pending ? /Recovery is pending/ : /hook failed but files were restored/);
       assert.doesNotMatch(text, /Rolled back to/);
     } else {
       assert.match(text, /Rolled back to 1\.0\.0/);
-      assert.match(text, /The owner was notified/);
+      assert.match(text, /Core sent the operational alert\. Do not resend it\./);
       assert.match(owners[0], /channel.*1\.0\.0.*1\.0\.1.*PROBE_FAILED.*(?:Rolled back to |已回滚到 )1\.0\.0/);
       assert.doesNotMatch(owners[0], /upgrade-status/);
     }
@@ -672,7 +671,7 @@ test('delivery failures are logged independently without exposing receiver error
   });
   assert.equal(logs.length, 2);
   assert.doesNotMatch(logs.join(), /private/);
-  assert.match(prompt, /Owner notification failed\.\nTell the owner about this failure\./);
+  assert.match(prompt, /The operational alert could not be delivered\. Do not resend it\./);
 });
 
 test('an upgrade failure with unconfirmed owner delivery suppresses a second notice', async () => {
@@ -686,7 +685,7 @@ test('an upgrade failure with unconfirmed owner delivery suppresses a second not
     },
     log: line => logs.push(line),
   });
-  assert.match(prompt, /The existing owner alert was triggered\. Delivery is unconfirmed\.\nDo not repeat this notice to the owner unless asked\./);
+  assert.match(prompt, /Operational alert delivery is unconfirmed\. Do not resend it\./);
   assert.deepEqual(logs, []);
 });
 

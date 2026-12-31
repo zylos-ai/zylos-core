@@ -17,7 +17,7 @@ export async function notifyComponentUpgradeFailure({
 }, {
   execute = promisify(execFile),
   log = console.error,
-  readOpsToTarget = () => readZylosConfigOrThrow()?.ops_alerts_to_target,
+  readOpsToTarget = () => readZylosConfigOrThrow()?.ops_alerts,
   owner = message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, reportUnknown: true, log }),
 } = {}) {
   const detail = `${field(name)} (${field(current)} → ${field(latest)}, ${field(code)})`;
@@ -51,29 +51,21 @@ export async function notifyComponentUpgradeFailure({
     en: messages.en + pausedHint,
     zh: messages.zh + (ids ? ` 定时任务可能仍处于暂停状态：${ids}。确认可以恢复后，使用 scheduler 的 resume <task-id> 命令。` : ''),
   });
-  let ownerStatus = 'The existing owner alert was triggered. Delivery is unconfirmed.';
-  let ownerCovered = ownerAlerted;
-  let skipped = false;
+  let delivery = 'failed';
   if (ownerAlerted) {
     let enabled = false;
     try { enabled = (await readOpsToTarget()) === true; }
     catch { /* Operational notifications remain off if configuration cannot be read. */ }
-    skipped = !enabled;
-    if (skipped) ownerStatus = OPERATIONAL_NOTICE_OFF_TEXT;
+    delivery = enabled ? 'unknown' : OPS_NOTICE_OFF;
   } else {
     try {
       const result = await owner(message);
-      skipped = result === OPS_NOTICE_OFF;
-      ownerCovered = !skipped && Boolean(result);
-      if (skipped) ownerStatus = OPERATIONAL_NOTICE_OFF_TEXT;
-      else if (ownerCovered) ownerStatus = 'The owner was notified.';
+      if (result === OPS_NOTICE_OFF) delivery = OPS_NOTICE_OFF;
+      else if (result) delivery = 'sent';
     } catch (error) {
-      ownerCovered = error?.code === OWNER_NOTICE_SEND_UNKNOWN;
+      if (error?.code === OWNER_NOTICE_SEND_UNKNOWN) delivery = 'unknown';
     }
-    if (!ownerCovered && !skipped) {
-      ownerStatus = 'Owner notification failed.';
-      log(`${notification} notification to owner failed for ${field(name)}`);
-    }
+    if (delivery === 'failed') log(`${notification} operational alert failed for ${field(name)}`);
   }
   let outcome = 'No rollback was reported.';
   if (rollback === 'succeeded') outcome = `Rolled back to ${restored}.`;
@@ -84,8 +76,7 @@ export async function notifyComponentUpgradeFailure({
   }
   const prompt = [
     (switchInterrupted || switchTasksPaused ? messages.en : switchRollbackFailed ? switchFailure : `Component upgrade failed for ${detail}. ${outcome}`) + pausedHint,
-    ownerStatus,
-    ...(skipped ? [] : [ownerCovered ? 'Do not repeat this notice to the owner unless asked.' : 'Tell the owner about this failure.']),
+    upgradeAlertInstruction(delivery),
     switchInterrupted || switchTasksPaused || switchRollbackFailed ? 'Inspect sandbox state with zylos sandbox status.'
       : host ? `Inspect the installed version with zylos info ${field(name)}.`
       : `Inspect details with zylos sandbox upgrade-status ${field(name)}.`,
@@ -99,6 +90,16 @@ export async function notifyComponentUpgradeFailure({
     // Receiver errors can include command arguments and private delivery details.
   }
   log(`${notification} notification to Agent failed for ${field(name)}`);
+}
+
+export function upgradeAlertInstruction(delivery) {
+  const status = {
+    [OPS_NOTICE_OFF]: OPERATIONAL_NOTICE_OFF_TEXT,
+    sent: 'Core sent the operational alert. Do not resend it.',
+    unknown: 'Operational alert delivery is unconfirmed. Do not resend it.',
+    failed: 'The operational alert could not be delivered. Do not resend it.',
+  }[delivery];
+  return status + ' If you find that a feature the owner is using is affected, use zylos alert and explain the impact in plain language.';
 }
 
 export { field as formatUpgradeField };

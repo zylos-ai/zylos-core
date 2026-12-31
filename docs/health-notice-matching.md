@@ -22,6 +22,8 @@ structured error mapping, independently of the historical text rules.
 | 25-27 | temporary | Request capacity/network, not quota exhaustion |
 | 3, 5 active dialog; 10 organization billing; 14-24; 28-33 | excluded | Diagnostic-only cases outside quota notice scope |
 
+Codex turn-failure rules (`cli/lib/runtime/codex/turn-failure.js`) have their own numbering. Their ID 1 means a retired model.
+
 ID 4 includes a few explicit period-separated model-switch variants. Broad
 `Switch to another model`, `Could not load`, and `disabled for your org`
 fragments are not rules. The matcher does not infer the current model for the

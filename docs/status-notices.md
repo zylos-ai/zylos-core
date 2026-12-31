@@ -6,25 +6,48 @@ Complete scenario and bilingual-message reference:
 ## System alert destinations
 
 User alerts go to the configured `alert_target`. They include repeated session
-failures, messages queued while a runtime is unavailable, router delivery
-alerts, run-ending reconciliation failures with a retained or deleted session,
-and failures to read configuration at startup. Component owner notices and
+failures, messages queued while a runtime is unavailable, user-facing
+[terminal delivery alerts](../skills/comm-bridge/references/delivery-failure-receipts.md#unconfirmed-delivery-alerts),
+run-ending reconciliation failures with a retained or deleted session,
+failures to read configuration at startup, and sandbox component service
+restarts abandoned after 10 minutes of failures following an upgrade.
+Component owner notices and
 requests for component upgrade approval or instance settings also use this route.
 If the destination is unset or sending definitely fails,
 Core uses Dashboard Origin. If delivery is unconfirmed, Core stops sending.
 
 Operational alerts are off by default. Run
-`zylos config set ops_alerts_to_target true` to use the same destination and
-fallback as user alerts. Use `zylos config get ops_alerts_to_target` to read the
-stored value and `zylos config unset ops_alerts_to_target` to restore the default.
+`zylos config set ops_alerts true` to use the same destination and
+fallback as user alerts. Use `zylos config get ops_alerts` to read the
+stored value and `zylos config unset ops_alerts` to restore the default.
 An absent or invalid value uses the default. Core treats an unspecified or
-unrecognized alert audience as operational.
+unrecognized alert audience as operational. Some
+[unconfirmed delivery alerts](../skills/comm-bridge/references/delivery-failure-receipts.md#unconfirmed-delivery-alerts)
+are operational.
+
+## Long waits and chat channel outages
+
+The owner gets one summary when incoming messages have been waiting for
+delivery for 25 minutes by default. It gives the count and arrival time of
+the oldest message. The summary includes paused conversations. It covers
+messages with a reply address that are still pending. Scheduled tasks are
+excluded. The notice can appear again once the overdue queue clears or the
+supervisor restarts. The wait threshold follows the configured maximum queue
+age, minus five minutes for ages over ten minutes or half the maximum for
+shorter ages.
+
+If the sandbox that runs an installed chat channel component's service fails to start,
+the owner gets a notice that sending and receiving through that channel is
+temporarily unavailable. The notice is limited to once every 24 hours per
+component, subject to concurrent startup attempts. A successful start
+resets the cooldown.
 
 ## Failure replies
 
-For an eligible current-runtime StopFailure, AM stores health and a pending
-first-failure reply in one atomic per-runtime file. At failure receipt it freezes
-the latest inbound conversation in `running` or `delivered` with a reply endpoint.
+For an eligible StopFailure hook or recorded Codex turn failure from the current
+runtime, AM stores health and a pending first-failure reply in one atomic
+per-runtime file. At failure receipt it freezes the latest inbound conversation
+in `running` or `delivered` with a reply endpoint.
 This is the reviewer-selected latest-row policy, not proof that one prompt belongs
 to one message or that a `running` input has already been submitted.
 Input that arrives during an outage stays `pending` until it is delivered; it is
@@ -33,7 +56,7 @@ The dispatcher remains the writer of `delivered` through `markDelivered()`.
 Control messages and inputs without reply endpoints are excluded. Sending never
 retargets the frozen original channel and endpoint. No delivery table is created.
 
-Old, malformed and pre-recovery failures do not create
+Old or malformed failures and hook failures from before a confirmed recovery do not create
 new first-failure intents. Billing errors require a verified full quota window
 or an explicit quota diagnostic before claiming exhausted quota; otherwise they
 get factual billing-error copy. Authentication, model, service and unknown
@@ -126,10 +149,11 @@ See [matching rules](health-notice-matching.md) for all diagnostic cases.
 
 Health and pending reply state live in
 `activity-monitor/runtime-health/<runtime>.json`, atomically published using
-temp-file, fsync and rename. Stop/StopFailure processing saves a single
-`received_at` high-water mark in the same write. Only strictly newer terminal
-events can be processed; event IDs are diagnostic only. SessionStart and
-UserPromptSubmit do not advance this marker. No event-ID set is retained.
+temp-file, fsync and rename. Processing a Stop or StopFailure hook or a recorded
+Codex turn failure saves a single `received_at` high-water mark in the same write.
+Only strictly newer terminal events can be processed; event IDs are diagnostic
+only. SessionStart and UserPromptSubmit do not advance this marker. No event-ID
+set is retained.
 The five-minute freshness and process checks still apply. Equal timestamps,
 replays and sufficiently backward clock steps can suppress an event; this is
 an accepted simplicity tradeoff, with screen detection remaining the fallback.
@@ -247,9 +271,9 @@ wording. Dashboard display language has its own setting.
 
 The next newly rendered program notice uses the saved setting without a service
 restart. This includes delivery receipts, owner alerts, and memory dreaming
-warnings. An unset or invalid value, or an unreadable config file, uses the
-original output: Chinese followed by English for bilingual notices and English
-for notices that were English-only. A supported language without a translation
+warnings. An unset or invalid value, or an unreadable config file, uses each
+notice's default output: Chinese followed by English for bilingual notices and
+English for notices that default to English. A supported language without a translation
 for a notice uses English. Previously rendered, queued messages keep their text.
 
 To add a language, add its code and native display name to
@@ -308,7 +332,7 @@ The `capacity` context has one ID: `memory_low` (valid memory readings reach or
 exceed the danger line for two consecutive calculations, in automatic or fixed
 mode). This is a complete notice without inbound or first-failure suffixes or
 template variables. The Supervisor sends it as an operational alert at most once
-every 30 minutes when `ops_alerts_to_target` is enabled, using the same
+every 30 minutes when `ops_alerts` is enabled, using the same
 destination and fallback as user alerts. If
 configuration cannot be read, that round does not read memory, judge pressure,
 or send a capacity notice. Group names, memory readings, and error text remain
@@ -339,6 +363,7 @@ wording is operator configuration, not content accepted from an incoming user.
 | `could_not_restart_launch_error` | `{code}` | Localized reason; only launch error code, or `unknown`, never error message text |
 | `could_not_restart_timeout` | `{seconds}` | Localized reason; elapsed wait in whole seconds |
 | `ended_unexpectedly` | `{group}`, `{count}` | Consecutive ready runs ending within ten minutes |
+| `pending_backlog` | `{count}`, `{minutes}`, `{oldestAt}` | Summary of overdue incoming user messages |
 
 These notices use the common brand prefix once per language, Chinese then English,
 without inbound/failure suffixes. Invalid overrides use defaults under the same
@@ -352,3 +377,9 @@ fails to send. Delivery failures retain
 the window. Sending does not block scheduling or Router shutdown. Ready runs that
 end unexpectedly use the Supervisor's existing per-group counter and cooldown;
 only the text changes. Neither counter nor cooldown is persisted.
+
+## Sending an alert from the CLI
+
+Use `zylos alert` to send a user alert to the owner. Provide the message on
+stdin. The command exits with status 0 after delivery, 1 after a definite
+delivery failure, 2 if delivery is unconfirmed, or 64 for invalid input.

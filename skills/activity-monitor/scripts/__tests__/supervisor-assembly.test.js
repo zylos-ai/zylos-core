@@ -3,17 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createSupervisor } from '../supervisor.js';
+import { createSupervisor, pendingBacklogAge } from '../supervisor.js';
 import { PENDING_MAX_AGE_SECONDS } from '../../../comm-bridge/scripts/c4-config.js';
 import { RestartRequestStore } from '../restart-request-store.js';
 import { fixture as c4Fixture } from '../../../comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
-function fixture(t,{batchIdentities,badRequests=false,readMode=()=>({mode:'multi'}),resolveLaunchConfig=()=>({runtime:'claude',mode:'default'}),consumeHealthEvents,readConfiguration=async()=>({mode:'multi',runtime:'claude',capacity:2}),checkAuth=async()=>({status:'uncertain'}),alert,now=Date.now,database={},prepareReferenceReorg,prompts,resolveTargetRuntime=async()=> 'claude'}={}) {
+function fixture(t,{batchIdentities,badRequests=false,readMode=()=>({mode:'multi'}),resolveLaunchConfig=()=>({runtime:'claude',mode:'default'}),consumeHealthEvents,notifyPendingBacklog,readConfiguration=async()=>({mode:'multi',runtime:'claude',capacity:2}),checkAuth=async()=>({status:'uncertain'}),alert,now=Date.now,database={},prepareReferenceReorg,prompts,resolveTargetRuntime=async()=> 'claude'}={}) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'supervisor-assembly-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const file=path.join(root,'requests.json');if(badRequests)fs.writeFileSync(file,'broken');
  const calls=[],db={getOriginNeed:()=>({controls:{count:0},inbound:{oldestAt:null}}),getModeTransition:()=>null,listDrainFences:()=>[],getDrainFence:()=>null,listSessionRuns: () => [], listSlotOccupancy:()=>[],pruneSlots:()=>({deletedHeld:0,deletedOrphans:[]}),listPendingContinuations:()=>[],listRunEndings:()=>[],getLastCompletedModeTransition:()=>null,listPendingSessionGroups:()=>[],getLatestContentCheckpoint:()=>null,getControlById:()=>null,resolveSessionLaunchConfig:resolveLaunchConfig,...database};
  const scenes={observe:async()=>[],readIdentity(group) { return this.observeGroup(group); }, observeGroup:async()=>({present:false}),listRuns:async()=>[],readRun:async()=>null};
  if(batchIdentities)scenes.readIdentities=batchIdentities;
- const supervisor=createSupervisor({db,scenes,zylosDir:root,env:{ZYLOS_DIR:root},readConfiguration,readMode,resolveTargetRuntime,requestStore:new RestartRequestStore({file}),consumeHealthEvents,checkAuth,alert,now,prepareReferenceReorg,prompts,log:item=>calls.push(item),loopOptions:{schedule:()=>1,cancel:()=>{}}});
+ const supervisor=createSupervisor({db,scenes,zylosDir:root,env:{ZYLOS_DIR:root},readConfiguration,readMode,resolveTargetRuntime,requestStore:new RestartRequestStore({file}),consumeHealthEvents,checkAuth,alert,notifyPendingBacklog,now,prepareReferenceReorg,prompts,log:item=>calls.push(item),loopOptions:{schedule:()=>1,cancel:()=>{}}});
  t.after(()=>supervisor.stop());return {supervisor,calls,file,root,scenes,db};
 }
 
@@ -242,4 +242,122 @@ test('supervisor maintenance removes expired outbound media copies', async t => 
   await supervisor.loop.deps.readConfiguration();
   await supervisor.loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
   assert.equal(fs.existsSync(expired), false);
+});
+
+test('overdue external messages produce one owner notice per backlog episode', async t => {
+  const { db, store } = c4Fixture(t);
+  const oldestAt = Date.parse('2026-01-01T10:05:30+08:00') / 1000;
+  const age = PENDING_MAX_AGE_SECONDS - 300;
+  const attempts = [];
+  const { supervisor } = fixture(t, {
+    now: () => (oldestAt + age + 50) * 1000,
+    readConfiguration: async () => ({ mode: 'multi', runtime: 'claude', capacity: 2,
+      statusNotices: { timeZone: 'America/Los_Angeles' } }),
+    database: { listOldPendingInboundGroups: store.listOldPendingInboundGroups },
+    notifyPendingBacklog: (message, options) => { attempts.push({ message, options }); return true; },
+  });
+  await supervisor.loop.deps.readConfiguration();
+  function enqueue({ group = 'telegram:topic', channel = 'telegram', status = 'pending', endpoint = 'reply', at = oldestAt, content = 'test' } = {}) {
+    const row = store.insertConversation('in', 'test-channel', 'endpoint', content);
+    db.prepare("UPDATE conversations SET session_group=?, channel=?, endpoint_id=?, status=?, timestamp=datetime(?, 'unixepoch') WHERE id=?")
+      .run(group, channel, endpoint, status, at, row.id);
+    return row.id;
+  }
+  const globallyCancelled = enqueue({ group: '' });
+  db.prepare('INSERT INTO queue_cancel_cutoffs (session_group,cutoff_id,global_cutoff_id) VALUES (?,0,?)')
+    .run('origin', globallyCancelled);
+  const round = () => supervisor.loop.deps.afterRound();
+  const scheduledAt = oldestAt - 60;
+  enqueue({ group: 'openmax:topic', channel: 'openmax', at: scheduledAt,
+    content: '[Scheduled Task: reminder]\nReminder body' });
+  await round();
+  assert.equal(attempts.length, 0);
+  assert.equal(store.listOldPendingInboundGroups(oldestAt).find(group => group.sessionGroup === 'openmax:topic')?.oldestAt, scheduledAt);
+
+  const cancelled = enqueue();
+  db.prepare('INSERT INTO queue_cancel_cutoffs (session_group,cutoff_id) VALUES (?,?)')
+    .run('telegram:topic', cancelled);
+  for (const channel of ['internal', 'system', 'control', 'scheduler', 'void']) enqueue({ channel });
+  enqueue({ status: 'running' });
+  enqueue({ status: 'delivered' });
+  enqueue({ endpoint: null });
+  enqueue({ at: oldestAt + 51 });
+  for (const group of ['*', 'telegram:topic']) {
+    db.prepare('INSERT INTO drain_fences (session_group,reason,run_id,created_at) VALUES (?,?,?,?)')
+      .run(group, 'test', 'test', oldestAt);
+  }
+  await round();
+  assert.equal(attempts.length, 0);
+  const pending = [
+    enqueue({ group: 'openmax:topic', channel: 'openmax', content: 'User quoted [Scheduled Task: reminder]' }),
+    enqueue({ group: '' }),
+    enqueue({ at: oldestAt + 40 }),
+    enqueue({ group: 'openmax:topic', channel: 'openmax' }),
+  ];
+  await round();
+  assert.deepEqual(attempts.map(item => item.options), [{ audience: 'user' }]);
+  assert.match(attempts[0].message, new RegExp(`4 messages have been queued for more than ${age / 60} minutes.*2025-12-31 18:05 America/Los_Angeles`));
+  await round();
+  assert.equal(attempts.length, 1);
+  for (const id of pending) db.prepare("UPDATE conversations SET status='delivered' WHERE id=?").run(id);
+  await round();
+  enqueue();
+  await round();
+  assert.deepEqual(attempts.map(item => item.options), [{ audience: 'user' }, { audience: 'user' }]);
+  assert.match(attempts[1].message, /1 message has been queued/);
+});
+
+test('short configured queue limits keep a positive threshold at 600 and 60 seconds', () => {
+  assert.equal(pendingBacklogAge(1800), 1500);
+  assert.equal(pendingBacklogAge(600), 300);
+  assert.equal(pendingBacklogAge(60), 30);
+});
+
+for (const legacy of [false, true]) {
+  test(legacy ? 'legacy rounds still check overdue external messages' :
+    'a cold-start observation failure still checks overdue external messages', async t => {
+    const sends = [];
+    const now = Date.UTC(2026, 0, 1, 3);
+    const mode = legacy ? 'single' : 'multi';
+    const { supervisor, scenes } = fixture(t, {
+      now: () => now,
+      readMode: () => ({ mode, legacy }),
+      readConfiguration: async () => ({ mode, legacy, runtime: 'claude', capacity: 1 }),
+      database: { listOldPendingInboundGroups: () => [{ sessionGroup: '', count: 1, oldestAt: now / 1000 - 10000 }] },
+      notifyPendingBacklog: (message, options) => { sends.push(options); return true; },
+    });
+    const observe = t.mock.method(scenes, 'observe', async () => { throw new Error('cold-start observation error'); });
+    await supervisor.loop.start();
+    assert.equal(observe.mock.callCount(), legacy ? 0 : 1);
+    assert.deepEqual(sends, [{ audience: 'user' }]);
+  });
+}
+
+test('a query error preserves the existing episode and a failed send does not repeat it', async t => {
+  const sends = [];
+  const now = Date.UTC(2026, 0, 1, 3);
+  const pending = [{ count: 1, oldestAt: now / 1000 - 10000 }];
+  let result = pending;
+  const { supervisor, calls } = fixture(t, {
+    now: () => now,
+    database: { listOldPendingInboundGroups: () => {
+      if (result === null) throw new Error('read failed');
+      return result;
+    } },
+    notifyPendingBacklog: (message, options) => { sends.push(options); return false; },
+  });
+  const round = () => supervisor.loop.deps.afterRound();
+  await round();
+  result = null;
+  await round();
+  result = pending;
+  await round();
+  assert.deepEqual(sends, [{ audience: 'user' }]);
+  assert.ok(calls.some(item => item.phase === 'pending-backlog-query'));
+  assert.ok(calls.some(item => item.phase === 'pending-backlog-notice'));
+  result = [];
+  await round();
+  result = pending;
+  await round();
+  assert.deepEqual(sends, [{ audience: 'user' }, { audience: 'user' }]);
 });
