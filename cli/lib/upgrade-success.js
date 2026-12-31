@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { readZylosConfigOrThrow } from './config.js';
 import { formatUpgradeField, upgradeAlertInstruction } from './upgrade-failure.js';
-import { notifyOwner, OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { notifyOwner, OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { renderProgramNotice } from '../../skills/comm-bridge/scripts/notice-language.js';
 
@@ -31,7 +31,9 @@ export async function notifyComponentUpgradeSuccess({ name, current, latest, com
   });
   let delivery = 'failed';
   try {
-    if (await owner(message)) delivery = 'sent';
+    const result = await owner(message);
+    if (result === OPS_NOTICE_OFF) delivery = OPS_NOTICE_OFF;
+    else if (result) delivery = 'sent';
   } catch (error) {
     if (error?.code === OWNER_NOTICE_SEND_UNKNOWN) delivery = 'unknown';
   }

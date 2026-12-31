@@ -46,8 +46,10 @@ Health alerts are evaluated on system and PM2 samples
 - PM2: a service entering `errored`.
 
 Dashboard sends an operational alert through the system alert routing and
-queues one investigation for the agent. Dashboard retries a failed direct send
-at most once every five minutes while the issue persists.
+queues one investigation for the agent. Direct delivery follows
+`ops_alerts_to_target`, which defaults to off. Dashboard still queues the
+investigation when direct delivery is disabled. It checks for direct delivery
+again at most once every five minutes while the issue persists.
 
 Swap usage is shown in the host panel. Dashboard keeps the reported alert keys
 in `health-alerts.json` in its data directory across restarts.

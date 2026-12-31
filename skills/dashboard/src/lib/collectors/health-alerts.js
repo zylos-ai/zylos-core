@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { OWNER_NOTICE_SEND_UNKNOWN } from '../../../../comm-bridge/scripts/c4-owner-alert.js';
+import { OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../../../comm-bridge/scripts/c4-owner-alert.js';
 
 const MEMORY_WINDOW_MS = 5 * 60_000;
 const DIRECT_RETRY_MS = 5 * 60_000;
@@ -68,25 +68,26 @@ export function createHealthAlerts({ dataDir, readEnabled, sendAlert, sendToOrig
     episode.lastDirectTry = at;
     const content = `Dashboard system health alert. ${details}`;
     episode.pending = Promise.resolve().then(async () => {
-      let delivered = false;
+      let delivery = false;
       try {
-        delivered = await sendAlert(content, { audience: 'ops', reportUnknown: true });
+        delivery = await sendAlert(content, { audience: 'ops', reportUnknown: true });
       } catch (error) {
-        delivered = error?.code === OWNER_NOTICE_SEND_UNKNOWN;
+        delivery = error?.code === OWNER_NOTICE_SEND_UNKNOWN;
       }
       if (episodes.get(key) !== episode) return;
-      if (delivered) {
+      if (delivery === true) {
         reported.add(key);
         dirty = true;
         save();
-      } else {
+      } else if (delivery !== OPS_NOTICE_OFF) {
         log('[dashboard] Could not send system health alert.');
       }
 
       if (episode.queueAttempted) return;
       episode.queueAttempted = true;
       const prompt = `${content}${diagnostics} Investigate the cause and fix it if you can. ` +
-        'Core handles the initial alert. Report only new findings with zylos alert --audience ops. ' +
+        (delivery === OPS_NOTICE_OFF ? 'Operational alerts are disabled. ' : 'Core handles the initial alert. ') +
+        'Report only new findings with zylos alert --audience ops. ' +
         'If a feature the owner is using is affected, use zylos alert --audience user and explain the impact in plain language.';
       try {
         const result = await sendToOrigin(prompt, {

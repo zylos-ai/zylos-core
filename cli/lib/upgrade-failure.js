@@ -2,9 +2,11 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { readZylosConfigOrThrow } from './config.js';
-import { notifyOwner, OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { notifyOwner, OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { systemSendEnvironment } from '../../skills/comm-bridge/scripts/c4-system-send-env.js';
 import { renderProgramNotice } from '../../skills/comm-bridge/scripts/notice-language.js';
+
+export const OPERATIONAL_NOTICE_OFF_TEXT = 'Operational notifications are disabled. The owner was not notified. Keep operational details in the log.';
 
 const receive = fileURLToPath(new URL('../../skills/comm-bridge/scripts/c4-receive.js', import.meta.url));
 const field = value => typeof value === 'string' && /^[\w.+-]{1,128}$/.test(value) && !/[a-f0-9]{64}/i.test(value)
@@ -15,6 +17,7 @@ export async function notifyComponentUpgradeFailure({
 }, {
   execute = promisify(execFile),
   log = console.error,
+  readOpsToTarget = () => readZylosConfigOrThrow()?.ops_alerts_to_target,
   owner = message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, reportUnknown: true, log }),
 } = {}) {
   const detail = `${field(name)} (${field(current)} → ${field(latest)}, ${field(code)})`;
@@ -36,10 +39,17 @@ export async function notifyComponentUpgradeFailure({
     zh: `组件 ${detail} 升级失败。` + (rollback === 'succeeded'
       ? `已回滚到 ${restored}。` : rollback === 'failed' ? '回滚失败。' : ''),
   });
-  let delivery = ownerAlerted ? 'unknown' : 'failed';
-  if (!ownerAlerted) {
+  let delivery = 'failed';
+  if (ownerAlerted) {
+    let enabled = false;
+    try { enabled = (await readOpsToTarget()) === true; }
+    catch { /* Operational notifications remain off if configuration cannot be read. */ }
+    delivery = enabled ? 'unknown' : OPS_NOTICE_OFF;
+  } else {
     try {
-      if (await owner(message)) delivery = 'sent';
+      const result = await owner(message);
+      if (result === OPS_NOTICE_OFF) delivery = OPS_NOTICE_OFF;
+      else if (result) delivery = 'sent';
     } catch (error) {
       if (error?.code === OWNER_NOTICE_SEND_UNKNOWN) delivery = 'unknown';
     }
@@ -72,6 +82,7 @@ export async function notifyComponentUpgradeFailure({
 
 export function upgradeAlertInstruction(delivery) {
   const status = {
+    [OPS_NOTICE_OFF]: OPERATIONAL_NOTICE_OFF_TEXT,
     sent: 'Core sent the operational alert. Do not resend it.',
     unknown: 'Operational alert delivery is unconfirmed. Do not resend it.',
     failed: 'The operational alert failed. Use zylos alert --audience ops to report it.',

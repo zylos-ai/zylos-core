@@ -1,5 +1,5 @@
 import { readZylosConfigOrThrow } from '../lib/config.js';
-import { notifyOwner, OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { notifyOwner, OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { renderProgramNotice } from '../../skills/comm-bridge/scripts/notice-language.js';
 
 export async function alertCommand(args, {
@@ -30,7 +30,12 @@ export async function alertCommand(args, {
       error(usage);
       return 64;
     }
-    if (await notify(message, { readConfig, reportUnknown: true, audience })) return 0;
+    const result = await notify(message, { readConfig, reportUnknown: true, audience });
+    if (result === OPS_NOTICE_OFF) {
+      error(OPS_NOTICE_OFF);
+      return 3;
+    }
+    if (result) return 0;
   } catch (failure) {
     if (failure?.code === OWNER_NOTICE_SEND_UNKNOWN) {
       error(renderProgramNotice({ en: 'Delivery is unconfirmed. Do not resend.', zh: '送达未确认，请勿重发。' }));

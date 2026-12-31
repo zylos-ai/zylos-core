@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { alertCommand } from '../alert.js';
-import { OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { notifyOwner, OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 
 test('zylos alert dispatch rejects missing, invalid and extra arguments and an empty message', () => {
   const cli = fileURLToPath(new URL('../../zylos.js', import.meta.url));
@@ -49,4 +49,32 @@ test('alert exit status distinguishes a definite failure and unconfirmed deliver
   } }), 2);
   assert.match(errors.shift(), /Do not resend|请勿重发/);
   assert.deepEqual(errors, []);
+});
+
+test('notifyOwner routing follows the full sequence for each requested audience', async () => {
+  const origin = { channel: 'dashboard', endpoint: 'origin' };
+  const target = { channel: 'fixture', endpoint: 'owner' };
+  for (const [audience, enabled, sent, expectedCode, expected] of [
+    ['ops', false, true, 3, []],
+    ['ops', true, true, 0, [target]],
+    ['user', false, true, 0, [target]],
+    ['user', false, 'fallback', 0, [target, origin]],
+    ['user', false, false, 1, [target, origin]],
+    ['user', false, 'unknown', 2, [target]],
+  ]) {
+    const actual = [], errors = [];
+    const status = await alertCommand(['--audience', audience], {
+      readInput: async () => 'test',
+      readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts_to_target: enabled }),
+      error: message => errors.push(message),
+      notify: (message, options) => notifyOwner(message, { ...options, sendAlert: async destination => {
+        actual.push(destination);
+        if (sent === 'unknown') throw Object.assign(new Error('timeout'), { code: OWNER_NOTICE_SEND_UNKNOWN });
+        return sent === 'fallback' ? destination.channel === 'dashboard' : sent;
+      } }),
+    });
+    assert.equal(status, expectedCode, audience);
+    assert.deepEqual(actual, expected, audience);
+    if (expectedCode === 3) assert.deepEqual(errors, [OPS_NOTICE_OFF]);
+  }
 });

@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { systemSendEnvironment } from './c4-system-send-env.js';
 
 const sendScript = fileURLToPath(new URL('./c4-send.js', import.meta.url));
+export const OPS_NOTICE_OFF = 'OPS_NOTICE_OFF';
 export const OWNER_NOTICE_SEND_UNKNOWN = 'OWNER_NOTICE_SEND_UNKNOWN';
 
 export function sendOwnerAlert(target, message, { env = process.env, signal, timeout = 30000 } = {}) {
@@ -36,15 +37,16 @@ export function sendOwnerAlert(target, message, { env = process.env, signal, tim
   });
 }
 
-export async function notifyOwner(message, { readConfig, sendAlert = sendOwnerAlert, log, reportUnknown } = {}) {
+export async function notifyOwner(message, { readConfig, sendAlert = sendOwnerAlert, log, reportUnknown, audience } = {}) {
   const [{ SupervisorServerHealth }, { parseServerAlertTarget }] = await Promise.all([
     import('../../activity-monitor/scripts/supervisor-server-health.js'),
     import('../../activity-monitor/scripts/supervisor-server-observation.js'),
   ]);
   const guard = new SupervisorServerHealth({
     readAlertTarget: () => parseServerAlertTarget(readConfig()?.alert_target),
+    readOpsToTarget: () => readConfig()?.ops_alerts_to_target === true,
     sendAlert,
-    log,
+    log: log ?? (entry => { if (typeof entry === 'string') console.error(entry); }),
   });
-  return guard.notify(message, { reportUnknown });
+  return guard.notify(message, { reportUnknown, audience });
 }

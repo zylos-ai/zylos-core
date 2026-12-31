@@ -778,6 +778,7 @@ test('runner roles control public ingress and preserve PM2 compatibility', { ski
       }
     `,
     [new URL('../../../skills/comm-bridge/scripts/c4-owner-alert.js', import.meta.url).href]: `
+      export const OPS_NOTICE_OFF = 'OPS_NOTICE_OFF';
       export function notifyOwner() { console.error('Unexpected owner alert'); }
     `,
   };

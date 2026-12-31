@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { notifyComponentUpgradeSuccess } from '../upgrade-success.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
-import { OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { OPS_NOTICE_OFF, OWNER_NOTICE_SEND_UNKNOWN } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 
 const upgrade = { name: 'fixture', current: '1.0.0', latest: '1.1.0', code: 'UPGRADE_FAILED', rollback: 'succeeded' };
 const scenarios = [
+  { name: 'disabled', owner: async () => OPS_NOTICE_OFF, text: /Operational notifications are disabled. The owner was not notified/ },
   { name: 'sent', owner: async () => true, text: /Core sent the operational alert\. Do not resend it\./ },
   { name: 'failed', owner: async () => false, text: /Use zylos alert --audience ops to report it\./ },
   { name: 'unconfirmed', owner: async () => {

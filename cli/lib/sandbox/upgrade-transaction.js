@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   assertComponentAdmission, upgradeOwnerIsLive, upgradeTransactionPath, withComponentAdmission,
 } from './admission.js';
+import { renderProgramNotice } from '../../../skills/comm-bridge/scripts/notice-language.js';
 import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
 import { readZylosConfigOrThrow } from '../config.js';
@@ -30,6 +31,7 @@ import { componentServiceMode, reconcilePublicWebRoutes } from './profile-contro
 const exec = promisify(execFile);
 const active = new Set();
 const recoveryAlerts = new Map();
+const restartGiveUpMs = 10 * 60_000;
 const recoveryReminderMs = 24 * 60 * 60_000;
 const phases = ['draining', 'pre_upgrade', 'switching', 'post_upgrade', 'probing', 'rollback', 'publishing', 'restoring'];
 const copyOptions = { recursive: true, verbatimSymlinks: true, preserveTimestamps: true };
@@ -249,9 +251,10 @@ export async function waitForUpgradeProbe(root, txn, id, run, {
   throw new Error('Component upgrade probe did not become healthy');
 }
 
-function dependencies(overrides) {
+function dependencies({ notify = notifyOwner, ...overrides } = {}) {
   return {
     now: () => performance.now(),
+    wallNow: Date.now,
     admission: withComponentAdmission, advanceComponentOperation, ownerIsLive: upgradeOwnerIsLive, boot: readBootId, stat: readProcStat,
     drain: (root, name) => drainComponentRuns(root, name, { release: async record => {
       await sandboxGatewayRequest(root, 'unregister', record.id);
@@ -261,9 +264,10 @@ function dependencies(overrides) {
     reload: reloadSandboxGateway, spawnRun: spawnUpgradeRun,
     probe: waitForUpgradeProbe, hookTimeoutMs: 60_000, hookWait: sleep,
     reconcile: reconcilePublicWebRoutes, notifyFailure: notifyComponentUpgradeFailure, log: console.error,
-    alert: message => {
-      console.error(message);
-      notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }).catch(console.error);
+    alert: (message, audience = 'ops') => {
+      const log = overrides.log ?? console.error;
+      log(message);
+      notify(message, { audience, readConfig: readZylosConfigOrThrow, log }).catch(log);
     },
     ...overrides,
   };
@@ -351,17 +355,50 @@ async function finishRestart(root, paths, txn, deps, serviceSnapshot) {
     if (txn.restartService) {
       const host = txn.kind === 'switch' && txn.restartProfileHash === txn.oldProfileHash;
       const restart = host ? deps.startHostService : deps.startService;
-      let snapshot = serviceSnapshot;
-      if (snapshot === undefined) {
-        const record = await deps.findService(root, txn.restartService, txn.name, undefined, host ? hostService : undefined);
-        snapshot = record ? serviceEnvironmentSnapshot([record], txn.restartService) : null;
-        if (!snapshot && txn.previousServiceName) {
-          deps.log('Recovering ' + txn.restartService + ' with the gateway environment: PM2 service record is missing');
+      try {
+        let snapshot = serviceSnapshot;
+        if (snapshot === undefined) {
+          const record = await deps.findService(root, txn.restartService, txn.name, undefined, host ? hostService : undefined);
+          snapshot = record ? serviceEnvironmentSnapshot([record], txn.restartService) : null;
+          if (!snapshot && txn.previousServiceName) {
+            deps.log('Recovering ' + txn.restartService + ' with the gateway environment: PM2 service record is missing');
+          }
         }
+        const fallback = host ? componentPm2Environment() : systemSendEnvironment();
+        const env = serviceStartEnvironment(snapshot, { fallback, host, overrides: { ZYLOS_DIR: root } });
+        await restart(root, txn.restartService, txn.name, env);
+      } catch (error) {
+        const failedAt = deps.wallNow();
+        if (txn.restartFailedAt == null) {
+          try {
+            publishJson(paths.receipt, { ...txn, restartFailedAt: failedAt });
+          } catch (writeError) {
+            deps.log('Could not record the first restart failure for ' + txn.name + ': ' + writeError.message);
+          }
+          throw error;
+        }
+        if (failedAt - txn.restartFailedAt < restartGiveUpMs) throw error;
+
+        const service = txn.restartService;
+        let stopped = true;
+        try {
+          await deps.stopService(root, service, txn.name, host ? hostService : undefined);
+        } catch (stopError) {
+          stopped = false;
+          deps.log('Could not stop ' + service + ': ' + stopError.message);
+        }
+        deps.alert(renderProgramNotice({
+          en: `The service for component ${txn.name} (${service}) failed to restart for 10 minutes. Restart retries have stopped. ` +
+            (stopped ? 'The service is stopped. ' : 'The service could not be stopped. Ask your agent to check its status in PM2 first. ') +
+            'Once cleanup finishes, you can retry Core and component upgrades. Ask your agent to check the service logs and upgrade the component to a fixed version.',
+          zh: `组件 ${txn.name} 的服务（${service}）连续 10 分钟未能重启，系统已停止重试。` +
+            (stopped ? '服务已停止。' : '服务未能停止，请先让智能体在 PM2 中检查服务状态。') +
+            '清理完成后，可以重试 Core 和组件升级。请让智能体检查服务日志并将组件升级到修复版本。',
+        }, { legacy: ['en'] }), 'user');
+        const abandoned = { restartService: null, restartAbandonedAt: failedAt };
+        publishJson(paths.receipt, { ...txn, ...abandoned });
+        Object.assign(txn, abandoned);
       }
-      const fallback = host ? componentPm2Environment() : systemSendEnvironment();
-      const env = serviceStartEnvironment(snapshot, { fallback, host, overrides: { ZYLOS_DIR: root } });
-      await restart(root, txn.restartService, txn.name, env);
     }
   }
   for (const directory of [paths.previousDir, paths.stagingDir, paths.dataSnapshot, paths.restoring, paths.discarded]) {
