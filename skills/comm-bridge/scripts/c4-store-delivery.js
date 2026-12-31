@@ -6,6 +6,9 @@ const pastCutoff = `id > max(
   coalesce((SELECT global_cutoff_id FROM queue_cancel_cutoffs WHERE session_group='origin'),0)
 )`;
 
+const scheduledTaskPrefix = '[Scheduled Task: ';
+export const scheduledTaskContentSql = `substr(content, 1, ${scheduledTaskPrefix.length}) = '${scheduledTaskPrefix}'`;
+
 const systemChannels = new Set(['system', 'void', 'control', 'scheduler']);
 function cancelledType(channel) {
   if (channel === 'internal') return 'internal';
@@ -183,6 +186,7 @@ export function deliveryFunctions({ read, write, snapshot, get, all, run, second
       WHERE direction='in' AND status='pending'${externalOnly ? `
         AND endpoint_id IS NOT NULL AND trim(endpoint_id) <> ''
         AND channel NOT IN ('internal','system','control','scheduler','void')
+        AND NOT (${scheduledTaskContentSql})
         AND ${pastCutoff} AND unixepoch(timestamp) <= ?
       ` : ''}
       GROUP BY session_group

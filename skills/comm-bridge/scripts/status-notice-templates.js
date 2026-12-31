@@ -27,19 +27,19 @@ const CAPACITY_TEMPLATES = {
 };
 const REPEATED_FAILURE_TEMPLATES = {
   could_not_restart: {
-    zh: '{conversation}连续 {count} 次没能重新开始。系统会继续重试，请等待恢复。',
-    en: '{conversation} could not restart after {count} attempts. The system will keep trying. Please wait for it to recover.',
+    zh: '有一个对话连续 {count} 次没能重新开始。系统会继续重试，请等待恢复。',
+    en: 'A conversation could not restart after {count} attempts. The system will keep trying. Please wait for it to recover.',
   },
   could_not_receive: {
-    zh: '{conversation}连续 {count} 次没能接收消息。消息还在排队，系统会自动重试，无需重发。',
-    en: '{conversation} could not receive messages after {count} attempts. Messages are still queued and delivery will retry automatically. There is no need to resend them.',
+    zh: '有一个对话连续 {count} 次没能接收消息。消息还在排队，系统会自动重试，无需重发。',
+    en: 'A conversation could not receive messages after {count} attempts. Messages are still queued and delivery will retry automatically. There is no need to resend them.',
   },
   could_not_restart_others: { zh: '另有 {others} 个对话也重启失败。', en: '{others} other conversations are failing too.' },
   could_not_restart_launch_error: { zh: '启动报错（{code}）', en: 'launch error ({code})' },
   could_not_restart_timeout: { zh: '等了 {seconds} 秒还没就绪', en: 'not ready after {seconds} seconds' },
   ended_unexpectedly: {
-    zh: '{conversation}连续 {count} 次意外结束，回复可能会延迟。系统会继续尝试恢复。',
-    en: '{conversation} ended unexpectedly {count} times in a row. Replies may be delayed while the system keeps trying to recover.',
+    zh: '有一个对话连续 {count} 次意外结束，回复可能会延迟。系统会继续尝试恢复。',
+    en: 'A conversation ended unexpectedly {count} times in a row. Replies may be delayed while the system keeps trying to recover.',
   },
   group_fence_backlog: {
     zh: '会话组 {group} 正被挡住（原因 {reason}），从 {oldestAt} 起有 {count} 条消息还没处理，请检查这个组。',
@@ -58,18 +58,6 @@ const REPEATED_FAILURE_TEMPLATES = {
     en: 'Sign-in has expired or become invalid. The oldest waiting message has been queued since {oldestAt}. Sign in again to resume delivery. If your agent is hosted, contact the platform.',
   },
 };
-const CONVERSATION_CHANNELS = Object.freeze({
-  dashboard: 'Dashboard', discord: 'Discord', feishu: '飞书', lark: 'Lark',
-  openmax: 'OpenMax', slack: 'Slack', telegram: 'Telegram', wecom: '企业微信',
-});
-
-function conversationLabel(group, locale) {
-  const channel = typeof group === 'string' ? group.split(':', 1)[0] : '';
-  const name = Object.hasOwn(CONVERSATION_CHANNELS, channel) ? CONVERSATION_CHANNELS[channel] : null;
-  if (!name) return locale === 'zh' ? '有一个对话' : 'A conversation';
-  return locale === 'zh' ? `${name} 上的一个对话` : `A conversation on ${channel === 'feishu' ? 'Feishu' : channel === 'wecom' ? 'WeCom' : name}`;
-}
-
 export const SUPERVISOR_USER_NOTICES = {
   startup_configuration_unreadable: {
     zh: '系统无法读取设置，暂时无法处理消息。请检查设置并重启服务。已收到的消息会继续等待处理。',
@@ -164,9 +152,9 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
         const override = config.templates?.repeated_failure?.[id]?.[locale];
         const text = validText(override, 2000) ? override.trim() : REPEATED_FAILURE_TEMPLATES[id][locale];
         if (!text) return undefined;
-        return text.replace(/\{(group|conversation|count|reason|others|code|seconds|runtime|oldestAt|minutes|messageVerb)\}/g, (token, key) => values[key] === undefined ? token : String(values[key]));
+        return text.replace(/\{(group|count|reason|others|code|seconds|runtime|oldestAt|minutes|messageVerb)\}/g, (token, key) => values[key] === undefined ? token : String(values[key]));
       };
-      const values = { group, conversation: conversationLabel(group, locale), count, others, runtime, oldestAt: oldestText };
+      const values = { group, count, others, runtime, oldestAt: oldestText };
       if (noticeCode === 'pending_backlog') {
         values.minutes = minutes;
         values.messageVerb = count === 1 ? 'message has' : 'messages have';

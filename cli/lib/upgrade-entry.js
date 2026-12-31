@@ -143,9 +143,9 @@ function sandboxEntries(root, directory) {
 
 function activeComponentOperations(root) {
   const operations = new Map();
-  const checkGateway = 'Check pm2 logs sandbox-gateway and owner alerts.';
+  const checkGateway = 'Check pm2 logs sandbox-gateway.';
   const recover = 'The gateway will complete or roll back the upgrade automatically. Retry shortly. If the record persists, ' +
-    'check pm2 logs sandbox-gateway and owner alerts.';
+    'check pm2 logs sandbox-gateway.';
   for (const entry of sandboxEntries(root, 'upgrades')) {
     if (!entry.isFile() || entry.name.endsWith('.prev-profile.json')) continue;
     const extension = path.extname(entry.name);
@@ -166,18 +166,18 @@ function activeComponentOperations(root) {
       operations.set(name, { name, reason: 'sandbox restart record unreadable', next: checkGateway });
     } else if (record.rollbackNotice === 'ready') {
       operations.set(name, { name, reason: 'rollback notice pending',
-        next: 'The rollback is complete. The gateway will retry the owner notice. If the record persists, check pm2 logs sandbox-gateway.' });
+        next: 'The rollback is complete. The gateway will retry processing the rollback notice. If the record persists, check pm2 logs sandbox-gateway.' });
     } else if (record.restartService) {
       const restartAdvice = Number.isFinite(record.restartFailedAt)
         ? 'A first failure is recorded. Once 10 minutes have passed since that failure, a gateway that supports this rule ' +
           'will stop retrying at its next failed restart, attempt to stop the service and notify the owner.'
-        : 'Check owner alerts.';
+        : 'Check zylos sandbox upgrade-status ' + name + '.';
       operations.set(name, { name, reason: 'service restart pending after a sandbox upgrade',
         next: 'The gateway is retrying the service restart. ' + restartAdvice + ' ' +
           'Retry the upgrade after the restart record is cleared. Check pm2 logs ' + record.restartService + '.' });
     } else {
       operations.set(name, { name, reason: 'sandbox upgrade cleanup pending',
-        next: 'The gateway will retry cleanup. Retry shortly. If the record persists, check pm2 logs sandbox-gateway and owner alerts.' });
+        next: 'The gateway will retry cleanup. Retry shortly. If the record persists, check pm2 logs sandbox-gateway.' });
     }
   }
   for (const entry of sandboxEntries(root, 'operations')) {

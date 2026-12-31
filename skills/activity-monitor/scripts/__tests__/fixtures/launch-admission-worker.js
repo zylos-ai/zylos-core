@@ -66,7 +66,7 @@ if (role === 'm4') {
     session,
     submit: async request => {
       trace('request', { request, round:router.state.round });
-      const result = await submit(request, { socketPath: path.join(root, 'activity-monitor/am.sock'), replyMaxMs: 150 });
+      const result = await submit(request, { socketPath: path.join(root, 'activity-monitor/am.sock') });
       trace('reply', { request, result });
       if (fault === 'pause-grant' && result.kind === 'accepted') await new Promise(resolve => held.push(resolve));
       if (fault === 'fence-grant' && result.kind === 'accepted') db.setDrainFence(request.sessionGroup, { reason: 'manual_restart', runId: request.runId });

@@ -26,9 +26,9 @@ test('all originally bilingual notice templates cover every supported language',
   }
 });
 
-test('user alerts give the channel and next step without exposing diagnostic values', () => {
+test('user alerts describe the next step without exposing channel or diagnostic values', () => {
   const status = {
-    context: 'repeated_failure', group: 'telegram:private-topic', count: 2, runtime: 'PRIVATE_RUNTIME',
+    context: 'repeated_failure', group: 'openmax:private-topic', count: 2, runtime: 'PRIVATE_RUNTIME',
     reason: { code: 'TARGET_GONE' }, oldestAt: Date.UTC(2026, 0, 1, 10, 5),
   };
   for (const [noticeCode, zhMeaning, enMeaning] of [
@@ -41,15 +41,15 @@ test('user alerts give the channel and next step without exposing diagnostic val
     const [zh, en] = messageForStatus({ ...status, noticeCode }, {}, null).split('\n');
     assert.match(zh, zhMeaning);
     assert.match(en, enMeaning);
-    assert.doesNotMatch(zh + en, /private-topic|PRIVATE_RUNTIME|TARGET_GONE|tmux/);
+    assert.doesNotMatch(zh + en, /OpenMax|private-topic|PRIVATE_RUNTIME|TARGET_GONE|tmux/i);
     if (!noticeCode.startsWith('runtime_backlog')) {
-      assert.match(zh, /Telegram 上的一个对话/);
-      assert.match(en, /A conversation on Telegram/);
+      assert.match(zh, /^\[Zylos\] 有一个对话连续 2 次/);
+      assert.match(en, /^\[Zylos\] A conversation .* 2 /);
     }
   }
   const custom = { templates: { repeated_failure: { could_not_receive: { en: 'Custom {group} ({code})' } } } };
   assert.match(messageForStatus({ ...status, noticeCode: 'could_not_receive' }, custom, 'en'),
-    /Custom telegram:private-topic \(TARGET_GONE\)/);
+    /Custom openmax:private-topic \(TARGET_GONE\)/);
 });
 
 test('supervisor user templates explain each recovery path', () => {

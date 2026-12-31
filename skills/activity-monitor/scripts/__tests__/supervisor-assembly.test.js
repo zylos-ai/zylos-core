@@ -257,8 +257,8 @@ test('overdue external messages produce one owner notice per backlog episode', a
     notifyPendingBacklog: (message, options) => { attempts.push({ message, options }); return true; },
   });
   await supervisor.loop.deps.readConfiguration();
-  function enqueue({ group = 'telegram:topic', channel = 'telegram', status = 'pending', endpoint = 'reply', at = oldestAt } = {}) {
-    const row = store.insertConversation('in', 'test-channel', 'endpoint', 'test');
+  function enqueue({ group = 'telegram:topic', channel = 'telegram', status = 'pending', endpoint = 'reply', at = oldestAt, content = 'test' } = {}) {
+    const row = store.insertConversation('in', 'test-channel', 'endpoint', content);
     db.prepare("UPDATE conversations SET session_group=?, channel=?, endpoint_id=?, status=?, timestamp=datetime(?, 'unixepoch') WHERE id=?")
       .run(group, channel, endpoint, status, at, row.id);
     return row.id;
@@ -266,6 +266,14 @@ test('overdue external messages produce one owner notice per backlog episode', a
   const globallyCancelled = enqueue({ group: '' });
   db.prepare('INSERT INTO queue_cancel_cutoffs (session_group,cutoff_id,global_cutoff_id) VALUES (?,0,?)')
     .run('origin', globallyCancelled);
+  const round = () => supervisor.loop.deps.afterRound();
+  const scheduledAt = oldestAt - 60;
+  enqueue({ group: 'openmax:topic', channel: 'openmax', at: scheduledAt,
+    content: '[Scheduled Task: reminder]\nReminder body' });
+  await round();
+  assert.equal(attempts.length, 0);
+  assert.equal(store.listOldPendingInboundGroups(oldestAt).find(group => group.sessionGroup === 'openmax:topic')?.oldestAt, scheduledAt);
+
   const cancelled = enqueue();
   db.prepare('INSERT INTO queue_cancel_cutoffs (session_group,cutoff_id) VALUES (?,?)')
     .run('telegram:topic', cancelled);
@@ -278,10 +286,13 @@ test('overdue external messages produce one owner notice per backlog episode', a
     db.prepare('INSERT INTO drain_fences (session_group,reason,run_id,created_at) VALUES (?,?,?,?)')
       .run(group, 'test', 'test', oldestAt);
   }
-  const round = () => supervisor.loop.deps.afterRound();
   await round();
-  assert.deepEqual(attempts, []);
-  const pending = [enqueue(), enqueue({ group: '' }), enqueue({ at: oldestAt + 1 })];
+  assert.equal(attempts.length, 0);
+  const pending = [
+    enqueue({ group: 'openmax:topic', channel: 'openmax', content: 'User quoted [Scheduled Task: reminder]' }),
+    enqueue({ group: '' }),
+    enqueue({ at: oldestAt + 1 }),
+  ];
   await round();
   assert.deepEqual(attempts.map(item => item.options), [{ audience: 'user' }]);
   assert.match(attempts[0].message, new RegExp(`3 messages have been queued for more than ${age / 60} minutes.*2025-12-31 18:05 America/Los_Angeles`));
