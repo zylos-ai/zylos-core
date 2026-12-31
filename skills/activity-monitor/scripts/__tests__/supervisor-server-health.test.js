@@ -94,14 +94,14 @@ test('operational notices are logged and skipped unless the switch returns liter
     }
     assert.deepEqual(attempts, expected);
     assert.equal(logs.length, outcome === OPS_NOTICE_OFF ? 3 : 0);
-    for (const entry of logs) assert.match(entry, /ops_alerts_to_target is off.*test notification/);
+    for (const entry of logs) assert.match(entry, /ops_alerts is off.*test notification/);
   }
 });
 
 test('the owner notifier skips an unspecified audience when the configured switch is a string', async () => {
   const attempts = [];
   const sent = await notifyOwner('operational notification', {
-    readConfig: () => ({ alert_target: 'fake:owner', ops_alerts_to_target: 'true' }),
+    readConfig: () => ({ alert_target: 'fake:owner', ops_alerts: 'true' }),
     sendAlert: destination => { attempts.push(destination); return true; },
   });
   assert.equal(sent, OPS_NOTICE_OFF);

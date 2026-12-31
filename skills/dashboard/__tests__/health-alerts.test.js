@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { notifyOwner, OPS_NOTICE_OFF } from '../../comm-bridge/scripts/c4-owner-alert.js';
 import { createHealthAlerts } from '../src/lib/collectors/health-alerts.js';
 
 const normal = { mem_total_bytes: 1000, mem_used_bytes: 700, swap_in_pages: 0, swap_out_pages: 0,
@@ -11,19 +12,32 @@ const swapPressure = { mem_used_bytes: 910, swap_out_pages: 81 };
 const diskPressure = { disk_used_pct: 91 };
 const service = (name, status, restart_time = 10) => ({ name, pm2_env: { status, restart_time } });
 
-function fixture(t) {
+function fixture(t, { directResults = [], queueResult = { ok: true }, queueResults = [], sendAlert } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-health-alerts-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const file = path.join(dataDir, 'health-alerts.json');
   let time = 0, enabled = true;
-  const messages = [];
+  const messages = [], attempts = [];
   const start = () => createHealthAlerts({
     dataDir, now: () => time, readEnabled: () => enabled,
-    sendToOrigin: async content => { messages.push(content); return { ok: true }; },
+    sendAlert: async (content, options) => {
+      attempts.push(['direct', options]);
+      if (sendAlert) return sendAlert(content, options);
+      const result = directResults.length ? directResults.shift() : true;
+      if (result instanceof Error) throw result;
+      return result;
+    },
+    sendToOrigin: async content => {
+      attempts.push(['queue']);
+      messages.push(content);
+      return queueResults.length ? queueResults.shift() : queueResult;
+    },
+    log() {},
+
   });
   let monitor = start();
   return {
-    messages, file,
+    messages, attempts, file,
     system: (at, sample = {}) => { time = at; return monitor.observeSystem({ ...normal, ...sample }); },
     pm2: (at, ...processes) => { time = at; return monitor.observePm2({ processes }); },
     restart: () => { monitor = start(); },
@@ -93,6 +107,9 @@ test('disk alerts only above 90%', async t => {
   await f.system(30_000, diskPressure);
   assert.equal(f.messages.length, 1);
   assert.match(f.messages[0], /Disk usage: 91%/);
+  assert.match(f.messages[0], /Investigate the cause and fix it if you can/);
+  assert.match(f.messages[0], /use zylos alert and explain the impact in plain language/);
+  assert.doesNotMatch(f.messages[0], /--audience|Core handles the initial alert/);
   assert.doesNotMatch(f.messages[0], /pm2/i);
 });
 
@@ -121,6 +138,40 @@ test('repeated or overlapping samples send once and leave the persisted list unt
   await f.system(60_000, diskPressure);
   assert.equal(f.messages.length, 1);
   assert.deepEqual(fs.statSync(f.file), file);
+  assert.deepEqual(f.attempts, [['direct', { audience: 'ops', reportUnknown: true }], ['queue']]);
+});
+
+const direct = ['direct', { audience: 'ops', reportUnknown: true }];
+const queue = ['queue'];
+
+test('a successful direct alert is reported even when the single queue attempt fails', async t => {
+  const f = fixture(t, { queueResult: { ok: false } });
+  await f.system(0, diskPressure);
+  await f.system(300_000, diskPressure);
+  assert.deepEqual(f.attempts, [direct, queue]);
+  assert.deepEqual(f.persisted(), ['disk']);
+});
+
+test('direct failure retries at five minutes without queuing a second investigation', async t => {
+  const f = fixture(t, { directResults: [false, true] });
+  await f.system(0, diskPressure);
+  assert.equal(fs.existsSync(f.file), false);
+  await f.system(299_999, diskPressure);
+  assert.deepEqual(f.attempts, [direct, queue]);
+  await f.system(300_000, diskPressure);
+  await f.system(600_000, diskPressure);
+  assert.deepEqual(f.attempts, [direct, queue, direct]);
+  assert.deepEqual(f.persisted(), ['disk']);
+});
+
+test('unconfirmed direct delivery is persisted and never retried in the episode', async t => {
+  const unknown = Object.assign(new Error('unconfirmed'), { code: 'OWNER_NOTICE_SEND_UNKNOWN' });
+  const f = fixture(t, { directResults: [unknown] });
+  await f.system(0, diskPressure);
+  assert.deepEqual(f.persisted(), ['disk']);
+  f.restart();
+  await f.system(300_000, diskPressure);
+  assert.deepEqual(f.attempts, [direct, queue]);
 });
 
 test('thirty minutes of continuous normal samples clears a reported rule silently', async t => {
@@ -132,7 +183,7 @@ test('thirty minutes of continuous normal samples clears a reported rule silentl
   assert.deepEqual(f.persisted(), []);
   assert.equal(f.messages.length, 1);
   await f.system(1_860_000, diskPressure);
-  assert.equal(f.messages.length, 2);
+  assert.deepEqual(f.attempts, [direct, queue, direct, queue]);
 });
 
 test('missing samples cannot complete a recovery window', async t => {
@@ -174,4 +225,64 @@ test('disabled health alerts send no system or PM2 controls', async t => {
   await f.pm2(0, service('worker', 'errored'));
   assert.deepEqual(f.messages, []);
   assert.equal(fs.existsSync(f.file), false);
+});
+
+test('health alerts respect operational routing while investigation still queues', async t => {
+  const deliveries = [];
+  let opsToTarget = false;
+  const f = fixture(t, {
+    sendAlert: (message, options) => notifyOwner(message, {
+      ...options,
+      readConfig: () => ({ alert_target: 'fixture:owner', ops_alerts: opsToTarget }),
+      sendAlert: async (target, content) => { deliveries.push({ target, content }); return true; },
+      log() {},
+    }),
+  });
+  await f.system(0, diskPressure);
+  assert.deepEqual(deliveries, []);
+  assert.deepEqual(f.persisted(), ['disk']);
+  assert.equal(f.messages.length, 1);
+  assert.match(f.messages[0], /Investigate the cause and fix it if you can/);
+  assert.match(f.messages[0], /use zylos alert and explain the impact in plain language/);
+  assert.doesNotMatch(f.messages[0], /--audience|Operational alerts are disabled/);
+
+  f.restart();
+  await f.system(300_000, diskPressure);
+  assert.deepEqual(f.attempts, [direct, queue]);
+  opsToTarget = true;
+  await f.system(600_000, diskPressure);
+  assert.deepEqual(deliveries, []);
+  assert.deepEqual(f.attempts, [direct, queue]);
+
+  for (let time = 630_000; time <= 2_430_000; time += 30_000) await f.system(time);
+  await f.system(2_460_000, diskPressure);
+  assert.deepEqual(deliveries.map(({ target }) => target), [{ channel: 'fixture', endpoint: 'owner' }]);
+  assert.match(deliveries[0].content, /Disk/);
+  assert.deepEqual(f.persisted(), ['disk']);
+  assert.deepEqual(f.attempts, [direct, queue, direct, queue]);
+  assert.equal(f.messages[1], f.messages[0]);
+});
+
+test('disabled operational delivery retries only a definite queue failure at five minutes', async t => {
+  const f = fixture(t, {
+    directResults: [OPS_NOTICE_OFF],
+    queueResults: [{ ok: false }, { ok: true }],
+  });
+  await f.system(0, diskPressure);
+  assert.equal(fs.existsSync(f.file), false);
+  await f.system(299_999, diskPressure);
+  assert.deepEqual(f.attempts, [direct, queue]);
+  await f.system(300_000, diskPressure);
+  assert.deepEqual(f.persisted(), ['disk']);
+  await f.system(600_000, diskPressure);
+  assert.deepEqual(f.attempts, [direct, queue, queue]);
+});
+
+test('disabled operational delivery persists an unconfirmed investigation', async t => {
+  const f = fixture(t, { directResults: [OPS_NOTICE_OFF], queueResult: { ok: false, unknown: true } });
+  await f.system(0, diskPressure);
+  assert.deepEqual(f.persisted(), ['disk']);
+  f.restart();
+  await f.system(300_000, diskPressure);
+  assert.deepEqual(f.attempts, [direct, queue]);
 });

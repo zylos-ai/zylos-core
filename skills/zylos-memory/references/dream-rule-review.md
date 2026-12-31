@@ -5,28 +5,26 @@ identity candidates before contacting the owner.
 
 ## Ask the owner
 
-Use the `askOwnerVia` channel and endpoint when present. If it points to
-Dashboard Origin, use it directly and leave the alert setting alone.
-
-If `askOwnerVia` is `null`, the alert target is unset. Use authorized C4 history
-tools to find the most recent private IM conversation with the verified owner,
-excluding Dashboard. Ask there, or use Dashboard Origin if no private IM
-conversation is available. In the first review message, also ask where the owner
-wants alerts delivered. If the owner names a channel and endpoint, run
-`zylos config set alert_target <channel>:<endpoint>`. If the owner declines to
-choose a channel, run `zylos config set alert_target default`.
+Use the `askOwnerVia` channel and endpoint when present, including Dashboard
+Origin. Otherwise, use authorized C4 history tools to find the most recent
+private IM conversation with the verified owner. Use Dashboard Origin if none
+is available.
 
 For the `dashboard` channel, use the Dashboard skill's choice card instructions.
 For other channels, send text through C4. If another session owns the address,
 use the comm-bridge skill to ask that thread to deliver the questions and relay
 the owner's answers. Share only what the owner needs to decide.
+If C4 reports `SESSION_GROUP_QUERY_FAILED`, keep the review pending and retry
+during the next review using the same owner route. Do not switch to Dashboard Origin. If delivery is unconfirmed,
+keep the review pending and wait for a response before taking further action.
 
 - Ask once about all candidates you recommend skipping. List each candidate and
   who proposed it, the event it came from, and why you recommend skipping it.
   Ask whether the owner agrees to skip them.
 - Ask separately about each candidate you recommend saving. Include the proposed
   wording, who proposed it, the event it came from, what the three checks found,
-  the exact destination file, and what choice you predict the owner will make.
+  whether it changes long-term rules or identity, whether it applies to all
+  conversations or one group, and what choice you predict the owner will make.
   Ask the owner to approve or decline it.
 
 - For identity changes you recommend applying, show each target section,
@@ -34,7 +32,7 @@ the owner's answers. Share only what the owner needs to decide.
   revision. Ask the owner to approve or decline each section separately.
 
 - For each global rule cleanup row you recommend applying, show the exact
-  current wording, proposed edit (or removal), reason and evidence, destination,
+  current wording, proposed edit (or removal), reason and evidence, scope,
   and predicted owner decision. Ask the owner to approve or decline that row.
   Follow [the cleanup checks](#check-and-apply-global-rule-cleanup) before asking
   and again before editing.

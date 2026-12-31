@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- Operational alerts are now off by default. This includes automatic component upgrade results, sandbox startup diagnostics, session hosting changes, memory dreaming summaries and warnings, and component API key changes. To enable delivery to your configured alert destination, run `zylos config set ops_alerts_to_target true`. [Status notices](docs/status-notices.md)
+- Operational alerts are now off by default. This includes automatic component upgrade results, sandbox startup diagnostics, session hosting changes, memory dreaming summaries and warnings, component API key changes, and system health alerts for memory pressure, high disk usage, and PM2 service errors. To enable delivery to your configured alert destination, run `zylos config set ops_alerts true`. [Status notices](docs/status-notices.md)
 
 - Component sandbox extra mounts can no longer include `~/zylos/.env`, runtime engine login directories, or a directory that contains one of them. After upgrading, components with such a mount fail to start. Remove the mount in Dashboard sandbox settings, save, and restart the component. If a component previously had such a mount, rotate the affected credentials.
 
@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Component commands start faster.
 - Core waits five minutes after an unconfirmed delivery before checking for a reply. By default, it alerts the owner when an attributable reply is missing and the message has a reply address. Turn on `ops_alerts_to_target` to also see alerts for messages with a reply or without a reply address, subject to the alert cooldown. If the paste time is unavailable, the alert is evaluated immediately. [#2526](https://github.com/zylos-ai/zylos-core/issues/2526)
+
+- The agent investigates system health issues and tells you when they affect a feature you use. Component upgrade reminders are shown when the verified owner next sends a message.
 
 ### Fixed
 
