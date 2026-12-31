@@ -15,8 +15,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard upgrades build a new index once, taking about two seconds per million events in testing. The database file grew by about 10% in testing.
 
+- The C4 database is upgraded to schema 11, which adds a table for the credentials that session groups choose for themselves.
+
+- Instances that add no engine credentials keep working as before on each engine's own login (`builtin`). Nothing needs to be done after upgrading.
+
+- If engine settings already set a credential, for example `env` entries in `~/.claude/settings.json` for Claude, adding a credential for that engine, replacing it, making it the default or choosing it for a session group is refused until those settings are removed.
+
+- On a Dashboard managing several machines, a machine that runs an older Dashboard shows its credentials card as failed to load until that machine is upgraded.
+
+### Added
+
+- Engine credentials: save several credentials for each engine (API keys, Claude setup tokens and third-party tokens, and Codex or Antigravity subscription logins), choose a default for each engine, and let a session group use its own. Manage them with `zylos credential` and `zylos group credential`, or in Dashboard under Settings → AI settings, which also supports subscription sign-in. A change that affects running session groups lists them and asks for confirmation, then restarts only those groups. Health, quota and quota alerts are tracked for each credential, so a signed-out or rate-limited credential holds back only the sessions that use it. See [Engine credentials](docs/c4-public-cli.md#engine-credentials).
+  Known limitations:
+  - A session that is still starting when a key is replaced or the default changes may start with the previous credential. Restart it to use the new one.
+  - A session that keeps running after its credential is replaced can write the old login back or cause the new credential to be marked as signed out. Restart sessions still running on the old login, and sign in again if the old login was restored.
+  - Antigravity subscription logins rely on an undocumented file-storage setting of the Antigravity CLI. Checking an Antigravity login needs network access: during an outage, Antigravity sessions wait for their next retry and background tasks fail.
+  - Restarting Dashboard during a subscription sign-in interrupts it. Start the sign-in again.
+  - The full address of a Codex credential appears in Codex's process arguments and can be seen locally with `ps`.
+  - After a key is replaced, quota and quota alerts can still reflect the previous account while sessions started with it are running.
+  - The Workbench attention banner reflects each engine's default credential. A group whose own credential fails shows the failure on the group itself.
+
 ### Changed
 
+- Repeated failed Origin starts now count toward the existing repeated-start alert, as continuation starts already did. See [Status notices](docs/status-notices.md).
 - Component commands start faster.
 
 ### Fixed

@@ -234,7 +234,7 @@
   "wb.cred.inUseGroups": "Session groups using it: {groups}",
   "wb.cred.inUseDefault": "It is the default credential.",
   "wb.cred.inUseHint": "Move these session groups to another credential, or choose another default, before deleting it.",
-  "wb.cred.result.accepted": "Restarted: {groups}",
+  "wb.cred.result.accepted": "Restart requested: {groups}",
   "wb.cred.result.notRestarted": "Not restarted: {groups}",
   "wb.cred.result.unknown": "Restart result unknown: {groups}",
   "wb.cred.result.incomplete": "Which session groups restarted could not all be checked; check the conversation list.",

@@ -26,8 +26,13 @@ export async function attachCommand({ resolve = resolveCliSession, exec = execFi
     if (sessionGroup != null || nativeSingle) {
       if (sessionGroup === 'origin' || nativeSingle) {
         const data = await collect();
-        const description = describeOrigin({ ...data, targetRuntime: runtime, nowSec: Math.floor(data.readAt / 1000) });
-        console.error(formatOriginDescription(description, runtime, data.originNeed) ?? `Origin session: ${description.state}.`);
+        const target = data.originHealthTarget;
+        const targetRuntime = target?.runtime ?? runtime;
+        const description = describeOrigin({
+          ...data, targetRuntime, originCredential: target?.credential, originHealth: target?.record ?? null,
+          nowSec: Math.floor(data.readAt / 1000),
+        });
+        console.error(formatOriginDescription(description, targetRuntime, data.originNeed) ?? `Origin session: ${description.state}.`);
       } else {
         console.error(`No active session for ${sessionGroup}. Group sessions start when a message for the group arrives.`);
       }

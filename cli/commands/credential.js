@@ -60,7 +60,7 @@ function parse(args) {
 function quotaText(quota) {
   const windows = [
     ['5h', quota?.fiveHour], ['7d', quota?.sevenDay],
-  ].flatMap(([label, window]) => window ? [label + ' ' + window.usedPercent + '%'] : []);
+  ].flatMap(([label, window]) => window ? [label + ' ' + Math.round(window.usedPercent) + '%'] : []);
   if (windows.length) return windows.join(' · ');
   const pools = quota?.pools?.filter(pool => pool.fiveHour || pool.sevenDay);
   return pools?.length ? pools.map(pool => pool.label + ': ' + quotaText(pool)).join(' | ') : 'unknown';

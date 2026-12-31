@@ -39,10 +39,12 @@ export async function readOriginHealth({ origin, sessionMode, launchConfig, zylo
     const { runtime, credential } = healthTarget(config.runtime, credentialOf(config));
     let selected;
     if (credential !== BUILTIN_CREDENTIAL) {
-      let name;
-      try { name = readCredentialMeta(zylosDir, credential).name; }
+      let meta;
+      try { meta = readCredentialMeta(zylosDir, credential); }
       catch { /* The ID identifies a missing or unreadable credential. */ }
+      const name = meta?.name;
       selected = { id: credential, name: typeof name === 'string' && name.trim() ? name.replace(/[\r\n]/g, ' ') : credential };
+      if (meta) selected.kind = meta.kind;
     }
     return { runtime, credential: selected, record: readRuntimeHealth(runtime, credential, { root: zylosDir }) };
   } catch { return { runtime: null, record: null }; }
@@ -64,6 +66,9 @@ export function describeOrigin({ view, sessionMode, origin, originNeed, runtimeH
 }
 
 export function originCredentialRemedy(runtime, credential) {
+  if (credential.kind === 'login') {
+    return `Sign in again with zylos credential add ${runtime} --replace ${credential.id} --login.`;
+  }
   return `Replace the key with zylos credential add ${runtime} --replace ${credential.id}.`;
 }
 
