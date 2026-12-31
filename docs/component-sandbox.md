@@ -267,9 +267,14 @@ Preview does not resolve the scheduler's PATH. A running matching legacy task,
 declared task or verified entry task blocks the switch. During a switch, Host
 mode exec for the component returns 75.
 
-The switch records the pending tasks it intends to pause before a scheduler
-transaction verifies and pauses them. A confirmed rollback resumes only tasks
-still paused with the switch's timestamp. An owner edit in the same second
+Approve a fresh preview if a matching task is added or removed, or if its name,
+command, or eligibility for pausing changes. Pending and running tasks both
+count as eligible for pausing. Routine runs and rescheduling keep the approval
+valid as long as those details match.
+
+Inside a scheduler transaction, the switch verifies the approved tasks, records
+the tasks that are now pending, and pauses them. A confirmed rollback resumes
+only tasks still paused with the switch's timestamp. An owner edit in the same second
 can share that timestamp, so a rollback can resume that task in Host mode.
 After an interrupted switch, recovery applies the same rule once it confirms
 the return to Host mode. If rollback is unclear or resuming the tasks fails,

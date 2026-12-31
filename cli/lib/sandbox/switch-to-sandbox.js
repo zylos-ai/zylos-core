@@ -6,7 +6,7 @@ import { isLocked } from '../lock.js';
 import { skillCommands } from '../bin-entries.js';
 import { componentScheduleDeclarations } from '../component-schedule-declarations.js';
 import { withScheduleDatabase } from '../component-schedule-tasks.js';
-import { pauseSwitchSchedules, resumeSwitchSchedules, switchScheduleMatches } from './switch-schedules.js';
+import { pauseSwitchSchedules, projectSwitchSchedules, resumeSwitchSchedules, switchScheduleMatches } from './switch-schedules.js';
 import { assertHostProvider } from '../providers.js';
 import { parseSkillMd } from '../skill.js';
 import { componentEcosystemServices } from '../pm2.js';
@@ -68,9 +68,10 @@ export function previewSandboxSwitch(root, name, {
   const inspectSchedules = () => switchScheduleMatches(root, name, directory,
     loadComponents(path.join(root, '.zylos/components.json')), skillCommands(skill) ?? {});
   const { affected: legacySchedules } = withScheduleDatabase(root, inspectSchedules(), { readonly: true });
+  const scheduleApproval = projectSwitchSchedules(legacySchedules);
   result.legacySchedules = legacySchedules;
   result.tasksDigest = createHash('sha256')
-    .update(JSON.stringify(legacySchedules.map(({ id, updated_at }) => [id, updated_at]))).digest('hex');
+    .update(JSON.stringify(scheduleApproval)).digest('hex');
   result.schedules = componentScheduleDeclarations(skill).map(schedule => ({ ...schedule, mode: 'sandbox' }));
   if (!bindSource) return result;
 
@@ -81,7 +82,7 @@ export function previewSandboxSwitch(root, name, {
   const targetProfileHash = hashUpgradeProfile(targetProfile);
   const currentProfileHash = stored ? hashUpgradeProfile(stored) : null;
   const approvalDigest = createHash('sha256')
-    .update(JSON.stringify([currentProfileHash, targetProfileHash, legacySchedules])).digest('hex');
+    .update(JSON.stringify([currentProfileHash, targetProfileHash, scheduleApproval])).digest('hex');
   return { ...result, inspectSchedules, sourceTreeSha256, currentProfileHash, targetProfileHash, approvalDigest, targetProfile, directory, stored,
     initialProfile: preview.profile, registrationHash: hashUpgradeProfile(installed), serviceName, serviceScript: service?.entry };
 }

@@ -594,6 +594,44 @@ test('switch previews and pauses legacy schedules, keeping already paused tasks 
   });
 });
 
+test('a legacy task run preserves switch approval but a command edit invalidates it', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  for (const editCommand of [false, true]) {
+    const f = fixture(t);
+    f.seed({ ...defaultProfile(name), network: { ...defaultProfile(name).network, allowDomains: ['existing.example.com'] } });
+    const command = 'node ' + f.live + '/main.js';
+    withScheduleDatabase(f.root, db => db.prepare(`INSERT INTO tasks
+      (id,name,prompt,type,command,next_run_at,created_at,updated_at)
+      VALUES ('legacy','legacy','','interval',?,1,1,1)`).run(command), { create: true });
+    const approved = f.preview();
+    withScheduleDatabase(f.root, db => db.prepare("UPDATE tasks SET status = 'running', updated_at = 2 WHERE id = 'legacy'").run());
+    const running = f.preview();
+    assert.equal(running.tasksDigest, approved.tasksDigest);
+    assert.equal(running.approvalDigest, approved.approvalDigest);
+
+    const install = f.options.install;
+    f.options.install = async options => {
+      await install(options);
+      withScheduleDatabase(f.root, db => db.prepare(
+        "UPDATE tasks SET status = 'pending', updated_at = 3, command = ? WHERE id = 'legacy'",
+      ).run(editCommand ? command + ' --edited' : command));
+    };
+    const status = () => withScheduleDatabase(f.root, db =>
+      db.prepare("SELECT status FROM tasks WHERE id = 'legacy'").get().status);
+    if (editCommand) {
+      await assert.rejects(f.execute(approved.approvalDigest, []), { code: 'approval_mismatch' });
+      assert.deepEqual(f.events, ['install']);
+      assert.equal(status(), 'pending');
+    } else {
+      const result = await f.execute(approved.approvalDigest, []);
+      assert.equal(result.status, 'switched');
+      assert.deepEqual(result.pausedTasks, ['legacy']);
+      assert.deepEqual(readRecord(f.root, name).pausedTasks.ids, ['legacy']);
+      assert.equal(status(), 'paused');
+    }
+  }
+});
+
 test('switch rechecks the scheduler set and in-flight tasks immediately before pausing', async t => {
   const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
   for (const [status, code] of [['pending', 'approval_mismatch'], ['running', 'SCHEDULE_RUNNING']]) {

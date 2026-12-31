@@ -42,19 +42,26 @@ export function switchScheduleMatches(root, name, directory, registry, bins) {
   };
 }
 
+export function projectSwitchSchedules(tasks) {
+  return tasks.map(({ id, name, command, status }) => [
+    id, name, command, status === 'pending' || status === 'running',
+  ]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+}
+
 export function pauseSwitchSchedules(root, inspect, expected, record) {
-  const pending = { stamp: now(), ids: expected.filter(task => task.status === 'pending').map(task => task.id) };
-  if (pending.ids.length) record(pending);
+  const approved = projectSwitchSchedules(expected);
   return withScheduleDatabase(root, db => {
     const pause = () => {
       const { affected, running } = inspect(db);
       if (running.length) throw Object.assign(new Error('Component schedule running: ' + running.join(', ')),
         { code: 'SCHEDULE_RUNNING' });
-      if (!isDeepStrictEqual(affected, expected)) {
+      if (!isDeepStrictEqual(projectSwitchSchedules(affected), approved)) {
         throw Object.assign(new Error('Switch approval does not match the current scheduled tasks'),
           { code: 'approval_mismatch' });
       }
+      const pending = { stamp: now(), ids: affected.filter(task => task.status === 'pending').map(task => task.id) };
       if (!pending.ids.length) return pending;
+      record(pending);
       const update = db.prepare("UPDATE tasks SET status = 'paused', updated_at = ? WHERE id = ? AND status = 'pending'");
       for (const id of pending.ids) {
         if (update.run(pending.stamp, id).changes !== 1) throw new Error('Could not pause scheduled task ' + id);
