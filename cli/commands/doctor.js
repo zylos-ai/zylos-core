@@ -244,13 +244,7 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   pm2Check = checkPm2Installed, tmuxCheck = checkTmuxInstalled, psCheck = checkPs, modeStatus = readDoctorSessionModeStatus,
   sandboxCheck = probeSandboxSupport, collect = collectStatus,
   sandboxGatewayCheck = () => gatewayRequest(ZYLOS_DIR, 'GET', '/admin/health', undefined, { timeoutMs: 1000 }) } = {}) {
-  let selected;
-  try { selected = await resolve(); }
-  catch (error) {
-    if (error.code !== 'CONFIG_UNREADABLE') throw error;
-    selected = { runtime: 'unknown', live: {} };
-  }
-  const config = readZylosConfigStrict();
+  const selected = await resolve();
   const runtime = selected.runtime;
   const known = isRegistered(runtime);
   const display = known ? runtimeDisplayName(runtime) : 'Unknown runtime';
@@ -272,10 +266,13 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
       ? { installed: true, version: probe.probeFailed ? 'unknown' : probe.version }
       : { installed: false };
     if (!cli.installed) authStatus = 'failure';
-    else if (config.state !== 'error') {
-      const { id } = resolveCredentialId({ defaults: config.config?.default_credentials, runtime });
-      authStatus = (await checkCredentialAuth(rt, runtime, id)).status;
-      if (authStatus === 'failure' && id !== BUILTIN_CREDENTIAL) authCredential = readCredentialDescription(ZYLOS_DIR, id);
+    else {
+      const config = readZylosConfigStrict();
+      if (config.state !== 'error') {
+        const { id } = resolveCredentialId({ defaults: config.config?.default_credentials, runtime });
+        authStatus = (await checkCredentialAuth(rt, runtime, id)).status;
+        if (authStatus === 'failure' && id !== BUILTIN_CREDENTIAL) authCredential = readCredentialDescription(ZYLOS_DIR, id);
+      }
     }
     autonomousApplicable = rt.launch.checkAutonomous !== UNSUPPORTED;
     if (!autonomousApplicable) autonomous = true;
@@ -291,11 +288,11 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   const services = pm2.installed
     ? checkPm2Services()
     : { running: false, total: 0, online: 0, activityMonitor: false, procs: [] };
-  const session = tmux.installed && selected.live.tmuxName ? checkTmuxSession(selected.live.tmuxName) : false;
+  const session = tmux.installed ? checkTmuxSession(selected.live.tmuxName) : false;
   const sessionMode = selected.sessionGroup == null ? 'single' : 'multi';
   const sessionModeStatus = await modeStatus();
   let origin = null, targetRuntime = null, originNeed = null;
-  if (!session && (selected.sessionGroup === 'origin' || selected.sessionGroup == null && config.config?.session_mode === 'single')) {
+  if (!session && (selected.sessionGroup === 'origin' || selected.sessionGroup == null && readSessionMode().mode === 'single')) {
     const status = await collect();
     originNeed = status.originNeed;
     targetRuntime = status.originHealthTarget?.runtime ?? null;
