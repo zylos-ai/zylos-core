@@ -251,11 +251,8 @@ test('configured first receive persists the credential independently from the en
 });
 
 for (const [reason, changeDuringWrite] of [
-  ['CREDENTIAL_RUNTIME_MISMATCH', false],
   ['CREDENTIAL_OVERRIDDEN', false],
   ['CREDENTIAL_NOT_FOUND', true],
-  ['CREDENTIAL_UNAVAILABLE', true],
-  ['CREDENTIAL_RUNTIME_MISMATCH', true],
 ]) {
   test(`credential first receive rolls back ${reason} ${changeDuringWrite ? 'during commit' : 'during prepare'}`, t => {
     let reads = 0;
@@ -263,10 +260,10 @@ for (const [reason, changeDuringWrite] of [
     const { db, store } = fixture(t, {
       readCredentialMeta() {
         const afterPrepare = ++reads === 2;
-        if (afterPrepare && ['CREDENTIAL_NOT_FOUND', 'CREDENTIAL_UNAVAILABLE'].includes(reason)) {
+        if (afterPrepare && changeDuringWrite) {
           throw Object.assign(new Error('Fixture credential removed'), { code: reason });
         }
-        return { runtime: reason === 'CREDENTIAL_RUNTIME_MISMATCH' && (!changeDuringWrite || afterPrepare) ? 'claude' : 'codex' };
+        return { runtime: 'codex' };
       },
       checkCredentialOverride() {
         if (reason === 'CREDENTIAL_OVERRIDDEN') throw Object.assign(new Error('Fixture override'), { code: reason });

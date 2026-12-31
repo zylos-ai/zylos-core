@@ -1,4 +1,4 @@
-import { groupDetailPath } from './group-data.js';
+import { groupDetailPath, groupHealth } from './group-data.js';
 import { instantMs, conversationStampMs, activityTimes } from './api-time.js';
 import { parseC4Content, evaluateFormState } from '../../chat-schema.js';
 import { messageState } from './chat-delivery-state.js';
@@ -1192,9 +1192,15 @@ export function createConversationState({
         const origin = sessionGroup === 'origin';
         const group = data;
         const trusted = (group?.sessionGroup ?? group?.id) === sessionGroup && group?.state && ['running', 'not_running'].includes(group.presence) && Number.isFinite(instantMs(data.readAt));
+        let instance;
+        if (trusted && !Object.hasOwn(group, 'health')) {
+          try { instance = await request('/api/instance', { signal: record.controller.signal }); }
+          catch { /* The optional legacy health reading is unavailable. */ }
+          if (!stillCurrent()) return;
+        }
         current.groupProcessing = trusted && origin && group?.processing === 'scheduled_task' ? 'scheduled_task' : null;
         applyGroupReading(current, trusted ? { readAt: instantMs(data.readAt), presence: group?.presence ?? null,
-          wait: group?.wait ?? null, health: group?.health ?? null,
+          wait: group?.wait ?? null, health: groupHealth(group, instance),
           working: group?.working ?? null } : null);
       } catch {
         if (!stillCurrent()) return;

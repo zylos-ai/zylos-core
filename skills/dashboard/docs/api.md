@@ -440,6 +440,8 @@ Example body: `{"secret":"<new key>","confirmed":true}`.
 
 **Access:** as adding. Body `{runtime,id,confirmed?}`: the engine and the credential its session groups use when they name none (`builtin` allowed). Only groups that follow the default restart; a group that names its own credential is not affected. Returns `{ok:true,restart}` after the confirmation step above.
 
+Selecting the current default leaves it in place and returns `restart: null`. Other successful changes return a restart object.
+
 Example body: `{"runtime":"claude","id":"builtin"}`.
 
 #### DELETE /api/instance/credentials/:id

@@ -41,7 +41,15 @@ for (const json of [false, true]) {
     const { id } = await capture(['add', 'codex', '--name', 'Fixture', '--kind', 'api-key', '--base-url', address], secrets[0]);
     await capture(['default', 'codex', id]);
     await capture(['add', 'codex', '--replace', id], secrets[1]);
+    const window = usedPercent => ({ usedPercent, resetsAt: null });
+    dependencies.readQuotas = async () => new Map([[id, { recordedAt: 123, live: true, fiveHour: window(10), pools: [
+      { label: 'First', fiveHour: window(10) }, { label: 'Second', sevenDay: window(20) }, { label: 'Empty' },
+    ] }]]);
     const list = await capture(['list', 'codex']);
+    if (!json) {
+      assert.match(list, /First: 5h 10% \| Second: 7d 20%/);
+      assert.doesNotMatch(list, /Empty/);
+    }
     if (json) {
       assert.equal(list.find(item => item.id === id).last4, null);
     }

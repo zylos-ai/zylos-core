@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 
+import { listPresence } from '../public/js/wb/conversation-presence.js';
 import { agentColor } from '../public/js/agent-color.js';
 import { FleetPoller, stateToFleetRecord } from '../src/lib/fleet-poller.js';
 import { objectResponse } from './fixtures/fleet-object-api.js';
@@ -75,6 +76,10 @@ test('Fleet uses engine health only when the remote session has no health field'
   assert.equal(summary.counts.error, 1);
   assert.equal(summary.counts.idle, 1);
   assert.deepEqual(summary.problems.map(row => [row.sessionGroup, row.reason]), [['legacy', 'auth_failed']]);
+  assert.deepEqual(rows.map(row => listPresence(row, { instance })), ['stuck', 'idle']);
+  const { detailEvidence } = await import('../public/js/wb/detail-overview.js');
+  const wait = { kind: 'auth_wait', runtime: 'claude', reason: 'auth_wait' };
+  assert.deepEqual(rows.map(row => detailEvidence({ ...row, wait }, { instance }).headline), ['claude · auth_failed', 'auth_wait']);
 });
 
 // --- Fleet identity color and rate limits ---

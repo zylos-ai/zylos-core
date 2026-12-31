@@ -20,7 +20,7 @@ function launch(credential) {
 }
 
 function overrideWarnings(credential) {
-  const warning = claudeSettingsOverrideNotice(launch(credential).env);
+  const warning = claudeSettingsOverrideNotice(launch(credential).env, credentialEnvKeys);
   return warning ? [warning] : [];
 }
 
@@ -35,7 +35,6 @@ export const credentials = Object.freeze({
   envKeys: credentialEnvKeys,
   launch,
   store: UNSUPPORTED,
-  background: UNSUPPORTED,
   overrideWarnings,
   async verify(credential, ctx = {}) {
     const result = await checkAuth({ ...ctx, credentialEnv: launch(credential).env, credentialEnvKeys });

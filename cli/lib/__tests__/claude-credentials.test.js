@@ -102,6 +102,16 @@ test('credential verification clears cloud provider selectors from the Claude su
 
 const officialUrl = 'https://api.anthropic.com', relayUrl = 'https://relay.example.test';
 
+test('saved credentials reject cloud providers selected in Claude settings', async () => {
+  const runtime = await runtimeAuthFixture('claude');
+  const keys = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'];
+  fs.writeFileSync(settingsFile, JSON.stringify({ env: Object.fromEntries(keys.map(key => [key, '1'])) }));
+  const warnings = runtime.credentials.overrideWarnings({ kind: 'api-key', secret: 'fixture' });
+  assert.equal(warnings.length, 1);
+  for (const key of keys) assert.ok(warnings[0].includes(key), key);
+  assert.deepEqual(runtime.auth.overrideWarnings({}), []);
+});
+
 test('pairing rule: relay or API credential on; setup token or no credential on the official API off', () => {
   for (const [baseUrl, credential, on] of [
     [officialUrl, 'apiKey', true], [officialUrl, 'authToken', true], [undefined, 'apiKey', true],

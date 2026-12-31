@@ -1,3 +1,4 @@
+import { createSessionReader } from '../../../../cli/lib/session-state-reader-async.js';
 import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -146,11 +147,20 @@ test('fallback queues auth failure and unknown health using only the target runt
   for (const coreSide of [false, true]) {
     const request = { sessionGroup: 'chat:A', componentName: 'chat', coreSide };
     const reads = [];
-    const deps = { diagnostic: () => {}, getModeTransition: () => null, resolveHealthTarget: async () => healthTarget('codex'), readRuntimeHealth: runtime => { reads.push(runtime); return { health: 'auth_failed', publicHealth: 'auth_failed', reason: 'auth_failed' }; } };
+    const credential = 'fixture00001';
+    const { resolveHealthTarget } = createSessionReader({
+      open: async () => ({ close() {} }),
+      observe: async () => ({ present: false }),
+      resolveConfig: () => ({ runtime: 'codex', credential }),
+    });
+    const deps = { diagnostic: () => {}, getModeTransition: () => null, resolveHealthTarget, readRuntimeHealth: (runtime, id) => {
+      reads.push([runtime, id]);
+      return { health: 'auth_failed', publicHealth: 'auth_failed', reason: 'auth_failed' };
+    } };
     const authRoute = await fallbackFileRoute(request, deps);
     assert.equal(authRoute.decision, 'pending');
     assert.equal(authRoute.health, 'auth_failed');
-    assert.deepEqual(reads, ['codex']);
+    assert.deepEqual(reads, [['codex', credential]]);
     const unknown = await fallbackFileRoute(request, { ...deps, readRuntimeHealth: () => ({ publicHealth: 'future_state' }) });
     assert.equal(unknown.decision, 'pending');
     assert.equal(unknown.observation, 'health_record_unknown');

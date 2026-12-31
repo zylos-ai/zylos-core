@@ -108,7 +108,14 @@ test('adding: the types follow the engine and neither keys nor sign-in codes are
     const { request, writes } = requests((method, path, body) => body.name === 'Taken'
       ? { ok: false, data: { ok: false, error: { code: 'CREDENTIAL_NAME_TAKEN', message: 'x' } } }
       : { ok: true, data: { ok: true, credential: { id: 'newnewnewnew' } } });
-    const { root, document, dialog } = await mount({ request });
+    const fiveHour = { usedPercent: 10 };
+    const quota = { fiveHour, pools: [{ label: 'First', fiveHour }, { label: 'Second', sevenDay: { usedPercent: 20 } }, { label: 'Empty' }] };
+    const row = credential({ quota });
+    const { root, document, dialog } = await mount({ request: async (...args) =>
+      args[0] === 'GET' && args[1] === BASE ? { ok: true, data: list([builtin, row]) } : request(...args) });
+    const quotaText = texts(root).find(text => text.startsWith('First:'));
+    assert.equal(quotaText, 'First: ' + t('wb.cred.quota.fiveHour', { value: '10%' }) +
+      '\nSecond: ' + t('wb.cred.quota.sevenDay', { value: '20%' }));
     byId(root, 'settings-credential-add').dispatch('click');
     const box = dialog();
     const inputs = allNodes(box).filter(node => node.tagName === 'INPUT');

@@ -37,15 +37,7 @@ export async function readOriginHealth({ origin, sessionMode, launchConfig, zylo
       finally { await close(); }
     }
     const { runtime, credential } = healthTarget(config.runtime, credentialOf(config));
-    let selected;
-    if (credential !== BUILTIN_CREDENTIAL) {
-      let meta;
-      try { meta = readCredentialMeta(zylosDir, credential); }
-      catch { /* The ID identifies a missing or unreadable credential. */ }
-      const name = meta?.name;
-      selected = { id: credential, name: typeof name === 'string' && name.trim() ? name.replace(/[\r\n]/g, ' ') : credential };
-      if (meta) selected.kind = meta.kind;
-    }
+    const selected = credential === BUILTIN_CREDENTIAL ? undefined : readCredentialDescription(zylosDir, credential);
     return { runtime, credential: selected, record: readRuntimeHealth(runtime, credential, { root: zylosDir }) };
   } catch { return { runtime: null, record: null }; }
 }
@@ -63,6 +55,14 @@ export function describeOrigin({ view, sessionMode, origin, originNeed, runtimeH
   if (health?.health === 'rate_limited') return { state: 'rate_wait', failure: false };
   if (nowSec - originNeed.oldestAt < 300) return { state: 'waking', failure: false };
   return { state: 'wake_overdue', failure: true };
+}
+
+export function readCredentialDescription(root, id) {
+  let meta;
+  try { meta = readCredentialMeta(root, id); }
+  catch { /* The ID identifies a missing or unreadable credential. */ }
+  const name = typeof meta?.name === 'string' && meta.name.trim() ? meta.name.replace(/[\r\n]/g, ' ') : id;
+  return { id, name, ...(meta && { kind: meta.kind }) };
 }
 
 export function originCredentialRemedy(runtime, credential) {

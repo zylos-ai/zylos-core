@@ -33,7 +33,8 @@ const { zylosRoot, LEGACY_TMUX_NAMES } = await loadCoreModule('session-group-pat
 const { loadRuntimeContexts, readDefaultModels, readModelWindows } = await loadCoreModule('model-rotation-thresholds.js');
 const { resolveSessionHotTtl } = await loadCoreModule('session-hot-ttl.js');
 const { BUILTIN_CREDENTIAL, healthTarget, sceneTarget } = await loadCoreModule('runtime-credential.js');
-const { credentialStoreRoot, loadCredential, readCredentialMeta } = await loadCoreModule('credentials/store.js');
+const { credentialStoreRoot, readCredentialMeta } = await loadCoreModule('credentials/store.js');
+const { checkCredentialAuth } = await loadCoreModule('credentials/check-auth.js');
 const { createSessionReader } = await loadCoreModule('session-state-reader-async.js');
 const unavailable = name => Object.assign(new Error(`${name} is unavailable on this code baseline`),{code:'DEPENDENCY_UNAVAILABLE',dependency:name});
 
@@ -251,22 +252,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     },
     resolveHealthTarget,
     listHealthTargets,
-    checkAuth: async ({ runtime, credential }) => {
-      const implementation = runtimes.get(runtime);
-      if (credential === BUILTIN_CREDENTIAL) return implementation.auth.checkAuth();
-      const adapter = implementation.credentials;
-      let loaded;
-      try { loaded = loadCredential(runtime, credential, { root, adapter }); }
-      catch (error) {
-        const replacing = ['replace in progress', 'changed', 'lock unavailable'].includes(error.reason);
-        return { status: replacing ? 'uncertain' : 'failure', reason: 'credential_unavailable' };
-      }
-      try {
-        const result = await adapter.verify(loaded);
-        return { status: result.ok ? 'success' : result.uncertain ? 'uncertain' : 'failure',
-          reason: result.ok ? 'credential_verified' : 'credential_verification_failed' };
-      } catch { return { status: 'uncertain', reason: 'credential_verification_failed' }; }
-    },
+    checkAuth: ({ runtime, credential }) => checkCredentialAuth(runtimes.get(runtime), runtime, credential, { root }),
     matchScreen:(runtime,screen)=>{
       const source=healthOf(runtime)?.screen;
       return source && source!==UNSUPPORTED ? source.match(screen) : {};

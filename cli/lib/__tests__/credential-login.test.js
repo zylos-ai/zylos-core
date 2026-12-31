@@ -19,6 +19,7 @@ function fixture(t, options = {}) {
   const store = credentialStoreRoot(root);
   let mode = options.mode ?? 'wait';
   let handle, dir;
+  let accepted = true;
   const logs = [];
   const login = {
     verificationOrigins: [origin], ttlMs: 300_000,
@@ -40,14 +41,15 @@ function fixture(t, options = {}) {
   };
   const ops = createLoginOperations({
     root, log: entry => logs.push(entry), observe: async () => ({ groups: [], groupsComplete: true }),
-    runtimeFor: async () => ({ credentials: { login, kinds: { login: {} }, envKeys: [], verify: async () => ({ ok: true }) } }),
+    runtimeFor: async () => ({ credentials: { login, kinds: { login: {} }, envKeys: [], accountIdentity: async () => ({ ok: true, account: 'account-fixture' }),
+      verify: async () => accepted ? { ok: true } : { ok: false, reason: 'unauthorized' } } }),
     ...options.operations,
   });
   t.after(async () => {
     await handle?.cancel();
     removeOwnedTree(process.env.ZYLOS_DIR, root);
   });
-  return { root, store, logs, ops, handle: () => handle, dir: () => dir, mode: value => { mode = value; } };
+  return { root, store, logs, ops, handle: () => handle, dir: () => dir, mode: value => { mode = value; }, rejectVerification: () => { accepted = false; } };
 }
 
 async function terminal(ops, loginId, state) {
@@ -89,6 +91,7 @@ test('a completed login saves a credential and renewal keeps its ID and changes 
   const created = await f.ops.startLogin({ runtime, name: 'Test' });
   const initial = await terminal(f.ops, created.data.loginId, 'succeeded');
   const old = readCredentialMeta(f.root, initial.credentialId);
+  assert.equal(old.account, 'account-fixture');
   selected = old.id;
   const originalEngine = f.handle();
   const refused = await f.ops.startLogin({ runtime, replaceId: old.id });
@@ -101,6 +104,11 @@ test('a completed login saves a credential and renewal keeps its ID and changes 
   assert.equal(renewed.credentialId, old.id);
   assert.notEqual(readCredentialMeta(f.root, old.id).rev, old.rev);
   assert.equal(fs.existsSync(path.join(f.store, old.id, 'old-only')), false);
+  const current = readCredentialMeta(f.root, old.id);
+  f.rejectVerification();
+  const invalid = await f.ops.startLogin({ runtime, replaceId: old.id, confirmed: true });
+  await terminal(f.ops, invalid.data.loginId, 'failed');
+  assert.deepEqual(readCredentialMeta(f.root, old.id), current);
   assert.deepEqual(notifications, [[runtime, { credential: old.id }]]);
 });
 

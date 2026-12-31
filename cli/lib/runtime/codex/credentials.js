@@ -24,6 +24,7 @@ function effectiveAddress(credential) {
 export function ensureCredentialLinks(dir, env = process.env) {
   const shared = path.join(env.HOME || os.homedir(), '.codex');
   try {
+    fs.mkdirSync(path.join(shared, 'sessions'), { recursive: true, mode: 0o700 });
     for (const [name, type] of [['config.toml', 'file'], ['sessions', 'dir']]) {
       const link = path.join(dir, name);
       const target = path.join(shared, name);
@@ -129,7 +130,6 @@ export const credentials = Object.freeze({
   kinds: Object.freeze({ 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' }, login: { kind: 'login', baseUrl: 'none', input: 'login' } }),
   envKeys: Object.freeze(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']),
   launch,
-  background: UNSUPPORTED,
   overrideWarnings: () => [],
   store(dir, { secret }, ctx = {}) {
     writePrivateFile(path.join(dir, 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: secret }) + '\n');

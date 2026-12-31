@@ -1654,7 +1654,8 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .wb-cred-table td:first-child .wb-default-badge { min-height: 20px; margin-left: 6px; vertical-align: middle; }
 .wb-cred-facts { margin-top: 2px; color: var(--text-muted); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 .wb-cred-key { font-family: "JetBrains Mono", ui-monospace, monospace; }
-.wb-ktable.wb-cred-table td.wb-cred-quota, .wb-ktable.wb-cred-table td.wb-cred-acts { white-space: nowrap; }
+.wb-ktable.wb-cred-table td.wb-cred-quota { white-space: pre-line; overflow-wrap: anywhere; }
+.wb-ktable.wb-cred-table td.wb-cred-acts { white-space: nowrap; }
 .wb-ktable.wb-cred-table td.wb-cred-state { min-width: 9em; white-space: normal; }
 .wb-ktable.wb-cred-table td.wb-cred-users { min-width: 9em; white-space: normal; }
 .wb-modal.wb-cred-dialog { width: min(480px, 100%); max-height: min(86dvh, 720px); overflow-y: auto; }

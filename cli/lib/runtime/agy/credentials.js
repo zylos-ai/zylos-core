@@ -17,7 +17,6 @@ export const credentials = Object.freeze({
   envKeys: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL']),
   launch,
   store: UNSUPPORTED,
-  background: UNSUPPORTED,
   overrideWarnings: () => [],
   async verify(credential, ctx = {}) {
     if (credential.kind === 'login') {
@@ -38,7 +37,8 @@ export const credentials = Object.freeze({
     try {
       const status = await requestAgyModels({ env, key: credential.secret, url, execute: ctx.execFile });
       if (status === 200) return { ok: true };
-      if (status === 401 || status === 403) return { ok: false, reason: status === 401 ? 'unauthorized' : 'forbidden' };
+      if (status === 400 || status === 401) return { ok: false, reason: 'unauthorized' };
+      if (status === 403) return { ok: false, reason: 'forbidden' };
       if (status === 429) return { ok: false, reason: 'rate_limited', uncertain: true };
       return { ok: false, reason: status >= 500 ? 'server_error' : 'bad_response', uncertain: true };
     } catch {
