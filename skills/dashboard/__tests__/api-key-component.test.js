@@ -120,6 +120,7 @@ test('api-key CLI records each component mutation and sends an owner notice', t 
   const config = path.join(root, '.zylos');
   const noticeFile = path.join(root, 'notices');
   fs.mkdirSync(config);
+  fs.writeFileSync(path.join(config, 'config.json'), JSON.stringify({ ops_alerts_to_target: true }));
   fs.writeFileSync(path.join(config, 'components.json'), JSON.stringify({ openmax: {}, pages: {} }));
 
   const file = path.join(root, 'dashboard.db');

@@ -31,6 +31,7 @@ export function sendComponentOwnerNotice(message, options) {
   return notifyConfiguredOwner(message, {
     readConfig: readZylosConfigOrThrow,
     reportUnknown: true,
+    audience: 'user',
     sendAlert: (target, text) => sendOwnerAlert(target, text, options),
     log: () => console.error('Sandbox owner notice delivery attempt failed'),
   });

@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { readZylosConfigOrThrow, ZYLOS_DIR } from '../config.js';
+import { ZYLOS_DIR } from '../config.js';
 import { configureUpstreamProxies, readProxySettings } from './upstream-proxy.js';
 import { startSandboxGateway } from './host-gateway.js';
 import { dashboardBackend } from './gateway-backends.js';
@@ -13,7 +13,6 @@ import { sandboxGatewayNeeded } from './gateway-lifecycle.js';
 import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { notifyComponentUpgradeSuccess } from '../upgrade-success.js';
 import { recoverComponentUpgrades } from './upgrade-transaction.js';
-import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { systemSendEnvironment } from '../../../skills/comm-bridge/scripts/c4-system-send-env.js';
 
 const execute = promisify(execFile);
@@ -21,7 +20,6 @@ const execute = promisify(execFile);
 try {
   const notify = preview => notifyComponentUpgradeApproval(preview, {
     execute: (file, args) => execute(file, args, { env: systemSendEnvironment(), timeout: 30000 }),
-    notifyOwner: message => notifyOwner(message, { readConfig: readZylosConfigOrThrow, log: console.error }),
   });
   const upgrades = createComponentUpgrades(ZYLOS_DIR, {
     notify, notifyFailure: notifyComponentUpgradeFailure, notifySuccess: notifyComponentUpgradeSuccess,

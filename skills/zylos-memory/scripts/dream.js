@@ -73,7 +73,7 @@ function claimFailureAlert(file, ongoing) {
 export async function runDream({ root, config, date: runDate, timezone, signal: requestedSignal,
   newModel = createDreamModel, database = () => import('../../comm-bridge/scripts/c4-db.js'),
   send = message => notifyOwner(message, { readConfig: () => config,
-    log: error => console.error(`Dream notification failed: ${error.code ?? 'delivery failure'}`) }),
+    log: error => console.error(typeof error === 'string' ? error : `Dream notification failed: ${error.code ?? 'delivery failure'}`) }),
   enqueue = enqueueMachineControl,
   lock = dreamLock(root),
 }) {

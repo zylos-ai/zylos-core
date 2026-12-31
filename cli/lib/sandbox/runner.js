@@ -12,7 +12,7 @@ import { ZYLOS_DIR, readZylosConfigOrThrow } from '../config.js';
 import { readEnvFile } from '../env.js';
 import { parseSkillMd } from '../skill.js';
 import { resolvePublicWebSelection } from '../caddy.js';
-import { notifyOwner } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
+import { notifyOwner, OPS_NOTICE_OFF } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 import { hashComponentProfile, readComponentProfile, validateSandboxName } from './profile.js';
 import { assertTransactionAdmission, UPGRADE_BLOCKED_EXIT, UPGRADE_IN_PROGRESS, withComponentAdmission } from './admission.js';
 import { stagingProfileHash } from './staging.js';
@@ -384,7 +384,7 @@ export async function runComponentSandbox({ root, name, id, staging, stagingDoma
       let delivered;
       try { delivered = await alert(message); }
       catch (alertError) { console.error('Could not deliver sandbox alert:', alertError?.message ?? alertError); }
-      if (dedupe && delivered === true) {
+      if (dedupe && (delivered === true || delivered === OPS_NOTICE_OFF)) {
         try { await startAlerts.record(name, message, reason); }
         catch (dbError) { console.error('Could not record sandbox start alert cooldown:', dbError?.message ?? dbError); }
       }
