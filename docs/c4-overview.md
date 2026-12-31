@@ -118,5 +118,5 @@ exports, among others:
 For `upgrade-request.js`, the host returns the receipt once it spawns a
 detached worker, which can continue when the requesting service stops. In the
 sandbox, the gateway queues the job. If sandbox recovery already triggered an
-owner alert for a failed upgrade, Core reuses that alert instead of sending
+operational alert for a failed upgrade, Core reuses that alert instead of sending
 another failure notice.

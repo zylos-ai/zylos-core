@@ -10,7 +10,7 @@ function fixture(cause='timeout') {
   const scene = { sessionGroup: 'origin', runId: 'old', runtime: 'claude', present: true, ready: true,
     processRunning: true, tmuxTarget: { serverGeneration: '123:5', sessionId: '$1', paneId: '%1' } };
   const alerts = [];
-  const guard = new SupervisorServerHealth({ now: () => now, sendAlert: (...args) => alerts.push(args) });
+  const guard = new SupervisorServerHealth({ now: () => now, readOpsToTarget: () => true, sendAlert: (...args) => alerts.push(args) });
   const base = { observe: async () => { if (failed) throw unavailable(cause); return [scene]; },
     observeGroup: async () => { if (failed) throw unavailable(cause); return scene; },
     readRun: async () => { if (failed) throw unavailable(cause); return scene; },
@@ -37,7 +37,7 @@ test('prolonged timeout and command errors never signal or end the real isolated
     readMode:()=>({mode:'multi'}),readActivity:()=>({state:'idle',idleSince:0}),readUsage:()=>null});
   const observe=base.observe.bind(base);
   base.observe=async context=>{if(cause)throw unavailable(cause);return observe(context);};
-  const guard=new SupervisorServerHealth({now:()=>now,sendAlert:(target,message)=>alerts.push({target,message})});
+  const guard=new SupervisorServerHealth({now:()=>now,readOpsToTarget: () => true, sendAlert:(target,message)=>alerts.push({target,message})});
   const provider=new SupervisorServerObservation(base,{guard,socketKey:f.socketPath});
   const before=f.tmux('display-message','-p','-t','=zylos-group-origin','#{pid}:#{session_id}:#{pane_pid}');
   assert.equal((await provider.observe())[0].present,true);
