@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import { loadCoreModule } from './core-modules.js';
 
+const { BUILTIN_CREDENTIAL, credentialOf, healthKey, healthTarget, sameTarget, sceneTarget } = await loadCoreModule('runtime-credential.js');
 const { launcherProcess } = await loadCoreModule('launcher-process.js');
 
 const restricted = new Set(['rate_limited', 'unavailable', 'recovering', 'down']);
@@ -11,7 +12,8 @@ const absent = (value, fields) => fields.every(field => !Object.hasOwn(value, fi
 
 function sameLaunchConfig(first, current) {
   return first.runtime === current.runtime && first.mode === current.mode &&
-    first.model === current.model && first.effort === current.effort;
+    first.model === current.model && first.effort === current.effort &&
+    credentialOf(first) === credentialOf(current);
 }
 
 /** Validate the caller-specific branch, even with an injected transport. */
@@ -41,9 +43,9 @@ export function createActivationManager(context) {
   const uncertain = new Map();
   const uuid = deps.randomUUID ?? randomUUID;
   const requestId = () => `sa-${now()}-${randomBytes(6).toString('hex')}`;
-  function hasRuntime(runtime) {
-    return [...state.live.values()].some(live => live?.present && live.runtime === runtime) ||
-      [...state.activations.values()].some(activation => activation.launchStarted && activation.launchConfig.runtime === runtime);
+  function hasTarget(target) {
+    return [...state.live.values()].some(live => live?.present && sameTarget(sceneTarget(live), target)) ||
+      [...state.activations.values()].some(activation => activation.launchStarted && sameTarget(healthTarget(activation.launchConfig.runtime, credentialOf(activation.launchConfig)), target));
   }
   function wait(group, code) {
     context.capacityWaits?.clear(group);
@@ -54,13 +56,14 @@ export function createActivationManager(context) {
     state.resident.waitCode = code;
   }
 
-  async function submitStartAttempt(runtime, group) {
-    if (requests.has(runtime) || uncertain.get(runtime) === state.round) return null;
+  async function submitStartAttempt(target, group) {
+    const key = healthKey(target);
+    if (requests.has(key) || uncertain.get(key) === state.round) return null;
     // Hold admission until the caller publishes its in-flight launch or returns.
-    const token = {}; requests.set(runtime, token);
+    const token = {}; requests.set(key, token);
     try {
       const runId = uuid();
-      const request = { version: 1, type: 'start_attempt', requestId: requestId(), runtime, sessionGroup: group, runId };
+      const request = { version: 1, type: 'start_attempt', requestId: requestId(), runtime: target.runtime, ...(target.credential === BUILTIN_CREDENTIAL ? {} : { credential: target.credential }), sessionGroup: group, runId };
       let result;
       try { result = await deps.submit(request); }
       catch { result = { kind: 'no_reply', sent: true }; }
@@ -71,14 +74,14 @@ export function createActivationManager(context) {
       }
       if (result.kind !== 'accepted') {
         if (['no_reply', 'invalid_reply', 'timeout'].includes(result.kind) || (result.kind === 'deadline_exceeded' && result.sent)) {
-          uncertain.set(runtime, state.round);
+          uncertain.set(key, state.round);
         }
         const code = result.kind === 'invalid_reply' ? 'start_attempt_protocol_error' : result.reply?.code ?? result.kind;
-        return { runtime, token, runId, accepted: false, code };
+        return { key, token, runId, accepted: false, code };
       }
-      return { runtime, token, runId, accepted: true };
+      return { key, token, runId, accepted: true };
     } catch (error) {
-      if (requests.get(runtime) === token) requests.delete(runtime);
+      if (requests.get(key) === token) requests.delete(key);
       throw error;
     }
   }
@@ -86,7 +89,7 @@ export function createActivationManager(context) {
   async function begin(group, candidate) {
     const resident = group === 'origin';
     if (state.activations.has(group)) return;
-    let requestRuntime;
+    let requestKey;
     let token, slot, runId, originClaim;
     try {
       if (resident) {
@@ -99,25 +102,26 @@ export function createActivationManager(context) {
       }
       const launch = readLaunch(group);
       const { launchConfig } = launch;
+      const target = healthTarget(launchConfig.runtime, credentialOf(launchConfig));
       if (group === 'origin') {
         const waitHealth = waitOrigin;
-        const health = deps.readRuntimeHealth(launchConfig.runtime);
+        const health = deps.readRuntimeHealth(target.runtime, target.credential);
         const known = !health.missing && !health.unreadable;
         if (known && health.health === 'auth_failed') { waitHealth('auth_blocked'); return; }
         if (known && health.health === 'rate_limited') {
-          if (hasRuntime(launchConfig.runtime)) {
+          if (hasTarget(target)) {
             waitHealth('scene_present'); return;
           } else {
-            const attempt = await submitStartAttempt(launchConfig.runtime, group);
+            const attempt = await submitStartAttempt(target, group);
             if (!attempt) return;
-            ({ runtime: requestRuntime, token, runId } = attempt);
+            ({ key: requestKey, token, runId } = attempt);
             if (!attempt.accepted) { waitHealth(attempt.code); return; }
           }
         }
         state.resident.waitCode = null;
       }
       if (!resident) {
-        const health = deps.readRuntimeHealth(launchConfig.runtime);
+        const health = deps.readRuntimeHealth(target.runtime, target.credential);
         if (!health.missing && !health.unreadable && health.health === 'auth_failed') { wait(group, 'auth_blocked'); return; }
         const before = await deps.readLiveIdentity(group);
         state.live.set(group, before);
@@ -136,12 +140,12 @@ export function createActivationManager(context) {
         // A configured start can commit after the first read but before slot acquisition.
         // After taking the slot, that path can no longer replace these overrides.
         if (!unchanged(group, launch)) return;
-        if (!health.missing && !health.unreadable && restricted.has(health.health) && !hasRuntime(launchConfig.runtime)) {
-          requestRuntime = launchConfig.runtime;
-          if (requests.has(requestRuntime) || uncertain.get(requestRuntime) === state.round) return;
+        if (!health.missing && !health.unreadable && restricted.has(health.health) && !hasTarget(target)) {
+          requestKey = healthKey(target);
+          if (requests.has(requestKey) || uncertain.get(requestKey) === state.round) return;
           // Claim the runtime's single-flight position before submit can yield.
-          token = {}; requests.set(requestRuntime, token);
-          const request = { version: 1, type: 'start_attempt', requestId: requestId(), runtime: requestRuntime, sessionGroup: group, runId };
+          token = {}; requests.set(requestKey, token);
+          const request = { version: 1, type: 'start_attempt', requestId: requestId(), runtime: target.runtime, ...(target.credential === BUILTIN_CREDENTIAL ? {} : { credential: target.credential }), sessionGroup: group, runId };
           let result;
           try { result = await deps.submit(request); }
           catch { result = { kind: 'no_reply', sent: true }; }
@@ -152,7 +156,7 @@ export function createActivationManager(context) {
           }
           if (result?.kind !== 'accepted') {
             if (['no_reply', 'invalid_reply', 'timeout'].includes(result?.kind) || (result?.kind === 'deadline_exceeded' && result.sent)) {
-              uncertain.set(requestRuntime, state.round);
+              uncertain.set(requestKey, state.round);
             }
             wait(group, result?.kind === 'invalid_reply' ? 'start_attempt_protocol_error' : result?.reply?.code ?? result?.kind ?? 'start_attempt_protocol_error');
             return;
@@ -195,7 +199,7 @@ export function createActivationManager(context) {
         activation.monotonicStartedAt = performance.now();
         activation.launchStarted = true;
         // Publish the in-flight launch before releasing runtime admission.
-        if (token && requests.get(requestRuntime) === token) requests.delete(requestRuntime);
+        if (token && requests.get(requestKey) === token) requests.delete(requestKey);
         activation.launchTiming = (await deps.session.launch({ runtime: launchConfig.runtime, sessionGroup: group, runId, launchConfig, sessionMode: state.mode }))?.launchTiming;
       } catch (error) { activation.launchError = error; }
       activation.launchSettled = true;
@@ -214,7 +218,7 @@ export function createActivationManager(context) {
       const activation = state.activations.get(group);
       if (activation && !activation.launchStarted) { activation.launchError = error; activation.launchSettled = true; }
     } finally {
-      if (token && requests.get(requestRuntime) === token) requests.delete(requestRuntime);
+      if (token && requests.get(requestKey) === token) requests.delete(requestKey);
       if (!state.activations.get(group)?.launchStarted) context.releaseLaunch(group);
       if (originClaim?.taken) deps.db.releaseOriginRun(runId);
       if (slot?.taken && !state.activations.has(group)) {
@@ -225,14 +229,15 @@ export function createActivationManager(context) {
 
   async function beginContinuation(group) {
     if (state.activations.has(group) || group === 'origin') return;
-    let requestRuntime, token, activation, slot, runId;
+    let requestKey, token, activation, slot, runId;
     let opportunity = false;
     try {
       if (deps.db.getDrainFence(group) !== null || deps.db.getDrainFence('*') !== null) { context.deferOpportunity(group); return; }
       if (!context.continuationRestarts.canStart(group)) { context.deferOpportunity(group); return; }
       const launch = readLaunch(group);
       const { launchConfig } = launch;
-      const health = deps.readRuntimeHealth(launchConfig.runtime);
+      const target = healthTarget(launchConfig.runtime, credentialOf(launchConfig));
+      const health = deps.readRuntimeHealth(target.runtime, target.credential);
       if (!health.missing && !health.unreadable && health.health === 'auth_failed') { wait(group, 'auth_blocked'); context.deferOpportunity(group); return; }
       const live = await deps.readLiveIdentity(group);
       state.live.set(group, live);
@@ -259,11 +264,11 @@ export function createActivationManager(context) {
       state.activations.set(group, activation);
       slot = null; // The activation now owns release/convergence.
       context.releaseOpportunity(group); opportunity = false;
-      if (!health.missing && !health.unreadable && restricted.has(health.health) && !hasRuntime(launchConfig.runtime)) {
-        requestRuntime = launchConfig.runtime;
-        if (requests.has(requestRuntime) || uncertain.get(requestRuntime) === state.round) return;
-        token = {}; requests.set(requestRuntime, token);
-        const request = { version: 1, type: 'start_attempt', requestId: requestId(), runtime: requestRuntime, sessionGroup: group, runId };
+      if (!health.missing && !health.unreadable && restricted.has(health.health) && !hasTarget(target)) {
+        requestKey = healthKey(target);
+        if (requests.has(requestKey) || uncertain.get(requestKey) === state.round) return;
+        token = {}; requests.set(requestKey, token);
+        const request = { version: 1, type: 'start_attempt', requestId: requestId(), runtime: target.runtime, ...(target.credential === BUILTIN_CREDENTIAL ? {} : { credential: target.credential }), sessionGroup: group, runId };
         let result;
         try { result = await deps.submit(request); }
         catch { result = { kind: 'no_reply', sent: true }; }
@@ -271,7 +276,7 @@ export function createActivationManager(context) {
         if (['accepted','rejected'].includes(result?.kind) &&
             (!validStartAttemptReply(result.reply, request) || (result.kind === 'accepted') !== result.reply.ok)) result = { kind: 'invalid_reply', sent: true };
         if (result?.kind !== 'accepted') {
-          if (['no_reply', 'invalid_reply', 'timeout'].includes(result?.kind) || (result?.kind === 'deadline_exceeded' && result.sent)) uncertain.set(requestRuntime, state.round);
+          if (['no_reply', 'invalid_reply', 'timeout'].includes(result?.kind) || (result?.kind === 'deadline_exceeded' && result.sent)) uncertain.set(requestKey, state.round);
           wait(group, result?.kind === 'invalid_reply' ? 'start_attempt_protocol_error' : result?.reply?.code ?? result?.kind ?? 'start_attempt_protocol_error');
           return;
         }
@@ -287,7 +292,7 @@ export function createActivationManager(context) {
         activation.startedAt = now();
         activation.monotonicStartedAt = performance.now();
         activation.launchStarted = true;
-        if (token && requests.get(requestRuntime) === token) requests.delete(requestRuntime);
+        if (token && requests.get(requestKey) === token) requests.delete(requestKey);
         activation.launchTiming = (await deps.session.launch({ runtime: launchConfig.runtime, sessionGroup: group, runId, launchConfig, sessionMode: state.mode }))?.launchTiming;
       } catch (error) { activation.launchError = error; }
       activation.launchSettled = true;
@@ -297,7 +302,7 @@ export function createActivationManager(context) {
     } catch (error) {
       diagnostic('activate_failed', { session_group: group, reason: error.code ?? error.message });
     } finally {
-      if (token && requests.get(requestRuntime) === token) requests.delete(requestRuntime);
+      if (token && requests.get(requestKey) === token) requests.delete(requestKey);
       if (opportunity) context.releaseOpportunity(group);
       if (!activation?.launchStarted) context.releaseLaunch(group);
       if (slot?.taken && !activation) {
@@ -416,12 +421,12 @@ export function createActivationManager(context) {
     const reason = activation.launchError ? { kind: 'launch_error', code: activation.launchError.code ?? 'unknown' }
       : { kind: 'timeout', seconds: Math.floor((now() - activation.startedAt) / 1000) };
     if (activation.message && deps.db.requeueConversation(activation.message.id)) {
-      context.deliveryBackoff.failed(group, activation.launchConfig.runtime, 'could_not_restart', reason);
+      context.deliveryBackoff.failed(group, 'could_not_restart', reason);
     }
     state.activations.delete(group);
     state.live.delete(group); // Observation must be refreshed, never fabricate READY.
     if (activation.resident) state.resident.absentSince = now();
-    if (activation.continuation) context.continuationRestarts.failed(group, activation.runId, reason);
+    if (activation.continuation || activation.resident) context.continuationRestarts.failed(group, activation.runId, reason);
     diagnostic(activation.launchError ? 'activate_failed' : 'activate_timeout', {
       session_group: group, runId: activation.runId, conversation_id: activation.message?.id ?? null,
       reason: activation.launchError?.code ?? 'ready_timeout',

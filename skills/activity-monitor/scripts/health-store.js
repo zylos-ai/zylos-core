@@ -112,11 +112,13 @@ function fromFile(record,runtime,sessionGroup) {
   return state;
 }
 
+const { healthFileName, healthTarget } = await loadCoreModule('runtime-credential.js');
+
 // AM is the only writer. Health, replay marker and pending reply commit together.
 export class HealthStore {
-  constructor({ runtime = DEFAULT_RUNTIME, zylosDir = runtimeRoot(), now = Date.now, freezeNotice = () => null, log = () => {} } = {}) {
-    this.runtime = runtime; this.now = now; this.freezeNotice = freezeNotice; this.log=log; this.loaded=false;
-    this.file = path.join(zylosDir, 'activity-monitor', 'runtime-health', `${runtime}.json`);
+  constructor({ target = healthTarget(DEFAULT_RUNTIME), zylosDir = runtimeRoot(), now = Date.now, freezeNotice = () => null, log = () => {} } = {}) {
+    this.runtime = target.runtime; this.now = now; this.freezeNotice = freezeNotice; this.log=log; this.loaded=false;
+    this.file = path.join(zylosDir, 'activity-monitor', 'runtime-health', healthFileName(healthTarget(target.runtime, target.credential)));
     this.initial = {...initialHealthEvidence(),rateLimitActive:false,groups:{},scheduling:{...ENGINE_DEFAULTS}};
   }
   signature() {

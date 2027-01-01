@@ -127,7 +127,7 @@ ${domain} {
     execSync(`${shellTool('pm2')} reload caddy`, { stdio: 'pipe', timeout: 10000 });
     console.log('Caddy reloaded via PM2');
   } catch {
-    console.log('Caddy not running in PM2. Start it with: pm2 start ~/zylos/pm2/ecosystem.config.cjs');
+    console.log('Caddy not running in PM2. Start it with: zylos start');
   }
 
   console.log(`\nYour site is live at: https://${domain}/`);

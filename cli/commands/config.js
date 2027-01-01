@@ -160,6 +160,9 @@ async function setConfig(key, value) {
   if (key === 'model_rotation_thresholds') {
     throw Object.assign(new Error('Use Dashboard model settings to update individual model thresholds'), { code: 'CONFIG_KEY_RESERVED' });
   }
+  if (key === 'default_credentials') {
+    throw Object.assign(new Error('Use zylos credential default to select a default credential'), { code: 'CONFIG_KEY_RESERVED' });
+  }
   if (key === 'session_mode') {
     const reserved = new Error('session_mode is managed by the session cutover workflow');
     reserved.code = 'CONFIG_KEY_RESERVED';

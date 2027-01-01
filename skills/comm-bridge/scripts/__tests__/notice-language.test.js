@@ -72,3 +72,16 @@ test('pending backlog notice supports a localized template override and configur
   assert.equal(messageForStatus(input, config, 'en'),
     '[Zylos] 1 message has been queued for more than 25 minutes. The oldest arrived at 2025-12-31 18:05 America/Los_Angeles. Please do not resend.');
 });
+
+test('only credential launch errors change restart guidance and keep the other conversations suffix', () => {
+  const input = { context: 'repeated_failure', noticeCode: 'could_not_restart', count: 5, others: 2 };
+  const render = reason => messageForStatus({ ...input, reason }, {}, null);
+  const code = 'CREDENTIAL_UNAVAILABLE';
+  const message = render({ kind: 'launch_error', code });
+  const [zh, en] = message.split('\n');
+  assert.match(zh, /5 .*Dashboard.*2 /);
+  assert.match(en, /5 attempts.*Dashboard.*2 other conversations/);
+  assert.doesNotMatch(message, /CREDENTIAL_UNAVAILABLE/);
+  assert.match(render({ kind: 'timeout', code, seconds: 30 }), /keep trying/);
+  assert.match(render({ kind: 'launch_error', code: 'START_FAILED' }), /keep trying/);
+});

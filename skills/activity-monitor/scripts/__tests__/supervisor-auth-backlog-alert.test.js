@@ -1,3 +1,5 @@
+import { credentialDirectory } from '../../../../cli/lib/credentials/store.js';
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -25,7 +27,7 @@ async function startAlertFixture(t) {
     getLastCompletedModeTransition:()=>null,getControlById:()=>null,
     getOriginNeed:()=>({inbound:{count:0,oldestAt:null},controls:{count:0,oldestAt:null}}),
     listOldPendingInboundGroups:cutoff=>fixture.pending && oldestAt<=cutoff?[{sessionGroup:'telegram:waiting',oldestAt,count:1}]:[],
-    resolveSessionLaunchConfig:()=>({runtime:'claude',mode:'default'})};
+    resolveSessionLaunchConfig:()=>({runtime:'claude',mode:'default', ...(fixture.credential && { credential: fixture.credential })})};
   const scenes={observe:async()=>[],readIdentity:async()=>({present:false}),
     observeGroup:async()=>({present:false}),listRuns:async()=>[],readRun:async()=>null};
   service=await startSupervisor({env:{...process.env,HOME:root,ZYLOS_DIR:root,PM2_HOME:path.join(root,'.pm2')},
@@ -35,13 +37,13 @@ async function startAlertFixture(t) {
     legacyStatus:{tick(){},close(){}},machineTasks:{tick(){},stop(){}},
     sendAlert:async(target,message)=>{messages.push({target,message});return true;},
     log:()=>{},loopOptions:{schedule:()=>1,cancel(){}}});
-  return Object.assign(fixture, { service });
+  return Object.assign(fixture, { root, service });
 }
 
 test('fresh non-Origin auth backlog alerts immediately, once per outage, and after recovery', {timeout:5000}, async t=>{
   const fixture = await startAlertFixture(t);
   const { service, messages } = fixture;
-  const store=service.supervisor.health.store('claude'),health=store.read();
+  const store=service.supervisor.health.store(healthTarget('claude')),health=store.read();
   health.health='auth_failed';health.reason='authentication_failed';store.write(health);
   await service.supervisor.loop.tick();
   assert.equal(messages.length,0);
@@ -61,6 +63,20 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
   store.write({...store.read(),health:'auth_failed'});
   await service.supervisor.loop.tick();
   assert.deepEqual(messages,[messages[0],messages[0]]);
+
+  const credential = 'fixture00001';
+  const directory = credentialDirectory(fixture.root, credential);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'meta.json'), JSON.stringify({
+    v: 1, id: credential, runtime: 'claude', kind: 'oauth', name: 'Work login',
+    rev: '1111111111111111', baseUrl: null,
+  }));
+  fixture.credential = credential;
+  const savedStore = service.supervisor.health.store(healthTarget('claude', credential));
+  savedStore.write({ ...savedStore.read(), health: 'auth_failed' });
+  await service.supervisor.loop.tick();
+
+  assert.ok(messages[2]?.message.startsWith('Claude / Work login — '));
 });
 
 test('supervisor routes alerts by audience and reloads the operational alert switch', { timeout: 5000 }, async t => {

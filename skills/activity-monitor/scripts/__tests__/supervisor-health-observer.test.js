@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,7 +14,7 @@ function fixture(t) {
   let clock=1792000000000,transition=null,manual=false,matches={},state={state:'idle',tools:[],sessionId:'session-a'},auth={status:'failure'};
   let scenes=[{sessionGroup:'telegram:a',runtime:'claude',runId:randomUUID(),ready:true,present:true,sessionId:'session-a'}];
   const controls=[],stops=[],events=[],interrupts=[],fences=new Map(),errors=[];
-  const coordinator=new RuntimeHealthCoordinator({zylosDir:root,now:()=>clock,resolveTargetRuntime:()=> 'claude',listScenes:()=>scenes});
+  const coordinator=new RuntimeHealthCoordinator({zylosDir:root,now:()=>clock,resolveHealthTarget:()=> healthTarget('claude'),listScenes:()=>scenes});
   const observer=new SupervisorHealthObserver({coordinator,now:()=>clock,listScenes:()=>scenes,
     readIdentity:g=>scenes.find(s=>s.sessionGroup===g),readState:()=>state,readScreen:()=>'',matchScreen:()=>matches,
     insertControl:(content,opts)=>{controls.push({id:controls.length+1,content,...opts,status:'pending'});return controls.at(-1);},
@@ -25,7 +26,7 @@ function fixture(t) {
   return {coordinator,observer,controls,stops,events,interrupts,fences,errors,now:()=>clock,advance:ms=>clock+=ms,
     scene:()=>scenes[0],scenes:()=>scenes,setScenes:v=>scenes=v,setTransition:v=>transition=v,setManual:v=>manual=v,
     setState:v=>state={tools:[],sessionId:scenes[0]?.sessionId,state:v.tools?.length?'busy':'idle',...v},setMatches:v=>matches=v,setAuth:v=>auth=v,
-    health:()=>coordinator.store('claude').read(),setHealth:health=>{const s=coordinator.store('claude').read();s.health=health;s.reason='';coordinator.store('claude').write(s);},
+    health:()=>coordinator.store(healthTarget('claude')).read(),setHealth:health=>{const s=coordinator.store(healthTarget('claude')).read();s.health=health;s.reason='';coordinator.store(healthTarget('claude')).write(s);},
     delivered:(extra={})=>observer.notifyDelivered({...scenes[0],pastedAt:clock,...extra}),
     prepared:async()=>{for(let i=0;i<30 && [...observer.probes.values()].some(p=>p.preparing);i++)await new Promise(resolve=>setImmediate(resolve));}};
 }
@@ -72,7 +73,7 @@ test('screen evidence notifies only the delivery that moves health into rate lim
 
 test('committed control remains single-flight when subsequent health budget write fails',async t=>{
   const f=fixture(t);f.setHealth('unavailable');f.coordinator.markProbeQueued=()=>{throw new Error('disk failure');};
-  const p=f.observer.requestProbe('claude');await f.prepared();assert.equal(f.observer.requestProbe('claude'),p);assert.equal(f.controls.length,1);
+  const p=f.observer.requestProbe(healthTarget('claude'));await f.prepared();assert.equal(f.observer.requestProbe(healthTarget('claude')),p);assert.equal(f.controls.length,1);
   f.controls[0].status='done';await f.observer.tick();assert.equal((await p).recovered,true);assert.equal(f.errors.length,1);
 });
 
@@ -96,7 +97,7 @@ test('a replacement run is not owned by the previous run\'s episode',{ timeout: 
   const f=fixture(t);f.delivered();f.advance(900000);await f.observer.tick();assert.equal(f.interrupts.length,1);
   const replacement={...f.scene(),runId:randomUUID()};f.setScenes([replacement]);
   assert.equal(f.observer.noResponseActive(replacement),false);
-  f.setHealth('unavailable');const probe=f.observer.requestProbe('claude');await f.prepared();
+  f.setHealth('unavailable');const probe=f.observer.requestProbe(healthTarget('claude'));await f.prepared();
   assert.equal(f.controls.length,1);assert.equal(f.controls[0].targetBinding.runId,replacement.runId);
   f.controls[0].status='done';await f.observer.tick();assert.equal((await probe).recovered,true);
 });
@@ -161,3 +162,17 @@ test('terminal unverified delivery stops its silent run once, including concurre
   assert.equal(f.events.at(-1).conversation_id, 42);
 });
 
+
+test('recovery demand probes only scenes using the affected credential', async t => {
+  const f = fixture(t);
+  const affected = f.scene();
+  // Origin sorts first among idle scenes. It would take the probe if only the engine matched.
+  const unaffected = { ...affected, sessionGroup: 'origin', runId: randomUUID(), credential: 'x' };
+  f.setScenes([affected, unaffected]);
+  f.setHealth('unavailable');
+  f.observer.driveDemand(healthTarget('claude'));
+  await f.prepared();
+  assert.deepEqual(f.controls.map(control => control.sessionGroup), [affected.sessionGroup]);
+  assert.equal(f.coordinator.store(healthTarget('claude', 'x')).read().health, 'ok');
+  await f.observer.shutdown();
+});

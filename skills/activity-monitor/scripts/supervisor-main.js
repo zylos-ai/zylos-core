@@ -32,6 +32,9 @@ const { observeSessionTarget } = await loadCoreModule('runtime/session-target.js
 const { zylosRoot, LEGACY_TMUX_NAMES } = await loadCoreModule('session-group-paths.js');
 const { loadRuntimeContexts, readDefaultModels, readModelWindows } = await loadCoreModule('model-rotation-thresholds.js');
 const { resolveSessionHotTtl } = await loadCoreModule('session-hot-ttl.js');
+const { BUILTIN_CREDENTIAL, healthTarget, sceneTarget } = await loadCoreModule('runtime-credential.js');
+const { credentialStoreRoot, readCredentialMeta } = await loadCoreModule('credentials/store.js');
+const { checkCredentialAuth } = await loadCoreModule('credentials/check-auth.js');
 const { createSessionReader } = await loadCoreModule('session-state-reader-async.js');
 const unavailable = name => Object.assign(new Error(`${name} is unavailable on this code baseline`),{code:'DEPENDENCY_UNAVAILABLE',dependency:name});
 
@@ -112,7 +115,18 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     return supervisor.lifecycle.checkCapacityPressure(context);
   });
   const targetReader=createSessionReader({env,connectionOptions:baseScenes.connectionOptions ?? {},resolveConfig:input=>db.resolveSessionLaunchConfig(input)});
-  const resolveTargetRuntime=async group=>targetReader.resolveTargetRuntime(group==='origin' && (await readMode()).legacy?null:group);
+  const resolveHealthTarget=async group=>targetReader.resolveHealthTarget(group==='origin' && (await readMode()).legacy?null:group);
+  const credentialDisplayName = (name, id) =>
+    typeof name === 'string' ? name.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 100) : id;
+  const credentialLabel = ({ runtime, credential }) => {
+    const engine = runtimeDisplayName(runtime);
+    if (!credential || credential === BUILTIN_CREDENTIAL) return engine;
+    try {
+      const { name } = readCredentialMeta(root, credential);
+      return engine + ' / ' + credentialDisplayName(name, credential);
+    }
+    catch { return engine + ' / ' + credential; }
+  };
   const alert=event=>{
     const statusNotices = configuration?.statusNotices ?? {};
     let message;
@@ -139,9 +153,12 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
       message = messageForStatus({
         context: 'repeated_failure',
         noticeCode: event.health === 'auth_failed' ? 'runtime_backlog_auth_failed' : 'runtime_backlog',
-        runtime: runtimeDisplayName(event.runtime),
+        runtime: credentialLabel(event),
         oldestAt: event.oldestAt,
       }, statusNotices);
+      if (message && event.credential !== BUILTIN_CREDENTIAL) {
+        message = credentialLabel(event) + ' — ' + message;
+      }
     } else if (event.event === 'group_fence_backlog') {
       message = messageForStatus({
         context: 'repeated_failure',
@@ -176,6 +193,29 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     log({ error: 'DEPENDENCY_UNAVAILABLE', dependency: 'Reference reorganization prompt' });
   }
   const healthIdentity=scene=>Number.isSafeInteger(scene.runtimePid)?{runtime:scene.runtime,session_id:scene.sessionId,claude_pid:scene.runtimePid}:null;
+  let unreadableCredentials = new Set();
+  const listHealthTargets = () => {
+      const targets = SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime));
+      let ids;
+      try { ids = fs.readdirSync(credentialStoreRoot(root)); }
+      catch (error) {
+        if (error.code !== 'ENOENT') log('Cannot list saved credentials for health checks');
+        return targets;
+      }
+      const unreadable = new Set();
+      for (const id of ids) {
+        if (!/^[a-z0-9]{12}$/.test(id)) continue;
+        try {
+          const { runtime, name } = readCredentialMeta(root, id);
+          if (runtimes.has(runtime)) targets.push({ ...healthTarget(runtime, id), name: credentialDisplayName(name, id) });
+        } catch {
+          unreadable.add(id);
+          if (!unreadableCredentials.has(id)) log('Cannot read credential metadata for health checks: ' + id);
+        }
+      }
+      unreadableCredentials = unreadable;
+      return targets;
+    };
   supervisor=createSupervisor({env,zylosDir:root,db,scenes,readMode,requestStore:new RestartRequestStore({file:path.join(directory,'restart-requests.json')}),
     readReclaimConfiguration:async()=>parseSupervisorConfiguration(await readConfig(),env),
     readConfiguration:async()=>{
@@ -222,8 +262,9 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
       } catch(error) { if(error.code==='TMUX_NO_SERVER')return false;throw error; }
       finally {await connection?.close();}
     },
-    resolveTargetRuntime,
-    checkAuth:async runtime=>(await getRuntime(runtime)).auth.checkAuth(),
+    resolveHealthTarget,
+    listHealthTargets,
+    checkAuth: ({ runtime, credential }) => checkCredentialAuth(runtimes.get(runtime), runtime, credential, { root }),
     matchScreen:(runtime,screen)=>{
       const source=healthOf(runtime)?.screen;
       return source && source!==UNSUPPORTED ? source.match(screen) : {};
@@ -246,26 +287,28 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         const current = await scenes.readIdentity(scene.sessionGroup);
         await events.consumeTurnFailures(activity, current, identity, { turnFailure: health?.turnFailure });
       }
-      if(results.some(result=>result?.verify))void supervisor.observer.requestVerification(scene.runtime);
+      if(results.some(result=>result?.verify))void supervisor.observer.requestVerification(sceneTarget(scene));
       const awaitingAuth=results.some(result=>result?.status==='awaiting_auth');
       // The queued terminal hook must supersede any continuation it replaces.
-      if(hookHealth && !awaitingAuth) await coordinator.serial(scene.runtime,()=>processFailureContinuation({
-        store:coordinator.store(scene.runtime),scene,identity:()=>scenes.readIdentity(scene.sessionGroup),
+      if(hookHealth && !awaitingAuth) await coordinator.serial(sceneTarget(scene),()=>processFailureContinuation({
+        store:coordinator.store(sceneTarget(scene)),scene,identity:()=>scenes.readIdentity(scene.sessionGroup),
         bindTarget:()=>scenes.bindTarget(scene),insertControl:db.insertControl,getControl:db.getControlById,now:clock,
         // Native single delivers every group's inbound to Origin, so any pending inbound cancels a continuation.
         getPending:configuration.mode==='single' && !configuration.legacy ? ()=>db.getNextPending({sessionMode:'single'}) : db.getNextPending,
         readNativeActivity:()=>supervisor.readActivity(scene),
         expireControl:async id=>{try{await db.expireControlById(id);}catch(error){if(error.code!=='CONTROL_NOT_ACTIVE')throw error;}},
         scope:configuration.legacy?null:scene.sessionGroup}));
-      const pending=drainFirstFailureNotices({store:coordinator.store(scene.runtime),sessionGroup:scene.sessionGroup ?? 'origin',
+      const target = sceneTarget(scene);
+      const pending=drainFirstFailureNotices({store:coordinator.store(target),
+        credentialLabel: target.credential === BUILTIN_CREDENTIAL ? undefined : credentialLabel(target),sessionGroup:scene.sessionGroup ?? 'origin',
         identity:async()=>{const current=await scenes.readIdentity(scene.sessionGroup);return current.present && current.ready && current.runId===scene.runId && current.sessionId===scene.sessionId && current.runtime===scene.runtime?identity:null;},
-        quota:current=>readScopedHealthQuota({runDir:scene.runDir,runId:scene.runId,identity:current,read:healthQuotaReader(current.runtime)}),mutate:fn=>coordinator.serial(scene.runtime,fn),database:db.getDb(),zylosDir:root});
+        quota:current=>readScopedHealthQuota({runDir:scene.runDir,runId:scene.runId,identity:current,read:healthQuotaReader(current.runtime)}),mutate:fn=>coordinator.serial(sceneTarget(scene),fn),database:db.getDb(),zylosDir:root,send:overrides.sendFirstFailureNotice});
       pendingNotices.add(pending);pending.finally(()=>pendingNotices.delete(pending)).catch(log);
       return awaitingAuth;
     },alert,log,notifyRateLimited,notifyPendingBacklog:(message, options)=>guard.notify(message, options),...overrides,readMode,scenes,updateCapacity,afterRound:async({context})=>{await scenes.advance?.();try{await legacy.tick();}catch(error){log({error:error.code ?? error.message,phase:'legacy-status'});}await machineTasks.tick(context);await overrides.afterRound?.();},
   });
-  legacy=overrides.legacyStatus ?? new SupervisorLegacyStatus({env,connectionOptions:baseScenes.connectionOptions ?? {},readHealth:runtime=>supervisor.health.store(runtime).read(),log});
-  machineTasks=overrides.machineTasks ?? new SupervisorMachineTasks({zylosDir:root,readMode,readConfig,resolveTargetRuntime,readHealth:runtime=>supervisor.health.store(runtime).read(),log});
+  legacy=overrides.legacyStatus ?? new SupervisorLegacyStatus({env,connectionOptions:baseScenes.connectionOptions ?? {},readHealth:target=>supervisor.health.store(target).read(),log});
+  machineTasks=overrides.machineTasks ?? new SupervisorMachineTasks({zylosDir:root,readMode,readConfig,resolveHealthTarget,listHealthTargets,readHealth:target=>supervisor.health.store(target).read(),log});
   const socketPath=path.join(directory,'am.sock');
   const sockets=new Set();
   const server=net.createServer(socket=>{

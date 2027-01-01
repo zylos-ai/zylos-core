@@ -1,3 +1,5 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
+import { SUPPORTED_RUNTIMES } from '../../../../cli/lib/runtime/descriptors.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,13 +9,13 @@ import { createSupervisor, pendingBacklogAge } from '../supervisor.js';
 import { PENDING_MAX_AGE_SECONDS } from '../../../comm-bridge/scripts/c4-config.js';
 import { RestartRequestStore } from '../restart-request-store.js';
 import { fixture as c4Fixture } from '../../../comm-bridge/scripts/__tests__/c4-v2-test-helpers.js';
-function fixture(t,{batchIdentities,badRequests=false,readMode=()=>({mode:'multi'}),resolveLaunchConfig=()=>({runtime:'claude',mode:'default'}),consumeHealthEvents,notifyPendingBacklog,readConfiguration=async()=>({mode:'multi',runtime:'claude',capacity:2}),checkAuth=async()=>({status:'uncertain'}),alert,now=Date.now,database={},prepareReferenceReorg,prompts,resolveTargetRuntime=async()=> 'claude'}={}) {
+function fixture(t,{batchIdentities,badRequests=false,readMode=()=>({mode:'multi'}),resolveLaunchConfig=()=>({runtime:'claude',mode:'default'}),consumeHealthEvents,notifyPendingBacklog,readConfiguration=async()=>({mode:'multi',runtime:'claude',capacity:2}),checkAuth=async()=>({status:'uncertain'}),alert,now=Date.now,database={},prepareReferenceReorg,prompts,resolveHealthTarget=async()=> healthTarget('claude')}={}) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'supervisor-assembly-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const file=path.join(root,'requests.json');if(badRequests)fs.writeFileSync(file,'broken');
  const calls=[],db={getOriginNeed:()=>({controls:{count:0},inbound:{oldestAt:null}}),getModeTransition:()=>null,listDrainFences:()=>[],getDrainFence:()=>null,listSessionRuns: () => [], listSlotOccupancy:()=>[],pruneSlots:()=>({deletedHeld:0,deletedOrphans:[]}),listPendingContinuations:()=>[],listRunEndings:()=>[],getLastCompletedModeTransition:()=>null,listPendingSessionGroups:()=>[],getLatestContentCheckpoint:()=>null,getControlById:()=>null,resolveSessionLaunchConfig:resolveLaunchConfig,...database};
  const scenes={observe:async()=>[],readIdentity(group) { return this.observeGroup(group); }, observeGroup:async()=>({present:false}),listRuns:async()=>[],readRun:async()=>null};
  if(batchIdentities)scenes.readIdentities=batchIdentities;
- const supervisor=createSupervisor({db,scenes,zylosDir:root,env:{ZYLOS_DIR:root},readConfiguration,readMode,resolveTargetRuntime,requestStore:new RestartRequestStore({file}),consumeHealthEvents,checkAuth,alert,notifyPendingBacklog,now,prepareReferenceReorg,prompts,log:item=>calls.push(item),loopOptions:{schedule:()=>1,cancel:()=>{}}});
+ const supervisor=createSupervisor({listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)),db,scenes,zylosDir:root,env:{ZYLOS_DIR:root},readConfiguration,readMode,resolveHealthTarget,requestStore:new RestartRequestStore({file}),consumeHealthEvents,notifyPendingBacklog,checkAuth,alert,now,prepareReferenceReorg,prompts,log:item=>calls.push(item),loopOptions:{schedule:()=>1,cancel:()=>{}}});
  t.after(()=>supervisor.stop());return {supervisor,calls,file,root,scenes,db};
 }
 
@@ -30,7 +32,7 @@ test('runtime backlog alerts once at the threshold and resets after recovery', a
     now: () => now,
     alert: event => alerts.push(event),
     database: { listOldPendingInboundGroups: store.listOldPendingInboundGroups },
-    resolveTargetRuntime: async group => group === 'codex-group' ? 'codex' : 'claude',
+    resolveHealthTarget: async group => healthTarget(group === 'codex-group' ? 'codex' : 'claude'),
   });
   for (const [group, age, status] of [
     ['origin', 60, 'pending'], ['claude-group', 0, 'pending'],
@@ -41,7 +43,7 @@ test('runtime backlog alerts once at the threshold and resets after recovery', a
       .run(group, oldestAt + age, row.id);
   }
   const setHealth = (runtime, health) => {
-    const store = f.supervisor.health.store(runtime);
+    const store = f.supervisor.health.store(healthTarget(runtime));
     store.write({ ...store.read(), health });
   };
   const { loop } = f.supervisor;
@@ -53,7 +55,7 @@ test('runtime backlog alerts once at the threshold and resets after recovery', a
   assert.deepEqual(alerts, []);
   now += 1000;
   await tick();
-  const expected = { event: 'runtime_backlog', runtime: 'claude', health: 'unavailable', oldestAt: oldestAt * 1000 };
+  const expected = { event: 'runtime_backlog', runtime: 'claude', credential: 'builtin', health: 'unavailable', oldestAt: oldestAt * 1000 };
   assert.deepEqual(alerts, [expected]);
   now += 1000;
   await tick();
@@ -77,7 +79,7 @@ test('runtime backlog alerts once at the threshold and resets after recovery', a
   setHealth('codex', 'auth_failed');
   await tick();
   assert.deepEqual(alerts, [expected, expected, {
-    event: 'runtime_backlog', runtime: 'codex', health: 'auth_failed', oldestAt: (oldestAt - 60) * 1000,
+    event: 'runtime_backlog', runtime: 'codex', credential: 'builtin', health: 'auth_failed', oldestAt: (oldestAt - 60) * 1000,
   }]);
 });
 
@@ -90,16 +92,16 @@ test('authentication failure does not advance the alert threshold for another un
     now: () => now,
     alert: event => alerts.push(event),
     database: { listOldPendingInboundGroups: cutoff => groups.filter(group => group.oldestAt <= cutoff) },
-    resolveTargetRuntime: group => group === 'codex-group' ? 'codex' : 'claude',
+    resolveHealthTarget: group => healthTarget(group === 'codex-group' ? 'codex' : 'claude'),
   });
   for (const [runtime, health] of [['claude', 'auth_failed'], ['codex', 'unavailable']]) {
-    const store = supervisor.health.store(runtime);
+    const store = supervisor.health.store(healthTarget(runtime));
     store.write({ ...store.read(), health });
   }
   const tick = () => supervisor.loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
   await supervisor.loop.deps.readConfiguration();
   await tick();
-  const authAlert = { event: 'runtime_backlog', runtime: 'claude', health: 'auth_failed', oldestAt: oldestAt * 1000 };
+  const authAlert = { event: 'runtime_backlog', runtime: 'claude', credential: 'builtin', health: 'auth_failed', oldestAt: oldestAt * 1000 };
   const unavailableAlert = { ...authAlert, runtime: 'codex', health: 'unavailable' };
   assert.deepEqual(alerts, [authAlert]);
   now += (PENDING_MAX_AGE_SECONDS - 300) * 1000 - 1000;
@@ -120,14 +122,14 @@ test('a hosted pending group alerts for the host runtime', async t => {
       listOldPendingInboundGroups: cutoff => cutoff >= oldestAt ? [{ sessionGroup: 'chat:guest', oldestAt }] : [],
       getSessionHost: group => group === 'chat:guest' ? 'chat:host' : null,
     },
-    resolveTargetRuntime: group => group === 'chat:host' ? 'codex' : 'claude',
+    resolveHealthTarget: group => healthTarget(group === 'chat:host' ? 'codex' : 'claude'),
   });
-  const store = supervisor.health.store('codex');
+  const store = supervisor.health.store(healthTarget('codex'));
   store.write({ ...store.read(), health: 'auth_failed' });
   await supervisor.loop.deps.readConfiguration();
   await supervisor.loop.deps.writeMetricsAndMaintain({ scenes: [], fences: [] });
   assert.deepEqual(alerts, [
-    { event: 'runtime_backlog', runtime: 'codex', health: 'auth_failed', oldestAt: oldestAt * 1000 },
+    { event: 'runtime_backlog', runtime: 'codex', credential: 'builtin', health: 'auth_failed', oldestAt: oldestAt * 1000 },
   ]);
 });
 
@@ -188,9 +190,9 @@ for(const outcome of ['pending','done','unknown'])test(`quiet-turn ${outcome} ad
  if(fail)await assert.rejects(f.supervisor.interruptQuietTurn(scene),/uncertain insertion/);
  else assert.equal(await f.supervisor.interruptQuietTurn(scene),true);
  await f.supervisor.stop();
- const restarted=createSupervisor({db:f.db,scenes:f.scenes,zylosDir:f.root,env:{ZYLOS_DIR:f.root},
+ const restarted=createSupervisor({listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)),db:f.db,scenes:f.scenes,zylosDir:f.root,env:{ZYLOS_DIR:f.root},
   readConfiguration:async()=>({mode:'multi',runtime:'claude',capacity:2}),readMode:()=>({mode:'multi'}),
-  resolveTargetRuntime:async()=> 'claude',requestStore:new RestartRequestStore({file:f.file}),
+  resolveHealthTarget:async()=> healthTarget('claude'),requestStore:new RestartRequestStore({file:f.file}),
   now:()=>now,loopOptions:{schedule:()=>1,cancel:()=>{}}});
  t.after(()=>restarted.stop());
  const recovered=restarted.readActivity(scene);

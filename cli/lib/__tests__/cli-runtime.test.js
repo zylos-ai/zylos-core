@@ -12,6 +12,7 @@ import { updateConfigWithLock } from '../config-lock.js';
 import { readConfigStrict } from '../config-store.js';
 import { executeRuntimeSwitch } from '../../commands/runtime.js';
 import { observeRuntimeGroups } from '../config-restart.js';
+import { credentialDirectory } from '../credentials/store.js';
 
 for (const name of ['CLAUDE.md', 'AGENTS.md']) {
   fs.writeFileSync(path.join(process.env.ZYLOS_DIR, name), 'Legacy fixture instructions\n');
@@ -50,6 +51,35 @@ function fixture({ target = 'codex', findExecutable, checkAuth, ...overrides } =
   };
   return { calls, run: flags => executeRuntimeSwitch(target, flags || [], deps) };
 }
+
+test('runtime probes the selected engine default and names the failing saved credential', async t => {
+  const id = 'fixture00021';
+  const dir = credentialDirectory(process.env.ZYLOS_DIR, id);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
+    v: 1, id, runtime: 'codex', kind: 'api-key', name: 'Team key', baseUrl: null, rev: '1111111111111111',
+  }), { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, 'secret'), 'fixture', { mode: 0o600 });
+  const verify = t.mock.fn(async () => ({ ok: false, reason: 'unauthorized' }));
+  const builtinAuth = t.mock.fn(async () => ({ status: 'success' }));
+  const f = fixture({
+    read: () => ({ state: 'ok', config: { runtime: 'claude', default_credentials: { codex: id } } }),
+    runtimeFor: async runtime => {
+      const adapter = await runtimeAuthFixture(runtime, { auth: { checkAuth: builtinAuth } });
+      return { ...adapter, credentials: { ...adapter.credentials, verify } };
+    },
+  });
+  const rejected = await f.run();
+  assert.equal(rejected.error.code, 'AUTH_FAILED');
+  assert.equal(rejected.error.authStatus, 'failure');
+  assert.match(rejected.error.message, /Team key.*--replace fixture00021/);
+  assert.equal(verify.mock.calls[0].arguments[0].id, id);
+  assert.equal(builtinAuth.mock.callCount(), 0);
+  assert.equal((await f.run(['--save-apikey', 'fixture-new'])).ok, true);
+  assert.equal(verify.mock.callCount(), 1);
+  assert.equal(builtinAuth.mock.callCount(), 1);
+});
 
 test('runtime prechecks are ordered and stop before persistence', async () => {
   const success = fixture();

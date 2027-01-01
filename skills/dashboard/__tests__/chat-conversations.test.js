@@ -278,6 +278,59 @@ test('invalid configuration rolls back and permits a different selection', async
   assert.equal(retried.stored, true);
 });
 
+// The receive boundary records the launch configuration it was handed. This fixture has no credential store for Core
+// to check the id against, so the credential is taken off before the real receive and the first message still commits
+// through real storage; Core's own tests check the credential.
+function credentialBoundary(f) {
+  const seen = [];
+  f.setInvoke((args, deps, options) => {
+    seen.push(options?.launchConfig);
+    const { credential, ...launchConfig } = options.launchConfig;
+    return f.realReceive(args, deps, { ...options, launchConfig });
+  });
+  return seen;
+}
+
+test('a first message hands Core the selected credential, and no credential key when none is selected', async t => {
+  const f = fixture(t), draft = f.conversations.create(), seen = credentialBoundary(f);
+  const launchConfig = { runtime: 'codex', credential: 'abcdefghijkl' };
+  const stored = await f.sender.send(draft.id, { content: 'first with credential', launchConfig });
+  assert.equal(stored.stored, true);
+  assert.deepEqual(stored.launchConfig, launchConfig);
+  const plain = f.conversations.create();
+  await f.sender.send(plain.id, configuredFirst);
+  assert.deepEqual(seen, [launchConfig, configuredFirst.launchConfig]);
+  assert.equal(Object.hasOwn(seen[1], 'credential'), false);
+});
+
+test('while a first message with a credential is unresolved, a different credential is refused', async t => {
+  const f = fixture(t), draft = f.conversations.create();
+  let release, entered;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const launchConfig = { runtime: 'codex', credential: 'abcdefghijkl' };
+  f.setInvoke(async (args, deps, options) => {
+    entered();
+    await blocked;
+    const { credential, ...rest } = options.launchConfig;
+    await f.realReceive(args, deps, { ...options, launchConfig: rest });
+    throw Error('fixture lost receipt');
+  });
+  const pending = f.sender.send(draft.id, { content: 'first', launchConfig });
+  try {
+    await Promise.race([started, pending.then(() => assert.fail('receive finished before barrier'))]);
+    assert.equal((await f.sender.reconcile(draft.id)).stored, null);
+    for (const changed of [{ ...launchConfig, credential: 'builtin' }, { runtime: 'codex' }]) {
+      await assert.rejects(f.sender.send(draft.id, { content: 'first', launchConfig: changed }),
+        { code: 'launch_config_mismatch', statusCode: 409 }, JSON.stringify(changed));
+    }
+  } finally {
+    release();
+  }
+  assert.equal((await pending).stored, true);
+  assert.equal(f.counts.receive, 1);
+});
+
 test('GET preserves a frozen first send in flight and recovers its actual inbound ID after a lost result', async t => {
   const f = fixture(t), draft = f.conversations.create();
   let release, entered;

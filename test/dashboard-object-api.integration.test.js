@@ -213,6 +213,8 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       actionCalls.push({ deletion: target, preview: options.preview }); return { ok: true, preview: options.preview, operationId: 'fixture-operation', cutoffId: 1 };
     } }),
   } });
+  // One health record per engine credential, as in production: the status view and each session's own read see the same one.
+  const rateLimited = () => ({ health: 'rate_limited', cooldownUntil: clock / 1000 + 60, updatedAt: clock });
   const reader = { readSessionState: async key => {
     const runtime = isOrigin(key) ? originRuntime : key === 'telegram:working' ? workingRuntime : 'claude';
     const usage = key === 'telegram:working' && runtime === 'codex'
@@ -228,7 +230,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     };
   },
     readLiveIdentity: async key => ({ ...(await reader.readSessionState(key)).identity, tmuxName: 'zylos-group-origin' }),
-    readRuntimeHealth: async () => ({ missing: true }), readAccountUsage: async () => null,
+    readRuntimeHealth: async () => rateLimited(), readAccountUsage: async () => null,
     resolveTargetRuntime: async () => 'claude' };
   reader.readSessionStates = async (groups, { includeAllLive }) => {
     const keys = includeAllLive ? [...new Set([...groups, 'origin', 'telegram:working', 'telegram:child'])] : groups;
@@ -290,7 +292,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
           if (!groupListReadable) throw new Error('fixture group list unavailable');
           return [{ sessionGroup: 'telegram:working' }, { sessionGroup: 'telegram:child' }];
         },
-        facts: () => ({ originNeed: null }), health: () => ({ health: 'rate_limited', cooldownUntil: clock / 1000 + 60, updatedAt: clock }),
+        facts: () => ({ originNeed: null }), health: () => rateLimited(),
       }) } : name === 'config.js' ? { readSessionMode: () => ({ mode }) }
         : name === 'session-pool-config.js' ? { readPoolCapacity: () => ({ k: 3, valid: true, fresh: true }) } : core(name),
     }),
@@ -648,7 +650,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
     assert.equal(running.items.some(row => row.state.kind === 'offline'), false);
     assert.equal(JSON.stringify(counts).includes('offline-'), false);
     assert.equal(Object.hasOwn(counts, 'mode'), false);
-    const runningKeys = ['id', 'displayName', 'channel', 'runtime', 'model', 'state', 'duration', 'flags', 'mainAgent', 'contextPct', 'lastActivityAt', 'currentAction', 'runtimeOverridden', 'modelOverridden'].sort();
+    const runningKeys = ['id', 'displayName', 'channel', 'runtime', 'model', 'state', 'duration', 'flags', 'health', 'mainAgent', 'contextPct', 'lastActivityAt', 'currentAction', 'runtimeOverridden', 'modelOverridden'].sort();
     for (const row of running.items) assert.deepEqual(Object.keys(row).sort(), runningKeys);
     if (next === 'single') {
       const originRow = running.items.find(row => row.id === 'origin');
@@ -685,7 +687,7 @@ test('dashboard object APIs expose both modes and reject retired routes and unau
       const work = running.items.find(row => row.id === 'telegram:working'); assert.equal(work.state.kind, 'working'); assert.equal(work.flags.queued.count, 3); assert.equal(work.flags.blocked.reason, 'rate_limited'); assert.equal(work.flags.blocked.recoveryAt, new Date(clock + 60000).toISOString());
       const offline = await request('/api/groups?side=offline&flag=startFailed&limit=1');
       assert.equal(offline.items.length, 1); assert.equal(offline.items[0].id, 'telegram:offline-0');
-      assert.deepEqual(Object.keys(offline.items[0]).sort(), ['id', 'displayName', 'channel', 'lastActivityAt', 'flags', 'runtimeOverridden', 'modelOverridden'].sort());
+      assert.deepEqual(Object.keys(offline.items[0]).sort(), ['id', 'displayName', 'channel', 'lastActivityAt', 'flags', 'health', 'runtimeOverridden', 'modelOverridden'].sort());
       assert.equal(offline.items[0].flags.startFailed.count, 1);
       assert.equal((await request('/api/groups?side=offline&flag=startFailed&q=not-found')).items.length, 0);
       await request('/api/groups?side=offline&flag=invalid', { expected: 400 });

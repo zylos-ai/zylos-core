@@ -71,11 +71,11 @@ export async function promptChoice(question, options, defaultChoice = 1) {
  * @param {string} question - The question to display
  * @returns {Promise<string>}
  */
-export function promptSecret(question) {
+export function promptSecret(question, { output = process.stdout, mask = true } = {}) {
   if (!process.stdin.isTTY) return Promise.resolve('');
 
   return new Promise((resolve) => {
-    process.stdout.write(question);
+    output.write(question);
 
     // Enable raw mode to capture each keypress
     process.stdin.setRawMode(true);
@@ -87,7 +87,7 @@ export function promptSecret(question) {
       process.stdin.setRawMode(false);
       process.stdin.pause();
       process.stdin.removeListener('data', onData);
-      process.stdout.write('\n');
+      output.write('\n');
     };
 
     const onData = (key) => {
@@ -108,13 +108,13 @@ export function promptSecret(question) {
       if (ch === '\u007F' || ch === '\b') {
         if (input.length > 0) {
           input = input.slice(0, -1);
-          process.stdout.write('\b \b');
+          if (mask) output.write('\b \b');
         }
         return;
       }
       // Printable characters (may be multiple when pasting)
       input += ch;
-      process.stdout.write('*'.repeat(ch.length));
+      if (mask) output.write('*'.repeat(ch.length));
     };
 
     process.stdin.on('data', onData);

@@ -87,7 +87,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     setTimeout(() => {
       config.hooks ||= {}; config.hooks.state ||= {};
       Object.assign(config.hooks.state, msg.params.edits[0].value);
-      fs.writeFileSync(configPath, stringify(config));
+      fs.writeFileSync(configPath + '.fixture-next', stringify(config));
+      fs.renameSync(configPath + '.fixture-next', configPath);
       fs.unlinkSync(busy); log('end'); reply(msg.id, { status: 'ok' });
     }, 150);
   }
@@ -213,4 +214,41 @@ assert.equal(isCodexTrustValid({ zylosDir: root, homeDir: process.env.HOME, code
     assert.equal(isCodexTrustValid({ zylosDir: root, homeDir: f.home, codexVersion: version }).valid, true);
   }
   assert.equal(Object.keys(readHooksState(path.join(f.home, '.codex', 'config.toml'))).length, 2);
+});
+
+test('Codex stores hook trust in the shared config while retaining the credential symlink', async t => {
+  const f = fixture(t);
+  const dir = path.join(f.root, 'credential');
+  fs.mkdirSync(dir);
+  const link = path.join(dir, 'config.toml');
+  const shared = path.join(f.home, '.codex', 'config.toml');
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  fs.writeFileSync(shared, '');
+  const oldInode = fs.statSync(shared).ino;
+  fs.symlinkSync(path.join(f.home, 'wrong-config'), link);
+  await prepare({ ...f.options, credential: { dir } });
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  assert.equal(fs.realpathSync(link), shared);
+  assert.notEqual(fs.statSync(link).ino, oldInode);
+  assert.equal(f.valid().valid, true);
+});
+
+test('Codex leaves a regular credential configuration file intact and rejects launch', async t => {
+  const f = fixture(t);
+  const dir = path.join(f.root, 'credential');
+  fs.mkdirSync(dir);
+  const file = path.join(dir, 'config.toml');
+  fs.writeFileSync(file, 'fixture file');
+  await assert.rejects(prepare({ ...f.options, credential: { dir } }), { code: 'CREDENTIAL_UNAVAILABLE', reason: 'corrupt' });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'fixture file');
+  assert.deepEqual(f.events(), []);
+});
+
+test('Codex builtin reports an unreadable launch environment as a trust preparation failure', async t => {
+  const f = fixture(t);
+  fs.mkdirSync(path.join(f.root, '.env'));
+  const print = t.mock.method(process.stderr, 'write', () => true);
+  await assert.rejects(prepare(f.options), { code: 'LAUNCH_FAILED', message: /Codex did not start/ });
+  assert.match(print.mock.calls[0].arguments[0], /Hook trust must succeed/);
+  assert.deepEqual(f.events(), []);
 });

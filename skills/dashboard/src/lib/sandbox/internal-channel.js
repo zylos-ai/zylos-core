@@ -95,6 +95,30 @@ export function sandboxInstanceView(payload, accounts = false) {
 }
 
 /**
+ * Every place a group row or detail carries engine credential metadata. A component reads groups through
+ * sandboxGroupView, which removes these paths; a change that adds a credential field to a group adds its path here.
+ */
+export const CREDENTIAL_PATHS = Object.freeze([
+  ['config', 'credential'], ['config', 'credentialError'], ['launchConfig', 'credential'], ['target', 'credential'],
+  ['live', 'credential'], ['desired', 'credential'], ['desired', 'credentialName'], ['desired', 'credentialSource'], ['wait', 'credential'],
+  ['wait', 'credentialName'], ['flags', 'blocked', 'credential'], ['flags', 'blocked', 'credentialName'],
+].map(Object.freeze));
+
+/**
+ * A group detail or list item as a component reads it: a copy without the credential paths, so the shared snapshot
+ * row and the Dashboard's own views keep them. Every other field stays as the Dashboard returns it.
+ */
+export function sandboxGroupView(row) {
+  if (!row || typeof row !== 'object') return row;
+  const view = structuredClone(row);
+  for (const path of CREDENTIAL_PATHS) {
+    const parent = path.slice(0, -1).reduce((node, key) => node && typeof node === 'object' ? node[key] : undefined, view);
+    if (parent && typeof parent === 'object') delete parent[path.at(-1)];
+  }
+  return view;
+}
+
+/**
  * The Origin fields a component may read in single-session mode: one projection of the Origin group detail. There
  * Origin takes every channel's messages, so its display name, message preview, current action, running tools, queue,
  * flags (queued counts and times aggregate every channel), last activity time, raw message start, configuration and

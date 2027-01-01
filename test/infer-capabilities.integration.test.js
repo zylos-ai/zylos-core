@@ -729,7 +729,10 @@ test('runtime admission protects caller quotas and holds slots through cooperati
   };
   const modules = {
     'runtime/index.js': { SUPPORTED_RUNTIMES: ['synthetic', 'second'], getRuntime: async id => ({ ...runtime, id }) },
-    'runtime/session-command.js': { launchEnvironment: () => ({}) },
+    'runtime/session-command.js': {
+      launchEnvironment: () => ({}),
+      backgroundCredential: () => ({ builtin: true }),
+    },
     'model-catalog.js': {
       currentCatalog: () => ({}), modelsFor: () => [{ id: 'model', efforts: [] }], modelSelectionError: () => null,
     },
@@ -811,7 +814,10 @@ test('model selection validates before inference and checks only the selected pr
           },
         },
       }) },
-      'runtime/session-command.js': { launchEnvironment: () => ({}) },
+      'runtime/session-command.js': {
+        launchEnvironment: () => ({}),
+        backgroundCredential: () => ({ builtin: true }),
+      },
       'model-catalog.js': {
         currentCatalog: () => ({}),
         modelsFor: () => [{ id: shared, efforts: ['high'] }],

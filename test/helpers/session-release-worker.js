@@ -1,3 +1,4 @@
+import { healthTarget } from '../../cli/lib/runtime-credential.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,7 +41,7 @@ try {
   const start = () => startSupervisor({ env: process.env, db: { ...coreDb, ...db, getDb: () => database }, scenes, now: () => now,
     readMode: () => ({ mode: 'multi' }), readConfiguration: () => ({ mode: 'multi', runtime: 'claude', capacity: 2,
       hotTtlSeconds: scenario === 'defer' ? 1 : 1800 }),
-    resolveTargetRuntime: () => 'claude',
+    resolveHealthTarget: () => healthTarget('claude'),
     machineTasks: { tick() {}, stop() {} }, legacyStatus: { tick() {}, close() {} },
     sendAlert: () => assert.fail('External sends forbidden'), log: event => { if (logs.length < 64) logs.push(event); },
     loopOptions: { schedule: () => 1, cancel() {} } });

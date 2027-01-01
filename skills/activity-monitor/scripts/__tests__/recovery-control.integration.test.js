@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -37,8 +38,8 @@ function fixture(t, runtime = 'codex') {
   const scene = { sessionGroup: 'telegram:recovery', runtime, runId: randomUUID(),
     sessionId: 'private-session', present: true, ready: true };
   const coordinator = new RuntimeHealthCoordinator({ zylosDir: root, now: () => clock,
-    resolveTargetRuntime: () => runtime, listScenes: () => [scene] });
-  const health = coordinator.store(runtime), state = health.read();
+    resolveHealthTarget: () => healthTarget(runtime), listScenes: () => [scene] });
+  const health = coordinator.store(healthTarget(runtime)), state = health.read();
   state.health = 'rate_limited'; state.rateLimitActive = true;
   state.scheduling.cooldownUntil = Math.floor(clock / 1000);
   health.write(state);
@@ -53,7 +54,7 @@ function fixture(t, runtime = 'codex') {
     stop: () => false, log: error => errors.push(error) });
   coordinator.probeInFlight = runtime => observer.probeInFlight(runtime);
   t.after(async () => { await observer.shutdown(); c4.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  const drive = async () => { observer.driveDemand(runtime); await Promise.all([...observer.preparations]); await observer.tick(); };
+  const drive = async () => { observer.driveDemand(healthTarget(runtime)); await Promise.all([...observer.preparations]); await observer.tick(); };
   return { observer, health, sqlite, errors, drive, scene, queued: () => queued, now: () => clock,
     advance: ms => { clock += ms; }, rows: () => sqlite.prepare('SELECT * FROM control_queue ORDER BY id').all() };
 }
@@ -65,14 +66,14 @@ test('real control rows remain single-flight and their acknowledgement restores 
   const row = f.rows()[0];
   assert.equal(row.raw_content, 'Heartbeat check. [phase=recovery]');
   assert.equal(row.status, 'pending');
-  assert.equal(f.observer.probeInFlight('codex'), true);
+  assert.equal(f.observer.probeInFlight(healthTarget('codex')), true);
   assert.equal(f.observer.probes.get('codex').controlId, row.id);
   assert.equal(f.queued(), 1);
   assert.equal(f.health.read().scheduling.lastRecoveryAt, Math.floor((f.now() - 5000) / 1000));
   assert.deepEqual(f.errors, []);
   assert.equal(c4.ackControl(row.id).status, 'done');
   await f.observer.tick();
-  assert.equal(f.observer.probeInFlight('codex'), false);
+  assert.equal(f.observer.probeInFlight(healthTarget('codex')), false);
   assert.equal(f.health.read().health, 'ok');
   assert.equal(JSON.parse(fs.readFileSync(f.health.file, 'utf8')).health, 'ok');
   for (let i = 0; i < 5; i++) { f.advance(1000); await f.drive(); }

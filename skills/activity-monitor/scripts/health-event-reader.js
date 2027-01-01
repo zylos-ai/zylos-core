@@ -3,6 +3,7 @@ import path from 'node:path';
 import { loadCoreModule } from './core-modules.js';
 const { EventLogReader } = await loadCoreModule('event-log.js');
 const { RUN_FILES } = await loadCoreModule('session-group-paths.js');
+const { sceneTarget } = await loadCoreModule('runtime-credential.js');
 
 /** Keep an uncommitted batch in memory; process restart replays F6 against F10 markers. */
 export class HealthEventReader {
@@ -35,7 +36,7 @@ export class HealthEventReader {
       }
       if(event.type==='runtime_health' && event.runtime===scene.runtime) {
         const retry=['stop','stop_failure'].includes(event.event)
-          ? this.coordinator.store?.(scene.runtime).read(scene.sessionGroup).failure_retry : null;
+          ? this.coordinator.store?.(sceneTarget(scene)).read(scene.sessionGroup).failure_retry : null;
         const control=retry?.controlId ? this.getControl(retry.controlId) : null;
         // A claimed control can still be before paste. Keep this terminal hook
         // at the queue head until delivery settles, including across AM restart.
@@ -43,7 +44,7 @@ export class HealthEventReader {
           if (auth) results.push({status:'awaiting_auth'});
           break;
         }
-        const result=await this.coordinator.consumeHook(scene.runtime,event,{identity,hookHealth,sessionGroup:scene.sessionGroup,quota:this.quota(identity,scene),runId:scene.runId,
+        const result=await this.coordinator.consumeHook(sceneTarget(scene),event,{identity,hookHealth,sessionGroup:scene.sessionGroup,quota:this.quota(identity,scene),runId:scene.runId,
           retryControl:control,expireControl:this.expireControl,auth,confirmAuth:(confirm,frozenNotice)=>{
             const pending = {runId:scene.runId,sessionId:identity.session_id,pid:identity.claude_pid,confirmed:undefined,frozenNotice};
             stream.auth = pending;
@@ -70,7 +71,7 @@ export class HealthEventReader {
       const { turnId, failedAt, error, position, noticeMatch } = turnFailures[0];
       const digest = createHash('sha256').update(JSON.stringify([identity.session_id, turnId ?? position])).digest('hex').slice(0, 32);
       const eventId = digest.replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
-      await this.coordinator.consumeHook(identity.runtime, {
+      await this.coordinator.consumeHook(sceneTarget(scene), {
         ...identity, schema_version: 1, source: 'transcript', event: 'stop_failure',
         event_id: eventId, received_at: failedAt, prompt_id: turnId, error, notice_match: noticeMatch,
       }, { identity, turnFailure, sessionGroup: scene.sessionGroup });

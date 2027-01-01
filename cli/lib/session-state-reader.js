@@ -1,18 +1,20 @@
 import { SUPPORTED_RUNTIMES } from './runtime/descriptors.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { BUILTIN_CREDENTIAL, healthFileName, healthTarget } from './runtime-credential.js';
 import { createSessionReader } from './session-state-reader-async.js';
 import { zylosRoot } from './session-group-paths.js';
 import { safeHealthReason } from '../../skills/activity-monitor/scripts/health-evidence.js';
 
 // Public readers retain one asynchronous tmux connection per observation.
-export const { readLiveIdentity, readSessionState, readLiveIdentities, readSessionStates, readSessionTargets, resolveTargetRuntime,
-  readAccountUsage, readAccountUsageSnapshot } = createSessionReader();
+export const { readLiveIdentity, readSessionState, readLiveIdentities, readSessionStates, readSessionTargets, resolveTargetRuntime, resolveHealthTarget,
+  readAccountUsage, readAccountUsageSnapshot, readCredentialQuotas, readLiveAccountUsage } = createSessionReader();
 
-export function readRuntimeHealth(runtime) {
+export function readRuntimeHealth(runtime, credential = BUILTIN_CREDENTIAL, { root = zylosRoot() } = {}) {
   if (!SUPPORTED_RUNTIMES.includes(runtime)) throw new TypeError('Unknown runtime');
+  const filename = healthFileName(healthTarget(runtime, credential));
   let record;
-  try { record = JSON.parse(fs.readFileSync(path.join(zylosRoot(), 'activity-monitor', 'runtime-health', `${runtime}.json`), 'utf8')); }
+  try { record = JSON.parse(fs.readFileSync(path.join(root, 'activity-monitor', 'runtime-health', filename), 'utf8')); }
   catch (error) { return error.code === 'ENOENT' ? { missing: true } : { unreadable: true }; }
   const states = ['ok','rate_limited','auth_failed','unavailable','recovering','down'];
   if (record?.v !== 1 || record.runtime !== runtime || !states.includes(record.health) || typeof record.reason !== 'string' ||

@@ -1,3 +1,7 @@
+import { readConfigStrict } from '../config-store.js';
+import { credentialOf } from '../runtime-credential.js';
+import { resolveCredentialId } from '../credentials/resolve.js';
+import { credentialUnavailable, loadCredential } from '../credentials/store.js';
 import { effectiveEffort, effortsFor, modelEntry, modelSelectionError } from '../model-catalog.js';
 import { UNSUPPORTED } from './contract.js';
 import { removeOwnedTree } from '../../../skills/comm-bridge/scripts/remove-owned-tree.js';
@@ -22,6 +26,8 @@ export function runtimeExecutable(runtime, env = process.env) {
 function validateConfigShape(runtime, config, help) {
   if (!config || config.runtime !== runtime.id || !['default','override'].includes(config.mode)) throw adapterError('MODEL_CONFIG_REJECTED');
   const keys = config.mode === 'default' ? ['runtime','mode'] : ['runtime','mode','model','effort'];
+  keys.push('credential');
+  try { credentialOf(config); } catch { throw adapterError('MODEL_CONFIG_REJECTED'); }
   if (Object.keys(config).some(k => !keys.includes(k))) throw adapterError('MODEL_CONFIG_REJECTED');
   if (config.mode === 'override') {
     const { efforts, overrideHelpFlags } = runtime.launch;
@@ -67,7 +73,7 @@ export function readLaunchDotenv(root) {
   } catch (e) { if (e.code !== 'ENOENT') throw e; }
   return dotenvVars;
 }
-export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, baseOnly = false } = {}) {
+export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, baseOnly = false, credential, adapter } = {}) {
   const dotenvVars = readLaunchDotenv(root);
   const {env} = baseOnly
     ? buildCleanEnv({processEnv, dotenvVars: {}, uid:process.getuid?.()})
@@ -85,6 +91,10 @@ export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, 
       else delete env[key];
     }
   }
+  if (credential && !credential.builtin) {
+    for (const key of adapter.credentials.envKeys) delete env[key];
+    Object.assign(env, adapter.credentials.launch(credential, { root, env }).env);
+  }
   for (const key of ['ZYLOS_RUN_ID','ZYLOS_SESSION_GROUP','ZYLOS_MODEL_CONFIG','CLAUDECODE','CLAUDE_CODE_ENTRYPOINT']) delete env[key];
   const binDir = path.resolve(root, 'bin');
   const pathEntries = env.PATH?.split(path.delimiter) ?? [];
@@ -92,6 +102,13 @@ export function launchEnvironment(root, processEnv = process.env, { runtimeEnv, 
   env.ZYLOS_DIR = root;
   return env;
 }
+export function backgroundCredential(root, runtime) {
+  const config = readConfigStrict(path.join(root, '.zylos', 'config.json'));
+  if (config.state === 'error') throw credentialUnavailable('corrupt');
+  const { id } = resolveCredentialId({ defaults: config.config?.default_credentials, runtime: runtime.id });
+  return loadCredential(runtime.id, id, { root, adapter: runtime.credentials });
+}
+
 /** Shell exec works on the minimum Node release too: no resident Node parent. */
 export function writeSessionLaunchScript({command,args,env,root,multi}) {
   const temporaryRoot = fs.realpathSync(os.tmpdir());

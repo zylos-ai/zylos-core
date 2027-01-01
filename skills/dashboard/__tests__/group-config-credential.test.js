@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createGroupConfig, credentialConfigError } from '../src/lib/workbench/group-config.js';
+
+// Server side: the group detail's `config.credential` is rebuilt from the named fields of
+// Core's credential read and the public credential list; a failed read shows only a known code.
+const SENTINEL = 'MODULE-TEXT-SENTINEL-4f2a';
+const ID = 'abcdefghijkl', OTHER = 'mnopqrstuvwx', THIRD = 'yz0123456789';
+
+function fixture({ credential, list, runtime = { ok: true, data: { resolved: { runtime: 'claude' } } } }) {
+  const calls = [], listCalls = [];
+  let closed = 0;
+  const loadCoreModule = async name => {
+    if (name === 'c4-read-store.js') return { openReadStore: async () => ({ store: {}, close: () => { closed += 1; } }) };
+    if (name === 'config.js') return { readSessionMode: () => ({ mode: 'multi' }) };
+    throw new Error(`unexpected module ${name}`);
+  };
+  const createHandler = () => async (kind, request) => {
+    calls.push([kind, request]);
+    if (kind === 'runtime') return runtime;
+    if (kind === 'model') return { ok: true, data: { desired: { mode: 'default', runtime: 'claude' } } };
+    if (credential instanceof Error) throw credential;
+    return credential;
+  };
+  const loadCredentials = async () => ({ listCredentials: async request => {
+    listCalls.push(request);
+    if (list instanceof Error) throw list;
+    return list;
+  } });
+  const groupConfig = createGroupConfig({ zylosDir: '/nonexistent', loadCoreModule, createHandler, loadCredentials,
+    execute: async () => { throw new Error('reads must not run the CLI'); } });
+  return { groupConfig, calls, listCalls, closed: () => closed };
+}
+
+const listing = { ok: true, data: [
+  { id: ID, runtime: 'claude', name: 'Team key', kind: 'api-key', last4: 'wxyz', baseHost: 'https://api.example', secret: SENTINEL },
+  { id: OTHER, runtime: 'claude', name: 'x'.repeat(65), kind: SENTINEL },
+  { id: THIRD, runtime: 'codex', name: 'Other engine', kind: 'login' },
+  { id: `../${SENTINEL}`, runtime: 'claude', name: 'bad id', kind: 'api-key' },
+  { id: 'builtin', runtime: 'claude', name: 'Local login', kind: 'login' },
+] };
+
+test('the credential read is projected to configured, resolved, running and options only', async () => {
+  for (const [running, expected] of [
+    [null, null], [ID, ID], [{ launchConfig: { credential: ID }, path: SENTINEL }, 'unknown'], [`../${SENTINEL}`, 'unknown'], [undefined, 'unknown'],
+  ]) {
+    const f = fixture({ list: listing, credential: { ok: true, data: {
+      sessionGroup: 'telegram:a', configured: ID, resolved: { id: ID, source: 'group', path: SENTINEL }, running, path: SENTINEL } } });
+    const config = await f.groupConfig.get('telegram:a');
+    assert.deepEqual(config.credential, {
+      configured: ID,
+      resolved: { id: ID, source: 'group' },
+      running: expected,
+      options: [
+        { id: ID, name: 'Team key', kind: 'api-key' },
+        { id: OTHER, name: null, kind: null },
+        { id: 'builtin', name: 'Local login', kind: 'login' },
+      ],
+    }, JSON.stringify(running));
+    assert.equal(Object.hasOwn(config, 'credentialError'), false);
+    assert.equal(JSON.stringify(config).includes(SENTINEL), false);
+    assert.deepEqual(f.calls.at(-1), ['credential', { action: 'get', sessionGroup: 'telegram:a', runtime: 'claude' }]);
+    assert.deepEqual(f.listCalls, [{ runtime: 'claude' }]);
+    assert.equal(f.closed(), 1);
+  }
+});
+
+// A failed read keeps the engine and model and shows only a known code with fixed wording.
+test('a failed credential read shows a known code with fixed wording and keeps the engine and model', async () => {
+  for (const [setup, code] of [
+    [{ credential: { ok: false, error: { code: `ODD_${SENTINEL}`, message: SENTINEL } }, list: listing }, 'CREDENTIAL_ERROR'],
+    [{ credential: { ok: false, error: { code: 'SESSION_GROUP_INVALID', message: SENTINEL } }, list: listing }, 'SESSION_GROUP_INVALID'],
+    [{ credential: { ok: true, data: { configured: ID } }, list: { ok: false, error: { code: SENTINEL, message: SENTINEL } } }, 'CREDENTIAL_ERROR'],
+    [{ credential: Object.assign(new Error(SENTINEL), { code: SENTINEL }), list: listing }, 'CREDENTIAL_ERROR'],
+    [{ credential: { ok: true, data: { configured: ID } }, list: new Error(SENTINEL) }, 'CREDENTIAL_ERROR'],
+    [{ credential: undefined, list: listing }, 'CREDENTIAL_ERROR'],
+  ]) {
+    const f = fixture(setup);
+    const config = await f.groupConfig.get('telegram:a');
+    assert.equal(config.credential, null);
+    assert.equal(config.credentialError.code, code);
+    assert.equal(config.credentialError.message, credentialConfigError(code).message);
+    assert.deepEqual(Object.keys(config.credentialError).sort(), ['code', 'message']);
+    assert.equal(config.runtime.data.resolved.runtime, 'claude');
+    assert.equal(config.model.ok, true);
+    assert.equal(JSON.stringify(config).includes(SENTINEL), false);
+    assert.equal(f.closed(), 1);
+  }
+});

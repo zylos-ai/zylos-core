@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { groupRunDir, sessionGroupRunRoot } from '../../session-group-paths.js';
-import { currentRecordedWeekly, readSnapshot } from '../../session-usage-reader.js';
+import { recordCredential } from '../../runtime-credential.js';
+import { readSnapshot } from '../../session-usage-reader.js';
 
 function completeRows(text) {
   return text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean).flatMap(line => {
@@ -133,38 +134,52 @@ function codexSampleFromRow(mtime, row, identity, findModel) {
 }
 
 /** Recorded account evidence uses its recorded run/session, never a live identity. */
-export function readRecordedCodexSample({ sessionGroup, env = process.env, now = Date.now(), includeWithoutQuota = false }) {
-  const found = recordedCodexSample(sessionGroup, env, includeWithoutQuota);
-  return found && (includeWithoutQuota || currentRecordedWeekly(found.sample.rateLimits, found.sample.capturedAt, now)) ? found : null;
+export function readRecordedCodexSamples({ sessionGroup, env = process.env }) {
+  const file = path.join(groupRunDir(sessionGroup, env), 'events.jsonl');
+  const groups = recordedGroups(sessionGroupRunRoot(env));
+  const cached = groups?.get(sessionGroup);
+  if (cached && unchanged(cached.files)) return structuredClone(cached.samples);
+  const files = [];
+  const samples = selectRecordedCodexSamples(sessionGroup, file, files);
+  if (groups && files.every(Boolean)) groups.set(sessionGroup, { files, samples: structuredClone(samples) });
+  else groups?.delete(sessionGroup);
+  return samples;
 }
 
-function selectRecordedCodexSample(sessionGroup, file, includeWithoutQuota, files) {
+function selectRecordedCodexSamples(sessionGroup, file, files) {
   const events = readSnapshot(file);
   files.push(fileVersion(file, events));
-  if (events.error) return null;
+  if (events.error) return [];
   const starts = completeRows(events.text).filter(row => row.v === 1 && row.event === 'session_start' &&
     row.runtime === 'codex' && row.session_group === sessionGroup && typeof row.run_id === 'string' &&
     row.run_id && typeof row.session_id === 'string' && row.session_id && Number.isSafeInteger(row.ts) && row.ts >= 0);
-  // Runs are sequential: the newest run with any token sample ends this group's search.
   starts.sort((a, b) => b.ts - a.ts);
+  const remaining = new Set(starts.map(recordCredential));
+  remaining.delete(null);
   const seen = new Set();
+  const samples = [];
   for (const event of starts) {
     const key = JSON.stringify([event.run_id, event.session_id]);
     if (seen.has(key)) continue;
     seen.add(key);
+    const credential = recordCredential(event);
+    if (!remaining.has(credential)) continue;
     const source = readCodexEventSource(event, files);
     if (!source) continue;
     // Empty token updates can occur transiently within subscription runs. Once
     // this run reports quota, retain its latest quota-bearing update.
     const token = item => item.type === 'event_msg' && item.payload?.type === 'token_count';
-    const last = source.rows.findLast(token);
-    const row = includeWithoutQuota ? source.rows.findLast(item => token(item) && item.payload.rate_limits) ?? last : last;
+    const row = source.rows.findLast(item => token(item) && item.payload.rate_limits) ?? source.rows.findLast(token);
     if (!row) continue;
-    return codexSampleFromRow(source.mtime, row, { runId: event.run_id, sessionId: event.session_id }, () =>
+    const found = codexSampleFromRow(source.mtime, row, { runId: event.run_id, sessionId: event.session_id }, () =>
       source.rows.slice(0, source.rows.indexOf(row) + 1).findLast(item =>
         item.type === 'turn_context' && typeof item.payload?.model === 'string')?.payload.model ?? null);
+    // A token row is evidence even when it cannot supply displayable quota.
+    remaining.delete(credential);
+    if (found) samples.push({ ...found, credential });
+    if (remaining.size === 0) break;
   }
-  return null;
+  return samples;
 }
 
 // Dashboard rereads every group's recorded sample on each account poll, while most
@@ -206,16 +221,4 @@ function recordedGroups(root) {
     for (const group of cache.groups.keys()) if (!names.has(group)) cache.groups.delete(group);
   }
   return cache.groups;
-}
-
-function recordedCodexSample(sessionGroup, env, includeWithoutQuota) {
-  const file = path.join(groupRunDir(sessionGroup, env), 'events.jsonl');
-  const groups = recordedGroups(sessionGroupRunRoot(env));
-  const cached = groups?.get(sessionGroup);
-  if (cached?.includeWithoutQuota === includeWithoutQuota && unchanged(cached.files)) return structuredClone(cached.found);
-  const files = [];
-  const found = selectRecordedCodexSample(sessionGroup, file, includeWithoutQuota, files);
-  if (groups && files.every(Boolean)) groups.set(sessionGroup, { includeWithoutQuota, files, found: structuredClone(found) });
-  else groups?.delete(sessionGroup);
-  return found;
 }

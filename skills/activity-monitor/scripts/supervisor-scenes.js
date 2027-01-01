@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadCoreModule } from './core-modules.js';
 import { tmuxError as fail } from '../../comm-bridge/scripts/tmux-protocol.js';
+const { credentialOf } = await loadCoreModule('runtime-credential.js');
 
 const { runtimesWith, findRuntime } = await loadCoreModule('runtime/index.js');
 const { groupRunDir, listGroupTmuxSessions, tmuxNameForGroup } = await loadCoreModule('session-group-paths.js');
@@ -98,7 +99,7 @@ export class SupervisorScenes {
         ready: target.ready && scopeMatches(scope, target), sessionId: target.sessionId,
         createdAt: target.createdAt * 1000, currentSessionTs: target.f3?.ts ?? null,
         processRunning: true,
-        launchConfig: target.launchConfig, tmuxTarget: descriptor(target), state: 'unknown', idleSince: null, busySince: null, turnOpen: null, usagePercent: null,
+        launchConfig: target.launchConfig, credential: credentialOf(target.launchConfig), tmuxTarget: descriptor(target), state: 'unknown', idleSince: null, busySince: null, turnOpen: null, usagePercent: null,
         runtimeObservation: target.runtimeObservation };
       scene.runtimePid = target.runtimePid;
       if (Number.isSafeInteger(scene.runtimePid) && scene.runtimePid > 0) {
@@ -153,7 +154,7 @@ export class SupervisorScenes {
       scope = sourceScope(group, target);
       return { sessionGroup: group, sourceScope: scope, present: true, tmuxName: target.tmuxName,
         runId: target.runId, runtime: target.runtime, sessionId: target.sessionId,
-        ready: target.ready && scopeMatches(scope, target), launchConfig: target.launchConfig,
+        ready: target.ready && scopeMatches(scope, target), launchConfig: target.launchConfig, credential: credentialOf(target.launchConfig),
         tmuxTarget: descriptor(target) };
     } finally { connection?.close(); }
   }

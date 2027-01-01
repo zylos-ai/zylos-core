@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../../cli/lib/runtime-credential.js';
 import { getRuntime } from '../../../../../cli/lib/runtime/index.js';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -29,7 +30,7 @@ process.on('message',async message=>{
   }
   if(message==='rounds') {for(let i=0;i<6;i++)await service.supervisor.loop.runRound();process.send({logs,configuration:service.supervisor.loop.configuration});}
   if(message==='freeze') {
-    const store=service.supervisor.health.store('claude');
+    const store=service.supervisor.health.store(healthTarget('claude'));
     const identity={runtime:'claude',session_id:'fixture-session',claude_pid:123};
     store.consume({schema_version:1,source:'hook',runtime:'claude',event_id:randomUUID(),session_id:identity.session_id,
       claude_pid:123,prompt_id:'p',event:'stop_failure',error:'authentication_failed',received_at:Date.now()},

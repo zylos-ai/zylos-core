@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 
+import { listPresence } from '../public/js/wb/conversation-presence.js';
 import { agentColor } from '../public/js/agent-color.js';
 import { FleetPoller, stateToFleetRecord } from '../src/lib/fleet-poller.js';
 import { objectResponse } from './fixtures/fleet-object-api.js';
@@ -54,6 +55,31 @@ test('Fleet records carry the conversation summary from the peer API', async () 
   });
   await poller.pollOnce();
   assert.deepEqual(poller.getAgentRecord('peer').chat, summary);
+});
+
+test('Fleet uses engine health only when the remote session has no health field', async () => {
+  const rows = [
+    { id: 'legacy', runtime: 'claude', state: { kind: 'idle' } },
+    { id: 'unreadable', runtime: 'claude', state: { kind: 'idle' }, health: null },
+  ];
+  const instance = { session_mode: { sessionMode: 'multi' }, runtimeHealth: { claude: { health: 'auth_failed' } } };
+  const poller = new FleetPoller({
+    fleet: { agents: [{ name: 'peer', base_url: 'https://peer.example.test', read_api_key: 'fixture-key' }] }
+  }, {
+    fetch: async url => url.endsWith('/api/auth/token')
+      ? Response.json({ token: 'fixture-token', ttl_seconds: 3600 })
+      : objectResponse(url, { idle: rows.length, rows, instance }),
+  });
+
+  await poller.pollOnce();
+  const summary = poller.getAgentRecord('peer').group_summary;
+  assert.equal(summary.counts.error, 1);
+  assert.equal(summary.counts.idle, 1);
+  assert.deepEqual(summary.problems.map(row => [row.sessionGroup, row.reason]), [['legacy', 'auth_failed']]);
+  assert.deepEqual(rows.map(row => listPresence(row, { instance })), ['stuck', 'idle']);
+  const { detailEvidence } = await import('../public/js/wb/detail-overview.js');
+  const wait = { kind: 'auth_wait', runtime: 'claude', reason: 'auth_wait' };
+  assert.deepEqual(rows.map(row => detailEvidence({ ...row, wait }, { instance }).headline), ['claude · auth_failed', 'auth_wait']);
 });
 
 // --- Fleet identity color and rate limits ---

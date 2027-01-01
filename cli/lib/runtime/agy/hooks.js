@@ -13,7 +13,7 @@ import { sessionSwitch } from './switch.js';
 import { quotaPoolForModel } from './usage.js';
 import { hookCapabilities, ACTIVITY_MATCHER, isActivityTool } from './hook-capabilities.js';
 
-function objectFile(file) {
+export function objectFile(file) {
   try {
     const content = fs.readFileSync(file, 'utf8');
     // The native CLI can create an empty MCP configuration on first use.

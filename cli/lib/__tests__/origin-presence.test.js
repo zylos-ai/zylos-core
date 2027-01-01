@@ -8,7 +8,16 @@ import { guardDatabase } from '../../../skills/comm-bridge/scripts/sqlite-schema
 import * as schema from '../../../skills/comm-bridge/scripts/c4-schema.js';
 import { createStore } from '../../../skills/comm-bridge/scripts/c4-v2-store.js';
 import { openReadStore } from '../c4-read-store.js';
-import { readOriginFacts, describeOrigin } from '../origin-presence.js';
+import { collectStatus } from '../status-view.js';
+import { showStatus } from '../../commands/service.js';
+import { collectDiagnostics } from '../../commands/doctor.js';
+import { HealthStore } from '../../../skills/activity-monitor/scripts/health-store.js';
+import { healthTarget } from '../runtime-credential.js';
+import { UNSUPPORTED } from '../runtime/contract.js';
+import { CONFIG_FILE, ZYLOS_DIR } from '../config.js';
+import { assertIsolatedTestHome } from '../test-home-guard.js';
+import { credentialDirectory } from '../credentials/store.js';
+import { readOriginFacts, readOriginHealth, describeOrigin, formatOriginDescription } from '../origin-presence.js';
 
 const base = { view: 'multi', origin: { presence: 'not_running' },
   originNeed: { inbound: 1, controls: 0, oldestAt: 600 }, runtimeHealth: {}, targetRuntime: 'codex', nowSec: 1000 };
@@ -30,6 +39,29 @@ for (const [name, input, state, failure] of [
   ['missing target ignores unrelated auth', { targetRuntime: null, runtimeHealth: { codex: { health: 'auth_failed' } } }, 'wake_overdue', true],
   ['unavailable health keeps time based wake decision', { runtimeHealth: { codex: { health: 'unavailable' } } }, 'wake_overdue', true],
 ]) test(name, () => assert.deepEqual(describeOrigin({ ...base, ...input }), { state, failure }));
+
+test('Origin authentication guidance gives a sign-in command for a saved login', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'origin-login-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = 'fixture00001';
+  const runtime = 'codex';
+  const dir = credentialDirectory(root, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
+    v: 1, id, runtime, name: 'Saved subscription', kind: 'login', rev: '0000000000000001', baseUrl: null,
+  }));
+  const health = new HealthStore({ zylosDir: root, target: healthTarget(runtime, id) });
+  health.write({ ...health.read(), health: 'auth_failed' });
+
+  const origin = { presence: 'running' };
+  const target = await readOriginHealth({ origin, launchConfig: { runtime, credential: id }, zylosDir: root });
+  const description = describeOrigin({
+    ...base, origin, targetRuntime: target.runtime, originCredential: target.credential, originHealth: target.record,
+  });
+  assert.ok(formatOriginDescription(description, target.runtime, base.originNeed)?.includes(
+    'zylos credential add codex --replace fixture00001 --login',
+  ));
+});
 
 // Covers the shared CLI/Dashboard reader against a temporary C4 database. Run
 // when its connection or queries change; skip for presentation-only changes.
@@ -56,3 +88,79 @@ test('shared reader opens only the supplied C4 read-only, preserving bytes and r
   assert.equal(missing.originNeed.error.code, 'READ_FAILED');
   assert.equal(fs.existsSync(path.join(root, 'missing')), false);
 });
+
+for (const sessionMode of ['single', 'multi']) {
+  test(`status and doctor use the next Origin credential in ${sessionMode} mode`, async t => {
+    const root = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'origin-health-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const saved = new HealthStore({ zylosDir: root, target: healthTarget('codex', 'fixture00001') });
+    const builtin = new HealthStore({ zylosDir: root, target: healthTarget('codex') });
+    const readCalls = [];
+    let throwResolution = false;
+    const open = async () => ({
+      store: { resolveSessionLaunchConfig(request) {
+        readCalls.push(request);
+        if (throwResolution) throw new Error('fixture resolution failed');
+        return { runtime: 'codex', mode: 'default', credential: 'fixture00001' };
+      } },
+      close() {},
+    });
+    const collect = () => collectStatus({
+      mode: () => ({ mode: sessionMode }), list: () => [],
+      session: () => ({ identity: { present: false }, status: { valid: false } }),
+      facts: () => ({ originNeed: { inbound: 1, controls: 0, oldestAt: 1000 } }),
+      originHealth: input => readOriginHealth({ ...input, zylosDir: root, open }),
+      configIssue: () => null, config: () => ({}), requests: () => [], runtimes: [],
+      now: () => 1_060_000,
+    });
+    const output = [];
+    t.mock.method(console, 'log', text => output.push(text));
+    // Exercise both built-in login and a configured default distinct from Origin.
+    const id = sessionMode === 'single' ? 'builtin' : 'fixture00002';
+    if (id !== 'builtin') {
+      assertIsolatedTestHome();
+      const dir = credentialDirectory(ZYLOS_DIR, id);
+      fs.mkdirSync(dir, { recursive: true });
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
+        v: 1, id, runtime: 'codex', name: 'Default login', kind: 'login', rev: '1111111111111111', baseUrl: null,
+      }));
+      const read = fs.readFileSync;
+      t.mock.method(fs, 'readFileSync', (file, ...args) => file === CONFIG_FILE
+        ? JSON.stringify({ default_credentials: { codex: id } }) : read(file, ...args));
+    }
+    const authCalls = [];
+    const diagnostics = () => collectDiagnostics(new Map(), {
+      collect, resolve: () => ({
+        runtime: 'codex', sessionGroup: 'origin', runtimeImpl: {
+          install: { probeVersion: () => ({ installed: true, version: 'fixture' }) },
+          auth: { checkAuth: (...args) => { authCalls.push(args); return { status: 'success' }; } },
+          credentials: { kinds: { login: {} }, verify: credential => { authCalls.push(credential.id); return { ok: true }; } },
+          launch: { checkAutonomous: UNSUPPORTED },
+        },
+      }),
+      tmuxCheck: () => ({ installed: false }), pm2Check: () => ({ installed: false }),
+      psCheck: () => ({ installed: true }), modeStatus: () => ({}), sandboxCheck: () => ({}),
+    });
+    const healthy = async expected => {
+      output.length = 0;
+      await showStatus([], { collect, host: () => ({ services: [] }), alertNotice: () => ({ kind: 'ready' }) });
+      assert.equal(output.some(line => /waiting for codex \/ fixture00001 authentication.*zylos credential add codex --replace fixture00001/.test(line)), expected);
+      const result = await diagnostics();
+      assert.equal(result.origin.state === 'auth_wait', expected);
+      assert.equal(result.ai.authStatus, 'success');
+    };
+    builtin.write({ ...builtin.read(), health: 'ok' });
+    saved.write({ ...saved.read(), health: 'auth_failed' });
+    await healthy(true);
+    builtin.write({ ...builtin.read(), health: 'auth_failed' });
+    saved.write({ ...saved.read(), health: 'ok' });
+    await healthy(false);
+    fs.unlinkSync(saved.file);
+    await healthy(false);
+    throwResolution = true;
+    await healthy(false);
+    assert.deepEqual(authCalls, Array.from({ length: 4 }, () => id === 'builtin' ? [] : id));
+    assert.deepEqual(readCalls, Array.from({ length: 8 }, () => ({ sessionGroup: 'origin', sessionMode })));
+  });
+}

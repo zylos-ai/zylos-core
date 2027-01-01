@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,7 +16,7 @@ test('six persisted health states round-trip allowed, empty and unknown reasons 
  for(const health of ['ok','rate_limited','auth_failed','unavailable','recovering','down'])for(const reason of [...allowed,'','unknown private text',null]) {
   const store=new HealthStore({zylosDir});store.write({...store.read(),health,reason});
   const expected=health==='ok'?'':allowed.includes(reason)?reason:health==='rate_limited'?'rate_limit_unclassified':health==='auth_failed'?'authentication_failed':'runtime_unavailable';
-  const owner=new RuntimeHealthCoordinator({zylosDir});const state=owner.store('claude').read();
+  const owner=new RuntimeHealthCoordinator({zylosDir});const state=owner.store(healthTarget('claude')).read();
   assert.equal(state.health,health);assert.equal(state.reason,expected);assert.equal(JSON.parse(fs.readFileSync(store.file)).reason,expected);
   const value=publishSessionStatus({statusFile:path.join(zylosDir,'status.json'),scene:{ready:true,runId:'r',sessionId:'s',runtime:'claude'},activity:{sessionId:'s',state:'idle',lastActivityAt:1,tools:[]},health:state,now:10});
   assert.equal(value.health,['ok','rate_limited','auth_failed'].includes(health)?health:'unavailable');assert.equal(value.unavailable_reason,health==='ok'?undefined:expected);cases++;

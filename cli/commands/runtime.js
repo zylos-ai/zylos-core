@@ -28,6 +28,10 @@ import { legacyUserInstructionPath } from '../lib/runtime/shared/instruction-pat
 import { syncRuntimeHooks } from '../lib/sync-runtime-hooks.js';
 import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { isValidBaseUrl } from '../lib/runtime-setup.js';
+import { BUILTIN_CREDENTIAL } from '../lib/runtime-credential.js';
+import { checkCredentialAuth } from '../lib/credentials/check-auth.js';
+import { resolveCredentialId } from '../lib/credentials/resolve.js';
+import { originCredentialRemedy, readCredentialDescription } from '../lib/origin-presence.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -311,10 +315,15 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
     if (ready.pendingMigration) warnings.push({ code: 'INSTRUCTION_PENDING_MIGRATION', message: 'Instruction migration pending; run zylos migrate-instructions' });
     if (parsed.noValidate) warnings.push({ code: 'AUTH_CHECK_SKIPPED', message: 'Authentication check skipped (--no-validate)' });
     else {
+      const id = credentialsSaved.length ? BUILTIN_CREDENTIAL : resolveCredentialId({ defaults: config.default_credentials, runtime: target }).id;
       let auth;
-      try { auth = await selected.auth.checkAuth(); } catch { auth = { status: 'uncertain' }; }
+      try { auth = await checkCredentialAuth(selected, target, id); } catch { auth = { status: 'uncertain' }; }
       if (auth.status !== 'success') {
         const rejected = auth.status === 'failure';
+        if (rejected && id !== BUILTIN_CREDENTIAL) {
+          const credential = readCredentialDescription(ZYLOS_DIR, id);
+          return fail('AUTH_FAILED', `${target} / ${credential.name} credentials rejected; ${originCredentialRemedy(target, credential)}`, { authStatus: 'failure' });
+        }
         const message = rejected
           ? `${target} credentials rejected or not logged in; ${selected.auth.remedy}`
           : `${target} authentication could not be confirmed; check network/proxy connectivity, then retry zylos runtime ${target}`;

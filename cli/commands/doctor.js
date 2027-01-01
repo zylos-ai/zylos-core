@@ -14,7 +14,7 @@ import { prepareUpstreams, withUpstreamSnapshot } from '../lib/upstreams.js';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ZYLOS_DIR, CONFIG_DIR, SKILLS_DIR, COMPONENTS_FILE, ENV_FILE, readSessionMode, readZylosConfigOrThrow } from '../lib/config.js';
+import { ZYLOS_DIR, CONFIG_DIR, SKILLS_DIR, COMPONENTS_FILE, ENV_FILE, readSessionMode, readZylosConfigOrThrow, readZylosConfigStrict } from '../lib/config.js';
 import { installationModes } from '../lib/installation-modes.js';
 import { readEnvFile, ensureEnvFilePrivate } from '../lib/env.js';
 import { loadComponents } from '../lib/components.js';
@@ -30,7 +30,10 @@ import { findRuntime, runtimeDisplayName, SUPPORTED_RUNTIMES } from '../lib/runt
 import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { collectStatus } from '../lib/status-view.js';
 import { resolveTargetRuntime } from '../lib/session-state-reader.js';
-import { describeOrigin, formatOriginDescription } from '../lib/origin-presence.js';
+import { describeOrigin, formatOriginDescription, originCredentialRemedy, readCredentialDescription } from '../lib/origin-presence.js';
+import { BUILTIN_CREDENTIAL } from '../lib/runtime-credential.js';
+import { checkCredentialAuth } from '../lib/credentials/check-auth.js';
+import { resolveCredentialId } from '../lib/credentials/resolve.js';
 import { TMUX_COMMAND as C } from '../lib/runtime/tmux-protocol.js';
 import { tmuxClientArgs, isTmuxDirectoryError } from '../lib/runtime/tmux-client-args.js';
 import { alertTargetNotice, formatAlertTargetNotice } from '../lib/alert-target-notice.js';
@@ -38,6 +41,8 @@ import { readPoolCapacity } from '../lib/session-pool-config.js';
 import { dashboardAccessAddress } from '../lib/dashboard-access.js';
 import { readSessionModeStatus } from '../lib/session-mode-status.js';
 import { childRuntimeEnv } from '../lib/child-runtime-env.js';
+import { backgroundCredential, launchEnvironment } from '../lib/runtime/session-command.js';
+import { assertCredentialNotOverridden } from '../lib/credentials/override.js';
 import { probeSandboxSupport } from '../lib/sandbox/probe.js';
 import { gatewayRequest } from '../lib/sandbox/gateway-client.js';
 
@@ -237,7 +242,7 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   },
 }),
   pm2Check = checkPm2Installed, tmuxCheck = checkTmuxInstalled, psCheck = checkPs, modeStatus = readDoctorSessionModeStatus,
-  sandboxCheck = probeSandboxSupport,
+  sandboxCheck = probeSandboxSupport, collect = collectStatus,
   sandboxGatewayCheck = () => gatewayRequest(ZYLOS_DIR, 'GET', '/admin/health', undefined, { timeoutMs: 1000 }) } = {}) {
   const selected = await resolve();
   const runtime = selected.runtime;
@@ -253,13 +258,22 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   let cli = { installed: false, reason: 'runtime_unknown' };
   let authStatus = 'uncertain';
   let autonomous = false, autonomousApplicable = false, autonomousHint = null, authRemedy = null;
+  let authCredential;
   if (known) {
     const rt = selected.runtimeImpl;
     const probe = await rt.install.probeVersion({ profile: 'doctor' });
     cli = probe.installed
       ? { installed: true, version: probe.probeFailed ? 'unknown' : probe.version }
       : { installed: false };
-    authStatus = cli.installed ? (await rt.auth.checkAuth()).status : 'failure';
+    if (!cli.installed) authStatus = 'failure';
+    else {
+      const config = readZylosConfigStrict();
+      if (config.state !== 'error') {
+        const { id } = resolveCredentialId({ defaults: config.config?.default_credentials, runtime });
+        authStatus = (await checkCredentialAuth(rt, runtime, id)).status;
+        if (authStatus === 'failure' && id !== BUILTIN_CREDENTIAL) authCredential = readCredentialDescription(ZYLOS_DIR, id);
+      }
+    }
     autonomousApplicable = rt.launch.checkAutonomous !== UNSUPPORTED;
     if (!autonomousApplicable) autonomous = true;
     else if (cli.installed) {
@@ -279,10 +293,10 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
   const sessionModeStatus = await modeStatus();
   let origin = null, targetRuntime = null, originNeed = null;
   if (!session && (selected.sessionGroup === 'origin' || selected.sessionGroup == null && readSessionMode().mode === 'single')) {
-    const status = await collectStatus();
+    const status = await collect();
     originNeed = status.originNeed;
-    try { targetRuntime = await resolveTargetRuntime('origin'); } catch { /* Unknown target leaves health undecided. */ }
-    origin = describeOrigin({ ...status, targetRuntime, nowSec: Math.floor(status.readAt / 1000) });
+    targetRuntime = status.originHealthTarget?.runtime ?? null;
+    origin = describeOrigin({ ...status, targetRuntime, originCredential: status.originHealthTarget?.credential, originHealth: status.originHealthTarget?.record ?? null, nowSec: Math.floor(status.readAt / 1000) });
   }
 
   const targetAuthRemedy = (await findRuntime(targetRuntime))?.auth.remedy ?? null;
@@ -295,7 +309,7 @@ export async function collectDiagnostics(env, { resolve = () => resolveCliSessio
 
   return {
     runtime, display, proxy, sessionMode, sessionModeStatus, sessionGroup: selected.sessionGroup ?? null,
-    origin, targetRuntime, originNeed, authRemedy, targetAuthRemedy,
+    origin, targetRuntime, originNeed, authRemedy, targetAuthRemedy, authCredential,
     commandEntryWarnings: commandEntryWarnings(ZYLOS_DIR),
     system: { tmux, pm2, ps, envFile, permissions: installationModes(ZYLOS_DIR), sandbox: sandboxCheck() },
     ai: { cli, auth, authStatus, autonomous, autonomousApplicable, autonomousHint },
@@ -350,8 +364,9 @@ export function buildDiagnosticJson(diag, coreVersion) {
     issues.push({ id: 'cli_missing', label: `${runtimeLabel} CLI not installed`, hint: 'Run zylos init' });
   }
   if (diag.ai.cli.installed && diag.ai.authStatus === 'failure') {
-    const hint = remedyHint(diag.authRemedy);
-    issues.push({ id: 'cli_not_authed', label: `${runtimeLabel} not authorized`, hint });
+    const hint = diag.authCredential ? originCredentialRemedy(diag.runtime, diag.authCredential) : remedyHint(diag.authRemedy);
+    const name = diag.authCredential ? ` / ${diag.authCredential.name}` : '';
+    issues.push({ id: 'cli_not_authed', label: `${runtimeLabel}${name} not authorized`, hint });
   }
   if (diag.ai.cli.installed && diag.ai.authStatus === 'uncertain') {
     const hint = diag.proxy
@@ -364,7 +379,7 @@ export function buildDiagnosticJson(diag, coreVersion) {
   }
   if (diag.system.pm2.installed) {
     if (!diag.services.running || diag.services.total === 0) {
-      issues.push({ id: 'services_down', label: 'PM2 services not started', hint: 'Run: pm2 start ~/zylos/pm2/ecosystem.config.cjs && pm2 save' });
+      issues.push({ id: 'services_down', label: 'PM2 services not started', hint: 'Run: zylos start' });
     } else {
       for (const p of diag.services.procs) {
         if (p.pm2_env?.status !== 'online' && !(p.name === 'sandbox-gateway' && diag.services.sandboxGateway?.status === 'idle')) {
@@ -386,8 +401,8 @@ export function buildDiagnosticJson(diag, coreVersion) {
         label: 'Origin has pending work but has not started for over 5 minutes',
         hint: 'Check router startup diagnostics: ~/zylos/comm-bridge/router-events.jsonl (start_always, activate_failed, wait_health)' },
       auth_wait: { id: 'origin_auth_wait',
-        label: `Origin is waiting for ${runtimeDisplayName(diag.targetRuntime)} authentication`,
-        hint: remedyHint(diag.targetAuthRemedy) },
+        label: `Origin is waiting for ${runtimeDisplayName(diag.targetRuntime)}${diag.origin.credential ? ' / ' + diag.origin.credential.name : ''} authentication`,
+        hint: diag.origin.credential ? originCredentialRemedy(diag.targetRuntime, diag.origin.credential) : remedyHint(diag.targetAuthRemedy) },
       need_unreadable: { id: 'origin_status_unavailable', label: 'Origin wake status unavailable', hint: 'Run: zylos status --json' },
     };
     if (descriptions[diag.origin.state]) issues.push(descriptions[diag.origin.state]);
@@ -662,7 +677,32 @@ function isClaudeReady(diag) {
   return diag.ai.cli.installed && diag.ai.auth && diag.ai.autonomous;
 }
 
-function runClaudeFix(diagnosticJson) {
+async function runClaudeFix(diagnosticJson, runtimeId) {
+  let credential, command = 'claude', env;
+  let servicePrefix = '';
+  try {
+    const runtime = await findRuntime(runtimeId);
+    credential = backgroundCredential(ZYLOS_DIR, runtime);
+    if (credential.builtin) env = childRuntimeEnv();
+    else {
+      assertCredentialNotOverridden(runtime.credentials, credential);
+      env = launchEnvironment(ZYLOS_DIR, process.env, { runtimeEnv: runtime.launch.env, credential, adapter: runtime });
+      command = runtime.identity.findExecutable(env);
+      if (!command) {
+        const error = 'Automatic repair could not find the runtime executable';
+        logToFile('claude-fix: ' + error);
+        return { ok: false, error };
+      }
+      servicePrefix = 'env ' + runtime.credentials.envKeys.map(key => '-u ' + key).join(' ') + ' ';
+    }
+  } catch (cause) {
+    const error = cause.code === 'CREDENTIAL_OVERRIDDEN'
+      ? cause.message.replaceAll(credential.secret, '[redacted]')
+      : 'Automatic repair could not use the default credential';
+    logToFile('claude-fix: ' + error);
+    return { ok: false, error };
+  }
+  const redact = value => credential.secret ? value.replaceAll(credential.secret, '[redacted]') : value;
   const issueList = diagnosticJson.issues.map(i => `- ${i.label}`).join('\n');
   const prompt = [
     `You are a Zylos repair agent. Working directory: ${ZYLOS_DIR}`,
@@ -679,7 +719,9 @@ function runClaudeFix(diagnosticJson) {
     'Rules:',
     '- For missing packages (tmux, PM2): install via apt-get or brew',
     '- For Claude CLI missing: curl -fsSL https://claude.ai/install.sh | bash',
-    '- For services offline: pm2 start ~/zylos/pm2/ecosystem.config.cjs && pm2 save',
+    '- For services offline: ' + servicePrefix + 'pm2 start ~/zylos/pm2/ecosystem.config.cjs && ' + servicePrefix + 'pm2 save',
+    ...(servicePrefix ? ['- Prefix every pm2 and zylos command with ' + servicePrefix.trimEnd() +
+      ', including commands suggested in the diagnostic report and verification commands. Apply the prefix to each command in a chain.'] : []),
     '- For autonomous mode: set skipDangerousModePermissionPrompt:true in ~/.claude/settings.json',
     '- For auth issues: you cannot fix these — just note it',
     '',
@@ -694,15 +736,19 @@ function runClaudeFix(diagnosticJson) {
     const permArgs = isRoot
       ? ['--allowedTools', 'Bash(*)', 'Read', 'Write', 'Edit']
       : ['--dangerously-skip-permissions'];
-    const proc = spawn('claude', ['-p', prompt, ...permArgs], {
+    const proc = spawn(command, ['-p', redact(prompt), ...permArgs], {
       cwd: ZYLOS_DIR,
-      env: childRuntimeEnv(),
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     let stdout = '';
     let stderr = '';
     let lineBuffer = '';
+    if (!credential.builtin) {
+      proc.stdout.setEncoding('utf8');
+      proc.stderr.setEncoding('utf8');
+    }
 
     proc.stdout.on('data', (d) => {
       const chunk = String(d);
@@ -712,7 +758,7 @@ function runClaudeFix(diagnosticJson) {
       const lines = lineBuffer.split('\n');
       lineBuffer = lines.pop(); // keep incomplete last line in buffer
       for (const line of lines) {
-        const clean = line.replace(/\*\*/g, '').replace(/`/g, '');
+        const clean = redact(line).replace(/\*\*/g, '').replace(/`/g, '');
         console.log(`  ${dim(clean)}`);
       }
     });
@@ -724,11 +770,11 @@ function runClaudeFix(diagnosticJson) {
       clearTimeout(timer);
       // Flush remaining buffer
       if (lineBuffer.trim()) {
-        console.log(`  ${dim(lineBuffer)}`);
+        console.log(`  ${dim(redact(lineBuffer))}`);
       }
 
-      const output = stdout.trim();
-      const error = stderr.trim();
+      const output = redact(stdout).trim();
+      const error = redact(stderr).trim();
 
       if (output) logToFile(`claude-fix output: ${output.slice(0, 1000)}`);
 
@@ -748,8 +794,9 @@ function runClaudeFix(diagnosticJson) {
 
     proc.on('error', (err) => {
       clearTimeout(timer);
-      logToFile(`claude-fix: exception: ${err.message}`);
-      resolve({ ok: false, error: err.message });
+      const error = redact(err.message);
+      logToFile(`claude-fix: exception: ${error}`);
+      resolve({ ok: false, error });
     });
   });
 }
@@ -945,7 +992,7 @@ export async function doctorCommand(args, upstreamSource) {
     console.log('');
     logToFile('layer2: starting claude auto-fix');
 
-    const fixResult = await runClaudeFix({ ...diagnostic, issues: fixable });
+    const fixResult = await runClaudeFix({ ...diagnostic, issues: fixable }, diag.runtime);
 
     // Show error if fix failed
     if (!fixResult.ok && fixResult.error) {

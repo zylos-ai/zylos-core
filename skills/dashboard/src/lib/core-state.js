@@ -97,13 +97,24 @@ export class CoreState {
           });
         this.costKey = JSON.stringify(identities.sort((a,b) => String(a[0]).localeCompare(String(b[0]))));
       } catch { this.costKey = null; }
-      let targetRuntime = observation.identity.runtime, facts = null, view = null;
+      const { credentialOf, liveCredential } = await loadCoreModule('runtime-credential.js');
+      // The Origin card shows the quota of the credential Origin runs with; an unknown one stays unknown.
+      let targetRuntime = observation.identity.runtime, targetCredential = liveCredential(observation.identity), facts = null, view = null;
       if (mode === 'multi' || sessionMode === 'single') {
-        if (!observation.identity.present) {
-          try { targetRuntime = await this.sessionObservations.resolveOfflineRuntime('origin'); } catch { targetRuntime = null; }
-        }
         let health = null;
-        try { health = targetRuntime ? await reader.readRuntimeHealth(targetRuntime) : null; } catch { /* Unreadable health is not an authentication block. */ }
+        if (!observation.identity.present) {
+          targetRuntime = null;
+          try {
+            const target = await this.sessionObservations.resolveOfflineHealthTarget('origin');
+            targetRuntime = target.runtime;
+            targetCredential = target.credential;
+            if (targetRuntime) health = await reader.readRuntimeHealth(targetRuntime, target.credential);
+          } catch { /* Unreadable health is not an authentication block. */ }
+        } else {
+          try {
+            if (targetRuntime) health = await reader.readRuntimeHealth(targetRuntime, credentialOf(observation.identity.launchConfig));
+          } catch { /* Unreadable health is not an authentication block. */ }
+        }
         if (!observation.identity.present || health?.health === 'auth_failed') {
           const { readOriginFacts, describeOrigin } = await loadCoreModule('origin-presence.js');
           const nowSec = Math.floor(Date.now() / 1000);
@@ -113,10 +124,11 @@ export class CoreState {
         }
       }
       if (mode !== 'multi' && sessionMode !== 'single' && !observation.identity.present) {
-        try { targetRuntime = await this.sessionObservations.resolveOfflineRuntime(null); } catch { targetRuntime = null; }
+        try { ({ runtime: targetRuntime, credential: targetCredential } = await this.sessionObservations.resolveOfflineHealthTarget(null)); }
+        catch { targetRuntime = null; }
       }
-      const accountRecord = runtimesWith('accountQuota').includes(targetRuntime)
-        ? await this.accountUsageCache.read(targetRuntime, { allowRecorded: true }, reader).catch(() => null) : null;
+      const accountRecord = runtimesWith('accountQuota').includes(targetRuntime) && targetCredential
+        ? await this.accountUsageCache.read(targetRuntime, { allowRecorded: true, credential: targetCredential }, reader).catch(() => null) : null;
       const accountUsage = accountRecord?.value ?? null;
       const projected = projectOrigin(group, observation, this.sanitizer, facts, view);
       const usage = observation.usage;
