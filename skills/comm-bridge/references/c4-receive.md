@@ -56,6 +56,8 @@ child.stdin.on('error', () => { /* EPIPE after an argument error; stdout has the
 child.stdin.end(content);
 ```
 
+In a component sandbox, `c4-receive.js` is a thin client that sends the piped message to the host gateway with the request. A gateway request, message included, is limited to 1 MiB.
+
 ## Priority Levels
 
 | Priority | Type | Description |

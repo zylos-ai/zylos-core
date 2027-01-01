@@ -37,7 +37,7 @@ function fixture(t) {
     assert.deepEqual(args.slice(4), ['--priority', '3', '--endpoint', 'example', '--json']);
     return args[3];
   }
-  return { media, receive };
+  return { media, route, receive };
 }
 
 const body = '<current-message>Attachment</current-message>';
@@ -96,5 +96,34 @@ test('replaces attachment paths containing a newline with the rejection marker',
   for (const file of ['line\nbreak.png', 'line&#10;break.png']) {
     const content = body + ' ---- image: /zylos/data/media/' + file + '  ';
     assert.equal(await receive(content), body + ' ' + rejection + '  ');
+  }
+});
+
+test('forwards a --content-stdin body from the request as --content after rewriting attachments', async t => {
+  const { media, route } = fixture(t);
+  const content = body + ' ---- file: /zylos/data/media/a.png\n';
+  const request = await route({
+    component: 'lark',
+    data: { args: ['--channel', 'lark', '--endpoint', 'example', '--content-stdin', '--json'], content },
+    admit: async () => {},
+    deny: assert.fail,
+  });
+  const { args, endpoint } = JSON.parse(request.input);
+  assert.equal(endpoint, 'example');
+  assert.deepEqual(args, ['--channel', 'lark', '--content', body + ' ---- file: ' + path.join(media, 'a.png') + '\n',
+    '--priority', '3', '--endpoint', 'example', '--json']);
+});
+
+test('rejects --content-stdin without a body or combined with --content before admission', async t => {
+  const { route } = fixture(t);
+  const args = ['--channel', 'lark', '--endpoint', 'example', '--content-stdin'];
+  for (const data of [
+    { args },
+    { args, content: '' },
+    { args, content: ['body'] },
+    { args: [...args, '--content', 'argv body'], content: 'stdin body' },
+  ]) {
+    await assert.rejects(route({ component: 'lark', data, admit: assert.fail, deny: assert.fail }),
+      { status: 400, code: 'INVALID_ARGS' }, JSON.stringify(data));
   }
 });

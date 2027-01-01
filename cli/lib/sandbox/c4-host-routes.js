@@ -45,12 +45,15 @@ export function c4HostRoutes(root, { controlTarget = resolveControlTarget, reque
       let input;
       try { input = parseReceiveArgs(data.args, { diagnostic: () => {} }); }
       catch { throw rpcError(400, 'INVALID_ARGS'); }
+      // The sandbox client sends a --content-stdin body as content; the worker gets it as --content.
+      const content = input.contentStdin ? data.content : input.content;
+      if (typeof content !== 'string' || !content) throw rpcError(400, 'INVALID_ARGS');
       if ((input.channel && input.channel !== component) || input.coreSource) {
         deny('c4.receive', 'CROSS_CHANNEL_FORBIDDEN');
       }
       // A caller may omit its own channel in no-reply mode. Core still records its identity.
       await admit({ source: 'inbound', key: 'receive' }, 'c4.receive');
-      const { endpoint, content, priority, noReply, requireIdle, json } = input;
+      const { endpoint, priority, noReply, requireIdle, json } = input;
       const rewritten = await rewriteInboundAttachments(content, root, component);
       const args = ['--channel', component, '--content', rewritten, '--priority', String(priority)];
       if (endpoint !== null) args.push('--endpoint', endpoint);
