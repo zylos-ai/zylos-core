@@ -143,10 +143,10 @@ export class RuntimeHealthCoordinator {
       return {...envelope,ok:true,result:'registered',reason:gate.accelerated ? 'user_message' : 'recovery_due'};
     });
   }
-  notifyUserMessage(target) {
+  notifyUserMessage(target, { force = false } = {}) {
     return this.serial(target, async () => {
       const store = this.store(target), state = store.read(), now = Math.floor(this.now() / 1000);
-      if (state.health === 'ok' || now - state.scheduling.lastUserMessageRecoveryAt < 60) return false;
+      if (state.health === 'ok' || (!force && now - state.scheduling.lastUserMessageRecoveryAt < 60)) return false;
       const budget = state.scheduling;
       budget.lastUserMessageRecoveryAt = now;
       if (state.health === 'unavailable' || state.health === 'recovering') { budget.restartFailureCount = 0; budget.lastRecoveryAt = 0; }

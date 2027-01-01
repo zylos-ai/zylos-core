@@ -135,8 +135,8 @@ recommended. Example message:
 > 3. **API Key**: I'll send you a one-time secure form; please don't send the key in chat
 > Which one?"
 
-- **Option 1 — Device auth**: run `codex login --device-auth` in shell, capture the URL/code, send to user via IM. After user confirms completion, retry `zylos runtime codex --yes`.
-- **Option 2 — Browser login**: run `codex login` in shell, capture the login URL if available, send to user via IM.
+- **Option 1 — Device auth**: run `zylos auth codex --device-code` in shell, capture the URL and code from stderr, send to user via IM. After user confirms completion, retry `zylos runtime codex --yes`.
+- **Option 2 — Browser login**: run `zylos auth codex` in shell, capture the login URL from stderr if available, send to user via IM.
 - **Option 3 — API key**: see [API keys and setup tokens](#api-keys-and-setup-tokens).
 
 Codex credentials live in `~/.codex/auth.json` and `~/zylos/.env`.

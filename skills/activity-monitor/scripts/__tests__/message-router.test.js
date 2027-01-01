@@ -43,7 +43,7 @@ test('a saved credential login notification accelerates its rate-limit check wit
   await f.router.notifyAuthCompleted({ version: 1, type: 'auth_completed', requestId: 'replacement',
     runtime: target.runtime, credential: target.credential });
   assert.equal(notify.mock.callCount(), 1);
-  assert.deepEqual(notify.mock.calls[0].arguments, [target]);
+  assert.deepEqual(notify.mock.calls[0].arguments, [target, { force: true }]);
   assert.deepEqual(f.calls.targets, []);
 });
 
