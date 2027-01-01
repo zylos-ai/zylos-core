@@ -3,8 +3,8 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 const [dir, url, mode] = process.argv.slice(2);
-process.stdout.write(url + '\n');
 if (mode === 'success') {
+  process.stdout.write(url + '\n');
   fs.writeFileSync(path.join(dir, 'fixture-auth'), 'fixture');
 } else {
   const reader = createInterface({ input: process.stdin });
@@ -21,4 +21,5 @@ if (mode === 'success') {
     reader.close();
     process.stderr.write("", () => process.exit(1));
   });
+  process.stdout.write(url + '\n');
 }
