@@ -680,6 +680,7 @@ test('saved group edits keep the selected credential ID and clear it only when f
   const missingId = 'mnopqrstuvwx';
   const missing = group(missingId);
   assert.equal(missing.findSelect('wb.cred.setting').value, missingId);
+  assert.ok(missing.findSelect('wb.cred.setting').children.some(option => option.value === missingId));
   choose(missing, 'wb.config.model', 'carbon');
   save(missing);
   assert.equal(missing.saved.length, 1);
