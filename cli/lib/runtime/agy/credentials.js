@@ -14,7 +14,7 @@ export const credentials = Object.freeze({
   login,
   accountIdentity,
   kinds: Object.freeze({ 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' }, login: { kind: 'login', baseUrl: 'none', input: 'login' } }),
-  envKeys: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL']),
+  envKeys: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', ...Object.keys(fileTokenEnv)]),
   launch,
   store: UNSUPPORTED,
   overrideWarnings: () => [],

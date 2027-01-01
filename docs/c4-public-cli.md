@@ -314,6 +314,8 @@ To change an address, add a credential with the new address, switch any group
 overrides and the default to it, then remove the old credential. The
 `builtin` credential uses the engine's own sign-in or setup command.
 
+In a session that uses a saved credential, `zylos` commands ignore that engine's credential environment variables, including one set for a single command. Pass the key with the command's flags or stdin. `zylos component exec` keeps the environment unchanged.
+
 A session that is starting while a default changes or a key is replaced may
 start with the previous credential or key. Restart that session to apply the
 change. After replacing a key, quota displays and alerts can still reflect the

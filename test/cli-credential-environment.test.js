@@ -7,8 +7,9 @@ import test from 'node:test';
 import { getRuntime } from '../cli/lib/runtime/index.js';
 
 // Run for CLI startup or credential environment changes. Skip for unrelated
-// command handlers. The isolated runner owns the home, CLI stub and socket path.
-// No native account, network, live monitor or service process is needed.
+// command handlers. Use a dedicated test OS user and never access live resources.
+// This test creates its own temporary home, CLI stub and private instance directory
+// for the monitor socket. It uses no real account, network or running services.
 test('CLI login drops saved session overrides and preserves the local environment otherwise', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-cli-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
