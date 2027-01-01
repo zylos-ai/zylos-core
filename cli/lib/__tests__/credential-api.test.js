@@ -35,7 +35,9 @@ test('replacement timestamps the credential after verification with the saved ad
   let enter, release;
   const entered = new Promise(resolve => { enter = resolve; });
   const verifyGate = new Promise(resolve => { release = resolve; });
+  const notifications = [];
   const replacement = replaceCredential({ id, runtime, secret: 'new fixture material' }, {
+    notify: (...args) => { notifications.push(args); return true; },
     root, now: () => clock, observe: async () => ({ groups: [], groupsComplete: true }),
     runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], async verify(credential) {
       verified = { baseUrl: credential.baseUrl, secret: credential.secret };
@@ -63,6 +65,7 @@ test('replacement timestamps the credential after verification with the saved ad
     release();
   }
   const result = await replacement;
+  assert.deepEqual(notifications, [[runtime, { credential: id }]]);
   assert.equal(await read(), null);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.deepEqual(verified, { baseUrl: old.baseUrl, secret: 'new fixture material' });
@@ -138,7 +141,7 @@ for (const fault of ['verification denied', 'second rename failed', 'backup clea
       return access(file, mode);
     });
     const result = await replaceCredential({ runtime: f.runtime, id: f.id, secret: fresh }, {
-      root: f.root, observe: f.observe, log: record => logs.push(record),
+      root: f.root, observe: f.observe, log: record => logs.push(record), notify: async () => true,
       runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], verify: async () =>
         fault === 'verification denied' ? { ok: false, reason: 'unauthorized' } : { ok: true } } }),
     });
@@ -178,10 +181,12 @@ test('replacement confirms and restarts only the run using the selected credenti
   const f = credentialFixture(t);
   const selected = { sessionGroup: 'test:selected', runId: 'selected-run' };
   const other = { sessionGroup: 'test:other', runId: 'other-run' };
+  const notifications = [];
   const restarts = [];
   const input = { runtime: f.runtime, id: f.id, secret: 'new fixture value' };
   const deps = {
     root: f.root,
+    notify: (...args) => { notifications.push({ args, restarted: [...restarts] }); return true; },
     async observe(_baseline, _mode, { identity }) {
       const groups = await Promise.all([selected, other].map(async target => {
         await identity(target.sessionGroup);
@@ -203,9 +208,11 @@ test('replacement confirms and restarts only the run using the selected credenti
     { sessionGroup: selected.sessionGroup, status: 'restart_needed' },
     { sessionGroup: other.sessionGroup, status: 'effective' },
   ]);
+  assert.deepEqual(notifications, []);
   assert.equal(restarts.length, 0);
   assert.equal(readCredentialMeta(f.root, f.id).rev, f.meta.rev);
   assert.equal((await replaceCredential({ ...input, confirmed: true }, deps)).ok, true);
+  assert.deepEqual(notifications, [{ args: [f.runtime, { credential: f.id }], restarted: [selected] }]);
   assert.deepEqual(restarts, [selected]);
 });
 
@@ -235,6 +242,19 @@ test('replacement requires confirmation without an affected list when session en
   assert.equal(fs.readFileSync(path.join(f.dir, 'secret'), 'utf8'), f.old);
 });
 
+test('a failed health notification logs a warning and keeps a successful replacement', async t => {
+  const f = credentialFixture(t);
+  for (const notify of [async () => false, async () => { throw new Error('offline'); }]) {
+    const warnings = [];
+    const result = await replaceCredential({ runtime: f.runtime, id: f.id, secret: 'new fixture value' }, {
+      root: f.root, observe: f.observe, notify, log: item => warnings.push(item),
+      runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], verify: async () => ({ ok: true }) } }),
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(warnings, [{ code: 'CREDENTIAL_UNAVAILABLE', reason: 'auth_notification_failed' }]);
+  }
+});
+
 test('replacement holds the credential lock through verification and commit', async t => {
   const f = credentialFixture(t);
   let entered = false;
@@ -246,7 +266,7 @@ test('replacement holds the credential lock through verification and commit', as
   let competingWrite;
   let acquiredDuringVerification;
   const result = await replaceCredential({ runtime: f.runtime, id: f.id, secret: 'new fixture value' }, {
-    root: f.root, observe: f.observe,
+    root: f.root, observe: f.observe, notify: async () => true,
     runtimeFor: async () => ({ credentials: { overrideWarnings: () => [], verify: async () => {
       let acquired = false;
       competingWrite = withCredentialLock(f.root, () => {

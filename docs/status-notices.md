@@ -46,7 +46,8 @@ resets the cooldown.
 
 For an eligible StopFailure hook or recorded Codex turn failure from the current
 runtime, AM stores health and a pending first-failure reply in one atomic
-per-runtime file. At failure receipt it freezes the latest inbound conversation
+file for the active credential. The built-in login uses `activity-monitor/runtime-health/<runtime>.json`,
+and each saved credential uses `activity-monitor/runtime-health/<runtime>.<credential ID>.json`. At failure receipt it freezes the latest inbound conversation
 in `running` or `delivered` with a reply endpoint.
 This is the reviewer-selected latest-row policy, not proof that one prompt belongs
 to one message or that a `running` input has already been submitted.
@@ -186,7 +187,7 @@ that pending object atomically with the state update. `agent-status.json` remain
 the existing public projection, not this persistence format.
 
 A missing file starts at `ok`. Unparseable JSON, unknown `v` or a mismatched
-`runtime` is renamed to `<runtime>.json.corrupt-<ms>`, with a warning, before
+`runtime` is renamed by appending `.corrupt-<ms>` to the affected health file name, with a warning, before
 starting at `ok`. The invalid source is retained for diagnosis.
 
 ### Evidence retention
@@ -224,7 +225,8 @@ Retries in unavailable/recovering use exponential backoff (1m, 5m, 25m, then
 verifies responsiveness. Failed or expired pending probes still run their
 existing failure handling, including API-error fast scanning while waiting.
 
-During conversation delivery backoff, changing the configured credential,
+During conversation delivery backoff, switching the session group to another runtime,
+changing the configured credential,
 replacing a saved credential, or signing in again with a saved credential
 allows one immediate retry when the target's
 health permits it. Signing in again with the built-in login follows the
@@ -370,11 +372,17 @@ wording is operator configuration, not content accepted from an incoming user.
 | ID | Variables | Purpose |
 | --- | --- | --- |
 | `could_not_restart` | `{group}`, `{count}`, `{reason}` | Consecutive continuation or Origin starts that never became ready |
+| `credential_unavailable` | `{count}` | Repeated launch failures with `CREDENTIAL_UNAVAILABLE`. The usual `could_not_restart_others` suffix still applies. |
 | `could_not_restart_others` | `{others}` | Appended within each language when at least one other group has five failures |
 | `could_not_restart_launch_error` | `{code}` | Localized reason; only launch error code, or `unknown`, never error message text |
 | `could_not_restart_timeout` | `{seconds}` | Localized reason; elapsed wait in whole seconds |
 | `ended_unexpectedly` | `{group}`, `{count}` | Consecutive ready runs ending within ten minutes |
 | `pending_backlog` | `{count}`, `{minutes}`, `{oldestAt}` | Summary of overdue incoming user messages |
+
+The default `credential_unavailable` messages are
+
+- zh — 有一个对话连续 {count} 次没能重新开始，因为它使用的凭证现在用不了。请在 Dashboard 的 AI 设置里检查这个凭证。如果只是网络中断，恢复后会自动继续。
+- en — A conversation could not restart after {count} attempts because its credential cannot be used right now. Check the credential in Dashboard AI settings. If this is only a network outage, it will continue automatically once the network is back.
 
 These notices use the common brand prefix once per language, Chinese then English,
 without inbound/failure suffixes. Invalid overrides use defaults under the same

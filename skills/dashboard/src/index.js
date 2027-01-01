@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getDashboardRuntime } from './lib/runtime/index.js';
 import { UNSUPPORTED } from './lib/runtime/contract.js';
-import { createReadinessCheck } from './lib/readiness.js';
+import { checkRuntimeAuth, createReadinessCheck } from './lib/readiness.js';
 import { bootId, publishHealthProcess } from './lib/health-process.js';
 import { createCoalescedBroadcast } from './lib/coalesced-broadcast.js';
 import http from 'node:http';
@@ -1712,12 +1712,7 @@ export function createServer({ logins = createDashboardLoginTracker(loadCredenti
         sendJson(res, 400, { error: { code: 'runtime_unsupported', message: 'Choose a supported runtime' } });
         return;
       }
-      let status = 'uncertain';
-      try {
-        const runtime = await getRuntime(body.runtime);
-        const result = await runtime.auth.checkAuth({ root: config.zylosDir });
-        if (result?.status === 'success' || result?.status === 'failure') status = result.status;
-      } catch { /* A failed probe leaves the sign-in state unknown. */ }
+      const status = await checkRuntimeAuth(body.runtime, config.zylosDir, getRuntime);
       sendJson(res, 200, { status });
       return;
     }

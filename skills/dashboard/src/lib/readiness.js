@@ -1,10 +1,29 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { loadCoreModule } from './core-modules.js';
 
 const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
 const { BUILTIN_CREDENTIAL } = await loadCoreModule('runtime-credential.js');
+const { readConfigStrict } = await loadCoreModule('config-store.js');
+const { resolveCredentialId } = await loadCoreModule('credentials/resolve.js');
+const { checkCredentialAuth } = await loadCoreModule('credentials/check-auth.js');
 
 const HEALTH_STATES = new Set(['ok', 'auth_failed', 'rate_limited', 'unavailable', 'down', 'recovering']);
+
+/** Probe the default used by a new session, even before it has a health record. */
+export async function checkRuntimeAuth(runtime, root, getRuntime) {
+  try {
+    const settings = readConfigStrict(path.join(root, '.zylos', 'config.json'));
+    if (settings.state === 'error') return 'uncertain';
+    const { id } = resolveCredentialId({ defaults: settings.config?.default_credentials, runtime });
+    const adapter = await getRuntime(runtime);
+    const result = id === BUILTIN_CREDENTIAL
+      ? await adapter.auth.checkAuth({ root })
+      : await checkCredentialAuth(adapter, runtime, id, { root });
+    if (result?.status === 'success' || result?.status === 'failure') return result.status;
+  } catch { /* A failed probe leaves the sign-in state unknown. */ }
+  return 'uncertain';
+}
 
 /** Share only an in-flight check; settlement always releases it. */
 export function createReadinessCheck(read = readReadiness) {

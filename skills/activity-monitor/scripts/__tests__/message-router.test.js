@@ -34,6 +34,19 @@ test('transition holds before target resolution or probe', async t => {
   assert.equal(result.decision, 'pending'); assert.equal(result.transitionHold, true);
   assert.deepEqual(f.calls.targets, []); assert.deepEqual(f.calls.probes, []);
 });
+test('a saved credential login notification accelerates its rate-limit check without inbound traffic', async t => {
+  const f = fixture(t);
+  const target = healthTarget('codex', 'fixture00001');
+  f.states[target.runtime] = { health: 'rate_limited', reason: 'rate_limit_detected',
+    scheduling: { cooldownUntil: Date.now() + 60_000 } };
+  const notify = t.mock.method(f.coordinator, 'notifyUserMessage', () => true);
+  await f.router.notifyAuthCompleted({ version: 1, type: 'auth_completed', requestId: 'replacement',
+    runtime: target.runtime, credential: target.credential });
+  assert.equal(notify.mock.callCount(), 1);
+  assert.deepEqual(notify.mock.calls[0].arguments, [target]);
+  assert.deepEqual(f.calls.targets, []);
+});
+
 test('rate limit is pending; non-noReply acceleration runs before cache', async t => {
   const f = fixture(t); f.states.claude.health = 'rate_limited'; f.states.claude.reason = 'rate_limit_detected';
   f.coordinator.notifyUserMessage = ({runtime}) => { assert.equal(runtime, 'claude'); f.calls.notify.push(runtime); return true; };
