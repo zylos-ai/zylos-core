@@ -379,7 +379,7 @@ export function buildDiagnosticJson(diag, coreVersion) {
   }
   if (diag.system.pm2.installed) {
     if (!diag.services.running || diag.services.total === 0) {
-      issues.push({ id: 'services_down', label: 'PM2 services not started', hint: 'Run: pm2 start ~/zylos/pm2/ecosystem.config.cjs && pm2 save' });
+      issues.push({ id: 'services_down', label: 'PM2 services not started', hint: 'Run: zylos start' });
     } else {
       for (const p of diag.services.procs) {
         if (p.pm2_env?.status !== 'online' && !(p.name === 'sandbox-gateway' && diag.services.sandboxGateway?.status === 'idle')) {
