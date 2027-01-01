@@ -164,7 +164,7 @@ export async function credentialCommand(args, { io = process, secretInput } = {}
   else {
     const { code, reason, uncertain } = result.error;
     let message = result.error.message;
-    if (code === 'CREDENTIAL_VERIFY_FAILED') {
+    if (code === 'CREDENTIAL_VERIFY_FAILED' && !parsed?.input.login) {
       const unchecked = uncertain === true || ['network', 'timeout', 'verify_error'].includes(reason);
       message = unchecked ? 'Could not verify the key right now. Try again later.' : 'The service rejected the key. Check the key and try again.';
     }

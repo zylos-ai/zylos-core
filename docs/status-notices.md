@@ -379,11 +379,6 @@ wording is operator configuration, not content accepted from an incoming user.
 | `ended_unexpectedly` | `{group}`, `{count}` | Consecutive ready runs ending within ten minutes |
 | `pending_backlog` | `{count}`, `{minutes}`, `{oldestAt}` | Summary of overdue incoming user messages |
 
-The default `credential_unavailable` messages are
-
-- zh — 有一个对话连续 {count} 次没能重新开始，因为它使用的凭证现在用不了。请在 Dashboard 的 AI 设置里检查这个凭证。如果只是网络中断，恢复后会自动继续。
-- en — A conversation could not restart after {count} attempts because its credential cannot be used right now. Check the credential in Dashboard AI settings. If this is only a network outage, it will continue automatically once the network is back.
-
 These notices use the common brand prefix once per language, Chinese then English,
 without inbound/failure suffixes. Invalid overrides use defaults under the same
 nonempty/2000-character/control-character validation as other notices.
