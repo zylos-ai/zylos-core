@@ -397,8 +397,8 @@ export const auth = Object.freeze({
   cliHelp: Object.freeze([
     '--save-apikey <sk-...>          OpenAI API key',
     '--save-base-url <url>           Codex base URL',
-    'codex login --device-auth       Device auth (headless)',
-    'codex login                     Browser login (then retry)',
+    'zylos auth codex --device-code  Device auth (headless)',
+    'zylos auth codex                Browser login (then retry)',
   ]),
   initOptionsFromEnv,
   initAuthenticate,
