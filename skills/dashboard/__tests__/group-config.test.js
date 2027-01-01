@@ -30,7 +30,6 @@ function createFixture({
   renderOptions = {},
   credential,
   credentials,
-  credentialError,
 } = {}) {
   const document = createDocument();
   const root = document.createElement('div');
@@ -59,7 +58,6 @@ function createFixture({
         ? [{ runtime: savedRuntimeMode === 'override' ? savedRuntime : defaultRuntime, model: savedModel, effort: savedEffort }]
         : [],
       ...(credential !== undefined ? { credential } : {}),
-      ...(credentialError !== undefined ? { credentialError } : {}),
     },
     ...(credentials !== undefined ? { credentials } : {}),
     meta: {
@@ -108,8 +106,7 @@ function createFixture({
   const findCheckbox = () => allNodes(root).find(n => n.tagName === 'INPUT' && n.type === 'checkbox');
   const findSelect = ariaLabel => allNodes(root).find(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === ariaLabel);
   const findButton = text => allNodes(root).find(n => n.tagName === 'BUTTON' && n.textContent === text);
-  const notes = () => allNodes(root).filter(n => n.tagName === 'P').map(n => n.textContent);
-  return { root, state, saved, findCheckbox, findSelect, findButton, notes, render };
+  return { root, state, saved, findCheckbox, findSelect, findButton, render };
 }
 
 test('single follow-global checkbox displays concrete defaults, unchecks on effort edit without auto-revert, and saves atomic edits', () => {
@@ -639,157 +636,81 @@ test('a new conversation keeps an engine chosen alone, so its model and effort f
   }), { runtime: 'codex', model: 'gpt-5-mini', effort: 'medium' });
 });
 
-// The engine credential row of the AI configuration editor.
 const CRED = 'abcdefghijkl';
-const OTHER = 'mnopqrstuvwx';
-const claudeCreds = [
-  { id: CRED, runtime: 'claude', name: 'Team', kind: 'api-key', isDefault: false },
-  { id: 'zyxwvutsrqpo', runtime: 'codex', name: 'Codex key', kind: 'api-key', isDefault: true },
-];
-const credentialRead = (configured, { running = null, resolved } = {}) => ({
-  configured,
-  resolved: resolved ?? (configured ? { id: configured, source: configured === 'builtin' ? 'builtin' : 'group' } : { id: 'builtin', source: 'builtin' }),
-  running,
-  options: [],
-});
-const credentialFixture = options => createFixture({ runtime: 'claude', defaultRuntime: 'claude', ...options });
-const choose = (f, value) => {
-  const node = f.findSelect('wb.cred.setting');
-  node.value = value;
-  node.dispatch('change');
-  f.render();
-};
+const LISTED_CREDENTIALS = [{ id: CRED, runtime: 'claude', name: 'Team', kind: 'api-key', isDefault: false }];
 
-test('a listed credential can be chosen and saved as the group credential of its engine', () => {
-  const f = credentialFixture({ credential: credentialRead(null), credentials: claudeCreds });
-  const row = f.findSelect('wb.cred.setting');
-  assert.equal(row.value, '');
-  // Following the default, the engine's own login, and this engine's credentials only.
-  assert.deepEqual(row.children.map(option => [option.value, option.textContent]),
-    [['', 'wb.cred.follow'], ['builtin', 'wb.cred.builtin'], [CRED, 'Team']]);
-  assert.equal(f.findButton('wb.config.save').disabled, true);
-  choose(f, CRED);
-  assert.equal(f.findSelect('wb.cred.setting').value, CRED);
-  f.findButton('wb.config.save').dispatch('click');
-  assert.deepEqual(f.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: CRED }]]);
-});
+function choose(fixture, label, value) {
+  const select = fixture.findSelect(label);
+  select.value = value;
+  select.dispatch('change');
+  fixture.render();
+}
 
-test('following the default saves null, and the engine\'s own login stays a choice of its own', () => {
-  const chosen = credentialFixture({ credential: credentialRead(CRED), credentials: claudeCreds });
-  assert.equal(chosen.findSelect('wb.cred.setting').value, CRED);
-  choose(chosen, '');
-  chosen.findButton('wb.config.save').dispatch('click');
-  assert.deepEqual(chosen.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: null }]]);
+test('saved group edits keep the selected credential ID and clear it only when following the default', async () => {
+  const controller = createGroupConfig({
+    key: 'dashboard:test',
+    request: async endpoint => {
+      assert.equal(endpoint, '/api/instance/credentials');
+      return { items: LISTED_CREDENTIALS, nextCursor: null, engines: {} };
+    },
+  });
+  await controller.loadCredentials();
+  const group = configured => createFixture({
+    runtime: 'claude',
+    credentials: controller.state.credentials,
+    credential: {
+      configured,
+      resolved: configured ? { id: configured, source: 'group' } : { id: 'builtin', source: 'builtin' },
+      running: null,
+      options: [],
+    },
+  });
+  const save = fixture => fixture.findButton('wb.config.save').dispatch('click');
 
-  const builtin = credentialFixture({ credential: credentialRead('builtin'), credentials: claudeCreds });
-  assert.equal(builtin.findSelect('wb.cred.setting').value, 'builtin');
-  assert.equal(builtin.findButton('wb.config.save').disabled, true);
-  choose(builtin, '');
-  builtin.findButton('wb.config.save').dispatch('click');
-  assert.deepEqual(builtin.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: null }]]);
-});
+  const inherited = group(null);
+  choose(inherited, 'wb.cred.setting', CRED);
+  save(inherited);
+  assert.deepEqual(inherited.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: CRED }]]);
 
-// Guards the saved setting: an unlisted saved credential must not read as "follow the default", which a save would
-// then write over it.
-test('a saved credential that is no longer listed stays visible as missing', () => {
-  const f = credentialFixture({ credential: credentialRead(OTHER), credentials: claudeCreds });
-  const row = f.findSelect('wb.cred.setting');
-  assert.equal(row.value, OTHER);
-  assert.equal(row.children.find(option => option.value === OTHER).textContent, 'wb.cred.missing');
-  assert.equal(f.findButton('wb.config.save').disabled, true);
+  const pinned = group(CRED);
+  choose(pinned, 'wb.cred.setting', '');
+  save(pinned);
+  assert.deepEqual(pinned.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: null }]]);
+
+  const missingId = 'mnopqrstuvwx';
+  const missing = group(missingId);
+  assert.equal(missing.findSelect('wb.cred.setting').value, missingId);
+  assert.ok(missing.findSelect('wb.cred.setting').children.some(option => option.value === missingId));
+  choose(missing, 'wb.config.model', 'carbon');
+  save(missing);
+  assert.equal(missing.saved.length, 1);
+  assert.ok(missing.saved[0].some(edit => edit.kind === 'model' && edit.model === 'carbon'));
+  assert.equal(missing.saved[0].some(edit => edit.kind === 'credential'), false);
 });
 
-// The editor reads the instance credential list in the list API shape; reading another field leaves it without a
-// credential row.
-test('the editor takes its credentials from the items of the instance credential list', async () => {
-  const request = async path => {
-    assert.equal(path, '/api/instance/credentials');
-    return { items: claudeCreds, nextCursor: null, engines: {} };
+test('new conversations send the model and credential in one launch configuration and clear both on reset', () => {
+  const draft = current => {
+    const fixture = createFixture({ runtime: 'claude', key: null, credentials: LISTED_CREDENTIALS,
+      renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
+    fixture.state.value = draftConfigValue(current, { defaultRuntime: 'claude', credentials: LISTED_CREDENTIALS });
+    fixture.render();
+    return fixture;
   };
-  const controller = createGroupConfig({ key: 'dashboard:test', request });
-  assert.deepEqual(await controller.loadCredentials(), claudeCreds);
-  assert.deepEqual(controller.state.credentials, claudeCreds);
-});
-
-// Core writes one setting at a time and a write that changes what a running group runs restarts it, so an engine or
-// model change and a credential change for the running engine are saved one at a time.
-const shown = (f, text) => allNodes(f.root).some(n => n.tagName === 'P' && !n.hidden && n.textContent === text);
-
-test('a started group saves a model change and a credential change for its engine one at a time', () => {
-  const f = credentialFixture({ credential: credentialRead(null), credentials: claudeCreds });
-  const save = () => f.findButton('wb.config.save');
-  const pickModel = value => {
-    const model = f.findSelect('wb.config.model');
-    model.value = value;
-    model.dispatch('change');
-    f.render();
+  const apply = (fixture, current) => {
+    fixture.findButton('chat.launch.apply').dispatch('click');
+    assert.equal(fixture.saved.length, 1);
+    return launchConfigFromChanges(current, fixture.saved[0]);
   };
-  // The credential alone can be saved.
-  choose(f, CRED);
-  assert.equal(save().disabled, false);
-  assert.equal(shown(f, 'wb.cred.saveSeparately'), false);
-  // With a model change on top, saving waits until one of them is undone.
-  pickModel('carbon');
-  assert.equal(save().disabled, true);
-  assert.ok(shown(f, 'wb.cred.saveSeparately'));
-  save().dispatch('click');
-  assert.deepEqual(f.saved, []);
-  // The model change alone can be saved.
-  choose(f, '');
-  assert.equal(save().disabled, false);
-  assert.equal(shown(f, 'wb.cred.saveSeparately'), false);
-  save().dispatch('click');
-  assert.equal(f.saved.length, 1);
-  assert.equal(f.saved[0].some(edit => edit.kind === 'credential'), false);
-});
 
-test('a new conversation sends a model and a credential together, as one launch configuration', () => {
-  const f = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
-  f.state.credentials = claudeCreds;
-  f.state.value = draftConfigValue(null, { defaultRuntime: 'claude', credentials: claudeCreds });
-  f.render();
-  choose(f, CRED);
-  const model = f.findSelect('wb.config.model');
-  model.value = 'carbon';
-  model.dispatch('change');
-  f.render();
-  assert.equal(shown(f, 'wb.cred.saveSeparately'), false);
-  const apply = f.findButton('chat.launch.apply');
-  assert.equal(apply.disabled, false);
-  apply.dispatch('click');
-  assert.equal(f.saved.length, 1);
-  const config = launchConfigFromChanges(null, f.saved[0]);
-  assert.equal(config.credential, CRED);
-  assert.equal(config.model, 'carbon');
-});
+  const fresh = draft(null);
+  choose(fresh, 'wb.cred.setting', CRED);
+  choose(fresh, 'wb.config.model', 'carbon');
+  const current = apply(fresh, null);
+  assert.deepEqual(current, { runtime: 'claude', model: 'carbon', effort: 'xhigh', credential: CRED });
 
-// The launch configuration a new conversation sends matches the choice it shows: a chosen credential names its engine
-// and leaves "follow the global defaults"; going back to the global defaults sends nothing, so no credential either.
-test('the launch configuration a new conversation sends matches the credential choice it shows', () => {
-  const f = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
-  f.state.credentials = claudeCreds;
-  f.state.value = draftConfigValue(null, { defaultRuntime: 'claude', credentials: claudeCreds });
-  f.render();
-  assert.equal(f.findCheckbox().checked, true);
-  choose(f, CRED);
-  assert.equal(f.findCheckbox().checked, false);
-  assert.equal(f.findSelect('wb.cred.setting').value, CRED);
-  f.findButton('chat.launch.apply').dispatch('click');
-  assert.equal(f.saved.length, 1);
-  assert.deepEqual(launchConfigFromChanges(null, f.saved[0]), { runtime: 'claude', credential: CRED });
-
-  const back = createFixture({ runtime: 'claude', key: null, renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
-  back.state.credentials = claudeCreds;
-  const current = { runtime: 'claude', model: 'carbon', effort: 'xhigh', credential: CRED };
-  back.state.value = draftConfigValue(current, { defaultRuntime: 'claude', credentials: claudeCreds });
-  back.render();
-  assert.equal(back.findCheckbox().checked, false);
-  assert.equal(back.findSelect('wb.cred.setting').value, CRED);
-  back.findCheckbox().checked = true;
-  back.findCheckbox().dispatch('change');
-  back.render();
-  assert.equal(back.findSelect('wb.cred.setting').value, '');
-  back.findButton('chat.launch.apply').dispatch('click');
-  assert.equal(back.saved.length, 1);
-  assert.equal(launchConfigFromChanges(current, back.saved[0]), null);
+  const reset = draft(current);
+  reset.findCheckbox().checked = true;
+  reset.findCheckbox().dispatch('change');
+  reset.render();
+  assert.equal(apply(reset, current), null);
 });

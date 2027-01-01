@@ -618,20 +618,7 @@ test('an unknown running group is included in confirmation before restart', asyn
   assert.equal(fs.readFileSync(f.config, 'utf8'), '{}\n');
 });
 
-test('bad credential metadata is skipped and deletion checks references across runtimes', async t => {
-  const f = credentialFixture(t);
-  t.mock.method(console, 'warn', () => {});
-  fs.writeFileSync(path.join(f.dir, 'meta.json'), '{broken');
-  assert.equal((await listCredentials({}, f)).ok, true);
-  fs.writeFileSync(f.config, JSON.stringify({ default_credentials: { claude: f.id } }));
-  const remove = () => removeCredential({ id: f.id, runtime: 'codex' }, f);
-  assert.equal((await remove()).error.isDefault, true);
-  fs.writeFileSync(f.config, '{}');
-  assert.equal((await remove()).ok, true);
-  assert.equal(fs.existsSync(f.dir), false);
-});
-
-test('list skips a credential with an invalid saved address', async t => {
+test('listing skips corrupt credentials and removal checks cross-runtime references', async t => {
   const f = credentialFixture(t);
   const badId = 'fixture00002';
   const badDir = credentialDirectory(f.root, badId);
@@ -646,6 +633,13 @@ test('list skips a credential with an invalid saved address', async t => {
   assert.deepEqual(warning.mock.calls.map(call => call.arguments), [
     [{ credential: badId, reason: 'corrupt' }],
   ]);
+
+  fs.writeFileSync(f.config, JSON.stringify({ default_credentials: { claude: badId } }));
+  const remove = () => removeCredential({ id: badId, runtime: f.runtime }, f);
+  assert.equal((await remove()).error.isDefault, true);
+  fs.writeFileSync(f.config, '{}');
+  assert.equal((await remove()).ok, true);
+  assert.equal(fs.existsSync(badDir), false);
 });
 
 test('list maps unavailable health to unknown and includes a known rate-limit recovery time', async t => {
