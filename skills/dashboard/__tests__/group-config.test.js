@@ -106,8 +106,7 @@ function createFixture({
   const findCheckbox = () => allNodes(root).find(n => n.tagName === 'INPUT' && n.type === 'checkbox');
   const findSelect = ariaLabel => allNodes(root).find(n => n.tagName === 'SELECT' && n.getAttribute('aria-label') === ariaLabel);
   const findButton = text => allNodes(root).find(n => n.tagName === 'BUTTON' && n.textContent === text);
-  const notes = () => allNodes(root).filter(n => n.tagName === 'P').map(n => n.textContent);
-  return { root, state, saved, findCheckbox, findSelect, findButton, notes, render };
+  return { root, state, saved, findCheckbox, findSelect, findButton, render };
 }
 
 test('single follow-global checkbox displays concrete defaults, unchecks on effort edit without auto-revert, and saves atomic edits', () => {
