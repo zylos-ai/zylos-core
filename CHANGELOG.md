@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Operational alerts are now off by default. This includes automatic component upgrade results, sandbox startup diagnostics, session hosting changes, memory dreaming summaries and warnings, component API key changes, and system health alerts for memory pressure, high disk usage, and PM2 service errors. To enable delivery to your configured alert destination, run `zylos config set ops_alerts true`. [Status notices](docs/status-notices.md)
 
-- Component sandbox extra mounts can no longer include `~/zylos/.env`, runtime engine login directories, or a directory that contains one of them. After upgrading, components with such a mount fail to start. Remove the mount in Dashboard sandbox settings, save, and restart the component. If a component previously had such a mount, rotate the affected credentials.
+- Component sandbox extra mounts can no longer include `~/zylos/.env`, `~/zylos/.zylos` (which stores saved credentials) even read-only, runtime engine login directories, or a directory that contains one of them. After upgrading, components with such a mount fail to start. Remove the mount in Dashboard sandbox settings, save, and restart the component. If a component previously had such a mount, rotate the affected credentials.
 
 - Dashboard upgrades build a new index once, taking about two seconds per million events in testing. The database file grew by about 10% in testing.
 

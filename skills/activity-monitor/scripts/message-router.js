@@ -67,7 +67,9 @@ export class MessageRouter {
     if (health === 'ok') { this.clearCache(target); return this.decision(request, runtime, { health, reason, decision: 'pending' }); }
     if (health === 'auth_failed') return this.authDecision(request, target, state);
     let accelerated = false;
-    if (!request.noReply) accelerated = await this.healthCoordinator.notifyUserMessage(target);
+    if (!request.noReply) {
+      accelerated = await this.healthCoordinator.notifyUserMessage(target, { force: request.type === 'auth_completed' });
+    }
     if (accelerated) this.clearCache(target);
     const cache = !accelerated && this.readNegativeCache(target);
     const gate = recoveryEligibility(this.healthCoordinator.store(target).read(), { runtime, cache, nowMs: this.now() });

@@ -162,7 +162,13 @@ export async function credentialCommand(args, { io = process, secretInput } = {}
   }
   else if (result.ok) io.stdout.write(JSON.stringify(result.data) + '\n');
   else {
-    io.stderr.write(`Error [${result.error.code}]: ${result.error.message}\n`);
+    const { code, reason, uncertain } = result.error;
+    let message = result.error.message;
+    if (code === 'CREDENTIAL_VERIFY_FAILED' && !parsed?.input.login) {
+      const unchecked = uncertain === true || ['network', 'timeout', 'verify_error'].includes(reason);
+      message = unchecked ? 'Could not verify the key right now. Try again later.' : 'The service rejected the key. Check the key and try again.';
+    }
+    io.stderr.write(`Error [${code}]: ${message}\n`);
     if (result.error.code === 'CONFIRMATION_REQUIRED') {
       if (result.error.affected?.length) io.stderr.write(JSON.stringify(result.error.affected) + '\n');
       io.stderr.write('Repeat with --yes to confirm the change and session restarts.\n');

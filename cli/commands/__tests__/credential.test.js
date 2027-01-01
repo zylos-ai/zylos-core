@@ -21,7 +21,7 @@ for (const json of [false, true]) {
     const root = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'credential-command-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const { db } = databaseFixture(t);
-    dependencies = { root, database: () => db, observe: () => ({ groups: [], groupsComplete: true }),
+    dependencies = { root, notify: async () => true, database: () => db, observe: () => ({ groups: [], groupsComplete: true }),
       readQuotas: async () => new Map() };
     t.mock.method(globalThis, 'fetch', async () => ({ status: 200 }));
     const address = 'https://fixture.invalid/private-path?key=fixture-query';

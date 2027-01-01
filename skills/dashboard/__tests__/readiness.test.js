@@ -3,8 +3,37 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readReadiness } from '../src/lib/readiness.js';
+import { credentialDirectory } from '../../../cli/lib/credentials/store.js';
+import { checkRuntimeAuth, readReadiness } from '../src/lib/readiness.js';
 import { CoreState } from '../src/lib/core-state.js';
+
+test('Check sign-in probes the configured default independently of local login', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-auth-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = 'codex', id = 'fixture00001';
+  const dir = credentialDirectory(root, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
+    v: 1, id, runtime, name: 'Fixture', kind: 'login', rev: '1111111111111111', baseUrl: null,
+  }));
+  const file = path.join(root, '.zylos', 'config.json');
+  let local = 'failure', saved = true;
+  const calls = [];
+  const check = () => checkRuntimeAuth(runtime, root, async () => ({
+    auth: { checkAuth: options => { calls.push(options); return { status: local }; } },
+    credentials: { kinds: { login: {} }, verify: credential => { calls.push(credential.id); return { ok: saved }; } },
+  }));
+  fs.writeFileSync(file, JSON.stringify({ default_credentials: { [runtime]: id } }));
+  assert.equal(await check(), 'success');
+  local = 'success';
+  saved = false;
+  assert.equal(await check(), 'failure');
+  fs.writeFileSync(file, JSON.stringify({ default_credentials: { [runtime]: 'builtin' } }));
+  assert.equal(await check(), 'success');
+  fs.writeFileSync(file, '{');
+  assert.equal(await check(), 'uncertain');
+  assert.deepEqual(calls, [id, id, { root }]);
+});
 
 function fixture({ mode = 'single', health = { missing: true }, responsive = true, config = { state: 'missing' } } = {}) {
   const calls = [], healthReads = [];

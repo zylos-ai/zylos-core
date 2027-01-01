@@ -67,6 +67,11 @@ prints `0`.
 # Start from the generated ecosystem file. Remove the session variables Core
 # strips for services, or PM2 copies them into the service environment.
 env -u ZYLOS_RUN_ID -u ZYLOS_SESSION_GROUP -u ZYLOS_COMPONENT -u ZYLOS_SYSTEM_SEND \
+  -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN \
+  -u ANTHROPIC_BASE_URL -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC \
+  -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX \
+  -u CODEX_HOME -u CODEX_API_KEY -u OPENAI_API_KEY -u OPENAI_BASE_URL \
+  -u GEMINI_API_KEY -u GOOGLE_GEMINI_BASE_URL -u AGY_CLI_FORCE_FILE_TOKEN_STORAGE \
   pm2 start ~/zylos/pm2/ecosystem.config.cjs --only activity-monitor --update-env
 
 # Restart

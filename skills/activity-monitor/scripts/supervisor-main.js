@@ -193,6 +193,7 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
     log({ error: 'DEPENDENCY_UNAVAILABLE', dependency: 'Reference reorganization prompt' });
   }
   const healthIdentity=scene=>Number.isSafeInteger(scene.runtimePid)?{runtime:scene.runtime,session_id:scene.sessionId,claude_pid:scene.runtimePid}:null;
+  let unreadableCredentials = new Set();
   const listHealthTargets = () => {
       const targets = SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime));
       let ids;
@@ -201,13 +202,18 @@ export async function startSupervisor({ env=process.env, log=message=>console.er
         if (error.code !== 'ENOENT') log('Cannot list saved credentials for health checks');
         return targets;
       }
+      const unreadable = new Set();
       for (const id of ids) {
         if (!/^[a-z0-9]{12}$/.test(id)) continue;
         try {
           const { runtime, name } = readCredentialMeta(root, id);
           if (runtimes.has(runtime)) targets.push({ ...healthTarget(runtime, id), name: credentialDisplayName(name, id) });
-        } catch { log('Cannot read credential metadata for health checks: ' + id); }
+        } catch {
+          unreadable.add(id);
+          if (!unreadableCredentials.has(id)) log('Cannot read credential metadata for health checks: ' + id);
+        }
       }
+      unreadableCredentials = unreadable;
       return targets;
     };
   supervisor=createSupervisor({env,zylosDir:root,db,scenes,readMode,requestStore:new RestartRequestStore({file:path.join(directory,'restart-requests.json')}),

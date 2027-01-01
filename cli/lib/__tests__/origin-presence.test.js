@@ -14,6 +14,8 @@ import { collectDiagnostics } from '../../commands/doctor.js';
 import { HealthStore } from '../../../skills/activity-monitor/scripts/health-store.js';
 import { healthTarget } from '../runtime-credential.js';
 import { UNSUPPORTED } from '../runtime/contract.js';
+import { CONFIG_FILE, ZYLOS_DIR } from '../config.js';
+import { assertIsolatedTestHome } from '../test-home-guard.js';
 import { credentialDirectory } from '../credentials/store.js';
 import { readOriginFacts, readOriginHealth, describeOrigin, formatOriginDescription } from '../origin-presence.js';
 
@@ -113,12 +115,27 @@ for (const sessionMode of ['single', 'multi']) {
     });
     const output = [];
     t.mock.method(console, 'log', text => output.push(text));
+    // Exercise both built-in login and a configured default distinct from Origin.
+    const id = sessionMode === 'single' ? 'builtin' : 'fixture00002';
+    if (id !== 'builtin') {
+      assertIsolatedTestHome();
+      const dir = credentialDirectory(ZYLOS_DIR, id);
+      fs.mkdirSync(dir, { recursive: true });
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
+        v: 1, id, runtime: 'codex', name: 'Default login', kind: 'login', rev: '1111111111111111', baseUrl: null,
+      }));
+      const read = fs.readFileSync;
+      t.mock.method(fs, 'readFileSync', (file, ...args) => file === CONFIG_FILE
+        ? JSON.stringify({ default_credentials: { codex: id } }) : read(file, ...args));
+    }
     const authCalls = [];
     const diagnostics = () => collectDiagnostics(new Map(), {
       collect, resolve: () => ({
         runtime: 'codex', sessionGroup: 'origin', runtimeImpl: {
           install: { probeVersion: () => ({ installed: true, version: 'fixture' }) },
           auth: { checkAuth: (...args) => { authCalls.push(args); return { status: 'success' }; } },
+          credentials: { kinds: { login: {} }, verify: credential => { authCalls.push(credential.id); return { ok: true }; } },
           launch: { checkAutonomous: UNSUPPORTED },
         },
       }),
@@ -143,7 +160,7 @@ for (const sessionMode of ['single', 'multi']) {
     await healthy(false);
     throwResolution = true;
     await healthy(false);
-    assert.deepEqual(authCalls, [[], [], [], []]);
+    assert.deepEqual(authCalls, Array.from({ length: 4 }, () => id === 'builtin' ? [] : id));
     assert.deepEqual(readCalls, Array.from({ length: 8 }, () => ({ sessionGroup: 'origin', sessionMode })));
   });
 }

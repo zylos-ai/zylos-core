@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { notifyAuthCompleted } from '../am-sock-client.js';
 import { ZYLOS_DIR, updateZylosConfigLocked } from '../config.js';
 import { observeRuntimeGroups, requestConfigRestart, restartObservedGroups } from '../config-restart.js';
 import { readConfigStrict } from '../config-store.js';
@@ -334,7 +335,7 @@ export async function finishCredentialChange(observeChange, restart, { preserveO
 
 export async function replaceCredential(input, {
   root = ZYLOS_DIR, observe = observeRuntimeGroups, restart, readIdentity, log = console.warn,
-  runtimeFor = getRuntime, now = Date.now,
+  runtimeFor = getRuntime, now = Date.now, notify = notifyAuthCompleted,
 } = {}) {
   if (Object.hasOwn(input, 'baseUrl')) return invalid('Credential replacement does not accept an address');
   const { id, runtime, secret, confirmed } = input;
@@ -367,7 +368,13 @@ export async function replaceCredential(input, {
       }, verified => ({ ...verified, updatedAt: new Date(now()).toISOString() }));
     });
     if (!result.ok) return result;
-    return success({ id, restart: await finishCredentialChange(observeChange, restart) });
+    const outcome = await finishCredentialChange(observeChange, restart);
+    try {
+      if (!await notify(current.runtime, { credential: id })) throw new Error();
+    } catch {
+      log({ code: 'CREDENTIAL_UNAVAILABLE', reason: 'auth_notification_failed' });
+    }
+    return success({ id, restart: outcome });
   } catch (error) {
     return safeStoreError(error);
   }

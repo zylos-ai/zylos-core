@@ -76,6 +76,36 @@ test('old singleton migration atomically keeps budget and claims sending as unce
   new HealthStore({zylosDir:f.root,now:f.now}).read();assert.equal(fs.readFileSync(store.file,'utf8'),committed);
 });
 
+test('a credential change bypasses the one-minute message limit after a rate-limited probe', async t => {
+  const f = fixture(t);
+  const target = f.options.resolveHealthTarget();
+  const cooldownUntil = f.now() / 1000 + 600;
+  const rateLimit = () => f.set({ health: 'rate_limited', reason: 'rate_limit_unclassified' }, { cooldownUntil });
+  rateLimit();
+  let probes = 0;
+  const router = new MessageRouter({
+    healthCoordinator: f.health, now: f.now,
+    cacheDirectory: path.join(f.root, 'cache'), resolveHealthTarget: () => target,
+    requestProbe: () => {
+      probes++;
+      if (probes === 1) rateLimit();
+    },
+  });
+
+  const input = { version: 2, type: 'route', requestId: 'first', channel: null,
+    endpoint: null, componentName: null, sessionGroup: 'telegram:one', noReply: false, receivedAt: f.now() };
+  await router.route(input);
+  assert.equal(probes, 1);
+  assert.equal(f.read().scheduling.cooldownUntil, cooldownUntil);
+  f.advance(30_000);
+  await router.route({ ...input, requestId: 'second', receivedAt: f.now() });
+  assert.equal(f.read().scheduling.cooldownUntil, cooldownUntil);
+  assert.equal(probes, 1);
+  await router.notifyAuthCompleted({ version: 1, type: 'auth_completed', requestId: 'replacement', ...target });
+  assert.equal(f.read().scheduling.cooldownUntil, 0);
+  assert.equal(probes, 2);
+});
+
 // #17: all entrypoints honor cooldown then backoff, including exact boundary.
 test('registration, demand and inbound routing agree on cooldown and backoff boundaries', async t => {
   for (const health of ['rate_limited', 'unavailable', 'down']) {

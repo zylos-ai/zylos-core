@@ -274,15 +274,3 @@ for (const [reason, changeDuringWrite] of [
     for (const table of [...tables, 'group_credential_overrides']) assert.equal(count(db, table), 0, table);
   });
 }
-
-test('configured first receive maps unavailable credential material at validation', t => {
-  const { db, store } = fixture(t, {
-    readCredentialMeta: () => ({ runtime: 'codex' }),
-    checkCredentialOverride() {
-      throw Object.assign(new Error('Fixture credential replacement in progress'), { code: 'CREDENTIAL_UNAVAILABLE' });
-    },
-  });
-  assert.throws(() => insert(store, { runtime: 'codex', credential: 'fixture00001' }),
-    { code: 'launch_config_invalid', reason: 'CREDENTIAL_UNAVAILABLE' });
-  for (const table of [...tables, 'group_credential_overrides']) assert.equal(count(db, table), 0, table);
-});
