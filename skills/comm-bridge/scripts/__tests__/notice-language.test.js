@@ -78,8 +78,9 @@ test('only credential launch errors change restart guidance and keep the other c
   const render = reason => messageForStatus({ ...input, reason }, {}, null);
   const code = 'CREDENTIAL_UNAVAILABLE';
   const message = render({ kind: 'launch_error', code });
-  assert.match(message, /5 .*Dashboard.*2 /);
-  assert.match(message, /5 attempts.*Dashboard.*2 other conversations/);
+  const [zh, en] = message.split('\n');
+  assert.match(zh, /5 .*Dashboard.*2 /);
+  assert.match(en, /5 attempts.*Dashboard.*2 other conversations/);
   assert.doesNotMatch(message, /CREDENTIAL_UNAVAILABLE/);
   assert.match(render({ kind: 'timeout', code, seconds: 30 }), /keep trying/);
   assert.match(render({ kind: 'launch_error', code: 'START_FAILED' }), /keep trying/);
