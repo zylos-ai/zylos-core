@@ -647,10 +647,18 @@ function choose(fixture, label, value) {
   fixture.render();
 }
 
-test('saved group edits keep the selected credential ID and clear it only when following the default', () => {
+test('saved group edits keep the selected credential ID and clear it only when following the default', async () => {
+  const controller = createGroupConfig({
+    key: 'dashboard:test',
+    request: async endpoint => {
+      assert.equal(endpoint, '/api/instance/credentials');
+      return { items: LISTED_CREDENTIALS, nextCursor: null, engines: {} };
+    },
+  });
+  await controller.loadCredentials();
   const group = configured => createFixture({
     runtime: 'claude',
-    credentials: LISTED_CREDENTIALS,
+    credentials: controller.state.credentials,
     credential: {
       configured,
       resolved: configured ? { id: configured, source: 'group' } : { id: 'builtin', source: 'builtin' },
