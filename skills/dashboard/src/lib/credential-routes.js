@@ -29,7 +29,6 @@ const ERRORS = Object.freeze({
   CREDENTIAL_NOT_FOUND: [404, 'The credential does not exist'],
   CREDENTIAL_NAME_TAKEN: [409, 'Another credential of this engine already has this name'],
   CREDENTIAL_VERIFY_FAILED: [422, 'The engine rejected this credential'],
-  CREDENTIAL_VERIFY_UNCERTAIN: [503, 'The credential could not be checked right now; nothing was saved'],
   CREDENTIAL_RUNTIME_MISMATCH: [409, 'The credential belongs to a different engine'],
   CONFIRMATION_REQUIRED: [409, 'Confirm the session groups that will restart'],
   IN_USE: [409, 'The credential is still in use'],
@@ -152,14 +151,11 @@ function projectAffected(error, displayName) {
     status: AFFECTED_STATUS.has(states.get(group.sessionGroup)) ? states.get(group.sessionGroup) : 'unknown' }));
 }
 
-// Core reports every failed check as CREDENTIAL_VERIFY_FAILED. The adapter marks a check it could not finish as
-// uncertain; a check that threw (network, timeout, an error) carries only its reason. Nothing is saved either way.
-const UNCHECKED = new Set(['network', 'timeout', 'verify_error']);
-
+// Core reports an explicitly refused check as CREDENTIAL_VERIFY_FAILED. Checks that could not finish are persisted
+// with an unverified marker and are surfaced as a successful write with a warning.
 /** A refused write keeps only the lists the caller needs to decide what to do next. */
 function projectFailure(error, displayName) {
-  const code = error?.code === 'CREDENTIAL_VERIFY_FAILED' && (error.uncertain === true || UNCHECKED.has(error.reason))
-    ? 'CREDENTIAL_VERIFY_UNCERTAIN' : error?.code;
+  const code = error?.code;
   const extra = {};
   if (code === 'CONFIRMATION_REQUIRED') extra.affected = projectAffected(error, displayName);
   if (code === 'IN_USE') {
@@ -334,7 +330,7 @@ async function run(route, body, { credentials, runtimes, displayName, logins }) 
   const outcome = async (fn, args, project) => {
     const result = await call(fn, args);
     if (!result || result.ok !== true) return projectFailure(result?.error, displayName);
-    return { status: 200, body: { ok: true, ...project(result.data ?? {}) } };
+    return { status: 200, body: { ok: true, ...project(result.data ?? {}), ...(result.data?.unverified === true && { unverified: true }) } };
   };
   switch (route.name) {
     case 'list': {

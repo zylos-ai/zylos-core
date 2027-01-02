@@ -48,6 +48,7 @@ import {
 import { deployManifestTemplate } from '../lib/runtime/tmux-env.js';
 import { syncRuntimeHooks } from '../lib/sync-runtime-hooks.js';
 import { runtimeHooksReady } from './runtime.js';
+import { saveDefaultSecret, savedMetadata } from '../lib/credentials/api.js';
 import { installGlobalPackage, isValidBaseUrl, credentialFilePermissionWarnings } from '../lib/runtime-setup.js';
 
 // Source directories (shipped with zylos package)
@@ -1535,10 +1536,10 @@ export function parseInitFlags(args) {
   return opts;
 }
 
-export async function resolveFromEnv(opts, { root = ZYLOS_DIR, log = console.log, findRuntime = getRuntime } = {}) {
+export async function resolveFromEnv(opts, { root = ZYLOS_DIR, log = console.log, findRuntime = getRuntime, savedDefaults = {} } = {}) {
   for (const id of SUPPORTED_RUNTIMES) {
     const { auth } = await findRuntime(id);
-    if (auth.initOptionsFromEnv !== UNSUPPORTED) auth.initOptionsFromEnv(opts, { root, log });
+    if (auth.initOptionsFromEnv !== UNSUPPORTED) auth.initOptionsFromEnv(opts, { root, log, savedDefault: savedDefaults[id] === true, hasSavedDefault: savedDefaults[id] === true });
   }
   if (opts.runtime === null && process.env.ZYLOS_RUNTIME) {
     opts.runtime = process.env.ZYLOS_RUNTIME;
@@ -1623,10 +1624,19 @@ export function validateInitInput(opts) {
 
 /** Ask for the relay's documented header rather than probing different credential kinds. */
 /** Persist post-template auth values; a partial write must stop init before services start. */
-export async function persistInitCredentials(pending, { log = console.log, reportError = console.error, findRuntime = getRuntime, deps } = {}) {
+export async function persistInitCredentials(pending, { log = console.log, reportError = console.error, findRuntime = getRuntime, deps, root = ZYLOS_DIR } = {}) {
   try {
     for (const id of SUPPORTED_RUNTIMES) {
       if (!Object.values(pending[id] ?? {}).some(Boolean)) continue;
+      const values = pending[id] ?? {};
+      const credential = values.credential ?? (values.setupToken ? { kind: 'setup-token', secret: values.setupToken, baseUrl: values.baseUrl }
+        : values.authToken ? { kind: 'auth-token', secret: values.authToken, baseUrl: values.baseUrl }
+          : values.apiKey ? { kind: 'api-key', secret: values.apiKey, baseUrl: values.baseUrl }
+            : values.codexApiKey ? { kind: 'api-key', secret: values.codexApiKey, baseUrl: values.baseUrl } : null);
+      if (credential) {
+        const result = await saveDefaultSecret({ runtime: id, ...credential, confirmed: true }, { root, runtimeFor: findRuntime });
+        if (!result.ok) throw new Error(result.error?.message || 'credential persistence failed');
+      }
       const { auth } = await findRuntime(id);
       if (auth.initPersist !== UNSUPPORTED && !auth.initPersist(pending[id], { log, deps })) {
         throw new Error('credential persistence failed');
@@ -1660,7 +1670,7 @@ export function consumeInitAuthenticationResult(authentication, exitCode = 0) {
 export async function runInitAuthentication(opts, {
   runtime: selectedId, skipConfirm = false, quiet = false, choose = promptChoice, secret = promptSecret,
   validate = validateInitOptions, nativeLogin = runInitNativeLogin, log = console.log, reportError = console.error,
-  findRuntime = getRuntime, deps,
+  findRuntime = getRuntime, deps, savedDefault = false, resolveAddress = async (_kind, explicit) => explicit,
 } = {}) {
   const rt = await findRuntime(selectedId);
   let result;
@@ -1672,7 +1682,7 @@ export async function runInitAuthentication(opts, {
     if (!authenticated) reportError(rt.auth.remedy);
     result = { authenticated, exitCode: authenticated ? 0 : 1, apiAttempted: false, pending: {}, unauthenticatedBox: [rt.auth.remedy] };
   } else {
-    result = await rt.auth.initAuthenticate(opts, { skipConfirm, quiet, choose, secret, validate, nativeLogin, log, reportError, deps });
+    result = await rt.auth.initAuthenticate(opts, { skipConfirm, quiet, choose, secret, validate, nativeLogin, log, reportError, deps, savedDefault, resolveAddress });
   }
   if (result.failed) return { authenticated: false, failed: true, exitCode: 1, pending: {} };
 
@@ -1809,7 +1819,12 @@ async function runInit(args, opts, existingConfig, guard) {
 
   const explicitBaseFlag = args.find(flag => flag === '--base-url' || flag === '--codex-base-url');
   // Resolve from environment variables
-  await resolveFromEnv(opts);
+  const initialDefaults = existingConfig.default_credentials ?? {};
+  const initialRuntime = opts.runtime || existingConfig.runtime || DEFAULT_RUNTIME;
+  const initialSavedDefault = Boolean(initialDefaults[initialRuntime]
+    && initialDefaults[initialRuntime] !== 'builtin'
+    && savedMetadata(ZYLOS_DIR).some(meta => meta.id === initialDefaults[initialRuntime]));
+  await resolveFromEnv(opts, { savedDefaults: { [initialRuntime]: initialSavedDefault } });
 
   // Validate options
   const configuredRuntime = opts.runtime || existingConfig.runtime;
@@ -1983,7 +1998,16 @@ async function runInit(args, opts, existingConfig, guard) {
   await ensureInitMemoryMigration({ freshInstall: installState === 'fresh' });
   const installedRuntimes = await Promise.all(preparation.installed.map(getRuntime));
   const localBinInstalled = installedRuntimes.some(rt => rt.install.installsToLocalBin === true);
-  const authentication = await runInitAuthentication(opts, { runtime: selectedRuntime, skipConfirm, quiet });
+  const existingDefaults = existingConfig.default_credentials ?? {};
+  const savedDefault = Boolean(existingDefaults[selectedRuntime] && existingDefaults[selectedRuntime] !== 'builtin'
+    && savedMetadata(ZYLOS_DIR).some(meta => meta.id === existingDefaults[selectedRuntime]));
+  const resolveAddress = async (_kind, explicit) => {
+    if (explicit) return explicit;
+    if (savedDefault) return savedMetadata(ZYLOS_DIR).find(meta => meta.id === existingDefaults[selectedRuntime])?.baseUrl ?? null;
+    const { credentials } = await getRuntime(selectedRuntime);
+    return credentials.builtinBaseUrl?.({ root: ZYLOS_DIR }) ?? null;
+  };
+  const authentication = await runInitAuthentication(opts, { runtime: selectedRuntime, skipConfirm, quiet, savedDefault, resolveAddress });
   const authenticationState = consumeInitAuthenticationResult(authentication, exitCode);
   if (authenticationState.shouldStop) return;
   exitCode = authenticationState.exitCode;

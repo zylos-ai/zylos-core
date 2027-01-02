@@ -30,6 +30,7 @@ import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { isValidBaseUrl } from '../lib/runtime-setup.js';
 import { BUILTIN_CREDENTIAL } from '../lib/runtime-credential.js';
 import { checkCredentialAuth } from '../lib/credentials/check-auth.js';
+import { saveDefaultSecret } from '../lib/credentials/api.js';
 import { resolveCredentialId } from '../lib/credentials/resolve.js';
 import { originCredentialRemedy, readCredentialDescription } from '../lib/origin-presence.js';
 
@@ -99,10 +100,14 @@ function showStatus() {
 
 // ── Credential save helpers ───────────────────────────────────────────────
 
-export function applyCredentials(rt, creds, warnings = []) {
-  const kind = creds.setupToken ? 'setupToken' : creds.apiKey ? 'apiKey' : null;
-  if (!kind || rt.auth.saveCredential === UNSUPPORTED) return false;
-  return rt.auth.saveCredential(kind, creds[kind], warnings);
+export async function applyCredentials(rt, creds, warnings = [], options = {}) {
+  const kind = creds.setupToken ? 'setup-token' : creds.authToken ? 'auth-token' : creds.apiKey ? 'api-key' : null;
+  const secret = creds.setupToken || creds.authToken || creds.apiKey;
+  if (!kind || !rt.credentials) return false;
+  const result = await saveDefaultSecret({ runtime: rt.id, kind, secret, confirmed: options.confirmed, skipVerification: options.skipVerification }, options);
+  if (!result.ok) return false;
+  if (result.data?.unverified) warnings.push({ code: 'CREDENTIAL_UNVERIFIED', message: 'Credential saved but could not be verified.' });
+  return true;
 }
 
 export function applyBaseUrl(rt, baseUrl, warnings = []) {
@@ -269,8 +274,8 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
     try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
     try {
       for (const [key, value, save] of [
-        ['apiKey', parsed.apiKey, () => credentials(selected, { apiKey: parsed.apiKey }, warnings)],
-        ['setupToken', parsed.setupToken, () => credentials(selected, { setupToken: parsed.setupToken }, warnings)],
+        ['apiKey', parsed.apiKey, () => credentials(selected, { apiKey: parsed.apiKey }, warnings, { confirmed: parsed.yes, skipVerification: parsed.noValidate, root: ZYLOS_DIR, observe, restart })],
+        ['setupToken', parsed.setupToken, () => credentials(selected, { setupToken: parsed.setupToken }, warnings, { confirmed: parsed.yes, skipVerification: parsed.noValidate, root: ZYLOS_DIR, observe, restart })],
         ['baseUrl', parsed.baseUrl, () => baseUrl(selected, parsed.baseUrl, warnings)],
       ]) {
         if (value) { if (!await save()) return fail('CREDENTIAL_SAVE_FAILED', `Could not save ${key}`); credentialsSaved.push(key); }

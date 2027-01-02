@@ -8,7 +8,7 @@ import { settingsCard } from './settings.js';
 // The codes with which the credential routes refuse a request and change nothing. Any other failure (CREDENTIAL_ERROR,
 // a relay or server error) may come after the change was made, so its result is unknown.
 const REFUSALS = new Set(['INVALID_ARGUMENT', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_NAME_TAKEN', 'CREDENTIAL_VERIFY_FAILED',
-  'CREDENTIAL_VERIFY_UNCERTAIN', 'CREDENTIAL_RUNTIME_MISMATCH', 'IN_USE', 'CREDENTIAL_OVERRIDDEN']);
+  'CREDENTIAL_RUNTIME_MISMATCH', 'IN_USE', 'CREDENTIAL_OVERRIDDEN']);
 const BASE = '/api/instance/credentials';
 const refusalCode = answer => answer?.ok === false && REFUSALS.has(answer.data?.error?.code) ? answer.data.error.code : null;
 

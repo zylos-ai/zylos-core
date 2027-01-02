@@ -78,6 +78,7 @@ async function verifyMaterial(adapter, cred) {
     else if (['AbortError', 'TimeoutError'].includes(error?.name)) reason = 'timeout';
     return fail('CREDENTIAL_VERIFY_FAILED', 'Credential verification failed', {
       baseHost: cred.baseUrl ? new URL(cred.baseUrl).origin : null, reason,
+      uncertain: true,
     });
   }
 }
@@ -94,7 +95,7 @@ async function getDatabase() {
   return (await import('../../../skills/comm-bridge/scripts/c4-db.js')).getDb();
 }
 
-async function writeVerifiedDirectory(root, adapter, meta, secret, commit, afterVerify) {
+async function writeVerifiedDirectory(root, adapter, meta, secret, commit, afterVerify, { skipVerification = false } = {}) {
   const dir = fs.mkdtempSync(path.join(credentialStoreRoot(root), '.tmp-' + meta.id + '-'));
   try {
     if (typeof adapter.store === 'function') {
@@ -106,11 +107,11 @@ async function writeVerifiedDirectory(root, adapter, meta, secret, commit, after
     if (!afterVerify) writeMeta(meta);
     const cred = { ...meta, dir, meta, secret, builtin: false };
     assertCredentialNotOverridden(adapter, cred);
-    const rejected = await verifyMaterial(adapter, cred);
-    if (rejected) return rejected;
+    const rejected = skipVerification ? null : await verifyMaterial(adapter, cred);
+    if (rejected && rejected.error?.uncertain !== true) return rejected;
     if (afterVerify) writeMeta(afterVerify(meta));
     commit(dir);
-    return success({ id: meta.id });
+    return success({ id: meta.id, ...(rejected && { unverified: true }) });
   } finally {
     try { removeStoreEntry(root, dir); }
     catch { console.warn({ credential: meta.id, reason: 'temporary_cleanup_failed' }); }
@@ -126,7 +127,7 @@ export async function describeEngines() {
   return success(descriptions);
 }
 
-export async function addCredential({ runtime, name, kind, secret, baseUrl = null }, { root = ZYLOS_DIR, runtimeFor = getRuntime } = {}) {
+export async function addCredential({ runtime, name, kind, secret, baseUrl = null }, { root = ZYLOS_DIR, runtimeFor = getRuntime, skipVerification, prepare } = {}) {
   if (!SUPPORTED_RUNTIMES.includes(runtime)) return invalid('Unsupported runtime');
   if (typeof name !== 'string' || !name.trim()) return invalid('Credential name is required');
   if (typeof secret !== 'string' || !secret.trim() || /[\x00-\x1f\x7f]/.test(secret)) {
@@ -139,8 +140,13 @@ export async function addCredential({ runtime, name, kind, secret, baseUrl = nul
     if (baseUrl === null ? type.baseUrl === 'required' : type.baseUrl === 'none' || !isCredentialAddress(baseUrl)) {
       return invalid('Invalid address for this credential kind');
     }
-    return await withCredentialLock(root, () => {
+    return await withCredentialLock(root, async () => {
       cleanupStaleCredentials(root);
+      if (prepare) {
+        const prepared = await prepare(credentials);
+        if (prepared.result) return prepared.result;
+        name = prepared.name;
+      }
       if (savedMetadata(root).some(meta => meta.runtime === runtime && meta.name === name.trim())) {
         return fail('CREDENTIAL_NAME_TAKEN', 'A credential with that name already exists for this runtime');
       }
@@ -148,7 +154,7 @@ export async function addCredential({ runtime, name, kind, secret, baseUrl = nul
       const createdAt = new Date().toISOString();
       const meta = { v: 1, id, runtime, name: name.trim(), kind, baseUrl, account: null,
         last4: secret.length < 20 ? null : secret.slice(-4), rev: randomBytes(8).toString('hex'), createdAt, updatedAt: createdAt };
-      return writeVerifiedDirectory(root, credentials, meta, secret, dir => fs.renameSync(dir, credentialDirectory(root, id)));
+      return writeVerifiedDirectory(root, credentials, meta, secret, dir => fs.renameSync(dir, credentialDirectory(root, id)), undefined, { skipVerification });
     });
   } catch (error) {
     return safeStoreError(error);
@@ -381,14 +387,84 @@ export async function replaceCredential(input, {
     } catch {
       log({ code: 'CREDENTIAL_UNAVAILABLE', reason: 'auth_notification_failed' });
     }
-    return success({ id, restart: outcome });
+    return success({ ...result.data, restart: outcome });
+  } catch (error) {
+    return safeStoreError(error);
+  }
+}
+
+export async function observeDefaultCredential(runtime, { root = ZYLOS_DIR, observe = observeRuntimeGroups,
+  readIdentity, database = getDatabase, id } = {}) {
+  const db = await database();
+  const override = db.prepare('SELECT 1 FROM group_credential_overrides WHERE session_group=? AND runtime=?');
+  return observeCredentialChange(root, observe, (group, launch) => {
+    if (group.liveRuntime !== runtime || (id && launch?.credential === id)) return 'effective';
+    return override.get(group.sessionGroup, runtime) ? 'override_kept' : null;
+  }, readIdentity);
+}
+
+/** CLI and setup entry points share address selection and secret deduplication. */
+export async function credentialSaveAddress(runtime, kind, baseUrl, { root = ZYLOS_DIR, runtimeFor = getRuntime } = {}) {
+  const { credentials } = await runtimeFor(runtime);
+  if (baseUrl) return baseUrl;
+  const id = configuredDefaults(root)[runtime] ?? 'builtin';
+  const inherited = id === 'builtin'
+    ? await credentials.builtinBaseUrl({ root })
+    : readCredentialMeta(root, id).baseUrl;
+  return inherited || (credentials.kinds[kind]?.baseUrl === 'required' ? credentials.defaultBaseUrl : null);
+}
+
+export async function saveDefaultSecret({ runtime, kind, secret, baseUrl, skipVerification, confirmed }, {
+  root = ZYLOS_DIR, runtimeFor = getRuntime, beforeChange, deferRestart = false, ...dependencies
+} = {}) {
+  try {
+    const address = await credentialSaveAddress(runtime, kind, baseUrl, { root, runtimeFor });
+    const config = readCredentialConfig(root);
+    const label = kind === 'setup-token' ? (config.language === 'zh' ? '订阅 token' : 'Subscription token')
+      : kind === 'auth-token' ? 'Auth token' : 'API key';
+    let before;
+    const saved = await addCredential({ runtime, name: label, kind, secret, baseUrl: address }, {
+      root, runtimeFor, skipVerification,
+      async prepare(adapter) {
+        const entries = savedMetadata(root).filter(meta => meta.runtime === runtime);
+        const current = configuredDefaults(root)[runtime] ?? 'builtin';
+        const existing = entries.sort((a, b) => Number(b.id === current) - Number(a.id === current))
+          .find(meta => {
+            if (meta.kind !== kind || meta.baseUrl !== address) return false;
+            try {
+              const loaded = loadCredential(runtime, meta.id, { root, adapter });
+              return (typeof adapter.readSecret === 'function' ? adapter.readSecret(loaded) : loaded.secret) === secret;
+            } catch { return false; }
+          });
+        if (existing?.id !== current && config.session_mode) {
+          before = await observeDefaultCredential(runtime, { root, ...dependencies });
+        }
+        const needed = beforeChange ? await beforeChange(before)
+          : before && !confirmed && confirmation(before);
+        if (needed) return { result: needed };
+        if (existing) return { result: success({ id: existing.id }) };
+        const names = new Set(entries.map(meta => meta.name));
+        let name = label;
+        for (let suffix = 2; names.has(name); suffix++) name = label + ' ' + suffix;
+        return { name };
+      },
+    });
+    if (!saved.ok) return saved;
+    const id = saved.data.id;
+    const selected = await setDefaultCredential({ runtime, id, confirmed: true }, {
+      root, runtimeFor, ...dependencies, preconfirmed: true, deferRestart,
+    });
+    if (!selected.ok) return fail(selected.error.code, selected.error.message + '. The credential was saved.', { savedId: id });
+    const { credentials } = await runtimeFor(runtime);
+    const notice = typeof credentials.savedNotice === 'function' ? credentials.savedNotice({ kind, baseUrl: address }) : null;
+    return success({ ...saved.data, ...selected.data, notice });
   } catch (error) {
     return safeStoreError(error);
   }
 }
 
 export async function setDefaultCredential({ runtime, id, confirmed }, {
-  root = ZYLOS_DIR, observe = observeRuntimeGroups, restart, readIdentity, database = getDatabase, updateConfig = updateZylosConfigLocked,
+  root = ZYLOS_DIR, observe = observeRuntimeGroups, restart, readIdentity, database = getDatabase, updateConfig = updateZylosConfigLocked, runtimeFor = getRuntime, preconfirmed = false, deferRestart = false,
 } = {}) {
   if (!SUPPORTED_RUNTIMES.includes(runtime)) return invalid('Unsupported runtime');
   async function checkTarget() {
@@ -396,7 +472,7 @@ export async function setDefaultCredential({ runtime, id, confirmed }, {
     if (readCredentialMeta(root, id).runtime !== runtime) {
       return fail('CREDENTIAL_RUNTIME_MISMATCH', 'Credential belongs to a different runtime');
     }
-    const { credentials: adapter } = await getRuntime(runtime);
+    const { credentials: adapter } = await runtimeFor(runtime);
     assertCredentialNotOverridden(adapter, loadCredential(runtime, id, { root, adapter }));
     return null;
   }
@@ -404,15 +480,11 @@ export async function setDefaultCredential({ runtime, id, confirmed }, {
     const rejected = await checkTarget();
     if (rejected) return rejected;
     if ((configuredDefaults(root)[runtime] ?? 'builtin') === id) return success({ restart: null });
-    const db = await database();
-    const override = db.prepare('SELECT 1 FROM group_credential_overrides WHERE session_group=? AND runtime=?');
-    const observeChange = () => observeCredentialChange(root, observe, group => {
-      if (group.liveRuntime !== runtime) return 'effective';
-      return override.get(group.sessionGroup, runtime) ? 'override_kept' : null;
-    }, readIdentity);
-    const before = await observeChange();
-    const needed = confirmation(before);
-    if (needed && confirmed !== true) return needed;
+    const observeChange = () => observeDefaultCredential(runtime, { root, observe, readIdentity, database, id });
+    if (!preconfirmed) {
+      const needed = confirmation(await observeChange());
+      if (needed && confirmed !== true) return needed;
+    }
     const saved = await withCredentialLock(root, async () => {
       cleanupStaleCredentials(root);
       const invalidTarget = await checkTarget();
@@ -427,7 +499,7 @@ export async function setDefaultCredential({ runtime, id, confirmed }, {
       return success({ changed: true });
     });
     if (!saved.ok) return saved;
-    return success({ restart: saved.data.changed ? await finishCredentialChange(observeChange, restart) : null });
+    return success({ restart: saved.data.changed && !deferRestart ? await finishCredentialChange(observeChange, restart) : null, ...(preconfirmed && { changed: saved.data.changed }) });
   } catch (error) {
     return safeStoreError(error);
   }

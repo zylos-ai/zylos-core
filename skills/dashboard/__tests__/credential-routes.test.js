@@ -320,9 +320,6 @@ test('a failed verification shows neither the full address nor the adapter text'
     [{ ...FAILED, baseHost: ADDRESS }, failure('CREDENTIAL_VERIFY_FAILED')],
     [{ ...FAILED, baseHost: 'https://user:pw@ADDR-SENTINEL.example' }, failure('CREDENTIAL_VERIFY_FAILED')],
     [FAILED, failure('CREDENTIAL_VERIFY_FAILED')],
-    // A check the adapter could not finish, or one that threw, is not a rejected key.
-    [{ ...FAILED, reason: 'rate_limited', uncertain: true }, failure('CREDENTIAL_VERIFY_UNCERTAIN'), 503],
-    [{ ...FAILED, reason: 'network' }, failure('CREDENTIAL_VERIFY_UNCERTAIN'), 503],
   ];
   for (const [error, body, status = 422] of cases) {
     const f = await fixture(t, { module: { addCredential: async () => ({ ok: false, error: { ...error,
