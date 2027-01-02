@@ -130,7 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/zylos-ai/zylos-core/main/scripts/in
 
 **环境变量：**
 
-参数也可在 `zylos init` 时通过环境变量设置。优先级：CLI 参数 > 环境变量 > 已有 `.env` > 交互式提示。Claude 凭据例外：`.env` 已有凭据时，环境变量不覆盖。
+参数也可在 `zylos init` 时通过环境变量设置。优先级：CLI 参数 > 环境变量 > 已保存凭证默认项 > 交互式提示。Claude 凭据例外：`.env` 已有凭据时，环境变量不覆盖。
 
 | 环境变量 | 对应参数 |
 |---------|---------|

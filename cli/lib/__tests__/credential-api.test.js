@@ -8,7 +8,7 @@ import { getRuntime } from '../runtime/index.js';
 import { createStore } from '../../../skills/comm-bridge/scripts/c4-v2-store.js';
 import { credentialCommand } from '../../commands/credential.js';
 import { observeRuntimeGroups } from '../config-restart.js';
-import { addCredential, listCredentials, removeCredential, replaceCredential, setDefaultCredential } from '../credentials/api.js';
+import { addCredential, listCredentials, removeCredential, replaceCredential, setDefaultCredential, saveDefaultSecret } from '../credentials/api.js';
 import { cleanupStaleCredentials, credentialDirectory, loadCredential, readCredentialMeta, withCredentialLock } from '../credentials/store.js';
 
 import { assertIsolatedTestHome } from '../test-home-guard.js';
@@ -73,6 +73,35 @@ test('replacement timestamps the credential after verification with the saved ad
   assert.ok(Date.parse(meta.updatedAt) >= verifiedAt);
   assert.notEqual(meta.rev, old.rev);
   assert.equal(meta.baseUrl, old.baseUrl);
+});
+
+test('saving a default reuses its address, deduplicates the key, and records an inconclusive verification', async t => {
+  const root = fs.mkdtempSync(path.join(process.env.ZYLOS_DIR, 'credential-save-default-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, '.zylos'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.zylos', 'config.json'), JSON.stringify({ session_mode: 'multi' }));
+  const { db } = databaseFixture(t);
+  const adapter = {
+    kinds: { 'api-key': { baseUrl: 'optional', input: 'secret' } },
+    builtinKind: async () => 'api-key',
+    builtinBaseUrl: () => 'https://relay.example.test/v1',
+    overrideWarnings: () => [],
+    verify: async () => ({ ok: false, reason: 'network', uncertain: true }),
+  };
+  const runtimeFor = async () => ({ credentials: adapter });
+  const first = await saveDefaultSecret({ runtime: 'claude', kind: 'api-key', secret: 'fixture-key-material' }, {
+    root, runtimeFor, database: async () => db, observe: async () => ({ groups: [], groupsComplete: true }),
+  });
+  assert.equal(first.ok, true);
+  assert.equal(first.data.unverified, true);
+  const saved = fs.readdirSync(path.join(root, '.zylos', 'credentials')).filter(name => /^[a-z0-9]{12}$/.test(name));
+  assert.equal(saved.length, 1);
+  assert.equal(readCredentialMeta(root, saved[0]).baseUrl, 'https://relay.example.test/v1');
+  const second = await saveDefaultSecret({ runtime: 'claude', kind: 'api-key', secret: 'fixture-key-material' }, {
+    root, runtimeFor, database: async () => db, observe: async () => ({ groups: [], groupsComplete: true }), confirmed: true,
+  });
+  assert.equal(second.ok, true);
+  assert.equal(fs.readdirSync(path.join(root, '.zylos', 'credentials')).filter(name => /^[a-z0-9]{12}$/.test(name)).length, 1);
 });
 
 function credentialFixture(t, runtime = 'codex') {

@@ -33,9 +33,7 @@ ANTHROPIC_API_KEY=... zylos init -y --runtime claude
 ```
 
 The `sk-ant-` format check remains for the `api.anthropic.com` hostname and is
-not applied to other hosts. Credentials are saved only in `~/zylos/.env`;
-switching credential types removes the other Claude credential variables from
-it and from the current process. Zylos leaves `~/.claude/settings.json`
+not applied to other hosts. Credentials are saved in the instance credential directory under `~/zylos/.zylos/credentials`; the selected address is stored with the credential. Existing `.env` and native runtime files remain the built-in login. Zylos leaves `~/.claude/settings.json`
 unchanged, but Claude Code applies that file's `env` values over the environment
 Zylos passes; when a key there would override a Zylos value, Zylos names the key,
 so remove stale credential keys there yourself. Subscription login remains available through the existing
@@ -57,8 +55,7 @@ the `anthropic-version` header. Supply a root or path prefix such as
 `https://relay.example.com/anthropic`, without a trailing `/v1` unless your
 provider requires it. Codex appends `/models` to its base URL; its
 default is `https://api.openai.com/v1`, and a compatible custom base commonly
-ends in `/v1`. Codex keeps its API key in `~/.codex/auth.json` under
-`OPENAI_API_KEY` and uses Bearer authentication.
+ends in `/v1`. Codex credential-directory entries use Bearer authentication and keep the key in the credential entry. Existing `~/.codex/auth.json` remains the built-in login.
 When initializing Claude, an explicit `--codex-base-url` still updates only the
 Codex endpoint; an ambient `OPENAI_API_KEY` does not suppress this update or
 cause Codex authentication.
