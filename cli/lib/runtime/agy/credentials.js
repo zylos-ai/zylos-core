@@ -4,6 +4,7 @@ import { agyCredentialEnvironment } from './credential-environment.js';
 import { agyModelsUrl, requestAgyModels } from './auth.js';
 import { agyCredentialPaths } from './hooks.js';
 import fs from 'node:fs';
+import { readLaunchDotenv } from '../session-command.js';
 
 function launch(credential) {
   if (credential.kind === 'login') return { env: { ...fileTokenEnv }, args: ['--gemini_dir', credential.dir, '--no-server'] };
@@ -22,6 +23,10 @@ export const credentials = Object.freeze({
   login,
   accountIdentity,
   builtinKind,
+  builtinBaseUrl: ({ root }) => readLaunchDotenv(root).GOOGLE_GEMINI_BASE_URL,
+  readSecret: UNSUPPORTED,
+  defaultBaseUrl: UNSUPPORTED,
+  savedNotice: UNSUPPORTED,
   kinds: Object.freeze({ login: { kind: 'login', baseUrl: 'none', input: 'login' }, 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' } }),
   envKeys: Object.freeze(['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', ...Object.keys(fileTokenEnv)]),
   launch,

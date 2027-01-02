@@ -28,7 +28,7 @@ function runtimeCredentialEnv(target) {
   for (const name of ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md']) {
     fs.writeFileSync(path.join(root, name), 'Legacy fixture instructions\n');
   }
-  return { PATH: '', TZ: process.env.TZ, HOME: home, ZYLOS_DIR: root };
+  return { PATH: '/usr/bin:/bin', TZ: process.env.TZ, HOME: home, ZYLOS_DIR: root };
 }
 
 function fixture({ target = 'codex', findExecutable, checkAuth, ...overrides } = {}) {

@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { writePrivateFile } from '../../private-file.js';
 import { credentialUnavailable } from '../../credentials/store.js';
-import { probeCodexApiKey } from './auth.js';
+import { probeCodexApiKey, resolveInitBaseUrl } from './auth.js';
 import { parse as parseToml } from 'smol-toml';
 
 const DEFAULT_URL = 'https://api.openai.com/v1';
@@ -141,10 +141,23 @@ function launch(credential) {
   return { env: { CODEX_HOME: credential.dir }, args: codexCredentialArgs(credential) };
 }
 
+function readSecret(credential) {
+  const auth = JSON.parse(fs.readFileSync(path.join(credential.dir, 'auth.json'), 'utf8'));
+  return auth?.auth_mode === 'apikey' && typeof auth.OPENAI_API_KEY === 'string' ? auth.OPENAI_API_KEY : null;
+}
+
 export const credentials = Object.freeze({
   login,
   accountIdentity: UNSUPPORTED,
   builtinKind,
+  builtinBaseUrl({ root }) {
+    const opts = { codexBaseUrl: null };
+    resolveInitBaseUrl(opts, { zylosDir: root });
+    return opts.codexBaseUrl;
+  },
+  readSecret,
+  defaultBaseUrl: DEFAULT_URL,
+  savedNotice: UNSUPPORTED,
   kinds: Object.freeze({ login: { kind: 'login', baseUrl: 'none', input: 'login' }, 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' } }),
   envKeys: Object.freeze(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']),
   launch,
@@ -155,19 +168,19 @@ export const credentials = Object.freeze({
   },
   async verify(credential, ctx = {}) {
     if (credential.kind === 'login') return verifyLogin(credential, ctx);
-    let auth;
+    let key;
     try {
-      auth = JSON.parse(fs.readFileSync(path.join(credential.dir, 'auth.json'), 'utf8'));
+      key = readSecret(credential);
     } catch {
       return { ok: false, reason: 'unavailable', uncertain: true };
     }
-    if (auth?.auth_mode !== 'apikey' || typeof auth.OPENAI_API_KEY !== 'string' || !auth.OPENAI_API_KEY) {
+    if (!key) {
       return { ok: false, reason: 'bad_response' };
     }
     const { baseUrl } = effectiveAddress(credential);
     const endpoint = new URL(baseUrl);
     endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + '/models';
-    const result = await probeCodexApiKey({ key: auth.OPENAI_API_KEY, endpoint: endpoint.href, fetch: ctx.fetch });
+    const result = await probeCodexApiKey({ key, endpoint: endpoint.href, fetch: ctx.fetch });
     if (result.status === 'success') return { ok: true };
     if (result.status === 'failure') return { ok: false, reason: 'unauthorized' };
     return { ok: false, reason: result.reason === 'http_probe_network_error' ? 'network' : 'bad_response', uncertain: true };

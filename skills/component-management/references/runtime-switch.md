@@ -34,7 +34,7 @@ This also applies to credential flags used as part of a switch.
 
 Credential storage depends on the runtime and authentication method. Claude
 and Codex API credentials can be saved in their runtime settings and
-`~/zylos/.env`. For Antigravity, the API key is saved in `~/zylos/.env` and
+`~/zylos/.env`. For Antigravity, saved API keys live in the instance credential directory and
 Google login credentials stay in the native credential store.
 
 ## API keys and setup tokens
@@ -47,8 +47,7 @@ argument, an environment variable, chat, a log or your own output. If the
 `pages` component is not installed, suggest `zylos add pages` to the owner,
 or use the terminal fallback below.
 
-The save command is the switch itself: once the value is accepted it saves it
-and switches immediately. Follow this order:
+The save command stores the credential and switches after one confirmation when running sessions may be affected. Follow this order:
 
 1. Get the user's confirmation for the switch.
 2. Start the handoff script below in the background, with the target, the
@@ -139,7 +138,7 @@ recommended. Example message:
 - **Option 2 — Browser login**: run `zylos auth codex` in shell, capture the login URL from stderr if available, send to user via IM.
 - **Option 3 — API key**: see [API keys and setup tokens](#api-keys-and-setup-tokens).
 
-Codex credentials live in `~/.codex/auth.json` and `~/zylos/.env`.
+Saved Codex API credentials live in the instance credential directory. Existing `~/.codex/auth.json` and `.env` remain the built-in login.
 
 ## Switching to Claude Code (`AUTH_FAILED`, or login required after an uncertain check)
 
@@ -159,7 +158,7 @@ is recommended. Example message:
 - **Option 1 — Browser OAuth**: run `claude auth login` in shell, capture the login URL, send to user via IM. After user confirms, retry `zylos runtime claude --yes`.
 - **Option 2 — API key or setup token**: see [API keys and setup tokens](#api-keys-and-setup-tokens).
 
-Claude credentials live in `~/.claude/settings.json` and `~/zylos/.env`.
+Saved Claude API credentials live in the instance credential directory. Existing Claude native files and `.env` remain the built-in login.
 
 ## Switching to Antigravity (`agy`)
 

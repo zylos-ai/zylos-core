@@ -1,6 +1,6 @@
 import { UNSUPPORTED } from '../contract.js';
 import { CLAUDE_BUILTIN_ENV_KEYS } from '../../config.js';
-import { checkAuth, claudeCredentialIn, claudeSettingsOverrideNotice, computeRelayTraffic } from './auth.js';
+import { checkAuth, claudeCredentialIn, claudeSettingsOverrideNotice, computeRelayTraffic, resolveInitBaseUrl, relayLoginNotice } from './auth.js';
 import { runtimeExecutable } from '../session-command.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -45,8 +45,16 @@ export const credentials = Object.freeze({
   login: UNSUPPORTED,
   accountIdentity: UNSUPPORTED,
   builtinKind,
+  builtinBaseUrl({ root }) {
+    const opts = { baseUrl: null };
+    resolveInitBaseUrl(opts, { zylosDir: root });
+    return opts.baseUrl;
+  },
+  defaultBaseUrl: 'https://api.anthropic.com',
+  readSecret: UNSUPPORTED,
+  savedNotice: ({ kind, baseUrl }) => kind === 'setup-token' ? relayLoginNotice(baseUrl) : null,
   kinds: Object.freeze({
-    'setup-token': { kind: 'setup-token', baseUrl: 'none', input: 'secret' },
+    'setup-token': { kind: 'setup-token', baseUrl: 'optional', input: 'secret' },
     'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' },
     'auth-token': { kind: 'auth-token', baseUrl: 'required', input: 'secret' },
   }),

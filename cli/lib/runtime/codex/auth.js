@@ -255,11 +255,11 @@ export function resolveInitBaseUrl(opts, { zylosDir = ZYLOS_DIR, home = os.homed
   });
 }
 
-function initOptionsFromEnv(opts) {
-  if (opts.codexApiKey === null && (process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY)) {
+function initOptionsFromEnv(opts, { savedDefault = false } = {}) {
+  if (!savedDefault && opts.codexApiKey === null && (process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY)) {
     opts.codexApiKey = process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY;
   }
-  if (opts.codexBaseUrl === null && process.env.OPENAI_BASE_URL) {
+  if (!savedDefault && opts.codexBaseUrl === null && process.env.OPENAI_BASE_URL) {
     opts.codexBaseUrl = process.env.OPENAI_BASE_URL;
   }
 }
@@ -276,7 +276,7 @@ function initPersist({ baseUrl }, { deps: { saveCodexBase = saveCodexBaseUrlToEn
 }
 
 async function initAuthenticate(opts, {
-  skipConfirm, quiet, choose, secret, validate, nativeLogin, log, reportError, deps = {},
+  skipConfirm, quiet, choose, secret, validate, nativeLogin, log, reportError, deps = {}, savedDefault = false,
 }) {
   const { findExecutable: findCli = findExecutable, codexStatus = localAuthStatus,
     authCodex = authenticateCodexApiCredential, resolveBase = resolveInitBaseUrl,
@@ -286,6 +286,7 @@ async function initAuthenticate(opts, {
   let apiAttempted = false;
   let exitCode = 0;
   let pendingBase = null;
+  let pendingApiKey = null;
   const activateBase = () => {
     if (!opts.codexBaseUrl) return;
     saveBase(opts.codexBaseUrl);
@@ -311,11 +312,12 @@ async function initAuthenticate(opts, {
     if (opts.codexApiKey) {
       const validation = prepareApi();
       if (validation) return configurationFailure(validation);
-      codexAuthenticated = await authCodex(opts.codexApiKey, { baseUrl: opts.codexBaseUrl, quiet, log, reportError });
-      if (codexAuthenticated && opts.codexBaseUrl) activateBase();
+      codexAuthenticated = true;
+      pendingApiKey = opts.codexApiKey;
+      // The address belongs to the credential directory entry, not the built-in login.
       if (!codexAuthenticated && skipConfirm) exitCode = 1;
     } else {
-      codexAuthenticated = codexStatus();
+      codexAuthenticated = savedDefault || codexStatus();
       if (codexAuthenticated) {
         if (!quiet) log(`  ${success('Codex authenticated')}`);
       } else {
@@ -334,8 +336,9 @@ async function initAuthenticate(opts, {
             else {
               const validation = validate({ ...opts, codexApiKey: apiKey });
               if (validation) return configurationFailure(validation);
-              codexAuthenticated = await authCodex(apiKey, { baseUrl: opts.codexBaseUrl, log, reportError });
-              if (codexAuthenticated && opts.codexBaseUrl) activateBase();
+              codexAuthenticated = true;
+              pendingApiKey = apiKey;
+              // The address belongs to the credential directory entry, not the built-in login.
             }
           } else if (codexAuthChoice === 2) {
             // Option 2: device-auth (headless)
@@ -379,7 +382,7 @@ async function initAuthenticate(opts, {
   }
 
   return {
-    authenticated: codexAuthenticated, exitCode, apiAttempted, pending: { baseUrl: pendingBase },
+    authenticated: codexAuthenticated, exitCode, apiAttempted, pending: { credential: pendingApiKey ? { kind: 'api-key', secret: pendingApiKey, baseUrl: opts.codexBaseUrl || null } : null, baseUrl: pendingBase, ...(pendingApiKey && { codexApiKey: pendingApiKey }) },
     unauthenticatedBox: [
       '⚠  Codex is not authenticated                         ',
       '                                                      ',
@@ -408,7 +411,6 @@ export const auth = Object.freeze({
   credentialFiles,
   protectedPaths,
   credentialKinds: Object.freeze({ apiKey: 'sk-proj-xxx' }),
-  saveCredential,
   saveBaseUrl,
   baseUrlExample: 'https://proxy.example.com/v1',
   nativeLogin: Object.freeze({

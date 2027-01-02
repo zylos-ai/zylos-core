@@ -30,6 +30,7 @@ import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { isValidBaseUrl } from '../lib/runtime-setup.js';
 import { BUILTIN_CREDENTIAL } from '../lib/runtime-credential.js';
 import { checkCredentialAuth } from '../lib/credentials/check-auth.js';
+import { saveDefaultSecret, observeDefaultCredential } from '../lib/credentials/api.js';
 import { resolveCredentialId } from '../lib/credentials/resolve.js';
 import { originCredentialRemedy, readCredentialDescription } from '../lib/origin-presence.js';
 
@@ -99,10 +100,16 @@ function showStatus() {
 
 // ── Credential save helpers ───────────────────────────────────────────────
 
-export function applyCredentials(rt, creds, warnings = []) {
-  const kind = creds.setupToken ? 'setupToken' : creds.apiKey ? 'apiKey' : null;
-  if (!kind || rt.auth.saveCredential === UNSUPPORTED) return false;
-  return rt.auth.saveCredential(kind, creds[kind], warnings);
+export async function applyCredentials(rt, creds, warnings = [], options = {}) {
+  const kind = creds.setupToken ? 'setup-token' : creds.authToken ? 'auth-token' : creds.apiKey ? 'api-key' : null;
+  const secret = creds.setupToken || creds.authToken || creds.apiKey;
+  if (!kind || !rt.credentials) return false;
+  const result = await saveDefaultSecret({ runtime: rt.id, kind, secret, baseUrl: options.baseUrl ?? null, confirmed: options.confirmed, skipVerification: options.skipVerification }, { ...options, deferRestart: true });
+  if (!result.ok) return result;
+  if (result.data?.unverified) warnings.push({ code: 'CREDENTIAL_UNVERIFIED', message: 'Credential saved but could not be verified.' });
+  if (result.data?.notice) warnings.push({ code: 'CREDENTIAL_RELAY_NOTICE', message: result.data.notice });
+  result.data.changed = result.data.changed !== false;
+  return result;
 }
 
 export function applyBaseUrl(rt, baseUrl, warnings = []) {
@@ -214,6 +221,7 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
   restart = requestConfigRestart, restartOptions = {}, stdin = process.stdin, guard = assertNoUpgrade,
 } = {}) {
   const credentialsSaved = [], warnings = [];
+  let credentialObserved = null;
   // A failure after a save keeps the warnings collected so far (for example a
   // settings.json key that overrides the saved credential and fails the probe).
   const fail = (code, message, extra = {}) => ({ ok: false, error: { code, message, persisted: [...credentialsSaved],
@@ -267,23 +275,38 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       }
     }
     try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
+    if (parsed.hasApiKey || parsed.hasSetupToken) {
+      const pending = credentials === applyCredentials
+        ? await observeDefaultCredential(target, { root: ZYLOS_DIR, observe, id: null })
+        : await observeFor(target, config.session_mode ?? null);
+      const affected = pending.groups.filter(row => row.inherits !== false && ['restart_needed', 'unknown', 'starting'].includes(row.status));
+      credentialObserved = pending;
+      if (!parsed.yes && (affected.length || !pending.groupsComplete)) return confirmRestart(affected);
+    }
     try {
       for (const [key, value, save] of [
-        ['apiKey', parsed.apiKey, () => credentials(selected, { apiKey: parsed.apiKey }, warnings)],
-        ['setupToken', parsed.setupToken, () => credentials(selected, { setupToken: parsed.setupToken }, warnings)],
-        ['baseUrl', parsed.baseUrl, () => baseUrl(selected, parsed.baseUrl, warnings)],
+        ['apiKey', parsed.apiKey, () => credentials(selected, { apiKey: parsed.apiKey }, warnings, { confirmed: parsed.yes, skipVerification: parsed.noValidate, baseUrl: parsed.baseUrl, root: ZYLOS_DIR, observe, restart })],
+        ['setupToken', parsed.setupToken, () => credentials(selected, { setupToken: parsed.setupToken }, warnings, { confirmed: parsed.yes, skipVerification: parsed.noValidate, baseUrl: parsed.baseUrl, root: ZYLOS_DIR, observe, restart })],
+        ['baseUrl', parsed.baseUrl && !parsed.hasApiKey && !parsed.hasSetupToken, () => baseUrl(selected, parsed.baseUrl, warnings)],
       ]) {
-        if (value) { if (!await save()) return fail('CREDENTIAL_SAVE_FAILED', `Could not save ${key}`); credentialsSaved.push(key); }
+        if (value) {
+          const result = await save();
+          if (!result || result.ok === false) {
+            if (result?.error) return fail(result.error.code, `${result.error.message}${result.error.baseHost ? ` (address: ${result.error.baseHost})` : ''}`, {
+              ...result.error, ...(result.error.groups ? { groups: result.error.groups } : {}),
+            });
+            return fail('CREDENTIAL_SAVE_FAILED', `Could not save ${key}`);
+          }
+          if (key === 'apiKey' || key === 'setupToken' ? result.data?.changed !== false : true) credentialsSaved.push(key);
+        }
+      }
+      if (parsed.hasBaseUrl && !credentialsSaved.length
+        && resolveCredentialId({ defaults: config.default_credentials, runtime: target }).id !== BUILTIN_CREDENTIAL) {
+        warnings.push({ code: 'BASE_URL_BUILTIN_ONLY', message: 'Base URL changed for the built-in login; the selected saved credential keeps its own address.' });
       }
     } catch (error) {
       const message = parsed.apiKeyStdin || parsed.setupTokenStdin ? 'Could not save runtime credentials' : error.message;
       return fail('CREDENTIAL_SAVE_FAILED', message);
-    }
-    if (credentialsSaved.includes('setupToken') && !parsed.baseUrl && selected.auth.afterLogin !== UNSUPPORTED) {
-      warnings.push(...(await selected.auth.afterLogin()).warnings);
-    }
-    if (credentialsSaved.length && selected.auth.overrideWarnings !== UNSUPPORTED) {
-      warnings.push(...selected.auth.overrideWarnings({ against: 'saved' }));
     }
     const name = runtimeDisplayName(target);
     const { outputPath: file } = instructionPaths(target, { zylosDir: ZYLOS_DIR });
@@ -313,8 +336,12 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       return fail('RUNTIME_SETUP_INCOMPLETE', `Zylos setup for ${name} is missing or out of date; run zylos init`);
     }
     if (ready.pendingMigration) warnings.push({ code: 'INSTRUCTION_PENDING_MIGRATION', message: 'Instruction migration pending; run zylos migrate-instructions' });
+    const unverifiedSaved = warnings.some(item => item.code === 'CREDENTIAL_UNVERIFIED');
+    if (unverifiedSaved && previousBaseline !== target && !parsed.noValidate) {
+      return fail('AUTH_NOT_CONFIRMED', 'Credential was saved but could not be verified. Re-run with --no-validate to continue.', { authStatus: 'uncertain' });
+    }
     if (parsed.noValidate) warnings.push({ code: 'AUTH_CHECK_SKIPPED', message: 'Authentication check skipped (--no-validate)' });
-    else {
+    else if (!credentialsSaved.some(key => key === 'apiKey' || key === 'setupToken')) {
       const id = credentialsSaved.length ? BUILTIN_CREDENTIAL : resolveCredentialId({ defaults: config.default_credentials, runtime: target }).id;
       let auth;
       try { auth = await checkCredentialAuth(selected, target, id); } catch { auth = { status: 'uncertain' }; }
@@ -362,6 +389,12 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
   const observedAt = (restartOptions.now ?? Date.now)();
   const switched = changed && previousBaseline !== baseline;
   const observed = await observeFor(baseline, sessionMode, switched);
+  if (credentialsSaved.length && !switched && credentialObserved) {
+    await restartObservedGroups(credentialObserved, { restart });
+    if (restartRejectedByUpgrade(credentialObserved)) {
+      return fail('UPGRADE_IN_PROGRESS', SAVED_DURING_UPGRADE, { persisted: [...credentialsSaved] });
+    }
+  }
   if (switched && before) {
     await restartAfterConfigSave(observed, sessionMode, {
       ...restartOptions, restart, observedAt, noWait: parsed.noWait, mode, modeChanged: sessionMode !== observedMode,

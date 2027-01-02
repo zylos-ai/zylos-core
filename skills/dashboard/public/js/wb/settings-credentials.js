@@ -8,7 +8,7 @@ import { settingsCard } from './settings.js';
 // The codes with which the credential routes refuse a request and change nothing. Any other failure (CREDENTIAL_ERROR,
 // a relay or server error) may come after the change was made, so its result is unknown.
 const REFUSALS = new Set(['INVALID_ARGUMENT', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_NAME_TAKEN', 'CREDENTIAL_VERIFY_FAILED',
-  'CREDENTIAL_VERIFY_UNCERTAIN', 'CREDENTIAL_RUNTIME_MISMATCH', 'IN_USE', 'CREDENTIAL_OVERRIDDEN']);
+  'CREDENTIAL_RUNTIME_MISMATCH', 'IN_USE', 'CREDENTIAL_OVERRIDDEN']);
 const BASE = '/api/instance/credentials';
 const refusalCode = answer => answer?.ok === false && REFUSALS.has(answer.data?.error?.code) ? answer.data.error.code : null;
 
@@ -455,7 +455,8 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
       if (answer === null) { sync(); return; }
       if (answer?.ok === true && answer.data?.ok === true) {
         close();
-        notice = { text: [t(replacing ? 'wb.cred.replaced' : 'wb.cred.added'), ...restartText(answer.data.restart, t)].join('\n'), ok: true };
+        notice = { text: [t(replacing ? 'wb.cred.replaced' : 'wb.cred.added'),
+          ...(answer.data.unverified ? [t('wb.cred.unverified')] : []), ...restartText(answer.data.restart, t)].join('\n'), ok: true };
         draw();
         void load();
         return;

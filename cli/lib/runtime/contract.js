@@ -21,7 +21,6 @@ export const RUNTIME_CONTRACT = Object.freeze({
     credentialFiles: 'required',
     protectedPaths: 'required',
     credentialKinds: 'optional',
-    saveCredential: 'optional',
     saveBaseUrl: 'optional',
     baseUrlExample: 'optional',
     nativeLogin: 'optional',
@@ -43,6 +42,10 @@ export const RUNTIME_CONTRACT = Object.freeze({
     login: 'optional',
     accountIdentity: 'optional',
     builtinKind: 'required',
+    builtinBaseUrl: 'required',
+    readSecret: 'optional', // Needed when store() owns the secret format.
+    defaultBaseUrl: 'optional', // Fallback for a kind requiring an address.
+    savedNotice: 'optional',
   }) }),
   launch: Object.freeze({ required: true, members: Object.freeze({
     prepare: 'required',
