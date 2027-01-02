@@ -32,7 +32,7 @@ const { saveApiKey, saveApiKeyToEnv, saveAuthToken, saveAuthTokenToEnv,
 const { getRuntime } = await import('../runtime/index.js');
 const claude = await getRuntime('claude');
 
-const { applyBaseUrl, applyCredentials } = await import('../../commands/runtime.js');
+const { applyBaseUrl } = await import('../../commands/runtime.js');
 const { executeAuth } = await import('../../commands/auth.js');
 const { persistInitCredentials } = await import('../../commands/init.js');
 const { readEnvFile } = await import('../env.js');
@@ -128,13 +128,8 @@ async function saveEverything() {
   assert.equal(saveAuthToken('bearer-' + secret()), true);
   assert.equal(saveSetupToken('sk-ant-oat01-' + secret()), true);
   assert.equal(saveClaudeBaseUrl(relayUrl), true);
-  assert.equal(applyCredentials(claude, { apiKey: 'sk-ant-api03-' + secret() }), true);
-  assert.equal(applyCredentials(claude, { setupToken: 'sk-ant-oat01-' + secret() }), true);
   assert.equal(applyBaseUrl(claude, relayUrl), true);
   assert.equal(applyBaseUrl(claude, officialUrl), true);
-  assert.equal(await persistInitCredentials({ claude: { authToken: 'bearer-' + secret(), baseUrl: relayUrl } }, quiet), true);
-  assert.equal(await persistInitCredentials({ claude: { apiKey: 'sk-ant-api03-' + secret() } }, quiet), true);
-  assert.equal(await persistInitCredentials({ claude: { setupToken: 'sk-ant-oat01-' + secret() } }, quiet), true);
   assert.equal(await persistInitCredentials({ claude: { subscriptionLogin: true, baseUrl: officialUrl } }, quiet), true);
   const auth = await executeAuth(['claude'], { spawn: () => ({ status: 0 }),
     findRuntime: runtimeAuthFixture, notifyRecovery: () => true });

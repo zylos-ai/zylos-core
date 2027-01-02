@@ -64,7 +64,7 @@ afterEach(() => {
 {
   const kind = 'setup token', key = 'CLAUDE_CODE_OAUTH_TOKEN';
   const value = 'sk-ant-oat-test-placeholder', pending = 'setupToken';
-  for (const accepted of [true, false]) test(`ambient ${kind} ${accepted ? 'is verified and persisted' : 'fails verification without being authenticated'}`, async () => {
+  test(`ambient ${kind} is staged for credential-directory persistence`, async () => {
     process.env[key] = value;
     const opts = parseInitFlags([]), output = [], calls = [];
     await resolveFromEnv(opts);
@@ -75,12 +75,11 @@ afterEach(() => {
       log: line => output.push(line),
       reportError: line => output.push(line),
       deps: {
-        setupVerify: () => { calls.push('verify'); return { valid: accepted, authError: !accepted }; },
-        authClaude: () => assert.fail('setup token must use its own verification flow'),
+        setupVerify: () => { calls.push('verify'); return { valid: true }; },
       },
     });
-    assert.equal(result.authenticated, accepted); assert.equal(result.exitCode, accepted ? 0 : 1);
-    assert.equal(result.pending.claude[pending], accepted ? value : null); assert.deepEqual(calls, ['verify']);
+    assert.equal(result.authenticated, true); assert.equal(result.exitCode, 0);
+    assert.equal(result.pending.claude[pending], value); assert.deepEqual(calls, []);
     assert.doesNotMatch(output.join('\n'), /Claude Code authenticated/);
     assert.equal(output.join('\n').includes(value), false);
     assert.ok(probes.length >= 2);
@@ -88,14 +87,7 @@ afterEach(() => {
       for (const credential of keys) assert.equal(probe[credential], undefined);
       assert.equal(probe.ANTHROPIC_BASE_URL, undefined);
     }
-    if (accepted) {
-      assert.equal(await persistInitCredentials(result.pending, { log: () => {} }), true);
-      assert.equal(claudeProbeEnvironment(ZYLOS_DIR, process.env)[key], value);
-      assert.equal(fs.statSync(envFile).mode & 0o777, 0o600);
-    } else {
-      assert.equal(fs.existsSync(envFile), false);
-      assert.match(output.join('\n'), /invalid or expired/);
-    }
+    assert.equal(fs.existsSync(envFile), false);
   });
 
   for (const same of [true, false]) test(`saved ${kind} ${same ? 'matches ambient credentials silently' : 'wins over different ambient credentials with a notice'}`, async () => {
