@@ -1,5 +1,6 @@
 import { UNSUPPORTED } from '../contract.js';
 import { accountIdentity, fileTokenEnv, login } from './login.js';
+import { agyCredentialEnvironment } from './credential-environment.js';
 import { agyModelsUrl, requestAgyModels } from './auth.js';
 import { agyCredentialPaths } from './hooks.js';
 import fs from 'node:fs';

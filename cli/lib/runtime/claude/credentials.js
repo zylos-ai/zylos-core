@@ -15,14 +15,13 @@ const keys = {
 const run = promisify(execFile);
 
 async function builtinKind({ env = process.env } = {}) {
-  const values = env;
-  if (claudeSettingsOverrideNotice(values, credentialEnvKeys)) return null;
-  const selected = claudeCredentialIn(values);
+  if (claudeSettingsOverrideNotice(env, credentialEnvKeys)) return null;
+  const selected = claudeCredentialIn(env);
   if (selected === 'authToken') return 'auth-token';
   if (selected === 'apiKey') return 'api-key';
   if (selected === 'setupToken') return 'setup-token';
   try {
-    const result = await run(runtimeExecutable('claude', env), ['auth', 'status', '--json'], { env, timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 });
+    const result = await run(runtimeExecutable('claude'), ['auth', 'status', '--json'], { env, timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 });
     const status = JSON.parse(result.stdout);
     return status?.loggedIn === true && status.authMethod === 'claude.ai' ? 'login' : null;
   } catch { return null; }
