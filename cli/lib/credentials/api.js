@@ -442,7 +442,11 @@ export async function saveDefaultSecret({ runtime, kind, secret, baseUrl, skipVe
         const needed = beforeChange ? await beforeChange(before)
           : before && !confirmed && confirmation(before);
         if (needed) return { result: needed };
-        if (existing) return { result: success({ id: existing.id }) };
+        if (existing) {
+          const checked = await verifyMaterial(adapter, loadCredential(runtime, existing.id, { root, adapter }));
+          if (checked && checked.error?.uncertain !== true) return { result: checked };
+          return { result: success({ id: existing.id, changed: false, ...(checked && { unverified: true }) }) };
+        }
         const names = new Set(entries.map(meta => meta.name));
         let name = label;
         for (let suffix = 2; names.has(name); suffix++) name = label + ' ' + suffix;
@@ -457,7 +461,7 @@ export async function saveDefaultSecret({ runtime, kind, secret, baseUrl, skipVe
     if (!selected.ok) return fail(selected.error.code, selected.error.message + '. The credential was saved.', { savedId: id });
     const { credentials } = await runtimeFor(runtime);
     const notice = typeof credentials.savedNotice === 'function' ? credentials.savedNotice({ kind, baseUrl: address }) : null;
-    return success({ ...saved.data, ...selected.data, notice });
+    return success({ ...saved.data, ...selected.data, changed: saved.data.changed !== false, notice });
   } catch (error) {
     return safeStoreError(error);
   }

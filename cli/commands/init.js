@@ -1629,17 +1629,14 @@ export async function persistInitCredentials(pending, { log = console.log, repor
     for (const id of SUPPORTED_RUNTIMES) {
       if (!Object.values(pending[id] ?? {}).some(Boolean)) continue;
       const values = pending[id] ?? {};
-      const credential = values.credential ?? (values.setupToken ? { kind: 'setup-token', secret: values.setupToken, baseUrl: values.baseUrl }
-        : values.authToken ? { kind: 'auth-token', secret: values.authToken, baseUrl: values.baseUrl }
-          : values.apiKey ? { kind: 'api-key', secret: values.apiKey, baseUrl: values.baseUrl }
-            : values.codexApiKey ? { kind: 'api-key', secret: values.codexApiKey, baseUrl: values.baseUrl } : null);
+      const credential = values.credential;
       if (credential) {
         const result = await saveDefaultSecret({ runtime: id, ...credential, confirmed: true }, { root, runtimeFor: findRuntime });
-        if (!result.ok) throw Object.assign(new Error(result.error?.message || 'credential persistence failed'), { code: result.error?.code });
+        if (!result.ok) throw Object.assign(new Error(result.error?.message || 'credential persistence failed'), { code: result.error?.code, baseHost: result.error?.baseHost });
         if (result.data?.unverified) log('  Could not verify this credential. Check the key and address.');
         if (result.data?.notice) log(`  ${result.data.notice}`);
-        for (const key of id === 'claude' ? ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']
-          : id === 'codex' ? ['OPENAI_API_KEY', 'CODEX_API_KEY'] : ['GEMINI_API_KEY']) delete process.env[key];
+        const adapter = (await findRuntime(id)).credentials;
+        for (const key of adapter?.envKeys ?? []) delete process.env[key];
         continue;
       }
       const { auth } = await findRuntime(id);
@@ -1650,8 +1647,9 @@ export async function persistInitCredentials(pending, { log = console.log, repor
     return true;
   } catch (cause) {
     if (cause.code === 'CREDENTIAL_VERIFY_FAILED') {
-      reportError(`  ${error(cause.message)}`);
-      return false;
+      reportError(`  ${error(cause.message)}${cause.baseHost ? ` (${cause.baseHost})` : ''}`);
+      process.exitCode = 1;
+      return true;
     }
     reportError(`  ${error('Failed to persist runtime credentials or API endpoint. Initialization stopped before starting services; repair credential storage and retry.')}`);
     return false;

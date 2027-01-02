@@ -108,6 +108,7 @@ export async function applyCredentials(rt, creds, warnings = [], options = {}) {
   if (!result.ok) return result;
   if (result.data?.unverified) warnings.push({ code: 'CREDENTIAL_UNVERIFIED', message: 'Credential saved but could not be verified.' });
   if (result.data?.notice) warnings.push({ code: 'CREDENTIAL_RELAY_NOTICE', message: result.data.notice });
+  result.data.changed = result.data.changed !== false;
   return result;
 }
 
@@ -274,25 +275,27 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       }
     }
     try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
-    if (!parsed.yes && (parsed.hasApiKey || parsed.hasSetupToken || previousBaseline !== target)) {
+    if (parsed.hasApiKey || parsed.hasSetupToken) {
       const pending = await observeFor(target, config.session_mode ?? null);
       const affected = pending.groups.filter(row => row.inherits !== false && ['restart_needed', 'unknown', 'starting'].includes(row.status));
-      if (affected.length || !pending.groupsComplete) return confirmRestart(affected);
       credentialObserved = pending;
+      if (!parsed.yes && (affected.length || !pending.groupsComplete)) return confirmRestart(affected);
     }
     try {
       for (const [key, value, save] of [
         ['apiKey', parsed.apiKey, () => credentials(selected, { apiKey: parsed.apiKey }, warnings, { confirmed: parsed.yes, skipVerification: parsed.noValidate, baseUrl: parsed.baseUrl, root: ZYLOS_DIR, observe, restart })],
         ['setupToken', parsed.setupToken, () => credentials(selected, { setupToken: parsed.setupToken }, warnings, { confirmed: parsed.yes, skipVerification: parsed.noValidate, baseUrl: parsed.baseUrl, root: ZYLOS_DIR, observe, restart })],
-        ['baseUrl', parsed.baseUrl && !credentialsSaved.length, () => baseUrl(selected, parsed.baseUrl, warnings)],
+        ['baseUrl', parsed.baseUrl && !parsed.hasApiKey && !parsed.hasSetupToken, () => baseUrl(selected, parsed.baseUrl, warnings)],
       ]) {
         if (value) {
           const result = await save();
           if (!result || result.ok === false) {
-            if (result?.error) return { ok: false, error: { ...result.error, persisted: [...credentialsSaved] } };
+            if (result?.error) return fail(result.error.code, result.error.message, {
+              ...result.error, ...(result.error.groups ? { groups: result.error.groups } : {}),
+            });
             return fail('CREDENTIAL_SAVE_FAILED', `Could not save ${key}`);
           }
-          credentialsSaved.push(key);
+          if (key === 'apiKey' || key === 'setupToken' ? result.data?.changed !== false : true) credentialsSaved.push(key);
         }
       }
       if (parsed.hasBaseUrl && !credentialsSaved.length
@@ -336,7 +339,7 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       return fail('AUTH_NOT_CONFIRMED', 'Credential was saved but could not be verified. Re-run with --no-validate to continue.', { authStatus: 'uncertain' });
     }
     if (parsed.noValidate) warnings.push({ code: 'AUTH_CHECK_SKIPPED', message: 'Authentication check skipped (--no-validate)' });
-    else if (!credentialsSaved.length) {
+    else if (!credentialsSaved.some(key => key === 'apiKey' || key === 'setupToken')) {
       const id = credentialsSaved.length ? BUILTIN_CREDENTIAL : resolveCredentialId({ defaults: config.default_credentials, runtime: target }).id;
       let auth;
       try { auth = await checkCredentialAuth(selected, target, id); } catch { auth = { status: 'uncertain' }; }

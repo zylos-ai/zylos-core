@@ -615,6 +615,7 @@ async function initAuthenticate(opts, {
   if (findCli() !== null) {
     const explicit = !opts.authFromEnv && !!(opts.apiKey || opts.authToken || opts.setupToken);
     claudeAuthenticated = !explicit && claudeStatus();
+    if (!explicit && savedDefault) claudeAuthenticated = true;
     if (claudeAuthenticated) {
       if (!quiet) log(`  ${success('Claude Code authenticated')}`);
     } else if (opts.setupToken) {
@@ -704,7 +705,10 @@ async function initAuthenticate(opts, {
     : 'zylos init';
   return {
     authenticated: claudeAuthenticated, exitCode, apiAttempted,
-    pending: { authToken: pendingAuthToken, apiKey: pendingApiKey, setupToken: pendingSetupToken, subscriptionLogin, baseUrl: pendingBase },
+    pending: { credential: pendingSetupToken ? { kind: 'setup-token', secret: pendingSetupToken, baseUrl: opts.baseUrl || null }
+      : pendingAuthToken ? { kind: 'auth-token', secret: pendingAuthToken, baseUrl: opts.baseUrl || null }
+        : pendingApiKey ? { kind: 'api-key', secret: pendingApiKey, baseUrl: opts.baseUrl || null } : null,
+      authToken: pendingAuthToken, apiKey: pendingApiKey, setupToken: pendingSetupToken, subscriptionLogin, baseUrl: pendingBase },
     unauthenticatedBox: [
       '⚠  Claude is not authenticated                       ',
       '                                                      ',

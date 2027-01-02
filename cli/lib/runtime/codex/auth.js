@@ -317,7 +317,7 @@ async function initAuthenticate(opts, {
       // The address belongs to the credential directory entry, not the built-in login.
       if (!codexAuthenticated && skipConfirm) exitCode = 1;
     } else {
-      codexAuthenticated = codexStatus();
+      codexAuthenticated = savedDefault || codexStatus();
       if (codexAuthenticated) {
         if (!quiet) log(`  ${success('Codex authenticated')}`);
       } else {
@@ -382,7 +382,7 @@ async function initAuthenticate(opts, {
   }
 
   return {
-    authenticated: codexAuthenticated, exitCode, apiAttempted, pending: { baseUrl: pendingBase, ...(pendingApiKey && { codexApiKey: pendingApiKey }) },
+    authenticated: codexAuthenticated, exitCode, apiAttempted, pending: { credential: pendingApiKey ? { kind: 'api-key', secret: pendingApiKey, baseUrl: opts.codexBaseUrl || null } : null, baseUrl: pendingBase, ...(pendingApiKey && { codexApiKey: pendingApiKey }) },
     unauthenticatedBox: [
       '⚠  Codex is not authenticated                         ',
       '                                                      ',

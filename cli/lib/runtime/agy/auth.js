@@ -118,15 +118,15 @@ const nativeLogin = Object.freeze({
 const remedy = 'set a Gemini API key with zylos runtime agy --save-apikey <key> or run zylos auth agy in an interactive terminal';
 const subscriptionNotice = "Uses your own Google AI subscription. Google's terms permit running the unmodified Antigravity CLI through tools such as Zylos; do not share one subscription between people. https://antigravity.google/terms";
 
-async function initAuthenticate(_opts, { skipConfirm, choose, secret, nativeLogin: login, log, reportError, deps = {}, savedDefault = false }) {
+async function initAuthenticate(opts, { skipConfirm, choose, secret, nativeLogin: login, log, reportError, deps = {}, savedDefault = false }) {
   const { findExecutable: findCli = findExecutable, agyAuth = checkAuth } = deps;
   const command = findCli();
   const probe = async apiKey => {
     try { return await agyAuth({ apiKey, command }); }
     catch { return { status: 'uncertain' }; }
   };
-  let authenticated = savedDefault || (command !== null && (await probe()).status === 'success');
-  let apiKey;
+  let apiKey = opts.agyApiKey;
+  let authenticated = Boolean(apiKey) || savedDefault || (command !== null && (await probe()).status === 'success');
 
   if (command !== null && !authenticated && !skipConfirm) {
     const method = await choose('How would you like to authenticate Antigravity?',
