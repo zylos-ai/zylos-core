@@ -324,6 +324,17 @@ test('service without sandbox section allows Sandbox with notice and honors defa
   assert.equal(fs.existsSync(path.join(hostOverride.zylos, profilePath)), false);
 });
 
+test('default add fails closed when config.json is unreadable or sandbox_new_components_default is not boolean', t => {
+  const corrupt = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false });
+  fs.writeFileSync(path.join(corrupt.zylos, '.zylos/config.json'), '{not-json');
+  assert.equal(output(corrupt.run('--check'), 1).success, false);
+  assertNoInstallation(corrupt.zylos);
+
+  const nonBool = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false, config: { sandbox_new_components_default: 'true' } });
+  assert.equal(output(nonBool.run('--check'), 1).success, false);
+  assertNoInstallation(nonBool.zylos);
+});
+
 for (const [label, manifest, expectedPackages] of [
   ['non-empty system_packages', sandboxDeclaration + packageDeclaration, { apt: ['example'], pip: ['example-python'] }],
   ['empty system_packages', sandboxDeclaration + '  system_packages:\n    apt: []\n    pip: []\n', { apt: [], pip: [] }],

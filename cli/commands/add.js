@@ -36,7 +36,7 @@ import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
 import { assertHostSkillTarget, assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, promoteStagedComponentToSandbox, removeComponentStaging } from '../lib/sandbox/staging.js';
 import { probeSandboxSupport } from '../lib/sandbox/probe.js';
 import { execFileSync } from 'node:child_process';
-import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, BIN_DIR, getZylosConfig } from '../lib/config.js';
+import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, BIN_DIR, getZylosConfig, readZylosConfigOrThrow } from '../lib/config.js';
 import { loadComponents, updateComponentRegistry, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask, formatComponentSourceError } from '../lib/components.js';
 import { acquireSource, resolveLocalPath } from '../lib/download.js';
 import { isGitSourceSpecifier } from '../lib/git-source.js';
@@ -570,8 +570,16 @@ async function addStagedComponent(resolved, {
         install = { sandboxAllowed: false, reason: cause.code };
       }
     }
-    const configured = getZylosConfig();
-    const defaultMode = configured?.sandbox_new_components_default === true && install.sandboxAllowed ? 'sandbox' : 'host';
+    let configured;
+    try { configured = readZylosConfigOrThrow(); }
+    catch (err) {
+      if (requestedMode === undefined) throw err;
+      configured = {};
+    }
+    if (requestedMode === undefined && Object.hasOwn(configured, 'sandbox_new_components_default') && typeof configured.sandbox_new_components_default !== 'boolean') {
+      throw new Error('Invalid sandbox_new_components_default in .zylos/config.json: expected boolean.');
+    }
+    const defaultMode = configured.sandbox_new_components_default === true && install.sandboxAllowed ? 'sandbox' : 'host';
     const mode = requestedMode ?? defaultMode;
     sandbox = mode === 'sandbox';
     if (sandbox && staged.sandboxProblem) {
@@ -581,10 +589,8 @@ async function addStagedComponent(resolved, {
     if (sandbox && providerError) throw providerError;
     if (sandbox && !install.sandboxAllowed) {
       const { reason } = install;
-      const { systemPackages } = preview.manifest;
-      const detail = systemPackages === null ? '' : ' Declared system packages: ' + JSON.stringify(systemPackages);
-      throw Object.assign(new Error(`Cannot install ${name} in a sandbox (${reason}).${detail}`), {
-        code: reason, details: { reason, ...(systemPackages === null ? {} : { systemPackages }) },
+      throw Object.assign(new Error(`Cannot install ${name} in a sandbox (${reason}).`), {
+        code: reason, details: { reason },
       });
     }
     if (sandbox) staged = promoteStagedComponentToSandbox(ZYLOS_DIR, name, staged);

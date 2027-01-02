@@ -201,6 +201,7 @@ Session observations may be reused for up to five seconds. Current operation and
 | `session_mode` | object | Core mode and transition state, described below |
 | `default_runtime` | string | Configured default runtime |
 | `dream_enabled` | boolean | Whether automatic dreaming is on for the workspace, as the supervisor reads `memory_dream_enabled` (unset means on) |
+| `sandbox_new_components_default` | boolean | Whether new eligible service components default to Sandbox mode during `zylos add` (`false` when unset, meaning Host by default) |
 | `operation_in_progress` | object / null | The default-runtime switch or runtime CLI upgrade this Dashboard is running: `{action:"switch-runtime"\|"upgrade-runtime",runtime:string,started_at:string}` (`started_at` is ISO 8601 UTC), or null when none runs. See [one runtime operation at a time](#one-runtime-operation-at-a-time) |
 | `defaults` | object | Runtime-keyed default objects described below |
 | `versions` | object | Runtime-keyed `zylos`, `claude`, `codex`, `agy` objects: `{installed:string\|null,latest:string\|null,update:string\|null}`. `update` identifies an available newer version. Runtimes without a supported version source on the current platform include `update_check:"unsupported"`. |
@@ -286,9 +287,10 @@ Example: `GET /api/instance/runtime-options?runtime=codex`. Live check example: 
 | `dream-model` | `runtime:"claude"\|"codex"\|"agy"`, `model:string\|null` | Save this runtime's daily dreaming model; null restores the runtime default. Applies at the next dream |
 | `dream-effort` | `runtime`, `effort:string\|null` | Save this runtime's dreaming effort, one of the runtime's `dream.efforts`; null restores the default. Applies at the next dream |
 | `dream-enabled` | `enabled:boolean` | Turn automatic dreaming (daily dreaming and the weekly tidy-up) on or off for the whole workspace, saved as `memory_dream_enabled`. Any other value returns 400 `invalid_dream_enabled`. Manual `zylos dream` is not affected |
+| `sandbox-new-components-default` | `enabled:boolean` | Set whether new eligible service components default to Sandbox mode during `zylos add`, saved as `sandbox_new_components_default`. Any other value returns 400 `invalid_sandbox_new_components_default` |
 | `notice-language` | `language:string` | Save a supported system notification language. Applies on the next notice render |
 
-Returns `ok:boolean`, optional `runtime:string`, `model:string`, `value:number`, `previous:string|null`, `requires_restart:boolean`, `minutes:number`, `seconds:number`, `dream:object` (the runtime's updated `dream` settings, for `dream-model` and `dream-effort`), `dream_enabled:boolean` (the saved switch, for `dream-enabled`), `language:string` (for `notice-language`), plus optional localized result metadata `message:string`, `messageKey:string`, `messageParams:object`. An explicit runtime model save reports per-group outcomes in `data.groups` and the number of background checks in `data.waiting`, using the same result fields as the default runtime action below. A save that schedules background checks returns immediately with `data.waiting` greater than zero and `requires_restart:false`. Model and effort requests without an explicit runtime retain the Origin action contract via `requires_restart`.
+Returns `ok:boolean`, optional `runtime:string`, `model:string`, `value:number`, `previous:string|null`, `requires_restart:boolean`, `minutes:number`, `seconds:number`, `dream:object` (the runtime's updated `dream` settings, for `dream-model` and `dream-effort`), `dream_enabled:boolean` (the saved switch, for `dream-enabled`), `sandbox_new_components_default:boolean` (the saved switch, for `sandbox-new-components-default`), `language:string` (for `notice-language`), plus optional localized result metadata `message:string`, `messageKey:string`, `messageParams:object`. An explicit runtime model save reports per-group outcomes in `data.groups` and the number of background checks in `data.waiting`, using the same result fields as the default runtime action below. A save that schedules background checks returns immediately with `data.waiting` greater than zero and `requires_restart:false`. Model and effort requests without an explicit runtime retain the Origin action contract via `requires_restart`.
 
 For a runtime reporting `combined_model_effort:true`, supply a catalog effort with `kind:"model"` or `null` if the model has no independent effort. The server validates against a fresh catalog and saves the whole selection before restarting inherited runs. Catalog discovery failures return 503 with the catalog error code. For example, `{"kind":"model","runtime":"agy","model":"gemini-4-neon","effort":"high","confirmed":true}`.
 
@@ -296,7 +298,7 @@ For a runtime reporting `session_model`, send its editor ID and one variant ID p
 
 Example: `{"kind":"model","runtime":"agy","model":{"id":"orchestrator-custom","selections":["gemini-4-carbon-medium",""]},"confirmed":true}`.
 
-**Errors:** 400 `INVALID_DEFAULT`, `INVALID_RUNTIME`, `invalid_model`, `invalid_effort`, `invalid_value`, `invalid_notice_language`; 409 `already_set`, `duplicate_request`, `environment_override`, `multi_session_required`, `CONFIRMATION_REQUIRED` (model save leaves the default unchanged if a restart may be needed and confirmation is missing); 503 `unknown_model_capabilities`; 500 `set_failed`; common write errors. Action failures select their HTTP response status; numeric internal `status` fields are omitted from the JSON write body.
+**Errors:** 400 `INVALID_DEFAULT`, `INVALID_RUNTIME`, `invalid_model`, `invalid_effort`, `invalid_value`, `invalid_dream_enabled`, `invalid_sandbox_new_components_default`, `invalid_notice_language`; 409 `already_set`, `duplicate_request`, `environment_override`, `multi_session_required`, `CONFIRMATION_REQUIRED` (model save leaves the default unchanged if a restart may be needed and confirmation is missing); 503 `unknown_model_capabilities`; 500 `set_failed`; common write errors. Action failures select their HTTP response status; numeric internal `status` fields are omitted from the JSON write body.
 
 Example: `PUT /api/instance/defaults` with `{"kind":"threshold","runtime":"claude","model":"opus","value":80}`.
 
@@ -1949,7 +1951,3 @@ Core sends the selected model ID as `profile` with the validated request
 and an absolute Unix millisecond `deadline_ms` to `POST /v1/infer`. The provider response uses the success
 shape above without Core's `latency_ms`. An unknown provider error is
 reported as `provider_error`.
-
-### New component sandbox default
-
-`GET /api/instance` includes `sandbox_new_components_default`, which is `false` when unset. `PUT /api/instance/defaults` accepts `{ "kind": "sandbox-new-components-default", "enabled": true|false }` and returns the saved value.
