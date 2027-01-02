@@ -209,11 +209,14 @@ test('profile writes and host upgrades reject active operations while admitting 
   assert.equal(launch.mock.callCount(), 2);
 });
 
-test('the worker uses the recorded request and sends a single notice only after rollback fails', async t => {
-  for (const rollback of ['none', 'succeeded', 'failed']) {
+test('the worker uses the recorded request and reports failed rollback or remaining paused tasks', async t => {
+  for (const [rollback, pausedTasks, code] of [
+    ['none'], ['succeeded'], ['failed', undefined, 'SANDBOX_SWITCH_ROLLBACK_FAILED'],
+    ['succeeded', ['task-1'], 'SANDBOX_SWITCH_TASKS_PAUSED'],
+  ]) {
     const { root } = fixture(t);
     begin(root, name, input);
-    const error = Object.assign(new Error('Switch failed'), { rollback });
+    const error = Object.assign(new Error('Switch failed'), { rollback, pausedTasks });
     const notify = t.mock.fn(async () => {});
     await assert.rejects(runComponentOperationWorker(root, name, input.opId, {
       execute: async (dir, component, approval, decline, options) => {
@@ -227,10 +230,10 @@ test('the worker uses the recorded request and sends a single notice only after 
       },
       notify,
     }), thrown => thrown === error);
-    assert.equal(notify.mock.callCount(), rollback === 'failed' ? 1 : 0);
-    if (rollback === 'failed') {
+    assert.equal(notify.mock.callCount(), code ? 1 : 0);
+    if (code) {
       assert.deepEqual(notify.mock.calls[0].arguments[0], {
-        name, code: 'SANDBOX_SWITCH_ROLLBACK_FAILED', rollback: 'failed',
+        name, code, rollback, ...(pausedTasks && { pausedTasks }),
       });
     }
   }

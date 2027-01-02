@@ -3,6 +3,10 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { loadComponents } from '../components.js';
 import { isLocked } from '../lock.js';
+import { skillCommands } from '../bin-entries.js';
+import { componentScheduleDeclarations } from '../component-schedule-declarations.js';
+import { withScheduleDatabase } from '../component-schedule-tasks.js';
+import { pauseSwitchSchedules, projectSwitchSchedules, resumeSwitchSchedules, switchScheduleMatches } from './switch-schedules.js';
 import { assertHostProvider } from '../providers.js';
 import { parseSkillMd } from '../skill.js';
 import { componentEcosystemServices } from '../pm2.js';
@@ -63,6 +67,14 @@ export function previewSandboxSwitch(root, name, {
     ...(preview.manifest.systemPackages !== null ? { systemPackages: preview.manifest.systemPackages } : {}) };
   if (reason) return result;
   const { selected } = selectPermissionItems(items, declines, { sandbox: true });
+  const inspectSchedules = () => switchScheduleMatches(root, name, directory,
+    loadComponents(path.join(root, '.zylos/components.json')), skillCommands(skill) ?? {});
+  const { affected: legacySchedules } = withScheduleDatabase(root, inspectSchedules(), { readonly: true });
+  const scheduleApproval = projectSwitchSchedules(legacySchedules);
+  result.legacySchedules = legacySchedules;
+  result.tasksDigest = createHash('sha256')
+    .update(JSON.stringify(scheduleApproval)).digest('hex');
+  result.schedules = componentScheduleDeclarations(skill).map(schedule => ({ ...schedule, mode: 'sandbox' }));
   if (!bindSource) return result;
 
   const { targetProfile } = applyPermissions(root, name, current, selected);
@@ -72,8 +84,8 @@ export function previewSandboxSwitch(root, name, {
   const targetProfileHash = hashUpgradeProfile(targetProfile);
   const currentProfileHash = stored ? hashUpgradeProfile(stored) : null;
   const approvalDigest = createHash('sha256')
-    .update(JSON.stringify([currentProfileHash, targetProfileHash])).digest('hex');
-  return { ...result, sourceTreeSha256, currentProfileHash, targetProfileHash, approvalDigest, targetProfile, directory, stored,
+    .update(JSON.stringify([currentProfileHash, targetProfileHash, scheduleApproval])).digest('hex');
+  return { ...result, inspectSchedules, sourceTreeSha256, currentProfileHash, targetProfileHash, approvalDigest, targetProfile, directory, stored,
     initialProfile: preview.profile, registrationHash: hashUpgradeProfile(installed), serviceName, serviceScript: service?.entry };
 }
 
@@ -83,7 +95,7 @@ export async function executeSandboxSwitch(root, name, approval, declines = [], 
   initiator = 'cli', opId, log = console.error,
 } = {}) {
   const recovery = { rollback: 'none' };
-  let staging, release, started;
+  let staging, release, started, pausedTasks;
   const record = patch => {
     try { advance(root, name, opId, patch); }
     catch { log('Could not update the component operation for ' + name); }
@@ -155,17 +167,34 @@ export async function executeSandboxSwitch(root, name, approval, declines = [], 
       checkEligibility: () => {
         check(plan.stored ?? plan.initialProfile);
         assertStagedSourceHash(staging.directory, plan.sourceTreeSha256);
+        pausedTasks = pauseSwitchSchedules(root, plan.inspectSchedules(), plan.legacySchedules, pending => {
+          if (!advance(root, name, opId, { pausedTasks: pending }, (_root, _name, write) => write())) {
+            throw new Error('Could not record scheduled tasks before pausing them');
+          }
+        });
       },
     });
     const status = result.status === 'upgraded' ? 'switched' : result.status;
     record({ phase: status, failure: null, rollback: 'none' });
     return { component: name, action: 'sandbox_switch', status,
+      ...(pausedTasks?.ids.length && { pausedTasks: pausedTasks.ids }),
       ...(result.caddy && { caddy: result.caddy }),
       ...(result.commandEntryError && { commandEntryError: result.commandEntryError }) };
   } catch (error) {
     error.code ||= 'sandbox_switch_failed';
     error.rollback = recovery.rollback;
-    if (started) record({ phase: 'failed', failure: error.code, rollback: recovery.rollback });
+    if (pausedTasks?.ids.length) {
+      if (recovery.rollback === 'succeeded' || !recovery.published) {
+        try { resumeSwitchSchedules(root, pausedTasks); }
+        catch { error.pausedTasks = pausedTasks.ids; }
+      } else {
+        error.pausedTasks = pausedTasks.ids;
+      }
+    }
+    if (started) record({
+      phase: 'failed', failure: error.code, rollback: recovery.rollback,
+      ...(error.pausedTasks && { remainingPausedTasks: error.pausedTasks }),
+    });
     throw error;
   } finally {
     try {

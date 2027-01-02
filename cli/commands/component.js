@@ -1,3 +1,5 @@
+import { componentScheduleDeclarations, formatComponentSchedules } from '../lib/component-schedule-declarations.js';
+import { reconcileComponentSchedules, removeComponentSchedules } from '../lib/component-schedule-tasks.js';
 import { assertComponentCoreVersion } from '../lib/component-core-version.js';
 import { formatInferenceQuotaHint, inferenceQuotaHint } from './component-access.js';
 import { registerProvider } from '../lib/providers.js';
@@ -775,6 +777,16 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
     }
   }
 
+  let schedules;
+  if (tempDir) {
+    try {
+      schedules = componentScheduleDeclarations(readHostSkill(tempDir).skill)
+        .map(schedule => ({ ...schedule, mode: sandbox ? 'sandbox' : 'host' }));
+    } catch (error) {
+      cleanupTemp(tempDir);
+      return failCheck({ error: 'INVALID_SKILL_MD', message: error.message });
+    }
+  }
   let permissions;
   let permissionSummary;
   const canPreviewPermissions = !shouldDownload || tempDir !== null;
@@ -803,6 +815,10 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
       component, ...result, changelog, localChanges, evaluation: evalResult, sourceTarget, branch, beta, branchNotice,
     });
     Object.assign(output, permissions);
+    if (schedules?.length) {
+      output.schedules = schedules;
+      output.reply += '\n\n' + formatComponentSchedules(schedules).join('\n');
+    }
     if (result.hasUpdate && permissionSummary) output.reply += '\n\n' + permissionSummary;
     console.log(JSON.stringify(output, null, 2));
   } else {
@@ -838,6 +854,7 @@ async function handleCheckOnly(component, { jsonOutput, branch, beta = false, sk
         console.log(`\n${heading('Changelog:')}\n${changelog}`);
       }
 
+      for (const line of formatComponentSchedules(schedules ?? [])) console.log(line);
       const upgradeTarget = formatUpgradeTarget(component, sourceTarget, { branch, beta });
       console.log(`\n${dim(`Run "zylos upgrade ${upgradeTarget} --yes" to upgrade.`)}`);
     } else {
@@ -950,6 +967,7 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
 
     try {
       hostRegistrationCommands(tempDir);
+      componentScheduleDeclarations(readHostSkill(tempDir).skill);
     } catch (error) {
       return reportComponentFailure('upgrade', component, {
         error: error.syscall ? error.code : 'INVALID_SKILL_MD',
@@ -1112,6 +1130,11 @@ async function handleUpgradeFlow(component, { jsonOutput, skipConfirm, skipEval,
       }
 
       delete result.commandBins;
+      try {
+        reconcileComponentSchedules(ZYLOS_DIR, component, componentScheduleDeclarations(readHostSkill(skillDir).skill));
+      } catch (error) {
+        (result.warnings ??= []).push('Component upgraded, but scheduled tasks could not be reconciled: ' + error.message);
+      }
 
       // Clean old backups (keep only the latest)
       cleanOldBackups(skillDir);
@@ -1961,6 +1984,7 @@ async function handleRemoveFlow(target, { purge, skipConfirm, force, jsonOutput,
     const current = loadComponents();
     const comp = current[target];
     if (!comp) return;
+    removeComponentSchedules(ZYLOS_DIR, target);
     reloadPublicWeb = readCaddySandboxProfile(ZYLOS_DIR, target)?.publicWeb?.enabled === true;
     const purgeSandboxState = purge && holdsAdmission;
     if (!purgeSandboxState && resetUninstalledProfile(ZYLOS_DIR, target)) {

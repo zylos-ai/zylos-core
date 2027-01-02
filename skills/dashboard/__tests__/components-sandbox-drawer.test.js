@@ -573,7 +573,7 @@ const switchDetail = (overrides = {}) => hostDetail({
     { id: 'env:API_TOKEN', kind: 'env', value: 'API_TOKEN', sensitive: false },
     { id: 'domain:*', kind: 'domain', value: '*', sensitive: false, wildcard: true },
     { id: 'dashboard:memory.write', kind: 'dashboard', value: { action: 'memory.write' }, sensitive: true },
-  ] },
+  ], schedules: [], legacySchedules: [], tasksDigest: 'tasks-digest-1' },
   operation: null,
   ...overrides,
 });
@@ -664,7 +664,7 @@ test('the switch dialog checks every item, gates sensitive ones and sends every 
   change(f.checkbox(row('env:API_TOKEN')), false);
   ok.dispatch('click');
   await tick();
-  assert.deepEqual(f.posts, [{ target: '/api/sandbox/components/openmax/switch', body: { items: ids, decline: ['env:API_TOKEN'] } }]);
+  assert.deepEqual(f.posts, [{ target: '/api/sandbox/components/openmax/switch', body: { items: ids, decline: ['env:API_TOKEN'], tasksDigest: 'tasks-digest-1' } }]);
   assert.equal(f.puts.length, 0);
   assert.equal(dialog.closed, true, 'an accepted switch closes the dialog');
 });
@@ -691,6 +691,35 @@ test('the switch dialog shows Core\'s upstream proxy warning before confirming, 
     await quiet.ui.openComponent('openmax');
     buttonNamed(quiet.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
     assert.equal(allNodes(quiet.dialogs.at(-1).content).find(el => el.dataset.switchProxyWarning !== undefined), undefined, lang);
+  }
+});
+
+test('the switch dialog lists schedules and marks legacy tasks that stay unchanged', async () => {
+  const schedules = [
+    { id: 'sync', run: 'openmax-sync', args: ['--quiet'], cron: '0 * * * *', timeout: '5m', timeoutSeconds: 300, mode: 'sandbox' },
+    { id: 'poll', run: 'openmax-poll', args: [], every: '10m', intervalSeconds: 600, mode: 'sandbox' },
+  ];
+  const legacySchedules = [
+    { id: 'task-a', name: 'nightly', command: '~/zylos/bin/openmax-sync', status: 'pending', updated_at: 1 },
+    { id: 'task-b', name: 'busy', command: 'node ~/zylos/.claude/skills/openmax/run.js', status: 'running', updated_at: 2 },
+    { id: 'task-c', name: 'stopped', command: 'node ~/zylos/.claude/skills/openmax/old.js', status: 'paused', updated_at: 3 },
+  ];
+  const base = switchDetail();
+  const f = drawer(switchDetail({ switch: { ...base.switch, schedules, legacySchedules } }), { allowDialogs: true });
+  await f.ui.openComponent('openmax');
+  buttonNamed(f.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const nodes = allNodes(f.dialogs.at(-1).content);
+  assert.deepEqual(nodes.map(el => el.dataset.switchSchedule).filter(Boolean), ['sync', 'poll']);
+  const legacy = nodes.filter(el => el.dataset.switchLegacyTask);
+  assert.deepEqual(legacy.map(el => el.dataset.switchLegacyTask), ['task-a', 'task-b', 'task-c']);
+  assert.deepEqual(legacy.map(el => el.textContent.includes('wb.cs.sbx.switch.notPaused')), [false, false, true]);
+
+  const quiet = drawer(switchDetail(), { allowDialogs: true });
+  await quiet.ui.openComponent('openmax');
+  buttonNamed(quiet.nodes(), 'wb.cs.sbx.action.assign').dispatch('click');
+  const quietNodes = allNodes(quiet.dialogs.at(-1).content);
+  for (const key of ['wb.cs.sbx.switch.schedules', 'wb.cs.sbx.switch.legacy']) {
+    assert.ok(!quietNodes.some(el => el.textContent === key));
   }
 });
 
@@ -796,6 +825,7 @@ test('a failed switch says whether the component is back on the host, why in pla
     await f.ui.openComponent('openmax');
     return opLine(f).textContent;
   };
+  assert.ok((await reasonOf('SCHEDULE_RUNNING')).includes('wb.cs.sbx.op.why.SCHEDULE_RUNNING'));
   const generic = await reasonOf('sandbox_switch_failed');
   assert.ok(!generic.includes('sandbox_switch_failed') && !generic.includes('wb.cs.sbx.op.why'));
   assert.ok((await reasonOf('ENOSPC')).includes(`wb.cs.sbx.op.code${JSON.stringify({ code: 'ENOSPC' })}`));
@@ -824,7 +854,7 @@ test('a finished switch the drawer did not watch leaves no notice behind', async
 test('a refused switch shows its reason in both locales and keeps the dialog open and usable', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   // Each refusal as the route sends it: invalid_request is a bare string, the others carry a code and a message.
-  const refusals = [[400, 'invalid_request'], [409, 'already_sandboxed'], [409, 'switch_items_changed'],
+  const refusals = [[400, 'invalid_request'], [409, 'already_sandboxed'], [409, 'switch_items_changed'], [409, 'switch_tasks_changed'],
     [400, 'unknown_item'], [409, 'operation_in_progress'], [409, 'UPGRADE_IN_PROGRESS'], [409, 'UPGRADE_IN_PROGRESS', { phase: 'install' }, 'wb.cs.sbx.err.core_upgrading'],
     [409, 'UPGRADE_IN_PROGRESS', { phase: 'restart', waiting: 2 }, 'wb.cs.sbx.err.core_upgrading'],
     [503, 'UPGRADE_STATE_UNREADABLE', {}, 'result.upgrade_state_unreadable'],
@@ -859,6 +889,28 @@ test('a refused switch shows its reason in both locales and keeps the dialog ope
       assert.equal(f.reads.length, reads, 'a refused switch starts no polling');
     }
   }
+});
+
+test('after Core refuses a changed preview, the next switch dialog shows the current tasks and sends their digest', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let current = switchDetail();
+  const answers = [{ ok: false, status: 409, body: { error: { code: 'switch_tasks_changed', message: 'changed' } } },
+    accepted(operation('running', { phase: 'pending' }))];
+  const f = drawer(current, { allowDialogs: true, detailAnswer: () => current, postAnswer: () => answers.shift() });
+  await f.ui.openComponent('openmax');
+  // A host task that runs the component's code appears after the drawer read the preview.
+  current = switchDetail({ switch: { ...current.switch, tasksDigest: 'tasks-digest-2',
+    legacySchedules: [{ id: 'task-new', name: 'late', command: '~/zylos/bin/openmax-sync', status: 'pending', updated_at: 4 }] } });
+  const first = await confirmSwitch(f);
+  // The refusal text itself is checked with the real translations in the refused-switch test.
+  assert.equal(first.closed, false);
+  assert.equal(first.result.hidden, false);
+  await tick();
+
+  const second = await confirmSwitch(f);
+  assert.ok(allNodes(second.content).some(el => el.dataset.switchLegacyTask === 'task-new'));
+  assert.deepEqual(f.posts.map(({ body }) => body.tasksDigest), ['tasks-digest-1', 'tasks-digest-2']);
+  assert.equal(second.closed, true);
 });
 
 test('an accepted switch answered after the drawer was reopened does not touch the new drawer', async t => {

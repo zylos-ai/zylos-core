@@ -1,3 +1,4 @@
+import { formatComponentSchedules } from '../lib/component-schedule-declarations.js';
 import { componentSandboxSelected } from '../lib/sandbox/component-command.js';
 import { formatPermissionItems } from '../lib/sandbox/permission-items.js';
 import { executeSandboxSwitch, previewSandboxSwitch } from '../lib/sandbox/switch-to-sandbox.js';
@@ -127,15 +128,23 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
       } else {
         const info = previewSwitch(root, name, { declines: decline });
         if (!info) throw Object.assign(new Error('Component is already assigned to the sandbox'), { code: 'already_sandboxed' });
-        const { eligible, reason, items, currentProfileHash, targetProfileHash, approvalDigest, notice, systemPackages } = info;
+        const { eligible, reason, items, currentProfileHash, targetProfileHash, approvalDigest, notice, systemPackages, schedules = [], legacySchedules = [] } = info;
         if (!eligible) throw Object.assign(new Error('Component is ineligible for sandbox switching (' + reason + ')'), { code: reason });
         result = {
           action: 'sandbox_switch_preview', component: name, approvalRequired: true, items, notice, ...(systemPackages !== undefined ? { systemPackages } : {}),
+          ...(schedules.length && { schedules }), ...(legacySchedules.length && { legacySchedules }),
           install: { sandboxAllowed: eligible, reason }, currentProfileHash, targetProfileHash, approvalDigest,
           reply: [
             'Installation mode: Sandbox',
             ...(notice === 'NO_SANDBOX_SECTION' ? ['Notice: this component did not declare sandbox permissions. The sandbox defaults to denying environment variables, network domains, and public web routes.'] : []),
             ...(systemPackages !== undefined ? ['Notice: declared system packages' + (formatSystemPackages(systemPackages) ? ' (' + formatSystemPackages(systemPackages) + ')' : '') + ' may need to be installed on the Host for sandbox use.'] : []),
+            ...formatComponentSchedules(schedules),
+            ...legacySchedules.map(task => {
+              const label = task.status === 'pending' ? 'Scheduled task to pause'
+                : task.status === 'running' ? 'Running task blocks the switch'
+                  : 'Scheduled task left unchanged';
+              return label + ': ' + task.name + ' (' + task.id + ')';
+            }),
             items.length ? 'Requested permissions:\n' + formatPermissionItems(items, decline) : 'No additional permissions requested.',
             'The component will use its own HOME in the sandbox. You may need to sign in again.',
             'Pass --approve with the preview digest and the same --decline options to confirm.',
@@ -174,7 +183,7 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
   } catch (error) {
     if (action === 'enable' && error.code) {
       console.log(JSON.stringify({ action: 'sandbox_switch', component: name, error: error.code,
-        message: error.message, ...upgradeErrorDetails(error), ...(error.rollback && { rollback: error.rollback }) }, null, 2));
+        message: error.message, ...upgradeErrorDetails(error), ...(error.rollback && { rollback: error.rollback }), ...(error.pausedTasks && { pausedTasks: error.pausedTasks }) }, null, 2));
     } else console.error(error.message);
     process.exitCode = 1;
   }

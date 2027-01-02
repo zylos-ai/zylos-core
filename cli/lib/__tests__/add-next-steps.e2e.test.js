@@ -131,3 +131,32 @@ describe('zylos add command entry publication', () => {
     assert.match(fs.readFileSync(entry, 'utf8'), /--declared healthy-skill -- healthy-cli/);
   });
 });
+
+it('creates declared schedules after approved installation and not during preview', async () => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const fixture = makeFixture('scheduled-skill', [
+    'bin:', '  scheduled-rollup: run.sh', 'schedules:', '  - id: daily',
+    '    every: 1h', '    run: scheduled-rollup', '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(fixture.root, fixture.target, 'run.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const add = (...args) => {
+    const response = spawnSync(process.execPath, ['--import',
+      new URL('./helpers/mock-sandbox-probe.js', import.meta.url).href, CLI,
+      'add', fixture.target, '--json', ...args], {
+      cwd: fixture.root, env: { ...process.env, ZYLOS_DIR: fixture.zylosDir }, encoding: 'utf8', timeout: 8000,
+    });
+    assert.equal(response.status, 0, response.stderr || response.stdout);
+    return JSON.parse(response.stdout);
+  };
+  const preview = add('--check');
+  assert.equal(preview.schedules[0].id, 'daily');
+  assert.equal(withScheduleDatabase(fixture.zylosDir, db => db), null);
+  assert.equal(add('--approve', preview.approvalDigest).success, true);
+  const owned = withScheduleDatabase(fixture.zylosDir, db => db.prepare(
+    'SELECT owner_component, owner_schedule_id, command FROM tasks',
+  ).all());
+  assert.deepEqual(owned, [{
+    owner_component: 'scheduled-skill', owner_schedule_id: 'daily',
+    command: 'zylos component schedule-run scheduled-skill daily',
+  }]);
+});

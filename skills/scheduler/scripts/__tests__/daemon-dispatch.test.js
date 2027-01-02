@@ -500,3 +500,42 @@ test('startup settles an abandoned script occurrence and advances its cadence wi
   assert.equal(state.task.status, 'pending');
   assert.equal(state.task.next_run_at, time + 60);
 });
+
+test('declared schedule failures record fd 3 results in history without waking an agent', async t => {
+  for (const [label, expected] of [
+    ['COMMAND_FAILED', 'COMMAND_FAILED'], ['unexpected', 'RESULT_UNKNOWN'],
+  ]) {
+    const { db, task, read } = fixture(t, {
+      type: 'interval', interval_seconds: 10, command: 'zylos component schedule-run demo daily',
+      owner_component: 'demo', owner_schedule_id: 'daily', reply_channel: 'telegram', reply_endpoint: '-1',
+    });
+    const { child, spawnChild } = shellFixture(t, task.id);
+    child.stdio = [null, child.stdout, child.stderr, new PassThrough()];
+    const dispatched = dispatchTask(db, task, {
+      ...base, spawnChild, sendViaC4: () => assert.fail('declared schedules must stay silent'),
+    });
+    assert.equal(spawnChild.mock.calls[0].arguments[2].stdio[3], 'pipe');
+    child.stdio[3].end(label ? label + '\n' : '');
+    child.emit('close', 1, null);
+    await dispatched;
+    assert.equal(read().history[0].error, expected);
+    assert.equal(read().task.status, 'pending');
+  }
+});
+
+test('only a declared schedule child receives the result environment and descriptor', async () => {
+  const { runScript } = await import('../script-runner.js');
+  const command = [
+    'if [ "${ZYLOS_SCHEDULE_RESULT+x}" = x ]; then printf "%s" "$ZYLOS_SCHEDULE_RESULT"; else printf "unset"; fi',
+    'if ( : >&3 ) 2>/dev/null; then printf "COMMAND_FAILED\\n" >&3; else printf ":closed"; fi',
+  ].join('\n');
+  const declared = await runScript(command, 2, { taskId: 'declared', ownedSchedule: true });
+  assert.equal(declared.code, 0);
+  assert.equal(declared.output, '1');
+  assert.equal(declared.scheduleResult, 'COMMAND_FAILED');
+
+  const ordinary = await runScript(command, 2, { taskId: 'ordinary' });
+  assert.equal(ordinary.code, 0);
+  assert.equal(ordinary.output, 'unset:closed');
+  assert.equal(ordinary.scheduleResult, undefined);
+});

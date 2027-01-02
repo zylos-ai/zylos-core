@@ -1,3 +1,4 @@
+import { componentScheduleDeclarations } from '../component-schedule-declarations.js';
 import { assertComponentCoreVersion } from '../component-core-version.js';
 import { readZylosConfigOrThrow } from '../config.js';
 import { assertHostProvider, PROVIDER_HOST_MESSAGE } from '../providers.js';
@@ -169,6 +170,7 @@ function upgradePlan(root, name, installed, staged, current) {
   permissions.targetProfile.mount.persistentHome ||= afterPreview.manifest.persistentHome;
   return {
     ...permissions, items, reasons,
+    schedules: componentScheduleDeclarations(afterSkill).map(schedule => ({ ...schedule, mode: 'sandbox' })),
     preUpgrade: afterLifecycle.hooks?.['pre-upgrade'],
     postUpgrade: afterLifecycle.hooks?.['post-upgrade'],
     rollback: afterLifecycle.hooks?.rollback,
@@ -244,6 +246,7 @@ export function createComponentUpgrades(root, {
     return {
       name, opId, phase, failure, current, latest, binding, expiresAt,
       ...compatibilityFailure,
+      ...(plan?.schedules?.length && { schedules: plan.schedules }),
       ...(failure === 'PROVIDER_HOST_REQUIRED' && { message: PROVIDER_HOST_MESSAGE }), ...(caddy && { caddy }),
       ...(sessionShardsSync && { sessionShardsSync }),
       ...(hookApprovals && { hookApprovals }),

@@ -13,7 +13,7 @@ const field = value => typeof value === 'string' && /^[\w.+-]{1,128}$/.test(valu
   ? value : '?';
 
 export async function notifyComponentUpgradeFailure({
-  name, current, latest, code, rollback, rollbackDetail, restoredVersion, ownerAlerted, host = false,
+  name, current, latest, code, rollback, rollbackDetail, restoredVersion, ownerAlerted, host = false, pausedTasks = [],
 }, {
   execute = promisify(execFile),
   log = console.error,
@@ -23,13 +23,17 @@ export async function notifyComponentUpgradeFailure({
   const detail = `${field(name)} (${field(current)} → ${field(latest)}, ${field(code)})`;
   const restored = field(restoredVersion);
   const switchInterrupted = code === 'SANDBOX_SWITCH_INTERRUPTED';
+  const switchTasksPaused = code === 'SANDBOX_SWITCH_TASKS_PAUSED';
   const switchRollbackFailed = code === 'SANDBOX_SWITCH_ROLLBACK_FAILED';
-  const notification = switchInterrupted || switchRollbackFailed ? 'Sandbox switch recovery' : 'Upgrade failure';
+  const notification = switchInterrupted || switchTasksPaused || switchRollbackFailed ? 'Sandbox switch recovery' : 'Upgrade failure';
   const switchMessage = `Switch to Sandbox was interrupted for ${field(name)}. The component is back in Host mode.`;
   const switchFailure = `Switch to Sandbox failed for ${field(name)}, and returning to Host mode also failed. The component may no longer be running and needs attention.`;
-  const message = renderProgramNotice(switchInterrupted ? {
+  const messages = switchInterrupted ? {
     en: switchMessage,
     zh: `组件 ${field(name)} 切换到沙箱被中断，已回到 Host 模式。`,
+  } : switchTasksPaused ? {
+    en: `Switch to Sandbox failed for ${field(name)}.`,
+    zh: `组件 ${field(name)} 切换到沙箱失败。`,
   } : switchRollbackFailed ? {
     en: switchFailure,
     zh: `组件 ${field(name)} 切换到沙箱失败，回到 Host 模式也失败。组件可能已停止运行，需要处理。`,
@@ -38,6 +42,14 @@ export async function notifyComponentUpgradeFailure({
       ? ` Rolled back to ${restored}.` : rollback === 'failed' ? ' Rollback failed.' : ''),
     zh: `组件 ${detail} 升级失败。` + (rollback === 'succeeded'
       ? `已回滚到 ${restored}。` : rollback === 'failed' ? '回滚失败。' : ''),
+  };
+  const ids = pausedTasks.map(field).filter(id => id !== '?').join(', ');
+  const pausedHint = ids
+    ? ` Scheduled tasks may still be paused: ${ids}. Use the scheduler's resume <task-id> command to resume them when ready.`
+    : '';
+  const message = renderProgramNotice({
+    en: messages.en + pausedHint,
+    zh: messages.zh + (ids ? ` 定时任务可能仍处于暂停状态：${ids}。确认可以恢复后，使用 scheduler 的 resume <task-id> 命令。` : ''),
   });
   let delivery = 'failed';
   if (ownerAlerted) {
@@ -63,9 +75,9 @@ export async function notifyComponentUpgradeFailure({
     if (rollbackDetail === 'pending') outcome += ' Recovery is pending.';
   }
   const prompt = [
-    switchInterrupted ? switchMessage : switchRollbackFailed ? switchFailure : `Component upgrade failed for ${detail}. ${outcome}`,
+    (switchInterrupted || switchTasksPaused ? messages.en : switchRollbackFailed ? switchFailure : `Component upgrade failed for ${detail}. ${outcome}`) + pausedHint,
     upgradeAlertInstruction(delivery),
-    switchInterrupted || switchRollbackFailed ? 'Inspect sandbox state with zylos sandbox status.'
+    switchInterrupted || switchTasksPaused || switchRollbackFailed ? 'Inspect sandbox state with zylos sandbox status.'
       : host ? `Inspect the installed version with zylos info ${field(name)}.`
       : `Inspect details with zylos sandbox upgrade-status ${field(name)}.`,
   ].join('\n');

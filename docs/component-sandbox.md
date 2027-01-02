@@ -237,6 +237,54 @@ zylos component exec lark -- lark-cli drive +download --file-token <token> --out
 - **Direct component commands**: Core generates an entry in its bin directory for valid commands declared by installed components in either mode. The entry checks the committed declarations before dispatch. If several components declare the name, the entry refuses to run and prints an explicit exec template for each provider without copying the arguments. Use `zylos component exec <name> -- <command>` to select a provider.
 - **Bridge**: the service sandbox listens on its own `exec.sock` (0600, no cross-component access; from #2043). Commands from `zylos component exec` run in the shared directory; C4 sends (`send.js`) use the same socket and run in the component directory, `/zylos/component`.
 
+### 3.8 Scheduled tasks
+
+Components can declare periodic jobs in `SKILL.md`. Each schedule names a
+current component `bin` entry, with optional fixed arguments and timeout.
+Core owns these scheduler rows and reconciles them when an install or upgrade
+commits. It removes them at uninstall. An upgrade preserves an owner's pause.
+
+The job resolves its declaration at execution time and follows the current
+component mode. It runs on the host in Host mode and inside the running service
+in Sandbox mode. Install, upgrade and switch previews show the declarations
+with the selected mode.
+
+- `EXEC_UNAVAILABLE` covers refusals before the job starts, including missing
+  declarations, unavailable commands and a service that cannot accept the run.
+- `UPGRADE_IN_PROGRESS` covers a component lifecycle operation in progress.
+- `COMMAND_FAILED` covers a nonzero exit or signal reported by the job.
+- `RESULT_UNKNOWN` means execution disconnected before Core could confirm the
+  exit. The next scheduled run proceeds at its normal time.
+
+The scheduler records these failures in task history without retaining the
+output tail or waking an agent.
+
+When switching from Host to Sandbox, the preview lists matching legacy script
+tasks for the owner to approve and pause. Matching is best-effort and checks
+direct references to component code or data and calls to its declared command
+names. Calls through a verified Core-generated command entry continue to run.
+Preview does not resolve the scheduler's PATH. A running matching legacy task,
+declared task or verified entry task blocks the switch. During a switch, Host
+mode exec for the component returns 75.
+
+Approve a fresh preview if a matching task is added or removed, or if its name,
+command, or eligibility for pausing changes. Pending and running tasks both
+count as eligible for pausing. Routine runs and rescheduling keep the approval
+valid as long as those details match.
+
+Inside a scheduler transaction, the switch verifies the approved tasks, records
+the tasks that are now pending, and pauses them. A confirmed rollback resumes
+only tasks still paused with the switch's timestamp. An owner edit in the same second
+can share that timestamp, so a rollback can resume that task in Host mode.
+After an interrupted switch, recovery applies the same rule once it confirms
+the return to Host mode. If rollback is unclear or resuming the tasks fails,
+the tasks stay paused and the switch failure notice lists their IDs. Core sends
+the notice to the agent. Owner delivery follows the
+[operational alert setting](status-notices.md#system-alert-destinations), which
+defaults to off. Switching back to Host after a successful switch preserves
+those pauses.
+
+
 ## 4 Files and Mounts
 
 The sandbox is a filesystem built up from nothing: apart from the directories the runner explicitly mounts, there is nothing in it. So "what a component can touch" is decided entirely by the mount table, and "how the agent and a component exchange files" can only go through some directory in that table. This chapter lays out the table and the reasoning behind it.
@@ -485,6 +533,10 @@ Each item gives: the problem, the impact, possible approaches and their costs, a
 ### 7.2 The agent runs a component directly without exec
 
 **Problem**: the agent and components run under the same system account, so the agent can read component code and run it directly on the host without exec (by forgetting, or by being manipulated). The component itself can cause this: its own documentation can tell the agent to run one of its scripts by path. Code run this way has the agent's access, so for that run the sandbox does not apply.
+
+A hand-written scheduler task that calls a component script directly has the
+same access as a direct call by the agent. See [scheduled tasks](#38-scheduled-tasks)
+for the switch check.
 
 **Possible approaches**:
 

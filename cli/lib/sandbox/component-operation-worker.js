@@ -23,8 +23,14 @@ export async function runComponentOperationWorker(root, name, opId, {
     const { approval, decline } = operation.request;
     return await execute(root, name, approval, decline, { initiator: 'dashboard', opId, log });
   } catch (error) {
-    if (error.rollback === 'failed') {
-      try { await notify({ name, code: 'SANDBOX_SWITCH_ROLLBACK_FAILED', rollback: 'failed' }, { log }); }
+    if (error.rollback === 'failed' || error.pausedTasks?.length) {
+      const code = error.rollback === 'failed' ? 'SANDBOX_SWITCH_ROLLBACK_FAILED' : 'SANDBOX_SWITCH_TASKS_PAUSED';
+      try {
+        await notify({
+          name, code, rollback: error.rollback,
+          ...(error.pausedTasks?.length && { pausedTasks: error.pausedTasks }),
+        }, { log });
+      }
       catch { log('Sandbox switch rollback failure notification failed'); }
     }
     throw error;

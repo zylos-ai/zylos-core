@@ -1,17 +1,15 @@
+import { recordPath } from './component-operation-path.js';
+export { recordPath } from './component-operation-path.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { assertNoUpgrade } from '../upgrade-block.js';
 import { assertComponentAdmission, upgradeOwnerIsLive, upgradeTransactionPath, withComponentAdmission } from './admission.js';
-import { readComponentProfile, validateSandboxName } from './profile-storage.js';
+import { readComponentProfile } from './profile-storage.js';
 import { ensurePrivateDirectory, readBootId, readProcStat } from './run-record.js';
 
 const finished = new Set(['switched', 'restart_pending', 'failed']);
 const pendingLifetimeMs = 30_000;
-
-export function recordPath(root, name) {
-  return path.join(root, 'sandbox/operations', validateSandboxName(name) + '.json');
-}
 
 export function readRecord(root, name) {
   try { return JSON.parse(fs.readFileSync(recordPath(root, name), 'utf8')); }

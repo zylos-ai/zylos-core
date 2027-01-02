@@ -344,7 +344,7 @@ test('a failed Sandbox trial restores Host dependencies, data, profile and servi
   assert.equal(read(f.root, name).rollback, 'succeeded');
 });
 
-async function interruptedSwitch(t) {
+async function interruptedSwitch(t, prepare = () => {}) {
   const f = fixture(t);
   f.options.install = async () => {};
   let interrupted = false;
@@ -355,6 +355,7 @@ async function interruptedSwitch(t) {
   f.deps.drain = async () => {
     if (interrupted) throw new Error('Coordinator interrupted');
   };
+  prepare(f);
   await assert.rejects(f.execute(f.preview().approvalDigest), { rollback: 'failed' });
   const marker = path.join(f.root, 'sandbox/upgrades/demo.json');
   const record = JSON.parse(fs.readFileSync(marker, 'utf8'));
@@ -566,4 +567,190 @@ test('the CLI leaves the last operation untouched when the component is already 
     assert.deepEqual(readRecord(f.root, name), before);
     assert.deepEqual(f.events, []);
   }
+});
+
+test('switch previews and pauses legacy schedules, keeping already paused tasks unchanged', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const f = fixture(t);
+  f.seed({ ...defaultProfile(name), network: { ...defaultProfile(name).network, allowDomains: ['existing.example.com'] } });
+  withScheduleDatabase(f.root, db => {
+    const insert = db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,status,next_run_at,created_at,updated_at)
+      VALUES (?,?,'','interval',?,?,1,1,1)`);
+    insert.run('one', 'absolute', 'node ' + f.live + '/main.js', 'pending');
+    insert.run('two', 'tilde', 'node ~/zylos/.claude/skills/demo/main.js', 'pending');
+    insert.run('three', 'variable', 'node "$ZYLOS_DIR/components/demo/data"', 'paused');
+    insert.run('five', 'braced', 'node "${ZYLOS_DIR}/.claude/skills/demo/main.js"', 'pending');
+    insert.run('six', 'data', 'node ~/zylos/components/demo/data', 'pending');
+    insert.run('four', 'other', 'node ~/zylos/.claude/skills/demolition/main.js', 'pending');
+  }, { create: true });
+  const plan = f.preview();
+  assert.deepEqual(plan.legacySchedules.map(task => task.id), ['five', 'one', 'six', 'three', 'two']);
+  const log = t.mock.method(console, 'log', () => {});
+  await sandboxCommand(['enable', name], { root: f.root, previewSwitch: f.options.preview });
+  const reply = JSON.parse(log.mock.calls.at(-1).arguments[0]).reply;
+  log.mock.restore();
+  assert.match(reply, /Scheduled task to pause: absolute \(one\)/);
+  assert.match(reply, /Scheduled task left unchanged: variable \(three\)/);
+  const result = await f.execute(plan.approvalDigest, []);
+  assert.deepEqual(result.pausedTasks, ['five', 'one', 'six', 'two']);
+  withScheduleDatabase(f.root, db => {
+    const rows = db.prepare('SELECT id,status,updated_at FROM tasks ORDER BY id').all();
+    assert.deepEqual(rows.map(({ id, status }) => [id, status]), [
+      ['five', 'paused'], ['four', 'pending'], ['one', 'paused'], ['six', 'paused'], ['three', 'paused'], ['two', 'paused'],
+    ]);
+    assert.equal(rows.find(row => row.id === 'three').updated_at, 1);
+  });
+});
+
+test('a legacy task run preserves switch approval but a command edit invalidates it', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  for (const editCommand of [false, true]) {
+    const f = fixture(t);
+    f.seed({ ...defaultProfile(name), network: { ...defaultProfile(name).network, allowDomains: ['existing.example.com'] } });
+    const command = 'node ' + f.live + '/main.js';
+    withScheduleDatabase(f.root, db => db.prepare(`INSERT INTO tasks
+      (id,name,prompt,type,command,next_run_at,created_at,updated_at)
+      VALUES ('legacy','legacy','','interval',?,1,1,1)`).run(command), { create: true });
+    const approved = f.preview();
+    withScheduleDatabase(f.root, db => db.prepare("UPDATE tasks SET status = 'running', updated_at = 2 WHERE id = 'legacy'").run());
+    const running = f.preview();
+    assert.equal(running.tasksDigest, approved.tasksDigest);
+    assert.equal(running.approvalDigest, approved.approvalDigest);
+
+    const install = f.options.install;
+    f.options.install = async options => {
+      await install(options);
+      withScheduleDatabase(f.root, db => db.prepare(
+        "UPDATE tasks SET status = 'pending', updated_at = 3, command = ? WHERE id = 'legacy'",
+      ).run(editCommand ? command + ' --edited' : command));
+    };
+    const status = () => withScheduleDatabase(f.root, db =>
+      db.prepare("SELECT status FROM tasks WHERE id = 'legacy'").get().status);
+    if (editCommand) {
+      await assert.rejects(f.execute(approved.approvalDigest, []), { code: 'approval_mismatch' });
+      assert.deepEqual(f.events, ['install']);
+      assert.equal(status(), 'pending');
+    } else {
+      const result = await f.execute(approved.approvalDigest, []);
+      assert.equal(result.status, 'switched');
+      assert.deepEqual(result.pausedTasks, ['legacy']);
+      assert.deepEqual(readRecord(f.root, name).pausedTasks.ids, ['legacy']);
+      assert.equal(status(), 'paused');
+    }
+  }
+});
+
+test('switch rechecks the scheduler set and in-flight tasks immediately before pausing', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  for (const [status, code] of [['pending', 'approval_mismatch'], ['running', 'SCHEDULE_RUNNING']]) {
+    const f = fixture(t);
+    f.seed({ ...defaultProfile(name), network: { ...defaultProfile(name).network, allowDomains: ['existing.example.com'] } });
+    const command = 'node ' + f.live + '/main.js';
+    const insert = (id, status) => withScheduleDatabase(f.root, db => {
+      db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,status,next_run_at,created_at,updated_at)
+        VALUES (?,?,'','interval',?,?,1,1,1)`).run(id, id, command, status);
+    }, { create: true });
+    insert('reviewed', 'pending');
+    const plan = f.preview();
+    const baseInstall = f.options.install;
+    f.options.install = async options => {
+      await baseInstall(options);
+      insert('new', status);
+    };
+    await assert.rejects(f.execute(plan.approvalDigest, []), { code });
+    assert.equal(withScheduleDatabase(f.root, db => db.prepare("SELECT status FROM tasks WHERE id='reviewed'").get().status), 'pending');
+  }
+});
+
+test('failed switch restores tasks before publication or after a confirmed rollback', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  for (const [published, rollback] of [[false, 'none'], [true, 'failed'], [true, 'succeeded']]) {
+    const f = fixture(t);
+    f.options.install = async () => {};
+    withScheduleDatabase(f.root, db => db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,next_run_at,created_at,updated_at)
+      VALUES('legacy','legacy','','interval',?,1,1,1)`).run('node ' + f.live + '/main.js'), { create: true });
+    const status = () => withScheduleDatabase(f.root, db => db.prepare("SELECT status FROM tasks WHERE id='legacy'").get().status);
+    f.options.commit = async (root, name, { checkEligibility, recovery }) => {
+      const { withComponentAdmission } = await import('../sandbox/admission.js');
+      withComponentAdmission(root, name, checkEligibility);
+      assert.equal(status(), 'paused');
+      if (published) {
+        recovery.published = true;
+        recovery.rollback = rollback;
+      }
+      throw new Error('switch interrupted');
+    };
+    await assert.rejects(f.execute(f.preview().approvalDigest, []), error => {
+      assert.equal(error.message, 'switch interrupted');
+      assert.deepEqual(error.pausedTasks, rollback === 'failed' ? ['legacy'] : undefined);
+      return true;
+    });
+    assert.equal(status(), rollback === 'failed' ? 'paused' : 'pending');
+    if (rollback === 'succeeded') assert.equal(Object.hasOwn(readRecord(f.root, name), 'remainingPausedTasks'), false);
+  }
+});
+
+test('refuses the switch while a declared schedule owned by the component is running', async t => {
+  const { reconcileComponentSchedules, withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const f = fixture(t);
+  f.options.install = async () => {};
+  reconcileComponentSchedules(f.root, name, [{ id: 'daily', intervalSeconds: 60 }]);
+  withScheduleDatabase(f.root, db => {
+    db.prepare("UPDATE tasks SET status = 'running' WHERE owner_component = ?").run(name);
+  });
+  const plan = f.preview();
+  assert.deepEqual(plan.legacySchedules, []);
+  await assert.rejects(f.execute(plan.approvalDigest, []), { code: 'SCHEDULE_RUNNING' });
+  assert.equal(f.events.includes('stop'), false);
+});
+
+test('the CLI rejects a reviewed digest when a legacy schedule is added before approval', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const f = fixture(t);
+  f.options.install = async () => {};
+  const cli = { root: f.root, previewSwitch: f.options.preview, executeSwitch: executeSandboxSwitch };
+  cli.executeSwitch = (root, component, approval, declines) =>
+    executeSandboxSwitch(root, component, approval, declines, f.options);
+  const log = t.mock.method(console, 'log', () => {});
+  const previousExitCode = process.exitCode;
+  try {
+    await sandboxCommand(['enable', name], cli);
+    const { approvalDigest } = JSON.parse(log.mock.calls.at(-1).arguments[0]);
+    assert.match(approvalDigest, /^[a-f0-9]{64}$/);
+    withScheduleDatabase(f.root, db => db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,next_run_at,created_at,updated_at)
+      VALUES('legacy','legacy','','interval',?,1,1,1)`).run('node ' + f.live + '/main.js'), { create: true });
+    await sandboxCommand(['enable', name, '--approve', approvalDigest], cli);
+    assert.equal(process.exitCode, 1);
+    assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).error, 'approval_mismatch');
+    assert.equal(withScheduleDatabase(f.root, db =>
+      db.prepare("SELECT status FROM tasks WHERE id = 'legacy'").get().status), 'pending');
+  } finally {
+    process.exitCode = previousExitCode;
+  }
+});
+
+test('interrupted switch recovery resumes only tasks still paused by that switch', async t => {
+  const { withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  const f = await interruptedSwitch(t, ({ root, live }) => {
+    withScheduleDatabase(root, db => {
+      const insert = db.prepare(`INSERT INTO tasks (id,name,prompt,type,command,next_run_at,created_at,updated_at)
+        VALUES(?,?,'','interval',?,1,1,1)`);
+      for (const id of ['original', 'edited']) insert.run(id, id, 'node ' + live + '/main.js');
+    }, { create: true });
+  });
+  const statuses = () => withScheduleDatabase(f.root, db =>
+    db.prepare('SELECT status FROM tasks ORDER BY id').all().map(task => task.status));
+  assert.deepEqual(statuses(), ['paused', 'paused']);
+  const { stamp } = readRecord(f.root, name).pausedTasks;
+  withScheduleDatabase(f.root, db => db.prepare("UPDATE tasks SET updated_at = ? WHERE id = 'edited'").run(stamp + 1));
+  const startHostService = f.deps.startHostService;
+  f.deps.startHostService = async (...args) => {
+    assert.equal(read(f.root, name).status, 'failed');
+    assert.deepEqual(statuses(), ['paused', 'pending']);
+    return startHostService(...args);
+  };
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.deepEqual(statuses(), ['paused', 'pending']);
+  assert.equal(readComponentProfile(f.root, name).enabled, false);
+  assert.equal(fs.existsSync(f.receipt), false);
 });

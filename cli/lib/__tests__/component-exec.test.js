@@ -284,3 +284,63 @@ test('Host exec forwards SIGTERM and waits for the child to exit', { timeout: 50
   assert.equal(signaled.status, 128 + os.constants.signals.SIGTERM);
   assert.equal(signaled.stderr, 'zylos-exec: If the command uses files, put them in ' + f.share + ' and pass only their filenames.\n');
 });
+
+test('Host exec refuses an active sandbox switch and allows a finished switch or an upgrade', async t => {
+  const { begin, advance } = await import('../sandbox/component-operation.js');
+  const f = fixture(t);
+  const name = 'sample';
+  const args = [name, '--', process.execPath, '-e', 'console.log("started")'];
+  begin(f.root, name, { kind: 'switch', opId: 'switch-test', phase: 'preparing' });
+  const blocked = run(f, args);
+  assert.equal(blocked.status, UPGRADE_BLOCKED_EXIT);
+  assert.equal(blocked.stdout, '');
+  assert.match(blocked.stderr, /switching to sandbox mode/);
+  advance(f.root, name, 'switch-test', { phase: 'failed', rollback: 'succeeded' });
+  assert.equal(run(f, args).stdout, 'started\n');
+  begin(f.root, name, { kind: 'upgrade', opId: 'upgrade-test', phase: 'preparing' });
+  assert.equal(run(f, args).stdout, 'started\n');
+});
+
+test('structured sandbox execution reports job exits, refusals, disconnects and upgrade blocks', { timeout: 8000 }, async t => {
+  const f = fixture(t, { sandbox: true });
+  declareBin(f, 'run.sh');
+  fs.writeFileSync(path.join(f.skillDir, 'run.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  let response = 'refused';
+  await executionSocket(t, f, async socket => {
+    await readFrames(socket).next();
+    if (response === 'refused') {
+      await writeFrame(socket, frame.rejected, { message: 'Service refused the command' });
+    } else {
+      await writeFrame(socket, frame.started);
+      if (response === 'job') await writeFrame(socket, frame.exit, { code: 69, signal: null });
+      else socket.end();
+    }
+  });
+  for (const [expected, exitCode] of [
+    ['refused', 69], ['unknown', 137], ['job', 69], ['upgrade', UPGRADE_BLOCKED_EXIT],
+  ]) {
+    response = expected;
+    if (expected === 'upgrade') {
+      const transaction = upgradeTransactionPath(f.root, 'sample');
+      fs.mkdirSync(path.dirname(transaction), { mode: 0o700 });
+      fs.writeFileSync(transaction, '{}', { mode: 0o600 });
+    }
+    const child = spawn(process.execPath, [cli, 'component', 'exec', '--declared', '--schedule-result',
+      'sample', '--', 'demo-cli'], {
+      env: f.env, stdio: ['ignore', 'ignore', 'ignore', 'pipe'], timeout: 3500, killSignal: 'SIGKILL',
+    });
+    const closed = once(child, 'close');
+    t.after(async () => {
+      child.kill('SIGKILL');
+      await closed;
+    });
+    let result = '';
+    child.stdio[3].setEncoding('utf8').on('data', chunk => {
+      if (result.length <= 128) result += chunk;
+    });
+    const [code, signal] = await closed;
+    assert.equal(signal, null);
+    assert.equal(code, exitCode);
+    assert.equal(result, JSON.stringify({ source: expected }) + '\n');
+  }
+});

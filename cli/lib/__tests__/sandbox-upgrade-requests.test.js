@@ -14,6 +14,7 @@ import { notifyComponentUpgradeFailure } from '../upgrade-failure.js';
 import { approveComponentHook, describeComponentHook } from '../component-hook-approvals.js';
 import { componentShardHook, loadComponentShardDeclarations } from '../../../skills/activity-monitor/scripts/shard-registry.js';
 import { emitComponentHook } from '../../../skills/activity-monitor/scripts/component-session-start.js';
+import { OPS_NOTICE_OFF } from '../../../skills/comm-bridge/scripts/c4-owner-alert.js';
 
 const name = 'channel';
 const manifest = extra => '---\nname: channel\nversion: 1.0.0\n' + (extra || '') + '---\n';
@@ -688,7 +689,7 @@ test('an upgrade failure with unconfirmed owner delivery suppresses a second not
   assert.deepEqual(logs, []);
 });
 
-test('failed rollback skips a previously attempted operational notice when the switch is off', async () => {
+test('upgrade and switch failures respect disabled operational alerts', async () => {
   for (const readOpsToTarget of [() => false, () => 'true', () => { throw new Error('config unreadable'); }]) {
     const owner = mock.fn();
     let prompt;
@@ -705,6 +706,19 @@ test('failed rollback skips a previously attempted operational notice when the s
     assert.match(prompt, /Operational notifications are disabled. The owner was not notified/);
     assert.doesNotMatch(prompt, /was triggered|Do not repeat|Tell the owner/i);
   }
+
+  let prompt;
+  await notifyComponentUpgradeFailure({ name, code: 'SANDBOX_SWITCH_TASKS_PAUSED', pausedTasks: ['task-1'] }, {
+    owner: async () => OPS_NOTICE_OFF,
+    execute: async (_node, args) => {
+      prompt = args.at(-1);
+      return { stdout: '{"action":"queued"}' };
+    },
+  });
+  assert.match(prompt, /Switch to Sandbox failed.*Scheduled tasks may still be paused: task-1/);
+  assert.match(prompt, /Operational notifications are disabled. The owner was not notified/);
+  assert.match(prompt, /Inspect sandbox state with zylos sandbox status/);
+  assert.doesNotMatch(prompt, /Tell the owner|Do not repeat/i);
 });
 
 const beforeSend = 'c4:\n  before_send:\n    hook_id: before-send\n    entry: upgrade.js\n    timeout_ms: 1000\n';

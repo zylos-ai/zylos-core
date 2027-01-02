@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+- Switching a component to Sandbox now pauses matching scheduled script tasks that run the component's code directly on the host. Review the tasks listed in the CLI or Dashboard preview before approving. Paused tasks stay paused, including after switching back to Host, until you resume or replace them. While one of them is running, the switch is refused; retry after it finishes. [#2270](https://github.com/zylos-ai/zylos-core/issues/2270)
+
+### Added
+- Components can declare periodic jobs under `schedules:` in `SKILL.md`. Core creates, updates and removes the scheduled tasks with the component's install, upgrade and uninstall, and each run follows the component's current mode: on the host in Host mode, inside its service in Sandbox mode. Install, upgrade and Sandbox switch previews list them. A failed run is recorded in the task history with its reason and does not wake the agent. See the component sandbox design (`docs/component-sandbox.md`, section 3.8). [#2270](https://github.com/zylos-ai/zylos-core/issues/2270)
+
 ## [1.4.0-beta.2] - 2027-01-02
 
 This beta adds credential management for multiple accounts per engine, improves session and component lifecycle handling, and refines Dashboard performance and mobile usability. It also fixes the known beta.1 issues and several upgrade and sandbox edge cases.

@@ -55,7 +55,7 @@ async function fixture(t,{missing=false,wal=false,formatVersion=3,dashboard=fals
   fs.copyFileSync(path.resolve('skills',item.owner,item.schema),path.join(owner,item.schema));
   const migration=item.owner==='comm-bridge'?'c4-migrations.js':'migrations.js';
   fs.copyFileSync(path.resolve('skills',item.owner,'scripts',migration),path.join(owner,'scripts',migration));
-  if(item.owner==='scheduler')for(const file of ['migrations-v2.js','migrations-v3.js','migrations-v4.js'])fs.copyFileSync(path.resolve('skills/scheduler/scripts',file),path.join(owner,'scripts',file));
+  if(item.owner==='scheduler')for(const file of fs.readdirSync(path.resolve('skills/scheduler/scripts')).filter(file=>/^migrations-v\d+\.js$/.test(file)))fs.copyFileSync(path.resolve('skills/scheduler/scripts',file),path.join(owner,'scripts',file));
  }
  const commBridgeScripts=path.resolve('skills/comm-bridge/scripts');
  const versionedMigrations=fs.readdirSync(commBridgeScripts).filter(file=>/^c4-migrations-v\d+\.js$/.test(file));

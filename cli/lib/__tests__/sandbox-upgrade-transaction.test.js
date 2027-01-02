@@ -1339,3 +1339,87 @@ test('a failed Host rollback restart stops the service with Host ownership check
   assert.equal(abandonmentAlerts(f).length, 1);
   assert.ok(!fs.existsSync(f.receipt));
 });
+
+test('restart receipt recovery reconciles committed schedules and keeps the rolled-back schedules', async t => {
+  const { reconcileComponentSchedules, withScheduleDatabase } = await import('../component-schedule-tasks.js');
+  for (const rollback of [false, true]) {
+    const f = fixture(t);
+    const registry = path.join(f.root, '.zylos/components.json');
+    fs.writeFileSync(registry, JSON.stringify({ demo: { version: '1' } }));
+    f.options.version = '2';
+    const writeDeclaration = (dir, id) => fs.writeFileSync(path.join(dir, 'SKILL.md'),
+      `---\nbin: { rollup: version }\nschedules:\n  - { id: ${id}, every: 1h, run: rollup }\n---\n`);
+    writeDeclaration(f.live, 'old');
+    writeDeclaration(f.staged, 'new');
+    reconcileComponentSchedules(f.root, f.name, [{ id: 'old', intervalSeconds: 3600 }]);
+    const scheduleIds = () => withScheduleDatabase(f.root, db => db.prepare(
+      'SELECT owner_schedule_id FROM tasks WHERE owner_component = ? ORDER BY owner_schedule_id',
+    ).all(f.name).map(row => row.owner_schedule_id));
+    if (rollback) {
+      f.options.serviceScript = 'service.js';
+      f.deps.spawnRun = () => ({});
+      f.deps.probe = async () => { throw new Error('new service failed'); };
+    }
+    const unlink = fs.unlinkSync;
+    const interrupted = t.mock.method(fs, 'unlinkSync', file => {
+      if (file === f.marker) throw new Error('interrupted before removing admission marker');
+      return unlink(file);
+    });
+    try {
+      await assert.rejects(commitComponentUpgrade(f.root, f.name, f.options, f.deps));
+    } finally {
+      interrupted.mock.restore();
+    }
+    assert.equal(fs.existsSync(f.receipt), true);
+    assert.equal(JSON.parse(fs.readFileSync(f.receipt, 'utf8')).phase, rollback ? 'restoring' : 'publishing');
+    assert.deepEqual(scheduleIds(), ['old']);
+    await recoverComponentUpgrades(f.root, f.deps);
+    assert.equal(fs.existsSync(f.receipt), false);
+    assert.deepEqual(scheduleIds(), [rollback ? 'old' : 'new']);
+  }
+});
+
+test('the upgrade coordinator marks publication only after writing its transaction record', async t => {
+  const before = fixture(t);
+  const beforeRecovery = {};
+  await assert.rejects(commitComponentUpgrade(before.root, before.name, {
+    ...before.options, recovery: beforeRecovery,
+    checkEligibility() { throw new Error('Component stopped being eligible'); },
+  }, before.deps), /Component stopped being eligible/);
+  assert.equal(fs.existsSync(before.marker), false);
+  assert.notEqual(beforeRecovery.published, true);
+
+  const after = fixture(t);
+  const afterRecovery = {};
+  after.deps.drain = async () => {
+    assert.equal(fs.existsSync(after.marker), true);
+    throw new Error('Could not drain the component');
+  };
+  await assert.rejects(commitComponentUpgrade(after.root, after.name, {
+    ...after.options, recovery: afterRecovery,
+  }, after.deps), /recovery is pending/);
+  assert.equal(afterRecovery.published, true);
+  assert.equal(afterRecovery.rollback, 'failed');
+});
+
+test('a failed schedule reconciliation alerts the owner and completes the committed upgrade', async t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.root, '.zylos/components.json'), JSON.stringify({ demo: { version: '1' } }));
+  f.options.version = '2';
+  f.options.serviceName = 'zylos-demo';
+  const scheduler = path.join(f.root, 'scheduler');
+  fs.mkdirSync(scheduler);
+  fs.writeFileSync(path.join(scheduler, 'scheduler.db'), 'invalid SQLite database');
+  const startService = f.deps.startService;
+  f.deps.startService = async () => {
+    throw new Error('Restart temporarily unavailable');
+  };
+  const result = await commitComponentUpgrade(f.root, f.name, f.options, f.deps);
+  assert.equal(result.status, 'restart_pending');
+  assert.equal(JSON.parse(fs.readFileSync(f.receipt, 'utf8')).schedulesReconciled, true);
+  f.deps.startService = startService;
+  await recoverComponentUpgrades(f.root, f.deps);
+  assert.equal(f.events.at(-1), 'start');
+  assert.equal(f.events.filter(event => event.includes('scheduled tasks could not be reconciled')).length, 1);
+  assert.equal(fs.existsSync(f.receipt), false);
+});

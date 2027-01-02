@@ -123,7 +123,7 @@ test('tagged routing schema upgrades only delivery rows and is repeatable', t =>
   db.pragma('user_version = 2');
   addTasks(db);
   const before = snapshot(db);
-  assert.deepEqual(planDatabaseMigration(db, owner).steps.map(({ from, to }) => [from, to]), [[2, 3], [3, 4]]);
+  assert.deepEqual(planDatabaseMigration(db, owner).steps.map(({ from, to }) => [from, to]), [[2, 3], [3, 4], [4, 5]]);
   migrateDatabase(db, owner);
   verify(db, before);
   const after = snapshot(db);
@@ -175,10 +175,10 @@ test('v3 adds nullable script fields and retains ordinary Agent dispatch', async
   db.exec(`INSERT INTO tasks (id,name,prompt,type,next_run_at,created_at,updated_at)
     VALUES ('old','Old task','Keep this prompt','one-time',1,1,1)`);
   const old = db.prepare("SELECT * FROM tasks WHERE id='old'").get();
-  assert.deepEqual(planDatabaseMigration(db, owner).steps.map(({ from, to }) => [from, to]), [[3, 4]]);
+  assert.deepEqual(planDatabaseMigration(db, owner).steps.map(({ from, to }) => [from, to]), [[3, 4], [4, 5]]);
   migrateDatabase(db, owner);
-  assert.equal(db.pragma('user_version', { simple: true }), 4);
-  assert.deepEqual(db.prepare("SELECT * FROM tasks WHERE id='old'").get(), { ...old, command: null, timeout_seconds: null });
+  assert.equal(db.pragma('user_version', { simple: true }), owner.SUPPORTED_SCHEMA_VERSION);
+  assert.deepEqual(db.prepare("SELECT * FROM tasks WHERE id='old'").get(), { ...old, command: null, timeout_seconds: null, owner_component: null, owner_schedule_id: null });
   let sends = 0;
   await dispatchTask(db, old, {
     getRecentConversations: () => [],
