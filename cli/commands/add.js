@@ -1168,8 +1168,9 @@ Options:
   --yes, -y        Skip confirmation prompts
   --json           Output in JSON format (for programmatic use)
 
-Without --sandbox or --host, service components with a sandbox section use
-sandbox mode when supported and eligible. Other components use Host mode.
+Without --sandbox or --host, new components install in Host mode by default.
+When sandbox_new_components_default is true, eligible service components use
+Sandbox mode by default.
 
 Examples:
   zylos add telegram                            Latest release tag

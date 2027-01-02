@@ -415,7 +415,7 @@ No code, so the sandbox does not apply.
 
 **Core**:
 
-1. Manifest: default install mode decided by "environment supports it + service type + has a `sandbox` section", with no declaration field; reserve a field for system software; HOME temporary by default, and the manifest can declare `persistent_home`
+1. Manifest: default install mode is Host by default (`sandbox_new_components_default` defaults to `false`; when `true`, eligible service components without `provides` default to Sandbox when supported); reserve `sandbox.system_packages` (shown as a notice during preview/switch); HOME temporary by default, and the manifest can declare `persistent_home`
 2. Install: confirm each item, write the checked subset to the profile; a bare `*` gets a separate warning
 3. Network: allow manifest domains when installing dependencies; a command to allow blocked domains
 4. Upgrade: ask only about new items, never revoke approved ones; also list new permissions for Host mode components
@@ -581,7 +581,7 @@ Whether absolute paths can be used instead depends on the specific command; it i
 | Allow by domain | By IP / port, or all-or-nothing | Authors only know domain names, and IPs change; all-or-nothing is too coarse |
 | Per-component shared directory at the same path | Copy in/out per run; recognize paths in arguments; mount the whole workspace | The agent remembers just one rule, and commands are the same in both modes; the whole workspace would expose all working files. Cost: see 7.1, 7.8 |
 | bwrap | gVisor, Firecracker, containers | Hosted environments are containers, with no KVM and no Docker; bwrap does not need root. Requires the host to allow mounting inside unprivileged user namespaces |
-| Sandbox by default for service type + `sandbox` section + supporting environment, otherwise Host; already-installed components are not migrated automatically | A separate declaration field written by the author; sandbox by default for everything; automatic migration | Writing the permission section is itself the author's request, so no extra field is needed; non-service components and those without a permission section stay on Host as before; already-installed components are switched by the owner in the Dashboard. Cost: components that already have a permission section but are not yet adapted to the sandbox must be adapted before release |
+| Host by default (`sandbox_new_components_default` defaults to `false`; when `true`, eligible service components without `provides` default to Sandbox in supporting environments); already-installed components are not migrated automatically | A separate declaration field written by the author; sandbox by default for everything; automatic migration | Keeps new installs predictable on Host unless the owner opts in to Sandbox by default; eligible service components (including those without a `sandbox` section or with `system_packages`, shown with a notice) can still be installed in or switched to Sandbox; already-installed components are switched by the owner in the Dashboard |
 
 ### 8.2 Comparison
 
@@ -601,8 +601,8 @@ Sources: [Flatpak](https://docs.flatpak.org/en/latest/sandbox-permissions.html) 
 
 | Item | Decision | See |
 |---|---|---|
-| Default install mode | Environment supports it + service type (`lifecycle.service`) + SKILL.md has a `sandbox` section (even empty) → sandbox, otherwise host; `zylos add` with no flags follows this too; `--host` / `--sandbox` force a mode; when the default is sandbox, `--yes` accepts the default permissions | 3.3 |
-| Declaration field | None; writing a `sandbox` section is the request | 3.3 |
+| Default install mode | Host by default (`sandbox_new_components_default` defaults to `false`). When set to `true`, eligible service components (`lifecycle.service`, no `provides`) default to Sandbox when supported; services without a `sandbox` section or with `sandbox.system_packages` are eligible and show a notice. `zylos add` with no flags follows this; `--host` / `--sandbox` force a mode; when Sandbox is selected, `--yes` accepts the default permissions | 3.3 |
+| Declaration field | None; service type (`lifecycle.service`) without `provides` determines eligibility, and a `sandbox` section declares permissions | 3.3 |
 | Already-installed components | Not switched automatically even if they meet the conditions after upgrade; the Dashboard switch button becomes available and the owner switches | 3.4 |
 | Command entry point | Both modes use `zylos component exec`, and the agent always adds it; Host mode runs directly; component docs do not change for commands listed under `bin`; a script run by path in Sandbox mode is passed as `/zylos/component/<path>` | 3.7, 7.2 |
 | Agent running component files on the host | Known v1 gap, documented; no pre-execution hook; the fix is a separate system account, which needs platform support; Dashboard's telegram `topics.js` call is not changed in v1 | 7.2 |
