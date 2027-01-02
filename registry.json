@@ -179,6 +179,18 @@
       "description": "Model inference provider for Core's infer capability: serves other components' inference requests through OpenAI-compatible chat completions endpoints (cloud API or local model server). Supports image inputs and upstream JSON mode on compatible models, with per-profile keys and token limits. Requires Core 1.2.2 or newer",
       "type": "capability",
       "official": true
+    },
+    "volcengine-speech": {
+      "repo": "zylos-ai/zylos-volcengine-speech",
+      "description": "Volcengine Doubao speech provider for batch and realtime speech recognition and speech synthesis. Requires your own Volcengine API key and Core 1.2.0 or newer",
+      "type": "capability",
+      "official": true
+    },
+    "elevenlabs": {
+      "repo": "zylos-ai/zylos-elevenlabs",
+      "description": "ElevenLabs speech provider for batch and realtime speech recognition and speech synthesis. Requires your own ElevenLabs API key and Core 1.2.0 or newer",
+      "type": "capability",
+      "official": true
     }
   }
 }
