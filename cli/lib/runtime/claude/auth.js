@@ -569,7 +569,7 @@ function initPersist({ authToken, apiKey, setupToken, subscriptionLogin, baseUrl
 }
 
 async function initAuthenticate(opts, {
-  skipConfirm, quiet, choose, secret, validate, nativeLogin, log, reportError, deps = {},
+  skipConfirm, quiet, choose, secret, validate, nativeLogin, log, reportError, deps = {}, savedDefault = false,
 }) {
   const { findExecutable: findCli = findExecutable, claudeStatus = localAuthStatus,
     authClaude = authenticateClaudeApiCredential, promptClaude = promptClaudeApiCredential,

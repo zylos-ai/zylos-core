@@ -276,7 +276,7 @@ function initPersist({ baseUrl }, { deps: { saveCodexBase = saveCodexBaseUrlToEn
 }
 
 async function initAuthenticate(opts, {
-  skipConfirm, quiet, choose, secret, validate, nativeLogin, log, reportError, deps = {},
+  skipConfirm, quiet, choose, secret, validate, nativeLogin, log, reportError, deps = {}, savedDefault = false,
 }) {
   const { findExecutable: findCli = findExecutable, codexStatus = localAuthStatus,
     authCodex = authenticateCodexApiCredential, resolveBase = resolveInitBaseUrl,
