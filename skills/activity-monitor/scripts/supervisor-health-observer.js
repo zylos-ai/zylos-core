@@ -276,6 +276,22 @@ export class SupervisorHealthObserver {
     if(tracked.watchdog?.pending)return;
     const tools = state.tools ?? [];
     const delivery = tracked.delivery;
+    if (!delivery?.recovery?.pending && state.stickyContextError &&
+        Number.isFinite(state.stickyContextError.at) && state.stickyContextError.at > this.responseAt(state)) {
+      const errorAt = state.stickyContextError.at;
+      const reason = state.stickyContextError.reason || 'sticky_context_error';
+      const valid = async current => {
+        if (current.sessionId !== scene.sessionId || !sameRun(scene, current) || !await this.canRecover(current)) return false;
+        const fresh = await this.readState({ ...scene, ...current });
+        return fresh?.sessionId === scene.sessionId && !fresh.transcriptPending &&
+          fresh.stickyContextError?.at >= errorAt && this.responseAt(fresh) < fresh.stickyContextError.at;
+      };
+      if (await this.stopScene(scene, 'sticky_context_restart', valid, { reason })) {
+        tracked.delivery = null;
+        tracked.sticky = null;
+        return;
+      }
+    }
     if (delivery) {
       // A pending pair/grace owns recovery for this scene. Do not run a second
       // screen-triggered recovery or tool watchdog in parallel with it.

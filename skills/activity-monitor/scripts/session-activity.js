@@ -26,7 +26,7 @@ export class SessionActivity {
     this.subagents=new Map();this.lastSubagentActivityAt=null;
     this.recovered=false;this.lastActivityAt=startedAt;this.closedThrough=-Infinity;this.transcriptPath=null;
     this.transcriptFd=null;this.transcriptOffset=0;this.transcriptIdentity=null;this.turn=false;this.idleSince=null;
-    this.busySince=null;this.lastIdleAt=null;this.lastResponseAt=null;
+    this.busySince=null;this.lastIdleAt=null;this.lastResponseAt=null;this.stickyContextError=null;
     this.transcriptPartial=Buffer.alloc(0);this.transcriptSkippingLine=false;this.transcriptPending=false;
     this.statuslineIdleSince=null;this.statuslineTasksRunning=false;
     this.quietTurnAttemptAt=null;
@@ -205,7 +205,7 @@ export class SessionActivity {
     }
   }
   recordTranscript(value,{trackResults=false, position}={}) {
-    const { dequeueAt, responseAt, mainActionAt, toolResultIds, turnFailure } = this.parser(value);
+    const { dequeueAt, responseAt, mainActionAt, toolResultIds, turnFailure, stickyContextErrorAt, stickyContextErrorReason } = this.parser(value);
     // Keep the oldest pending facts, including the head of a failed write.
     if (turnFailure && this.turnFailures.length < TURN_FAILURE_LIMIT) {
       this.turnFailures.push({ ...turnFailure, position });
@@ -213,6 +213,9 @@ export class SessionActivity {
     if (dequeueAt !== undefined) this.lastDequeue = Math.max(this.lastDequeue ?? -Infinity, dequeueAt);
     if (responseAt !== undefined) this.lastResponseAt = Math.max(this.lastResponseAt ?? -Infinity, responseAt);
     if (mainActionAt !== undefined) this.mainAction(mainActionAt);
+    if (Number.isFinite(stickyContextErrorAt) && stickyContextErrorAt >= (this.stickyContextError?.at ?? -Infinity)) {
+      this.stickyContextError = { at: stickyContextErrorAt, reason: stickyContextErrorReason || 'sticky_context_error' };
+    }
     // Remember a bounded recent window, including results that precede tool hooks.
     if (trackResults && toolResultIds) {
       for (const id of toolResultIds) {
@@ -235,6 +238,7 @@ export class SessionActivity {
       try{this.transcriptFd=fs.openSync(this.transcriptPath,'r');}catch(error){if(this.busy.transcript.readFailure==='throw')throw error;this.forgetDequeue();return null;}
       this.transcriptOffset=0;this.transcriptIdentity=identity;
       this.transcriptPartial=Buffer.alloc(0);this.transcriptSkippingLine=false;
+      this.stickyContextError=null;
       this.parser = this.busy.transcript.createParser({ sessionId: this.sessionId, startedAt: this.startedAt });
     }
     const readOffset=this.transcriptOffset;
@@ -338,7 +342,7 @@ export class SessionActivity {
     }
     const activeSubagents=[...this.subagents].filter(([,agent])=>agent.active && now-agent.lastActivityAt<subagentTtlMs)
       .map(([agentId,agent])=>({agentId,lastActivityAt:agent.lastActivityAt}));
-    return {sessionId:this.sessionId,state:busy?'busy':'idle',busySince:this.busySince,turnOpen:this.turn,turnStartedAt:this.turnStartedAt,lastNativeActivityAt:this.lastNativeActivityAt,quietTurnDue:this.quietTurnDue(now),lastResponseAt:this.lastResponseAt,transcriptPending:this.transcriptPending,tools:[...this.tools.values()],lastActivityAt:this.lastActivityAt,transcriptMtimeMs,idleSince:this.idleSince,events,
+    return {sessionId:this.sessionId,state:busy?'busy':'idle',busySince:this.busySince,turnOpen:this.turn,turnStartedAt:this.turnStartedAt,lastNativeActivityAt:this.lastNativeActivityAt,quietTurnDue:this.quietTurnDue(now),lastResponseAt:this.lastResponseAt,stickyContextError:this.stickyContextError,transcriptPending:this.transcriptPending,tools:[...this.tools.values()],lastActivityAt:this.lastActivityAt,transcriptMtimeMs,idleSince:this.idleSince,events,
       activeSubagents,lastSubagentActivityAt:this.lastSubagentActivityAt};
   }
 }

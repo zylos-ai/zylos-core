@@ -176,3 +176,56 @@ test('recovery demand probes only scenes using the affected credential', async t
   assert.equal(f.coordinator.store(healthTarget('claude', 'x')).read().health, 'ok');
   await f.observer.shutdown();
 });
+
+test('Claude reasoning_extraction refusal in transcript triggers immediate sticky_context_restart unless superseded by a normal response', async t => {
+  const f = fixture(t);
+  const { runId, sessionId } = f.scene();
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-refusal-'));
+  const startMs = Date.parse('2027-01-02T05:00:00.000Z');
+  f.advance(startMs - f.now());
+  const activity = new SessionActivity({ runDir, runId, sessionId, runtime: 'claude', startedAt: startMs });
+  t.after(() => { activity.close(); fs.rmSync(runDir, { recursive: true, force: true }); });
+  const file = path.join(runDir, 'transcript.jsonl');
+  fs.writeFileSync(path.join(runDir, 'events.jsonl'), JSON.stringify({
+    v: 1, run_id: runId, session_id: sessionId, runtime: 'claude', ts: startMs,
+    event: 'session_start', transcript_path: file,
+  }) + '\n');
+  const append = row => fs.appendFileSync(file, JSON.stringify(row) + '\n');
+  f.observer.readState = () => activity.read(f.now());
+
+  // Non-synthetic or non-reasoning_extraction refusal must not trigger immediate restart.
+  append({
+    type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:05.000Z',
+    isApiErrorMessage: true, error: 'invalid_request',
+    message: { role: 'assistant', model: '<synthetic>', stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber' }, content: [{ type: 'text', text: 'API Error' }] },
+  });
+  f.advance(6000);
+  await f.observer.tick();
+  assert.equal(f.stops.length, 0);
+
+  // A refusal followed by a normal assistant response is superseded and must not restart.
+  append({
+    type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:10.000Z',
+    isApiErrorMessage: true, error: 'invalid_request',
+    message: { role: 'assistant', model: '<synthetic>', stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'reasoning_extraction' }, content: [{ type: 'text', text: 'API Error' }] },
+  });
+  append({
+    type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:11.000Z',
+    message: { role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Recovered reply' }] },
+  });
+  f.advance(6000);
+  await f.observer.tick();
+  assert.equal(f.stops.length, 0);
+
+  // An unsuperseded reasoning_extraction refusal triggers sticky_context_restart immediately.
+  append({
+    type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:15.000Z',
+    isApiErrorMessage: true, error: 'invalid_request',
+    message: { role: 'assistant', model: '<synthetic>', stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'reasoning_extraction' }, content: [{ type: 'text', text: 'API Error' }] },
+  });
+  f.advance(5000);
+  await f.observer.tick();
+  assert.equal(f.stops.length, 1);
+  assert.equal(f.events.at(-1).event, 'sticky_context_restart');
+  assert.equal(f.events.at(-1).reason, 'refusal_reasoning_extraction');
+});
