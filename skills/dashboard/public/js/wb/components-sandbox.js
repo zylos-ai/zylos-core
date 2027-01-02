@@ -678,7 +678,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       if (detail.switch.systemPackages !== undefined) {
         const packages = detail.switch.systemPackages;
         const value = ['apt', 'pip'].flatMap(kind => Array.isArray(packages?.[kind]) && packages[kind].length ? [`${kind}: ${packages[kind].join(', ')}`] : []).join('; ');
-        nodes.push(node('p', t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED', { value }), 'cs-warn'));
+        nodes.push(node('p', value ? t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED', { value }) : t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY'), 'cs-warn'));
       }
       const defaults = node('ul', undefined, 'cs-will');
       const allowed = text => { const li = node('li'); li.append(icon(document, 'check', 'xs'), node('span', text)); defaults.append(li); };

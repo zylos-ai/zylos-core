@@ -2152,6 +2152,7 @@
   "wb.cs.sbx.switch.reason.NOT_A_SERVICE": "The component does not run as a service, so it cannot run in a sandbox.",
   "wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION": "This component did not declare sandbox permissions. The sandbox starts with no environment variables, network domains, or public web routes allowed.",
   "wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED": "The component declares system packages ({value}). Install them on the host if needed. The sandbox can use host system files read-only.",
+  "wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY": "The component declares no system packages. The sandbox can use host system files read-only.",
   "wb.cs.sbx.switch.reason.HOST_SERVICES_MISMATCH": "The services registered for it on the host do not match what it declares.",
   "wb.cs.sbx.switch.reason.PROVIDER_HOST_REQUIRED": "The component provides a speech service, which this version runs only on the host.",
   "wb.cs.sbx.switch.reason.other": "A check did not pass ({code}).",

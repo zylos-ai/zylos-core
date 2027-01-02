@@ -135,7 +135,6 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   const idleReclaim = slot('settings-idle-reclaim'); actionBody.append(idleReclaim);
   const hosts = slot('settings-machine-hosts');
   sections.machine.append(version.card, timezone, noticeLanguage, sandboxDefault, ...(observer ? [observer] : []), session.card, hosts);
-  slots.sandboxDefault = sandboxDefault;
 
   // This machine's name and avatar.
   for (const selector of ['#settings-machine-name', '#settings-machine-avatar']) move(fleet, selector, sections.identity);
@@ -182,7 +181,7 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   const setIdentityTitle = remote => {
     identityTitle.textContent = t(remote ? 'wb.settings.section.identityRemote' : 'wb.settings.section.identity');
   };
-  return { sections, prefs, identity, setIdentityTitle, slots: { chat, version: versionBody, timezone, noticeLanguage, idleReclaim, hosts }, select, relabel, badge, navigation, actionsScope: root };
+  return { sections, prefs, identity, setIdentityTitle, slots: { chat, version: versionBody, timezone, noticeLanguage, sandboxDefault, idleReclaim, hosts }, select, relabel, badge, navigation, actionsScope: root };
 }
 
 /** The list's identity entry: the viewed machine's avatar, its name, and its address and zylos version under them. */
