@@ -418,6 +418,7 @@ function renderAll() {
   if (settingsPage) {
     settingsPage.relabel();
     settingsNoticeLanguage?.refreshLocks();
+    settingsSandboxDefault?.refreshLocks();
     for (const relabel of settingsLists) relabel();
     refreshSettingsVersion();
   }

@@ -1129,3 +1129,36 @@ test('an approved inference quota survives other grant changes and goes away wit
   grants = await f.saveGrants();
   assert.deepEqual(grants.filter(grant => grant.action === 'infer.use'), [{ action: 'infer.use' }]);
 });
+
+test('the switch dialog renders NO_SANDBOX_SECTION and systemPackages notices accurately', async () => {
+  const messages = JSON.parse(readFileSync(new URL('../public/i18n/wb.en.json', import.meta.url), 'utf8'));
+  const format = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => params[k] ?? '');
+  const cases = [
+    {
+      name: 'NO_SANDBOX_SECTION',
+      switchData: { eligible: true, reason: null, items: [], notice: 'NO_SANDBOX_SECTION' },
+      expectIncluded: [messages['wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION']],
+      expectAbsent: [messages['wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY']],
+    },
+    {
+      name: 'non-empty systemPackages',
+      switchData: { eligible: true, reason: null, items: [], notice: null, systemPackages: { apt: ['ffmpeg'], pip: ['yt-dlp'] } },
+      expectIncluded: [format('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED', { value: 'apt: ffmpeg; pip: yt-dlp' })],
+      expectAbsent: [messages['wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION'], messages['wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY']],
+    },
+    {
+      name: 'empty systemPackages',
+      switchData: { eligible: true, reason: null, items: [], notice: null, systemPackages: { apt: [], pip: [] } },
+      expectIncluded: [messages['wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY']],
+      expectAbsent: [messages['wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION'], '()'],
+    },
+  ];
+  for (const c of cases) {
+    const f = drawer(hostDetail({ switch: c.switchData, operation: null }), { allowDialogs: true, t: format });
+    await f.ui.openComponent('openmax');
+    buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+    const text = f.dialogs.at(-1).content.textContent;
+    for (const expected of c.expectIncluded) assert.ok(text.includes(expected), `${c.name}: missing ${expected}`);
+    for (const absent of c.expectAbsent) assert.ok(!text.includes(absent), `${c.name}: unexpected ${absent}`);
+  }
+});
