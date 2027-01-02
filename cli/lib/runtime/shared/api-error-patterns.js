@@ -7,7 +7,7 @@ const API_ERROR_PATTERNS = [
   /invalid_request_error/,                                  // Anthropic error type
   /overloaded_error/,                                       // Anthropic overloaded
   /output blocked by content filtering policy/i,            // content filter block (needs session restart)
-  /(?:claude|opus|sonnet|haiku|fable|this model)(?: [0-9]+(?:\.[0-9]+)*)?(?: \([^)]{1,40}\))?['’]s safeguards flagged (?:this message|this session)\b/i,
+  /(?:(?:claude )?(?:opus|sonnet|haiku|fable)|claude|this model)(?: [0-9]+(?:\.[0-9]+)*)?(?: \([^)]{1,40}\))?['’]s safeguards flagged (?:this message|this session)\b/i,
   /an image in the conversation exceeds the dimension limit for many-image requests/i,
   /dimension limit for many-image requests\s*\(\s*2000px\s*\)/i,
 ];

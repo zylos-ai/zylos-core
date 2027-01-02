@@ -26,7 +26,7 @@ export class SessionActivity {
     this.subagents=new Map();this.lastSubagentActivityAt=null;
     this.recovered=false;this.lastActivityAt=startedAt;this.closedThrough=-Infinity;this.transcriptPath=null;
     this.transcriptFd=null;this.transcriptOffset=0;this.transcriptIdentity=null;this.turn=false;this.idleSince=null;
-    this.busySince=null;this.lastIdleAt=null;this.lastResponseAt=null;this.stickyContextError=null;
+    this.busySince=null;this.lastIdleAt=null;this.lastResponseAt=null;this.lastMainResponseAt=null;this.stickyContextError=null;
     this.transcriptPartial=Buffer.alloc(0);this.transcriptSkippingLine=false;this.transcriptPending=false;
     this.statuslineIdleSince=null;this.statuslineTasksRunning=false;
     this.quietTurnAttemptAt=null;
@@ -128,7 +128,10 @@ export class SessionActivity {
     return this.reader.recoverTail(row=>{
       if(!this.matches(row))return {};
       if(!this.transcriptPath)this.associateTranscript(row);
-      if(Number.isFinite(row.ts) && row.ts>=this.startedAt && row.event==='pre_tool')this.lastResponseAt=Math.max(this.lastResponseAt ?? -Infinity,row.ts);
+      if(Number.isFinite(row.ts) && row.ts>=this.startedAt && row.event==='pre_tool') {
+        this.lastResponseAt=Math.max(this.lastResponseAt ?? -Infinity,row.ts);
+        this.lastMainResponseAt=Math.max(this.lastMainResponseAt ?? -Infinity,row.ts);
+      }
       // Recover response history across newer prompt/stop boundaries without
       // replaying older turns into the current tool and busy/idle state.
       if(row.event==='session_start' || Number.isFinite(row.ts) && row.ts<=this.startedAt)responseBoundary=true;
@@ -176,7 +179,10 @@ export class SessionActivity {
          ['prompt','pre_tool','post_tool','post_tool_failure','permission_request'].includes(row.event))this.mainAction(row.ts);
       this.lastActivityAt=Math.max(this.lastActivityAt,row.ts);
       this.lastNativeActivityAt=Math.max(this.lastNativeActivityAt,row.ts);
-      if(row.event==='pre_tool')this.lastResponseAt=Math.max(this.lastResponseAt ?? -Infinity,row.ts);
+      if(row.event==='pre_tool') {
+        this.lastResponseAt=Math.max(this.lastResponseAt ?? -Infinity,row.ts);
+        this.lastMainResponseAt=Math.max(this.lastMainResponseAt ?? -Infinity,row.ts);
+      }
       if(['prompt','pre_tool'].includes(row.event) && this.busySince===null) {
         // A recovered tool can be midway through a turn whose prompt is gone.
         this.busySince=row.event==='prompt' || this.lastIdleAt!==null ? row.ts : this.startedAt;
@@ -211,7 +217,10 @@ export class SessionActivity {
       this.turnFailures.push({ ...turnFailure, position });
     }
     if (dequeueAt !== undefined) this.lastDequeue = Math.max(this.lastDequeue ?? -Infinity, dequeueAt);
-    if (responseAt !== undefined) this.lastResponseAt = Math.max(this.lastResponseAt ?? -Infinity, responseAt);
+    if (responseAt !== undefined) {
+      this.lastResponseAt = Math.max(this.lastResponseAt ?? -Infinity, responseAt);
+      this.lastMainResponseAt = Math.max(this.lastMainResponseAt ?? -Infinity, responseAt);
+    }
     if (mainActionAt !== undefined) this.mainAction(mainActionAt);
     if (Number.isFinite(stickyContextErrorAt) && stickyContextErrorAt >= (this.stickyContextError?.at ?? -Infinity)) {
       this.stickyContextError = { at: stickyContextErrorAt, reason: stickyContextErrorReason || 'sticky_context_error' };
@@ -342,7 +351,7 @@ export class SessionActivity {
     }
     const activeSubagents=[...this.subagents].filter(([,agent])=>agent.active && now-agent.lastActivityAt<subagentTtlMs)
       .map(([agentId,agent])=>({agentId,lastActivityAt:agent.lastActivityAt}));
-    return {sessionId:this.sessionId,state:busy?'busy':'idle',busySince:this.busySince,turnOpen:this.turn,turnStartedAt:this.turnStartedAt,lastNativeActivityAt:this.lastNativeActivityAt,quietTurnDue:this.quietTurnDue(now),lastResponseAt:this.lastResponseAt,stickyContextError:this.stickyContextError,transcriptPending:this.transcriptPending,tools:[...this.tools.values()],lastActivityAt:this.lastActivityAt,transcriptMtimeMs,idleSince:this.idleSince,events,
+    return {sessionId:this.sessionId,state:busy?'busy':'idle',busySince:this.busySince,turnOpen:this.turn,turnStartedAt:this.turnStartedAt,lastNativeActivityAt:this.lastNativeActivityAt,quietTurnDue:this.quietTurnDue(now),lastResponseAt:this.lastResponseAt,lastMainResponseAt:this.lastMainResponseAt,stickyContextError:this.stickyContextError,transcriptPending:this.transcriptPending,tools:[...this.tools.values()],lastActivityAt:this.lastActivityAt,transcriptMtimeMs,idleSince:this.idleSince,events,
       activeSubagents,lastSubagentActivityAt:this.lastSubagentActivityAt};
   }
 }

@@ -276,15 +276,16 @@ export class SupervisorHealthObserver {
     if(tracked.watchdog?.pending)return;
     const tools = state.tools ?? [];
     const delivery = tracked.delivery;
+    const mainResponseAt = s => (Number.isFinite(s?.lastMainResponseAt) ? s.lastMainResponseAt : -Infinity);
     if (!delivery?.recovery?.pending && state.stickyContextError &&
-        Number.isFinite(state.stickyContextError.at) && state.stickyContextError.at > this.responseAt(state)) {
+        Number.isFinite(state.stickyContextError.at) && state.stickyContextError.at > mainResponseAt(state)) {
       const errorAt = state.stickyContextError.at;
       const reason = state.stickyContextError.reason || 'sticky_context_error';
       const valid = async current => {
         if (current.sessionId !== scene.sessionId || !sameRun(scene, current) || !await this.canRecover(current)) return false;
         const fresh = await this.readState({ ...scene, ...current });
         return fresh?.sessionId === scene.sessionId && !fresh.transcriptPending &&
-          fresh.stickyContextError?.at >= errorAt && this.responseAt(fresh) < fresh.stickyContextError.at;
+          fresh.stickyContextError?.at >= errorAt && mainResponseAt(fresh) < fresh.stickyContextError.at;
       };
       if (await this.stopScene(scene, 'sticky_context_restart', valid, { reason })) {
         tracked.delivery = null;
