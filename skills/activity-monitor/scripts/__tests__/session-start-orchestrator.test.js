@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 import {
   runSessionStartOrchestrator,
+  runSessionStartShard,
+  shardSpillPath,
 } from '../session-start-orchestrator.js';
 import { CORE_SHARDS } from '../shard-registry.js';
 
@@ -121,6 +123,42 @@ describe('session-start-orchestrator', () => {
     assert.match(result.stdout, /timed out/);
     assert.ok(result.stdout.endsWith('C4\n'));
     assert.deepEqual(result.calls.map(([name]) => name), ['c4', 'foreground', 'prompt']);
+  });
+
+  it('creates spill directories and files with private permissions, including existing directories', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-start-spill-'));
+    const shard = {
+      name: 'large',
+      chainIndex: 0,
+      budget: { maxChars: 64, maxTokens: 64 },
+      emit: async () => 'sensitive '.repeat(100),
+    };
+    const spillPath = shardSpillPath('s1', shard.name, { tmpdir: tmpDir });
+    const spillSessionDir = path.dirname(spillPath);
+    const spillRoot = path.dirname(spillSessionDir);
+    const out = tempStdout();
+
+    try {
+      fs.mkdirSync(spillSessionDir, { recursive: true, mode: 0o777 });
+      fs.chmodSync(spillRoot, 0o777);
+      fs.chmodSync(spillSessionDir, 0o777);
+
+      await runSessionStartShard(shard.name, { source: 'startup', session_id: 's1' }, {
+        stdout: out.stdout,
+        tmpdir: tmpDir,
+        resolveShardImpl: () => ({ kind: 'content', shard, chain: [shard] }),
+        writeFlagImpl: () => {},
+        registerExitFlagImpl: () => {},
+      });
+
+      assert.equal(fs.statSync(spillRoot).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(spillSessionDir).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(spillPath).mode & 0o777, 0o600);
+      assert.equal(fs.readFileSync(spillPath, 'utf8'), 'sensitive '.repeat(100).trim());
+    } finally {
+      out.cleanup();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('writes payloads larger than pipe buffers without truncation', () => {

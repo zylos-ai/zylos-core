@@ -587,8 +587,12 @@ async function outputShard({ shard, total, source, sessionId, sequencerOptions, 
   const composed = composeShardOutput({ header, body, budget: shard.budget, spillPath });
   if (composed.truncated) {
     try {
-      fs.mkdirSync(path.dirname(spillPath), { recursive: true });
-      fs.writeFileSync(spillPath, composed.fullBody);
+      const spillRoot = path.dirname(path.dirname(spillPath));
+      fs.mkdirSync(path.dirname(spillPath), { recursive: true, mode: 0o700 });
+      try { fs.chmodSync(spillRoot, 0o700); } catch { /* best-effort */ }
+      try { fs.chmodSync(path.dirname(spillPath), 0o700); } catch { /* best-effort */ }
+      fs.writeFileSync(spillPath, composed.fullBody, { mode: 0o600 });
+      try { fs.chmodSync(spillPath, 0o600); } catch { /* best-effort */ }
     } catch (spillError) {
       console.error(`[session-start-orchestrator] shard "${name}": failed to spill full output: ${spillError.message}`);
     }
