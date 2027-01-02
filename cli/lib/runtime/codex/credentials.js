@@ -10,6 +10,7 @@ import path from 'node:path';
 import { writePrivateFile } from '../../private-file.js';
 import { credentialUnavailable } from '../../credentials/store.js';
 import { probeCodexApiKey } from './auth.js';
+import { parse as parseToml } from 'smol-toml';
 
 const DEFAULT_URL = 'https://api.openai.com/v1';
 
@@ -55,6 +56,22 @@ export function ensureCredentialLinks(dir, env = process.env) {
 // Codex CLI 0.180.0 reads the auth storage setting from the shared config.
 const fileStorageArgs = ['-c', 'cli_auth_credentials_store="file"'];
 const execute = promisify(execFile);
+
+async function builtinKind({ env = process.env } = {}) {
+  const home = env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
+  try {
+    const config = parseToml(fs.readFileSync(path.join(home, 'config.toml'), 'utf8'));
+    if (config.model_provider && config.model_provider !== 'openai') return null;
+  } catch (error) {
+    if (error.code !== 'ENOENT') return null;
+  }
+  try {
+    const auth = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'));
+    if (auth.auth_mode === 'chatgpt') return 'login';
+    if (auth.auth_mode === 'apikey') return 'api-key';
+  } catch { /* unreadable */ }
+  return null;
+}
 
 export const codexLoginStatusArgs = credential =>
   [...(credential?.kind === 'login' ? fileStorageArgs : []), 'login', 'status'];
@@ -127,7 +144,8 @@ function launch(credential) {
 export const credentials = Object.freeze({
   login,
   accountIdentity: UNSUPPORTED,
-  kinds: Object.freeze({ 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' }, login: { kind: 'login', baseUrl: 'none', input: 'login' } }),
+  builtinKind,
+  kinds: Object.freeze({ login: { kind: 'login', baseUrl: 'none', input: 'login' }, 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' } }),
   envKeys: Object.freeze(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']),
   launch,
   overrideWarnings: () => [],

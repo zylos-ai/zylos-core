@@ -511,9 +511,10 @@ asks first and names them, with the red button; groups whose state could not be
 read are named as ones that may restart, and when the running sessions could not
 all be read the question says some groups may restart. Delete asks with the red button.
 A change's result, including which groups restarted, shows in the card.
-Where the engine offers it, the type list in Add has 订阅登录 (subscription
-sign-in): it hides the address and key fields, keeps only the name, and the
-primary button reads 开始登录. A login credential's row has 重新登录 (sign in
+Where the engine offers subscription sign-in, the Add type list puts it first
+and selects it by default. It hides the address and key fields, keeps only the
+name, and the primary button reads 开始登录. The built-in login row also shows
+the detected credential type when it is available. A login credential's row has 重新登录 (sign in
 again) instead of Replace; it asks first with the restart list, like Replace.
 Starting turns the dialog into the sign-in panel in the same box: a status line
 while the link is prepared, then numbered steps with the link (opens in a new

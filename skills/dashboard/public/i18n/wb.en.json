@@ -185,7 +185,7 @@
   "wb.cred.runningDiffers": "Running on {running}; {next} is used after a restart.",
   "wb.cred.title": "{engine} credentials",
   "wb.cred.kind.api-key": "API key",
-  "wb.cred.kind.setup-token": "Setup token",
+  "wb.cred.kind.setup-token": "Subscription token (setup-token)",
   "wb.cred.kind.auth-token": "Third-party token",
   "wb.cred.kind.login": "Subscription login",
   "wb.cred.add": "Add credential",

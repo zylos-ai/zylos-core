@@ -185,7 +185,7 @@
   "wb.cred.runningDiffers": "运行中用的是 {running}，重启后改用 {next}。",
   "wb.cred.title": "{engine} 的凭证",
   "wb.cred.kind.api-key": "API key",
-  "wb.cred.kind.setup-token": "Setup token",
+  "wb.cred.kind.setup-token": "订阅 token（setup-token）",
   "wb.cred.kind.auth-token": "第三方 token",
   "wb.cred.kind.login": "订阅登录",
   "wb.cred.add": "添加凭证",
