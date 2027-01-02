@@ -1649,6 +1649,7 @@ export async function persistInitCredentials(pending, { log = console.log, repor
     if (cause.code === 'CREDENTIAL_VERIFY_FAILED') {
       reportError(`  ${error(cause.message)}${cause.baseHost ? ` (${cause.baseHost})` : ''}`);
       process.exitCode = 1;
+      pending.__authenticationFailed = true;
       return true;
     }
     reportError(`  ${error('Failed to persist runtime credentials or API endpoint. Initialization stopped before starting services; repair credential storage and retry.')}`);
@@ -2060,6 +2061,7 @@ async function runInit(args, opts, existingConfig, guard) {
     console.log(nonSelectedHint);
 
     return continueInitAfterPersistence(authentication.pending, async () => {
+      if (authentication.pending.__authenticationFailed) authentication.authenticated = false;
       // Timezone: use resolved value or show current
       if (!quiet) console.log(heading('Checking timezone...'));
       await configureTimezone(skipConfirm, true, opts.timezone, quiet);
@@ -2116,6 +2118,7 @@ async function runInit(args, opts, existingConfig, guard) {
   console.log(nonSelectedHint);
 
   return continueInitAfterPersistence(authentication.pending, async () => {
+    if (authentication.pending.__authenticationFailed) authentication.authenticated = false;
     // Step 8: Configure timezone
     if (!quiet) console.log(`\n${heading('Timezone configuration...')}`);
     await configureTimezone(skipConfirm, false, opts.timezone, quiet);

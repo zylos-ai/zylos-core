@@ -147,7 +147,7 @@ async function initAuthenticate(opts, { skipConfirm, choose, secret, nativeLogin
   if (!authenticated) reportError(`Antigravity authentication was not confirmed; ${remedy}.`);
   return {
     authenticated, exitCode: authenticated ? 0 : 1, apiAttempted: Boolean(apiKey),
-    pending: apiKey ? { apiKey } : {},
+    pending: apiKey ? { credential: { kind: 'api-key', secret: apiKey, baseUrl: null } } : {},
   };
 }
 

@@ -30,7 +30,7 @@ import { UNSUPPORTED } from '../lib/runtime/contract.js';
 import { isValidBaseUrl } from '../lib/runtime-setup.js';
 import { BUILTIN_CREDENTIAL } from '../lib/runtime-credential.js';
 import { checkCredentialAuth } from '../lib/credentials/check-auth.js';
-import { saveDefaultSecret } from '../lib/credentials/api.js';
+import { saveDefaultSecret, observeDefaultCredential } from '../lib/credentials/api.js';
 import { resolveCredentialId } from '../lib/credentials/resolve.js';
 import { originCredentialRemedy, readCredentialDescription } from '../lib/origin-presence.js';
 
@@ -276,7 +276,9 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
     }
     try { guard(); } catch (error) { return fail(error.code, error.message, upgradeErrorDetails(error)); }
     if (parsed.hasApiKey || parsed.hasSetupToken) {
-      const pending = await observeFor(target, config.session_mode ?? null);
+      const pending = credentials === applyCredentials
+        ? await observeDefaultCredential(target, { root: ZYLOS_DIR, observe, id: null })
+        : await observeFor(target, config.session_mode ?? null);
       const affected = pending.groups.filter(row => row.inherits !== false && ['restart_needed', 'unknown', 'starting'].includes(row.status));
       credentialObserved = pending;
       if (!parsed.yes && (affected.length || !pending.groupsComplete)) return confirmRestart(affected);
@@ -290,7 +292,7 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
         if (value) {
           const result = await save();
           if (!result || result.ok === false) {
-            if (result?.error) return fail(result.error.code, result.error.message, {
+            if (result?.error) return fail(result.error.code, `${result.error.message}${result.error.baseHost ? ` (address: ${result.error.baseHost})` : ''}`, {
               ...result.error, ...(result.error.groups ? { groups: result.error.groups } : {}),
             });
             return fail('CREDENTIAL_SAVE_FAILED', `Could not save ${key}`);

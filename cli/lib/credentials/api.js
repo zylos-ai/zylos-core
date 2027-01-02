@@ -461,7 +461,8 @@ export async function saveDefaultSecret({ runtime, kind, secret, baseUrl, skipVe
     if (!selected.ok) return fail(selected.error.code, selected.error.message + '. The credential was saved.', { savedId: id });
     const { credentials } = await runtimeFor(runtime);
     const notice = typeof credentials.savedNotice === 'function' ? credentials.savedNotice({ kind, baseUrl: address }) : null;
-    return success({ ...saved.data, ...selected.data, changed: saved.data.changed !== false, notice });
+    return success({ ...saved.data, ...selected.data,
+      changed: saved.data.changed !== false || selected.data?.changed === true, notice });
   } catch (error) {
     return safeStoreError(error);
   }
