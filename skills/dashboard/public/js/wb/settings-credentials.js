@@ -455,7 +455,8 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
       if (answer === null) { sync(); return; }
       if (answer?.ok === true && answer.data?.ok === true) {
         close();
-        notice = { text: [t(replacing ? 'wb.cred.replaced' : 'wb.cred.added'), ...restartText(answer.data.restart, t)].join('\n'), ok: true };
+        notice = { text: [t(replacing ? 'wb.cred.replaced' : 'wb.cred.added'),
+          ...(answer.data.unverified ? [t('wb.cred.unverified')] : []), ...restartText(answer.data.restart, t)].join('\n'), ok: true };
         draw();
         void load();
         return;

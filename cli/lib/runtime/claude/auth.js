@@ -402,8 +402,7 @@ export const DIRECT_CLAUDE_BASE_URL_COMMAND = 'zylos runtime claude --save-base-
  * notice when a saved relay base URL stays in use (it is never removed).
  * @returns {string|null}
  */
-export function relayLoginNotice() {
-  const { baseUrl } = savedClaudeState();
+export function relayLoginNotice(baseUrl = savedClaudeState().baseUrl) {
   if (!isClaudeRelayBaseUrl(baseUrl)) return null;
   return `Still using the relay ${baseUrl}: the login token will pass through it. To connect directly to Anthropic, run: ${DIRECT_CLAUDE_BASE_URL_COMMAND}`;
 }
@@ -520,7 +519,7 @@ export function resolveInitBaseUrl(opts, { zylosDir = ZYLOS_DIR, home = os.homed
   });
 }
 
-function initOptionsFromEnv(opts, { root, log, authenticated = () => findExecutable() !== null && localAuthStatus({ root }) }) {
+function initOptionsFromEnv(opts, { root, log, savedDefault = false, authenticated = () => findExecutable() !== null && localAuthStatus({ root }) }) {
   // An explicit Claude credential selects its kind and overrides ambient auth variables.
   // Preserve an existing login when credential variables are merely ambient.
   const hasCliAuth = opts.setupToken != null || opts.apiKey != null || opts.authToken != null;
@@ -531,7 +530,7 @@ function initOptionsFromEnv(opts, { root, log, authenticated = () => findExecuta
       log('Claude credentials from environment variables were not adopted: .env already has credentials. Use --api-key/--auth-token or edit .env to replace them.');
     }
   }
-  if (!hasCliAuth && !authenticated()) {
+  if (!hasCliAuth && !savedDefault && !authenticated()) {
     // Keep the existing OAuth environment priority; never infer a relay header kind.
     if (process.env.CLAUDE_CODE_OAUTH_TOKEN) {
       opts.setupToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
@@ -541,7 +540,7 @@ function initOptionsFromEnv(opts, { root, log, authenticated = () => findExecuta
     }
     opts.authFromEnv = !!(opts.setupToken || opts.apiKey || opts.authToken);
   }
-  if (opts.baseUrl === null && process.env.ANTHROPIC_BASE_URL) {
+  if (opts.baseUrl === null && !savedDefault && process.env.ANTHROPIC_BASE_URL) {
     opts.baseUrl = process.env.ANTHROPIC_BASE_URL;
   }
 }
@@ -619,30 +618,12 @@ async function initAuthenticate(opts, {
     if (claudeAuthenticated) {
       if (!quiet) log(`  ${success('Claude Code authenticated')}`);
     } else if (opts.setupToken) {
-      // Setup token provided via flag/env — save, verify via actual API call, rollback on failure
-      if (setupSave(opts.setupToken)) {
-        if (!quiet) log(`  ${dim('Verifying setup token...')}`);
-        const tokenResult = verifySetup();
-        if (tokenResult.valid) {
-          pendingSetupToken = opts.setupToken;
-          claudeAuthenticated = true;
-          if (!quiet) log(`  ${success('Setup token verified and saved')}`);
-        } else {
-          setupRollback();
-          if (tokenResult.authError) {
-            reportError(`  ${error('Setup token is invalid or expired.')}`);
-            reportError(`    ${dim('Generate a new one: claude setup-token')}`);
-          } else {
-            reportError(`  ${error('Could not verify setup token. Check network and try again.')}`);
-            if (tokenResult.message) reportError(`    ${dim(tokenResult.message.split('\n')[0])}`);
-          }
-          if (skipConfirm) exitCode = 1;
-        }
-      }
+      pendingSetupToken = opts.setupToken;
+      claudeAuthenticated = true;
     } else if (opts.apiKey || opts.authToken) {
       const validation = prepareApi();
       if (validation) return configurationFailure(validation);
-      claudeAuthenticated = await authClaude(opts, { quiet, log, reportError });
+      claudeAuthenticated = true;
       if (claudeAuthenticated) {
         if (opts.baseUrl) activateBase();
         if (opts.authToken) pendingAuthToken = opts.authToken;
@@ -689,7 +670,7 @@ async function initAuthenticate(opts, {
           if (validation) return configurationFailure(validation);
           const credential = await promptClaude({ baseUrl: opts.baseUrl }, { choose, secret, log, validate });
           if (credential) {
-            claudeAuthenticated = await authClaude({ ...credential, baseUrl: opts.baseUrl }, { log, reportError });
+            claudeAuthenticated = true;
             if (claudeAuthenticated) {
               if (opts.baseUrl) activateBase();
               if (credential.authToken) pendingAuthToken = credential.authToken;
@@ -707,23 +688,9 @@ async function initAuthenticate(opts, {
           } else if (tokenValidation) {
             log(`  ${error(tokenValidation)}`);
             log(`    ${dim('Run "claude setup-token" to generate a valid token.')}`);
-          } else if (setupSave(token)) {
-            log(`  ${dim('Verifying setup token...')}`);
-            const tokenResult = verifySetup();
-            if (tokenResult.valid) {
-              pendingSetupToken = token;
-              claudeAuthenticated = true;
-              log(`  ${success('Setup token verified and saved')}`);
-            } else {
-              setupRollback();
-              if (tokenResult.authError) {
-                log(`  ${error('Setup token is invalid or expired.')}`);
-                log(`    ${dim('Generate a new one: claude setup-token')}`);
-              } else {
-                log(`  ${error('Could not verify setup token. Check network and try again.')}`);
-                if (tokenResult.message) log(`    ${dim(tokenResult.message.split('\n')[0])}`);
-              }
-            }
+          } else {
+            pendingSetupToken = token;
+            claudeAuthenticated = true;
           }
         }
       } else {
@@ -766,7 +733,6 @@ export const auth = Object.freeze({
   credentialFiles,
   protectedPaths,
   credentialKinds,
-  saveCredential,
   saveBaseUrl,
   baseUrlExample: 'https://claude-proxy.example.com',
   nativeLogin,

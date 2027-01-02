@@ -1636,6 +1636,9 @@ export async function persistInitCredentials(pending, { log = console.log, repor
       if (credential) {
         const result = await saveDefaultSecret({ runtime: id, ...credential, confirmed: true }, { root, runtimeFor: findRuntime });
         if (!result.ok) throw new Error(result.error?.message || 'credential persistence failed');
+        for (const key of id === 'claude' ? ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']
+          : id === 'codex' ? ['OPENAI_API_KEY', 'CODEX_API_KEY'] : ['GEMINI_API_KEY']) delete process.env[key];
+        continue;
       }
       const { auth } = await findRuntime(id);
       if (auth.initPersist !== UNSUPPORTED && !auth.initPersist(pending[id], { log, deps })) {

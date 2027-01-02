@@ -240,6 +240,7 @@
   "wb.cred.result.incomplete": "Which session groups restarted could not all be checked; check the conversation list.",
   "wb.cred.added": "Credential added",
   "wb.cred.replaced": "Key replaced",
+  "wb.cred.unverified": "Could not verify this key. Check the key and address.",
   "wb.cred.defaultSaved": "Default credential changed",
   "wb.cred.removed": "Credential deleted",
   "wb.cred.resultUnknown": "The result is unknown. Refresh the list and check before trying again.",

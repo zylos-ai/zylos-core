@@ -239,6 +239,7 @@
   "wb.cred.result.incomplete": "没能查清哪些会话组重启了，请到对话列表确认。",
   "wb.cred.added": "凭证已添加",
   "wb.cred.replaced": "密钥已替换",
+  "wb.cred.unverified": "未能验证这个密钥，请确认密钥和地址",
   "wb.cred.defaultSaved": "默认凭证已更换",
   "wb.cred.removed": "凭证已删除",
   "wb.cred.resultUnknown": "结果未知，请刷新列表确认后再操作。",
