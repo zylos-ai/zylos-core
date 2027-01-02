@@ -5,7 +5,7 @@ import { resolveCoreConfigModule } from './core-config-loader.js';
 import { ACTIVITY_MONITOR_DIR } from './c4-config.js';
 import { getModeTransition } from './c4-db.js';
 
-const { resolveTargetRuntime, readRuntimeHealth } = await import(
+const { resolveHealthTarget, readRuntimeHealth } = await import(
   pathToFileURL(path.join(path.dirname(resolveCoreConfigModule()), 'session-state-reader.js')).href);
 
 export function validRouteResponse(response, request) {
@@ -39,7 +39,7 @@ export function ipcRoute(request, { socketPath = path.join(ACTIVITY_MONITOR_DIR,
 
 export async function fallbackFileRoute(request, dependencies = {}) {
   const transition = dependencies.getModeTransition ?? getModeTransition;
-  const resolve = dependencies.resolveTargetRuntime ?? resolveTargetRuntime;
+  const resolve = dependencies.resolveHealthTarget ?? resolveHealthTarget;
   const readHealth = dependencies.readRuntimeHealth ?? readRuntimeHealth;
   const diagnostic = dependencies.diagnostic ?? console.error;
   const pending = (runtime = 'unknown', extra = {}) => ({ decision: 'pending', recovered: true,
@@ -47,14 +47,15 @@ export async function fallbackFileRoute(request, dependencies = {}) {
   try {
     if (transition()) return pending('unknown', { transitionHold: true });
   } catch { diagnostic('route fallback: mode transition read failed'); return pending(); }
-  let runtime;
-  try { runtime = await resolve(request.sessionGroup); }
-  catch { runtime = 'unknown'; }
+  let target;
+  try { target = await resolve(request.sessionGroup); }
+  catch { target = null; }
+  const runtime = target?.runtime;
   if (runtime === 'unknown' || !runtime) {
     diagnostic('route fallback: target runtime unknown'); return pending('unknown', { observation: 'runtime_unknown' });
   }
   let status;
-  try { status = await readHealth(runtime); }
+  try { status = await readHealth(runtime, target.credential); }
   catch { status = { unreadable: true }; }
   if (!status || status.missing || status.unreadable) {
     diagnostic(`route fallback: ${runtime} health record missing or unreadable`);

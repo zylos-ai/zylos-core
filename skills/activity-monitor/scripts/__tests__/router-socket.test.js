@@ -65,3 +65,48 @@ test('a thrown route closes the connection without sending a response', async ()
   assert.deepEqual(replies, []);
 });
 
+
+test('auth completion over the router socket checks only the selected credential', async t => {
+  const { MessageRouter } = await import('../message-router.js');
+  const { notifyAuthCompleted } = await import('../../../../cli/lib/am-sock-client.js');
+  const records = new Map([['builtin', 'auth_failed'], ['fixture00001', 'auth_failed']]);
+  const reads = [], checks = [];
+  const router = new MessageRouter({
+    resolveHealthTarget: () => assert.fail('Authentication recovery resolves its own target'),
+    healthCoordinator: { store: ({ credential }) => ({
+      read() {
+        reads.push(credential);
+        return { health: records.get(credential) };
+      },
+    }) },
+    checkAuth({ credential }) {
+      checks.push(credential);
+      records.set(credential, 'ok');
+    },
+  });
+  const handler = createSupervisorConnectionHandler({ router });
+  const server = net.createServer(handler);
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const connect = () => net.connect(server.address().port, '127.0.0.1');
+  assert.equal(await notifyAuthCompleted('codex', { connect, credential: 'fixture00001' }), true);
+  await handler.drain();
+  assert.deepEqual(reads, ['fixture00001']);
+  assert.deepEqual(checks, ['fixture00001']);
+  assert.equal(records.get('builtin'), 'auth_failed');
+  assert.equal(await notifyAuthCompleted('codex', { connect }), true);
+  await handler.drain();
+  assert.deepEqual(reads, ['fixture00001', 'builtin']);
+  assert.deepEqual(checks, ['fixture00001', 'builtin']);
+  const client = connect();
+  t.after(() => client.destroy());
+  await once(client, 'connect');
+  client.write(JSON.stringify({ type: 'auth_completed', version: 1,
+    requestId: 'invalid', runtime: 'codex', credential: '../outside' }) + '\n');
+  const [reply] = await once(client, 'data');
+  assert.equal(JSON.parse(reply).code, 'invalid_request');
+  await handler.drain();
+  assert.equal(reads.length, 2);
+  assert.equal(checks.length, 2);
+});

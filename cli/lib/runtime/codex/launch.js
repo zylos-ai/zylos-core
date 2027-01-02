@@ -1,3 +1,4 @@
+import { credentials, ensureCredentialLinks } from './credentials.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,7 @@ export const efforts = Object.freeze(['none', 'minimal', 'low', 'medium', 'high'
 export const overrideHelpFlags = Object.freeze(['--model']);
 const PROJECT_DOC_MAX_BYTES = 65_536;
 
-export function buildArgs(config, { help = '', bypassPermissions = true, env: sessionEnv, sessionIdentity = {} }) {
+export function buildArgs(config, { help = '', bypassPermissions = true, env: sessionEnv, sessionIdentity = {}, credential }) {
   const args = ['-c', 'tools.experimental_request_user_input.enabled=false',
     '-c', 'features.goals=false'];
   if (sessionEnv?.CODEX_APPS_MODE !== 'inherit') args.push('-c', 'features.apps=false');
@@ -38,6 +39,7 @@ export function buildArgs(config, { help = '', bypassPermissions = true, env: se
     const setting = stringify({ [name]: value }).trimEnd();
     args.push('-c', `shell_environment_policy.set.${setting}`);
   }
+  if (credential && !credential.builtin) args.push(...credentials.launch(credential).args);
   args.push('-c', `project_doc_max_bytes=${PROJECT_DOC_MAX_BYTES}`, buildKickPrompt());
   return args;
 }
@@ -96,10 +98,19 @@ export async function prepare(options = {}) {
   const root = await fs.promises.realpath(options.root || ZYLOS_DIR);
   const codexBin = (options.runtimeExecutable || runtimeExecutable)('codex', env);
   // Trust must succeed before launch can create a tmux session.
+  let checkingCredentialLinks = false;
   try {
+    const trustEnv = launchEnvironment(root, env);
+    if (options.credential && !options.credential.builtin) {
+      checkingCredentialLinks = true;
+      ensureCredentialLinks(options.credential.dir, trustEnv);
+      checkingCredentialLinks = false;
+      trustEnv.CODEX_HOME = path.join(trustEnv.HOME || os.homedir(), '.codex');
+    }
     await ensureLaunchHooksTrusted({ zylosDir: root, projectDir: root,
-      codexBin, env: launchEnvironment(root, env) });
+      codexBin, env: trustEnv });
   } catch (cause) {
+    if (checkingCredentialLinks && cause.code === 'CREDENTIAL_UNAVAILABLE') throw cause;
     // Trust failing stops the launch, so Codex is not running: say so, with the trust step's own report.
     let reason = cause;
     while (reason?.cause instanceof Error) reason = reason.cause;

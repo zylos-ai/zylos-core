@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,7 +13,7 @@ const worker=fileURLToPath(new URL('./fixtures/supervisor-health-persistence-wor
 function fixture(t,{health='unavailable',count=0,last=0,cooldown=0}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'m4-health-persistence-'));fs.mkdirSync(path.join(root,'.zylos'));
   fs.writeFileSync(path.join(root,'.zylos/config.json'),JSON.stringify({session_mode:'multi',runtime:'claude'}));
-  const store=new HealthStore({zylosDir:root,runtime:'claude',now:()=>T*1000}),s=store.read();s.health=health;
+  const store=new HealthStore({zylosDir:root,target: healthTarget('claude'),now:()=>T*1000}),s=store.read();s.health=health;
   Object.assign(s.scheduling,{restartFailureCount:count,lastRecoveryAt:last,cooldownUntil:cooldown});store.write(s);
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return {root,store};
 }

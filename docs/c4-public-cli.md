@@ -256,3 +256,76 @@ also checks actual process identity; launch metadata alone is insufficient.
 Model overrides query the real runtime executable's help and validate the pair
 before writing. This verifies the local adapter's argument contract, not that a
 remote model is available to the account.
+
+## Engine credentials
+
+Add a credential with `zylos credential add <runtime> --name <name> --kind <kind>`.
+Enter the key or token at the hidden prompt, or provide it on stdin. Add
+`--base-url <url>` when the credential kind accepts a custom address.
+Use `zylos credential list [<runtime>]` to find the credential ID.
+
+Use `zylos credential add <runtime> --name <name> --login` to save a subscription
+login, or `zylos credential add <runtime> --replace <id> --login` to sign in
+again with the same ID. To confirm affected session restarts, repeat the
+replacement with `--yes`. For Codex, first enable device code login in
+ChatGPT security settings. The device code expires after 15 minutes.
+Antigravity displays a Google sign-in link and reads one authorization code
+from stdin. The link expires after five minutes. Start again if the link
+expires or the CLI or Dashboard restarts during sign-in. With `--json`, the
+link and device code appear on stderr and stdout contains the final result.
+
+A session that survives credential replacement can write its old login back
+or cause the new credential to be marked as signed out. A launch may use that
+old login before the next account check detects the mismatch. Manually restart
+any sessions still running with the old login. If a session already restored
+the old files, sign in again.
+
+Antigravity uses an undocumented file storage setting. A future CLI may stop
+honoring it. Zylos checks the account before launching and starts only when
+the account matches. If a saved login reports `CREDENTIAL_UNAVAILABLE` after
+sign-out or an account change, sign in again with `--replace <id> --login`.
+Antigravity also needs network access to check an existing login. During an
+outage sessions wait for their next retry and background tasks fail. Queued
+messages remain pending and resume on a successful retry after the network
+recovers.
+
+Set the default with `zylos credential default <runtime> <id|builtin>`.
+Set a group override with
+`zylos group credential set --group <group> --runtime <runtime> --credential <id|builtin>`.
+The corresponding `get` and `reset` commands take the group and runtime.
+To select a credential when starting a group, pass `--credential <id|builtin>`
+to `zylos group start`.
+
+Replace a key or token with `zylos credential add <runtime> --replace <id>`
+and provide the new value on stdin. Replacement uses the saved address.
+If a change requires session restarts, repeat it with `--yes` to confirm.
+Use `zylos credential remove <runtime> <id>` after removing all references to it.
+Removal also fails if a running or starting session uses the credential. With
+`--json`, the error's `references` field lists the affected session groups.
+Sessions whose launch records cannot be read are skipped. If the list of
+running sessions cannot be read, removal fails. Try again.
+
+If engine settings override a credential, adding it, replacing it, setting it
+as the default, or selecting it for a session group fails. Remove the settings
+named in the error first. For Claude, these are entries in the `env` block of
+`~/.claude/settings.json`.
+
+To change an address, add a credential with the new address, switch any group
+overrides and the default to it, then remove the old credential. The
+`builtin` credential uses the engine's own sign-in or setup command.
+
+In a session that uses a saved credential, `zylos` commands ignore that engine's credential environment variables, including one set for a single command. Pass the key with the command's flags or stdin. `zylos component exec` keeps the environment unchanged.
+
+A session that is starting while a default changes or a key is replaced may
+start with the previous credential or key. Restart that session to apply the
+change. After replacing a key, quota displays and alerts can still reflect the
+previous account while its sessions run or their latest eligible samples remain.
+A Codex launch or health check that reaches the credential directory
+during replacement may have to retry once the directory becomes available.
+A Codex session that is starting while its key is replaced may start with
+either key. Both keys use the same saved address.
+
+Codex links the credential directory's configuration and sessions to the shared
+Codex home. A regular file or directory occupying either link path blocks launch
+until the path is repaired. The complete credential address appears in Codex's
+process arguments and can be seen locally with `ps`.

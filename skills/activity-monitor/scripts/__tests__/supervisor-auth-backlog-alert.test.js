@@ -1,3 +1,5 @@
+import { credentialDirectory } from '../../../../cli/lib/credentials/store.js';
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,24 +26,24 @@ async function startAlertFixture(t) {
     listSessionRuns: () => [], listSlotOccupancy:()=>[],pruneSlots:()=>({deletedHeld:0,deletedOrphans:[]}),
     getLastCompletedModeTransition:()=>null,getControlById:()=>null,
     getOriginNeed:()=>({inbound:{count:0,oldestAt:null},controls:{count:0,oldestAt:null}}),
-    listOldPendingInboundGroups:cutoff=>fixture.pending && oldestAt<=cutoff?[{sessionGroup:'telegram:waiting',oldestAt}]:[],
-    resolveSessionLaunchConfig:()=>({runtime:'claude',mode:'default'})};
+    listOldPendingInboundGroups:cutoff=>fixture.pending && oldestAt<=cutoff?[{sessionGroup:'telegram:waiting',oldestAt,count:1}]:[],
+    resolveSessionLaunchConfig:()=>({runtime:'claude',mode:'default', ...(fixture.credential && { credential: fixture.credential })})};
   const scenes={observe:async()=>[],readIdentity:async()=>({present:false}),
     observeGroup:async()=>({present:false}),listRuns:async()=>[],readRun:async()=>null};
   service=await startSupervisor({env:{...process.env,HOME:root,ZYLOS_DIR:root,PM2_HOME:path.join(root,'.pm2')},
     db,scenes,now:()=>fixture.now,readMode:()=>({mode:'multi',keyPresent:true}),
-    readConfig:()=>({session_mode:'multi',runtime:'claude',session_pool_size:2,alert_target:'telegram:owner',ops_alerts_to_target:fixture.opsToTarget,statusNotices:{timeZone:'Asia/Singapore'}}),
+    readConfig:()=>({session_mode:'multi',runtime:'claude',session_pool_size:2,alert_target:'telegram:owner',ops_alerts:fixture.opsToTarget,statusNotices:{timeZone:'Asia/Singapore'}}),
     readMemoryInputs:async()=>({source:'host',limitBytes:8*1024**3,usedBytes:fixture.usedBytes}),
     legacyStatus:{tick(){},close(){}},machineTasks:{tick(){},stop(){}},
     sendAlert:async(target,message)=>{messages.push({target,message});return true;},
     log:()=>{},loopOptions:{schedule:()=>1,cancel(){}}});
-  return Object.assign(fixture, { service });
+  return Object.assign(fixture, { root, service });
 }
 
 test('fresh non-Origin auth backlog alerts immediately, once per outage, and after recovery', {timeout:5000}, async t=>{
   const fixture = await startAlertFixture(t);
   const { service, messages } = fixture;
-  const store=service.supervisor.health.store('claude'),health=store.read();
+  const store=service.supervisor.health.store(healthTarget('claude')),health=store.read();
   health.health='auth_failed';health.reason='authentication_failed';store.write(health);
   await service.supervisor.loop.tick();
   assert.equal(messages.length,0);
@@ -50,8 +52,8 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
   assert.equal(messages.length,1);
   assert.deepEqual(messages[0].target, target);
   assert.equal(messages[0].message, [
-    '[Zylos] Claude 登录失效，最早一条待处理消息从 2026-11-21 10:00 Asia/Singapore 起排队。请重新登录 Claude，恢复后会继续投递。',
-    '[Zylos] Claude sign-in has failed. The oldest message has been queued since 2026-11-21 10:00 Asia/Singapore. Sign in to Claude again to resume delivery.',
+    '[Zylos] 登录已失效。最早一条待处理消息从 2026-11-21 10:00 Asia/Singapore 起排队。需要重新登录才能恢复。托管的智能体请联系平台。',
+    '[Zylos] Sign-in has expired or become invalid. The oldest waiting message has been queued since 2026-11-21 10:00 Asia/Singapore. Sign in again to resume delivery. If your agent is hosted, contact the platform.',
   ].join('\n'));
   await service.supervisor.loop.tick();
   assert.equal(messages.length,1);
@@ -61,6 +63,20 @@ test('fresh non-Origin auth backlog alerts immediately, once per outage, and aft
   store.write({...store.read(),health:'auth_failed'});
   await service.supervisor.loop.tick();
   assert.deepEqual(messages,[messages[0],messages[0]]);
+
+  const credential = 'fixture00001';
+  const directory = credentialDirectory(fixture.root, credential);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, 'meta.json'), JSON.stringify({
+    v: 1, id: credential, runtime: 'claude', kind: 'oauth', name: 'Work login',
+    rev: '1111111111111111', baseUrl: null,
+  }));
+  fixture.credential = credential;
+  const savedStore = service.supervisor.health.store(healthTarget('claude', credential));
+  savedStore.write({ ...savedStore.read(), health: 'auth_failed' });
+  await service.supervisor.loop.tick();
+
+  assert.ok(messages[2]?.message.startsWith('Claude / Work login — '));
 });
 
 test('supervisor routes alerts by audience and reloads the operational alert switch', { timeout: 5000 }, async t => {
@@ -72,7 +88,11 @@ test('supervisor routes alerts by audience and reloads the operational alert swi
   for (const status of ['no_slot', 'retained', 'deleted', 'unexpected']) {
     await startupAlert({ event: 'run_ending_reconciliation_failed', status });
   }
+  const beforeUnreadable = messages.length;
   await startupAlert({ event: 'startup_configuration_unreadable' });
+  const unreadable = messages[beforeUnreadable]?.message ?? '';
+  assert.match(unreadable, /无法读取设置/);
+  assert.match(unreadable, /could not read its settings/);
   fixture.usedBytes = 8 * 1024 ** 3;
   for (let round = 0; round < 2; round++) {
     fixture.now += 10000;
@@ -95,4 +115,14 @@ test('supervisor skips operational alerts when the configured switch is a string
   const outcome = await service.supervisor.loop.deps.startupAlert({ event: 'restart_requests_unreadable' });
   assert.equal(outcome, OPS_NOTICE_OFF);
   assert.deepEqual(messages, []);
+});
+
+test('overdue messages reach the configured owner with operational alerts disabled', async t => {
+  const fixture = await startAlertFixture(t);
+  fixture.pending = true;
+  fixture.now += 60 * 60_000;
+  await fixture.service.supervisor.loop.tick();
+  await fixture.service.supervisor.loop.tick();
+  assert.deepEqual(fixture.messages.map(({ target }) => target), [target]);
+  assert.match(fixture.messages[0].message, /1 message has been queued/);
 });

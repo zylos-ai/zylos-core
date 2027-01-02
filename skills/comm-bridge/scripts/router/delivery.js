@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { loadCoreModule } from './core-modules.js';
+const { credentialOf } = await loadCoreModule('runtime-credential.js');
 import { TMUX_COMMAND as C, TMUX_FORMAT as F, isIdentityError, adapterError } from '../tmux-protocol.js';
 const { openTmuxConnection } = await loadCoreModule('runtime/tmux-connection.js');
 const { groupRunDir } = await loadCoreModule('session-group-paths.js');
@@ -313,7 +314,7 @@ export function createDelivery(deps, configuration = {}) {
         state = await readState();
         const item = { ...row, type };
         const bypass = isBypassState(item);
-        const health = deps.readRuntimeHealth(target.runtime);
+        const health = deps.readRuntimeHealth(target.runtime, credentialOf(target.launchConfig));
         const publicHealth = health.missing ? 'ok' : health.unreadable ? 'unavailable' : (health.publicHealth ?? health.health);
         const sessionHealthy = (state.health ?? 'ok') === 'ok';
         const idleRequired = requiresIdle &&
@@ -439,11 +440,11 @@ export function createDelivery(deps, configuration = {}) {
       else if (!pasteStarted) {
         const requeued = deps.db.requeueConversation(row.id);
         return { delivered: false, blocked: true, state: state.state,
-          ...(requeued ? { retryBeforePaste: { runtime: target?.runtime, code: error.code ?? 'unknown' } } : {}) };
+          ...(requeued ? { retryBeforePaste: { code: error.code ?? 'unknown' } } : {}) };
       } else {
         const reason = code === 'ENTER_UNVERIFIED' ? 'delivery_unverified' : 'delivery_failed';
         const transition = deps.db.failDelivery(row.id, { maxRetries: MAX_RETRIES, reason });
-        if (transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(row, reason);
+        if (transition.changed && transition.status === 'failed') deps.sendFailureAlert?.(row, reason, pastedAt);
         if (!transition.changed) emit('conditional_write_lost', { operation: 'failDelivery' });
         else if (transition.status === 'failed' && code === 'ENTER_UNVERIFIED' && pastedAt !== null) {
           try { Promise.resolve(deps.notifyDeliveryFailed?.({ conversationId: row.id, sessionGroup: group,

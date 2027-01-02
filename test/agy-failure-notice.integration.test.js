@@ -1,3 +1,4 @@
+import { healthTarget } from '../cli/lib/runtime-credential.js';
 import { getRuntime } from '../cli/lib/runtime/index.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +27,7 @@ function fixture(t, sessionGroup, now, runtime) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'first-notice-file-'));
   const db = new Database(':memory:'); guardDatabase(db,schema);
   t.after(() => { db.close(); fs.rmSync(root,{recursive:true,force:true}); });
-  const store = new HealthStore({runtime,zylosDir:root,now:()=>now,
+  const store = new HealthStore({target: healthTarget(runtime),zylosDir:root,now:()=>now,
     freezeNotice: options => freezeFirstFailureNotice(db,{...options,sessionGroup})});
   return {root,db,store};
 }

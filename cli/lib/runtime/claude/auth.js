@@ -39,6 +39,11 @@ export async function checkAuth(options = {}) {
   // variables (CLAUDE_BUILTIN_ENV_KEYS) exactly as a new session gets them.
   const injectedEnv = childRuntimeEnv(claudeProbeEnvironment(options.root || ZYLOS_DIR, options.env || process.env));
 
+  if (options.credentialEnv) {
+    for (const key of options.credentialEnvKeys) delete injectedEnv[key];
+    Object.assign(injectedEnv, options.credentialEnv);
+  }
+
   // Strip vars that would make Claude refuse to start ("already running" guard).
   for (const v of ENV_VARS_TO_STRIP) delete injectedEnv[v];
 
@@ -340,12 +345,12 @@ function savedClaudeEnv() {
  * @param {Record<string, string|undefined>} [values] - the Claude values to compare with
  * @returns {string|null}
  */
-export function claudeSettingsOverrideNotice(values = savedClaudeEnv()) {
+export function claudeSettingsOverrideNotice(values = savedClaudeEnv(), comparedKeys = CLAUDE_BUILTIN_ENV_KEYS) {
   const settingsPath = path.join(os.homedir(), '.claude', 'settings.json');
   let env;
   try { env = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))?.env; } catch { return null; }
   if (!env || typeof env !== 'object' || Array.isArray(env)) return null;
-  const keys = CLAUDE_BUILTIN_ENV_KEYS.filter(key => Object.hasOwn(env, key) && String(env[key] ?? '') !== (values[key] ?? ''));
+  const keys = comparedKeys.filter(key => Object.hasOwn(env, key) && String(env[key] ?? '') !== (values[key] ?? ''));
   if (keys.length === 0) return null;
   return `${settingsPath} sets ${keys.join(', ')} in its env block. Claude Code uses those values instead of the ones zylos gives it, so the zylos setting will not take effect until you remove ${keys.length === 1 ? 'that key' : 'those keys'} from ${settingsPath} by hand.`;
 }

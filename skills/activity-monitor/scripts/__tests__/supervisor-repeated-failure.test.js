@@ -6,9 +6,9 @@ import path from 'node:path';
 import { startSupervisor } from '../supervisor-main.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const expected = (group, count, brand = 'Zylos') =>
-  `[${brand}] 对话「${group}」连续 ${count} 次启动后不到 10 分钟就意外结束。系统会继续重起；如果一直这样，请检查这个对话正在做的任务或运行环境。\n` +
-  `[${brand}] Conversation "${group}" ended unexpectedly ${count} times in a row, each within 10 minutes of starting. It keeps restarting. If this continues, check the task it is working on or its runtime environment.`;
+const expected = (count, brand = 'Zylos') =>
+  `[${brand}] 有一个对话连续 ${count} 次意外结束，回复可能会延迟。系统会继续尝试恢复。\n` +
+  `[${brand}] A conversation ended unexpectedly ${count} times in a row. Replies may be delayed while the system keeps trying to recover.`;
 
 async function fixture(t, statusNotices) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'repeat-'));
@@ -80,16 +80,16 @@ test('ready runs alert on the fifth ending and retain per-group thirty-minute wi
   assert.equal(f.sends.length, 0);
   await f.ended();
   assert.equal(f.sends.length, 1);
-  assert.equal(f.sends[0].message, expected('test:a', 5));
+  assert.equal(f.sends[0].message, expected(5));
   assert.deepEqual(f.sends[0].target, { channel: 'telegram', endpoint: 'fixture-owner' });
   await f.ended(); assert.equal(f.sends.length, 1);
   f.advance(1_799_000); await f.ended(); assert.equal(f.sends.length, 1);
   f.advance(1000); await f.ended();
   assert.equal(f.sends.length, 2);
-  assert.equal(f.sends[1].message, expected('test:a', 8));
+  assert.equal(f.sends[1].message, expected(8));
   for (let i = 0; i < 5; i++) await f.ended('test:b');
   assert.equal(f.sends.length, 3);
-  assert.equal(f.sends[2].message, expected('test:b', 5));
+  assert.equal(f.sends[2].message, expected(5));
   assert.equal(f.records.length, 13);
 });
 

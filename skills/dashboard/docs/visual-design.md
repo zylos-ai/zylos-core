@@ -484,6 +484,53 @@ While a switch runs, whether it was started from this page, another browser or t
 Component attribution appears below the key name and wraps within the name
 column, including long component names. The scope badge stays in its own column and displays “No permissions” when a custom key has no recognized permissions.
 
+### Engine credentials in Settings
+
+The AI settings show one card, 「<engine> 的凭证」 with the key icon, under the
+engine card; it follows the engine chosen there. It uses the settings card, the
+API-key table, button and input families: the name with a 「默认」 badge and,
+in muted details under it, the type, address (host name only) and the key's
+last four characters after ••••; then state, quota (five-hour and seven-day use
+as percentages, or unknown), the number of session groups using it, and actions. The name
+cell takes the width the other cells leave, but never less than 10em: a long name ends in an ellipsis and
+the details wrap. State and use may wrap, each keeping 9em so they take at most two lines and a column never shrinks to one
+character per line. Quota shows each pool on a separate line when the engine reports pools. Desktop quota lines do not wrap.
+A rate-limit end time shows the date when it falls outside today in the instance time zone.
+Actions stay on one line, and a table wider than the
+card scrolls sideways with the fade hint. On phones each credential stacks: name and details, then state and use on
+one line, then quota on its own line, labelled because the header is hidden, then the actions. The local login has no Replace or Delete and a note says it is
+managed with zylos auth. The first load shows placeholder bars of the table's
+height; a failed first load says the list could not be loaded, with Retry, and a failed refresh
+keeps the list with one line above it and Retry (section 5.3). Add credential
+sits in the card header and, like every action, shows only where the page may
+write. Add and Replace share one dialog: the key field is a password field that
+is never saved by the page and is emptied when the dialog closes; Replace shows
+the name, type and address as plain text with the note that the address cannot
+be changed, and takes only the new key. A change that restarts session groups
+asks first and names them, with the red button; groups whose state could not be
+read are named as ones that may restart, and when the running sessions could not
+all be read the question says some groups may restart. Delete asks with the red button.
+A change's result, including which groups restarted, shows in the card.
+Where the engine offers subscription sign-in, the Add type list puts it first
+and selects it by default. It hides the address and key fields, keeps only the
+name, and the primary button reads 开始登录. The built-in login row also shows
+the detected credential type when it is available. A login credential's row has 重新登录 (sign in
+again) instead of Replace; it asks first with the restart list, like Replace.
+Starting turns the dialog into the sign-in panel in the same box: a status line
+while the link is prepared, then numbered steps with the link (opens in a new
+tab, wraps anywhere), the device code in the monospace title size with Copy, or
+the authorization-code password field with a note that the code works once, and a
+countdown in muted text. When the start brings advice for entering the device
+code, it shows above the steps. After the code is sent or the engine reports back, the
+panel shows only 正在验证登录…. A countdown that reaches zero reads 正在确认状态…,
+not expired; a failed poll shows 连接中断，正在重试 in warning text. A failure
+shows its text in warning colour with 重新开始: a fixed text for each error,
+and when the sign-in did not complete after advice was shown, that advice follows
+the failure text; a taken name brings the
+name form back with the error under it. Cancel, Escape and a click outside
+cancel the sign-in. Verify both languages and themes at 1280 px and 390 px,
+including the dialog and the sign-in panel.
+
 ### Session hosting in Settings
 
 Session hosting uses the existing settings card, button and input families, in

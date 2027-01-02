@@ -85,7 +85,32 @@ for (const [label, selected, save, saveEnv] of modes) {
 }
 
 
+test('credential verification clears cloud provider selectors from the Claude subprocess', async t => {
+  const credential = { kind: 'api-key', secret: 'fixture key' };
+  const execFile = t.mock.fn(async () => ({ stdout: 'pong' }));
+  assert.deepEqual(await claude.credentials.verify(credential, {
+    root: zylos,
+    env: { ...process.env, CLAUDE_CODE_USE_BEDROCK: '1', CLAUDE_CODE_USE_VERTEX: '1' },
+    execFile,
+  }), { ok: true });
+  assert.equal(execFile.mock.callCount(), 1);
+  const { env } = execFile.mock.calls[0].arguments[2];
+  assert.equal(env.CLAUDE_CODE_USE_BEDROCK, undefined);
+  assert.equal(env.CLAUDE_CODE_USE_VERTEX, undefined);
+  assert.equal(env.ANTHROPIC_API_KEY, credential.secret);
+});
+
 const officialUrl = 'https://api.anthropic.com', relayUrl = 'https://relay.example.test';
+
+test('saved credentials reject cloud providers selected in Claude settings', async () => {
+  const runtime = await runtimeAuthFixture('claude');
+  const keys = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'];
+  fs.writeFileSync(settingsFile, JSON.stringify({ env: Object.fromEntries(keys.map(key => [key, '1'])) }));
+  const warnings = runtime.credentials.overrideWarnings({ kind: 'api-key', secret: 'fixture' });
+  assert.equal(warnings.length, 1);
+  for (const key of keys) assert.ok(warnings[0].includes(key), key);
+  assert.deepEqual(runtime.auth.overrideWarnings({}), []);
+});
 
 test('pairing rule: relay or API credential on; setup token or no credential on the official API off', () => {
   for (const [baseUrl, credential, on] of [

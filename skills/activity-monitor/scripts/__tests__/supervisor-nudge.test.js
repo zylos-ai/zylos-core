@@ -1,3 +1,5 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
+import { SUPPORTED_RUNTIMES } from '../../../../cli/lib/runtime/descriptors.js';
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -54,16 +56,16 @@ function fixture(t, { watchdog = false, runtime='claude', mode = 'multi', initia
     readScreen: async () => '', bindTarget: async value => ({ runtime: value.runtime, runId: value.runId, sessionId: value.sessionId }),
     stop: async value => { stops.push(value); },
   };
-  const supervisor = createSupervisor({ db, scenes, zylosDir: root, env: { ZYLOS_DIR: root }, now: () => clock,
+  const supervisor = createSupervisor({listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)), db, scenes, zylosDir: root, env: { ZYLOS_DIR: root }, now: () => clock,
     requestStore, readConfiguration: async () => ({ mode, runtime: 'claude', capacity: 3 }),
     readMode: () => ({ mode, keyPresent: true }),
-    resolveTargetRuntime: async () => runtime,
+    resolveHealthTarget: async () => healthTarget(runtime),
     checkAuth: async () => ({ status: 'uncertain' }), matchScreen: async () => ({}),
     resolveToolRule: () => watchdog ? { watchdog: { enabled: true, maxRuntimeSec: 10, interruptGraceSec: 15, cooldownSec: 2 } } : null,
     log: error => errors.push(error),
     loopOptions: { schedule: () => 1, cancel: () => {} },
   });
-  const health = supervisor.health.store(runtime), state = health.read();
+  const health = supervisor.health.store(healthTarget(runtime)), state = health.read();
   state.health = 'ok'; health.write(state);
   const appendActivity = (event = 'prompt', fields = {}) => fs.appendFileSync(path.join(runDir, 'events.jsonl'),
     `${JSON.stringify({ v: 1, ts: clock, run_id: scene.runId, session_id: scene.sessionId, runtime: scene.runtime, event, ...fields })}\n`);
@@ -133,7 +135,7 @@ test('a service failure satisfies no-response observation for the current delive
   const { runtime, runId, sessionGroup, sessionId } = f.scene;
   const { hookHealth } = (await getRuntime(runtime)).health;
   const identity = { runtime, session_id: sessionId, claude_pid: 123 };
-  const failure = await f.supervisor.health.consumeHook(runtime, {
+  const failure = await f.supervisor.health.consumeHook(healthTarget(runtime), {
     schema_version: 1, source: 'hook', event_id: randomUUID(), prompt_id: 'prompt',
     ...identity, event: 'stop_failure', error: 'server_error', received_at: f.now(),
   }, { identity, hookHealth, runId, sessionGroup });

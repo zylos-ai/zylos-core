@@ -11,6 +11,7 @@ const BUSY = new Map(await Promise.all(SUPPORTED_RUNTIMES.map(async id => [id, (
 export const TRANSCRIPT_READ_BUDGET_BYTES=256*1024;
 export const TRANSCRIPT_LINE_LIMIT_BYTES=1024*1024;
 export const RECENT_TOOL_RESULTS_LIMIT=256;
+const TURN_FAILURE_LIMIT = 256;
 export const OPEN_TURN_INACTIVITY_TIMEOUT_MS=20*60*1000;
 /** One current run/session, with no global latest-transcript fallback. */
 export class SessionActivity {
@@ -20,11 +21,12 @@ export class SessionActivity {
     Object.assign(this,{runDir,runId,sessionId,runtime,startedAt,warn,busy});
     this.parser = busy.transcript === UNSUPPORTED ? null : busy.transcript.createParser({ sessionId, startedAt });
     this.reader=new EventLogReader(path.join(runDir,'events.jsonl'),{warn});
+    this.turnFailures = [];
     this.tools=new Map();this.completed=new Set();this.results=new Set();
     this.subagents=new Map();this.lastSubagentActivityAt=null;
     this.recovered=false;this.lastActivityAt=startedAt;this.closedThrough=-Infinity;this.transcriptPath=null;
     this.transcriptFd=null;this.transcriptOffset=0;this.transcriptIdentity=null;this.turn=false;this.idleSince=null;
-    this.busySince=null;this.lastIdleAt=null;this.lastResponseAt=null;
+    this.busySince=null;this.lastIdleAt=null;this.lastResponseAt=null;this.lastMainResponseAt=null;this.stickyContextError=null;
     this.transcriptPartial=Buffer.alloc(0);this.transcriptSkippingLine=false;this.transcriptPending=false;
     this.statuslineIdleSince=null;this.statuslineTasksRunning=false;
     this.quietTurnAttemptAt=null;
@@ -202,11 +204,21 @@ export class SessionActivity {
       }
     }
   }
-  recordTranscript(value,{trackResults=false}={}) {
-    const { dequeueAt, responseAt, mainActionAt, toolResultIds } = this.parser(value);
+  recordTranscript(value,{trackResults=false, position}={}) {
+    const { dequeueAt, responseAt, mainActionAt, toolResultIds, turnFailure, stickyContextErrorAt, stickyContextErrorReason } = this.parser(value);
+    // Keep the oldest pending facts, including the head of a failed write.
+    if (turnFailure && this.turnFailures.length < TURN_FAILURE_LIMIT) {
+      this.turnFailures.push({ ...turnFailure, position });
+    }
     if (dequeueAt !== undefined) this.lastDequeue = Math.max(this.lastDequeue ?? -Infinity, dequeueAt);
-    if (responseAt !== undefined) this.lastResponseAt = Math.max(this.lastResponseAt ?? -Infinity, responseAt);
+    if (responseAt !== undefined) {
+      this.lastResponseAt = Math.max(this.lastResponseAt ?? -Infinity, responseAt);
+      this.lastMainResponseAt = Math.max(this.lastMainResponseAt ?? -Infinity, responseAt);
+    }
     if (mainActionAt !== undefined) this.mainAction(mainActionAt);
+    if (Number.isFinite(stickyContextErrorAt) && stickyContextErrorAt >= (this.stickyContextError?.at ?? -Infinity)) {
+      this.stickyContextError = { at: stickyContextErrorAt, reason: stickyContextErrorReason || 'sticky_context_error' };
+    }
     // Remember a bounded recent window, including results that precede tool hooks.
     if (trackResults && toolResultIds) {
       for (const id of toolResultIds) {
@@ -229,6 +241,7 @@ export class SessionActivity {
       try{this.transcriptFd=fs.openSync(this.transcriptPath,'r');}catch(error){if(this.busy.transcript.readFailure==='throw')throw error;this.forgetDequeue();return null;}
       this.transcriptOffset=0;this.transcriptIdentity=identity;
       this.transcriptPartial=Buffer.alloc(0);this.transcriptSkippingLine=false;
+      this.stickyContextError=null;
       this.parser = this.busy.transcript.createParser({ sessionId: this.sessionId, startedAt: this.startedAt });
     }
     const readOffset=this.transcriptOffset;
@@ -253,7 +266,10 @@ export class SessionActivity {
         }
         if(newline<0)break;
         if(!this.transcriptSkippingLine && this.transcriptPartial.length) {
-          try{this.recordTranscript(JSON.parse(this.transcriptPartial.toString('utf8')),{trackResults});}catch{this.warn('transcript_invalid_line');}
+          try {
+            const position = this.transcriptOffset - count + newline;
+            this.recordTranscript(JSON.parse(this.transcriptPartial.toString('utf8')), { trackResults, position });
+          } catch { this.warn('transcript_invalid_line'); }
         }
         this.transcriptPartial=Buffer.alloc(0);this.transcriptSkippingLine=false;start=newline+1;
       }
@@ -329,7 +345,7 @@ export class SessionActivity {
     }
     const activeSubagents=[...this.subagents].filter(([,agent])=>agent.active && now-agent.lastActivityAt<subagentTtlMs)
       .map(([agentId,agent])=>({agentId,lastActivityAt:agent.lastActivityAt}));
-    return {sessionId:this.sessionId,state:busy?'busy':'idle',busySince:this.busySince,turnOpen:this.turn,turnStartedAt:this.turnStartedAt,lastNativeActivityAt:this.lastNativeActivityAt,quietTurnDue:this.quietTurnDue(now),lastResponseAt:this.lastResponseAt,transcriptPending:this.transcriptPending,tools:[...this.tools.values()],lastActivityAt:this.lastActivityAt,transcriptMtimeMs,idleSince:this.idleSince,events,
+    return {sessionId:this.sessionId,state:busy?'busy':'idle',busySince:this.busySince,turnOpen:this.turn,turnStartedAt:this.turnStartedAt,lastNativeActivityAt:this.lastNativeActivityAt,quietTurnDue:this.quietTurnDue(now),lastResponseAt:this.lastResponseAt,lastMainResponseAt:this.lastMainResponseAt,stickyContextError:this.stickyContextError,transcriptPending:this.transcriptPending,tools:[...this.tools.values()],lastActivityAt:this.lastActivityAt,transcriptMtimeMs,idleSince:this.idleSince,events,
       activeSubagents,lastSubagentActivityAt:this.lastSubagentActivityAt};
   }
 }

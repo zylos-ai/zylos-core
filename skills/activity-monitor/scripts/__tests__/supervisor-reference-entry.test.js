@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -48,7 +49,7 @@ for (const mode of ['single', 'multi']) for (const unreadable of mode === 'singl
     };
     service = await startSupervisor({ env, now: () => now, db,
       readMode: () => ({ mode, keyPresent: true }), readConfig: () => ({ session_mode: mode, runtime: 'claude' }),
-      readConfiguration: () => ({ mode, runtime: 'claude', capacity: 2 }), resolveTargetRuntime: () => 'claude',
+      readConfiguration: () => ({ mode, runtime: 'claude', capacity: 2 }), resolveHealthTarget: () => healthTarget('claude'),
       scenes: { observe: async () => [scene], observeGroup: async () => scene, readIdentity: async () => scene,
         listRuns: async () => [], readRun: async () => null },
       legacyStatus: { tick() {}, close() {} }, machineTasks: { tick() {}, stop() {} },

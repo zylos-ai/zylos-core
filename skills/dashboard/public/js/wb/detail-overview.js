@@ -9,6 +9,7 @@ import { displayTime, eventLabel, timeValue } from './event-labels.js';
 import { eventRows, newestFirst, plainActivityRows, recentRows } from './timeline-rows.js';
 import { formatDuration, stepText } from './conversation-activity.js';
 import { formatZoned, zonedDay } from './instance-zone.js';
+import { groupHealth } from './group-data.js';
 
 export function activeSubagents(events, runId) {
   const agents = new Map();
@@ -23,11 +24,15 @@ export function activeSubagents(events, runId) {
 }
 
 const technical = level => level === 'technical';
+// The session's own credential health when it keeps new work from running (the header's labels).
+const HEALTH_LABELS = { rate_limited: 'chat.page.rateLimited', recovering: 'chat.page.recovering', auth_failed: 'chat.page.authFailed',
+  unavailable: 'chat.page.unavailable', down: 'chat.page.down' };
 
 export function detailEvidence(row, snapshot = {}) {
   const wait = row.wait;
-  const runtime = wait?.runtime ?? row.target?.runtime;
-  const health = runtime ? snapshot.instance?.runtimeHealth?.[runtime] : null;
+  const runtime = wait?.runtime ?? row.runtime ?? row.target?.runtime ?? row.live?.runtime;
+  const status = groupHealth(row, snapshot.instance, runtime);
+  const health = runtime && typeof status === 'string' ? { health: status } : null;
   const headline = health && ['rate_wait', 'auth_wait'].includes(wait?.kind)
     ? `${runtime} · ${health.health}`
     : wait?.reasonCode ?? wait?.reason ?? wait?.fenceReason ?? row.state?.reasonCode ?? row.state?.reason ?? row.reason ?? 'no_rule';
@@ -176,8 +181,13 @@ export function repeatRow(document, group, { level = 'plain', t = key => key, cl
 /** Every recorded event of a group: those that belong to a run and those that belong to none. */
 export const groupEventCount = data => (data.totalEvents ?? 0) + (data.unattributed ?? 0);
 
-const same = (a, b) => a.runtime === b.runtime && a.mode === b.mode &&
+const sameModel = (a, b) => a.runtime === b.runtime && a.mode === b.mode &&
   (a.mode === 'default' || (a.model === b.model && a.effort === b.effort));
+// A run without a credential field ran on the engine's own login. The expected credential is null when the server
+// could not tell it (unreadable settings, or a saved credential that is gone): then only engine and model count.
+const runCredential = launchConfig => Object.hasOwn(launchConfig, 'credential') ? launchConfig.credential : 'builtin';
+const credentialDiffers = (launch, desired) => desired.credential != null && runCredential(launch) !== desired.credential;
+const same = (a, b) => sameModel(a, b) && !credentialDiffers(a, b);
 function pendingModel(row) {
   return !row.target?.onlyMulti && Boolean(row.presence === 'running' && row.launchConfig && row.desired &&
     !same(row.launchConfig, row.desired));
@@ -272,6 +282,13 @@ function nowCard(document, row, data, { level, t, snapshot, onRaw, showLastRecei
     const glyph = icon(document, kind === 'offline' ? 'power' : row.flags?.startFailed ? 'alert' : kind === 'unknown' ? 'help' : 'clock');
     title.append(glyph, element(document, 'span', kind === 'offline' ? t('wb.detail.standby') : t('wb.state.' + kind)));
     if (row.duration != null && !['offline', 'unknown'].includes(kind)) title.append(element(document, 'span', shortDuration(row.duration), 'wb-dur'));
+  }
+  // Unless a credential wait already says so, the session shows a credential that would stop its next message.
+  const status = groupHealth(row, snapshot.instance, row.wait?.runtime ?? undefined);
+  const health = !['auth_wait', 'rate_wait'].includes(row.wait?.kind) && Object.hasOwn(HEALTH_LABELS, status) ? status : null;
+  if (health) {
+    card.append(element(document, 'p', t('wb.detail.credentialHealth', { state: t(HEALTH_LABELS[health]) }), 'wb-now-sub'));
+    if (!['wb-now-work', 'wb-now-err', 'wb-now-unk'].some(name => card.classList.contains(name))) card.classList.add('wb-now-wait');
   }
   annotateStatus(document, title, row, { t, now: data.now });
   if (showLastReceived && row.preview) card.append(element(document, 'p', lastReceived(row, t, { now: data.now }), 'wb-now-sub'));
@@ -377,12 +394,22 @@ export function renderOverview(root, row, data = {}, { document = root.ownerDocu
   cfg.append(element(document, 'b', configText(row, level, t)));
   if (status === 'pending') {
     const desired = row.desired;
-    cfg.append(element(document, 'span', t('wb.pending') + ' · ' + [runtimeName(desired?.runtime), desired?.model, visibleEffort(desired?.effort)].filter(Boolean).join(' · '), 'wb-config-pending wb-txt-warn'),
+    // Name the credential when it is part of what changes, so a pending line with the same model still says why.
+    const credential = row.launchConfig && desired && credentialDiffers(row.launchConfig, desired)
+      ? desired.credential === 'builtin' ? t('wb.cred.builtin') : desired.credentialName || desired.credential : null;
+    cfg.append(element(document, 'span', t('wb.pending') + ' · ' + [runtimeName(desired?.runtime), desired?.model, visibleEffort(desired?.effort), credential].filter(Boolean).join(' · '), 'wb-config-pending wb-txt-warn'),
       element(document, 'span', t('wb.config.running') + ' · ' + modelCell(row, t), 'wb-sub'));
   } else if (status === 'mismatch') {
     cfg.append(element(document, 'span', mismatchText(row.runtimeInfo, t), 'wb-config-mismatch wb-txt-warn'));
   } else cfg.append(element(document, 'span', t('wb.config.state.' + status), status === 'unknown' ? 'wb-txt-warn' : 'wb-cfg-state'));
   if (level !== 'technical' && row.desired?.mode) cfg.append(element(document, 'span', '· ' + t(row.desired.mode === 'override' ? 'wb.config.source.override' : 'wb.config.source.default'), 'wb-sub'));
+  // The credential the group chose for itself, whatever the engine and model follow; the technical view adds its id.
+  // A pending line that already names it, because the credential is what changes, is not repeated.
+  const chosen = row.desired?.credentialSource === 'group' ? row.desired.credential : null;
+  if (typeof chosen === 'string' && !(status === 'pending' && row.launchConfig && credentialDiffers(row.launchConfig, row.desired))) {
+    const named = chosen === 'builtin' ? t('wb.cred.builtin') : row.desired.credentialName || chosen;
+    cfg.append(element(document, 'span', '· ' + t('wb.cred.setting') + ' ' + named + (level === 'technical' && named !== chosen ? ' (' + chosen + ')' : ''), 'wb-sub'));
+  }
   const edit = element(document, 'button', t('wb.detail.modify'), 'wb-btn wb-btn-secondary wb-btn-sm'); edit.type = 'button'; listen(edit, 'click', onConfig); cfg.append(edit);
   config.append(cfg);
   if (row.rotationWarning) {

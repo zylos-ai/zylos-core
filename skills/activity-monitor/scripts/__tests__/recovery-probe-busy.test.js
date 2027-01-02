@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,7 +18,7 @@ function fixture(t) {
   let scenes = [], nextId = 1;
   const activity = new Map(), controls = [], stops = [], fences = new Set(), errors = [];
   const coordinator = new RuntimeHealthCoordinator({ zylosDir: root, now: () => now,
-    resolveTargetRuntime: () => 'claude', listScenes: () => scenes, checkAuth: () => ({status:'failure'}) });
+    resolveHealthTarget: () => healthTarget('claude'), listScenes: () => scenes, checkAuth: () => ({status:'failure'}) });
   const observer = new SupervisorHealthObserver({ coordinator, now: () => now,
     listScenes: () => scenes,
     readIdentity: group => scenes.find(scene => scene.sessionGroup === group),
@@ -33,9 +34,9 @@ function fixture(t) {
   coordinator.probeInFlight = runtime => observer.probeInFlight(runtime);
   t.after(async () => { await observer.shutdown(); fs.rmSync(root, { recursive: true, force: true }); });
   const setHealth = (health, budget = {}) => {
-    const state = coordinator.store('claude').read();
+    const state = coordinator.store(healthTarget('claude')).read();
     state.health = health; state.reason = ''; Object.assign(state.scheduling, budget);
-    coordinator.store('claude').write(state);
+    coordinator.store(healthTarget('claude')).write(state);
   };
   setHealth('unavailable');
   const state = (scene, value = {}) => activity.set(scene.runId, {
@@ -49,7 +50,7 @@ function fixture(t) {
     scenes.push(scene); state(scene, value); return scene;
   };
   const prepare = async (options) => {
-    const result = observer.requestProbe('claude', options);
+    const result = observer.requestProbe(healthTarget('claude'), options);
     await Promise.all([...observer.preparations]);
     assert.equal(errors.length, 0);
     return { result, probe: observer.probes.get('claude'), row: controls.at(-1) };
@@ -58,10 +59,10 @@ function fixture(t) {
     now: () => now, advance: ms => { now += ms; },
     scenes: () => scenes, setScenes: value => { scenes = value; },
     setTransition: value => { transition = value; }, setMatches: value => { matches = value; },
-    health: () => coordinator.store('claude').read(),
-    bytes: () => fs.readFileSync(coordinator.store('claude').file, 'utf8'),
+    health: () => coordinator.store(healthTarget('claude')).read(),
+    bytes: () => fs.readFileSync(coordinator.store(healthTarget('claude')).file, 'utf8'),
     reconcile: (demand = new Map([['claude', new Set(['telegram:a'])]])) => observer.reconcileRecoveryWaits(demand, scenes),
-    waitAt: () => observer.recoveryWaits.get('claude') };
+    waitAt: () => observer.recoveryWaits.get('claude')?.since };
 }
 
 async function terminal(f, pending, status = 'timeout', elapsed = 120000) {

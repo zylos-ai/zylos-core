@@ -7,20 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0-beta.2] - 2027-01-02
+
+This beta adds credential management for multiple accounts per engine, improves session and component lifecycle handling, and refines Dashboard performance and mobile usability. It also fixes the known beta.1 issues and several upgrade and sandbox edge cases.
+
 ### Upgrade notes
+- Run `zylos upgrade --self --version 1.4.0-beta.2` (or `zylos upgrade --self --beta`). In Docker, run it inside the container.
+- Operational alerts are now off by default. This includes automatic component upgrade results, sandbox startup diagnostics, session hosting changes, memory dreaming summaries and warnings, component API key changes, and system health alerts for memory pressure, high disk usage, and PM2 service errors. To enable delivery to your configured alert destination, run `zylos config set ops_alerts true`. [Status notices](docs/status-notices.md)
+- Component sandbox extra mounts can no longer include `~/zylos/.env`, `~/zylos/.zylos` (which stores saved credentials) even read-only, runtime engine login directories, or a directory that contains one of them. After upgrading, components with such a mount fail to start. Remove the mount in Dashboard sandbox settings, save, and restart the component. If a component previously had such a mount, rotate the affected credentials.
+- **Schemas and dependencies.** C4 is upgraded from schema 9 to 11, which adds records of sessions that are starting and a table for the credentials that session groups choose for themselves. Dashboard is upgraded from schema 34 to 35, which builds a new index once, taking about two seconds per million events in testing; the database file grew by about 10%. Scheduler schema 4 and npm dependencies are unchanged.
+- Instances that add no engine credentials keep working as before on each engine's own login (`builtin`). Nothing needs to be done after upgrading.
+- If engine settings already set a credential, for example `env` entries in `~/.claude/settings.json` for Claude, adding a credential for that engine, replacing it, making it the default or choosing it for a session group is refused until those settings are removed.
+- On a Dashboard managing several machines, a machine that runs an older Dashboard shows its credentials card as failed to load until that machine is upgraded.
 
-- Operational alerts are now off by default. This includes automatic component upgrade results, sandbox startup diagnostics, session hosting changes, memory dreaming summaries and warnings, and component API key changes. To enable delivery to your configured alert destination, run `zylos config set ops_alerts_to_target true`. [Status notices](docs/status-notices.md)
-
-- Component sandbox extra mounts can no longer include `~/zylos/.env`, runtime engine login directories, or a directory that contains one of them. After upgrading, components with such a mount fail to start. Remove the mount in Dashboard sandbox settings, save, and restart the component. If a component previously had such a mount, rotate the affected credentials.
-
-- Dashboard upgrades build a new index once, taking about two seconds per million events in testing. The database file grew by about 10% in testing.
+### Added
+- In multi-session mode, group details in Dashboard now have a Stop action for every group except Origin. It does not work yet for groups on another managed machine.
+- Engine credentials: save several credentials for each engine (API keys, Claude setup tokens and third-party tokens, and Codex or Antigravity subscription logins), choose a default for each engine, and let a session group use its own. Manage them with `zylos credential` and `zylos group credential`, or in Dashboard under Settings → AI settings, which also supports subscription sign-in. A change that affects running session groups lists them and asks for confirmation, then restarts only those groups. Health, quota and quota alerts are tracked for each credential, so a signed-out or rate-limited credential holds back only the sessions that use it. See [Engine credentials](docs/c4-public-cli.md#engine-credentials).
+  Known limitations:
+  - A session that is still starting when a key is replaced or the default changes may start with the previous credential. Restart it to use the new one.
+  - A session that keeps running after its credential is replaced can write the old login back or cause the new credential to be marked as signed out. Restart sessions still running on the old login, and sign in again if the old login was restored.
+  - During an incomplete install, choosing `f` (start fresh) still removes `.zylos`, including saved credentials, without a separate warning. Session groups that use those credentials must be changed or have their credentials reset before they can start.
+  - Antigravity subscription logins rely on an undocumented file-storage setting of the Antigravity CLI. Checking an Antigravity login needs network access: during an outage, Antigravity sessions wait for their next retry and background tasks fail.
+  - Restarting Dashboard during a subscription sign-in interrupts it. Start the sign-in again.
+  - The full address of a Codex credential appears in Codex's process arguments and can be seen locally with `ps`.
+  - After a key is replaced, quota and quota alerts can still reflect the previous account while sessions started with it are running. After those sessions stop, the displayed quota can still retain the previous reading until a new reading arrives or the quota window resets.
+  - The Workbench attention banner reflects each engine's default credential. A group whose own credential fails shows the failure on the group itself.
+- Owners receive a summary when messages have been waiting to be delivered for more than 25 minutes by default. Owners also receive a notice when the sandbox for an installed chat channel component fails to start.
 
 ### Changed
-
+- Changing a group's runtime or model while its session is starting is now refused with a request to retry, instead of saving a change that the starting session might miss.
+- `zylos init` treats a directory as a fresh install when its skills directory, `components.json`, `AGENTS.md` and `CLAUDE.md` are all absent, while preserving existing credentials, configuration and memory. If `.zylos`, skills and `components.json` are absent but `CLAUDE.md` or `AGENTS.md` exists, init treats the install as incomplete and asks whether to continue or start fresh (with `--yes`, it does not ask).
+- `zylos upgrade <component> --branch <branch> --check` now detects new commits even when the version is unchanged. If the branch cannot be downloaded, `--branch` checks, including `--self`, report the failure instead of a result. The upgrade command suggested by `--self` checks keeps `--branch` or `--beta`.
+- Sandbox mode switches skip an unnecessary restart when the component already runs in the requested mode.
+- Antigravity sessions now start in Default mode.
+- Repeated failed Origin starts now count toward the existing repeated-start alert, as continuation starts already did. See [Status notices](docs/status-notices.md).
+- Session and delivery alerts explain how messages are affected and when the owner needs to act.
 - Component commands start faster.
+- When Core cannot confirm that a message reached a session, it normally waits five minutes, then alerts the owner only if the message has a reply address and got no reply. Set `ops_alerts` to `true` to be alerted in the other cases too. [#2526](https://github.com/zylos-ai/zylos-core/issues/2526)
+- The agent investigates system health issues and tells you when they affect a feature you use. Component upgrade reminders are shown when the verified owner next sends a message.
 
 ### Fixed
 
+- Broken component command declarations are isolated per component, so an invalid `SKILL.md` no longer blocks unrelated commands or component operations. [#2423](https://github.com/zylos-ai/zylos-core/issues/2423)
+- The Dashboard Components page now reads live service status, so after a restart, a mode switch or a stop from the CLI it no longer shows the previous state for up to a minute.
+- Dashboard now logs unexpected HTTP failures with the request path and error so generic failures can be diagnosed.
+- The Components page switcher stays within the viewport on phone screens.
+- Sandboxed components that start before the sandbox gateway now wait for it for up to 5 seconds instead of failing and sending a false alert.
+- If the sandbox gateway starts while a component is still starting, it now checks the component's sandbox profile when the component registers, and refuses it if the profile has changed or been disabled.
+- `zylos init` no longer ends with a `TypeError` when Antigravity is not signed in. [#2502](https://github.com/zylos-ai/zylos-core/issues/2502)
+- When Codex reports that the selected model is unavailable or retired, the conversation now receives a notice asking to check or switch the model. [#2514](https://github.com/zylos-ai/zylos-core/issues/2514)
 - When a sandbox component's service does not start after an upgrade, the sandbox gateway now stops retrying once the restart has kept failing for 10 minutes, attempts to stop the service and notify the owner; Core and component upgrades can be retried once its restart record is cleared. This does not release an instance that is already blocked by such a restart. While upgrades are blocked, `zylos upgrade --self` names the blocking component and what it is waiting for. See the component sandbox design (`docs/component-sandbox.md`, section 3.4). [#2426](https://github.com/zylos-ai/zylos-core/issues/2426)
 - Repeated startup failures with the same error no longer flood the owner with sandbox alerts. A successful sandbox startup resets the alert cooldown. [#2439](https://github.com/zylos-ai/zylos-core/issues/2439)
 - Host component upgrades now reject a new version whose `SKILL.md` declares `bin` as something other than a mapping. The installed files stay at the current version.
@@ -32,9 +67,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zylos upgrade --self` and `zylos upgrade --self --check` no longer list files in component skills as Core local modifications.
 - Memory dreaming no longer skips existing project and decision pages whose filenames don't follow the current naming rule (such as `plan-1.2.md`); new pages must still follow it. The warning for a page header that could not be repaired now says what is wrong.
 - On phone-width screens, Dashboard's conversation header shows restricted states such as Authentication required in the warning color instead of grey, as on desktop.
-- When Core saves `zylos component setup` values to `.env`, an empty value no longer clears an existing key, and empty values are not written.
+- When Core saves `zylos component setup` values to `.env`, an empty value no longer clears an existing key, and empty values are not written. [#2425](https://github.com/zylos-ai/zylos-core/issues/2425)
 - Dashboard now keeps SQLite's query planner statistics up to date, checking after startup and every hour, so long-running instances with a large event history read less data each time the workbench refreshes.
 - Dashboard workbench refreshes read less event data when groups are busy.
+- In multi-session mode, you can now open Agent-started Dashboard conversations and find them in My conversations before the first ordinary message. After upgrading, previously hidden conversations containing only internal messages also appear in the list.
 
 ## [1.4.0-beta.1] - 2026-12-29
 

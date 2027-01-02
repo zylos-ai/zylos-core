@@ -34,7 +34,11 @@ export async function publishContextSample(raw, { env = process.env, now = Date.
   if (!status || typeof status !== 'object' || Array.isArray(status)) throw new Error('Invalid statusLine sample');
   const location = runDirFromEnv(env);
   let id = DEFAULT_RUNTIME;
-  try { id = JSON.parse(env.ZYLOS_MODEL_CONFIG || '{}')?.runtime || DEFAULT_RUNTIME; } catch { /* Keep the default for malformed optional metadata. */ }
+  let launchConfig;
+  try {
+    launchConfig = JSON.parse(env.ZYLOS_MODEL_CONFIG);
+    id = launchConfig?.runtime || DEFAULT_RUNTIME;
+  } catch { /* Keep the default for malformed optional metadata. */ }
   const runtime = await findHookCapabilities(id);
   const statusLine = runtime?.context.statusLine;
   if (!statusLine || statusLine === UNSUPPORTED) throw new Error('Unsupported statusLine runtime');
@@ -48,6 +52,11 @@ export async function publishContextSample(raw, { env = process.env, now = Date.
       throw new Error('Missing statusLine run identity');
     }
     sample.zylos = { v: 1, runId: env.ZYLOS_RUN_ID, sessionGroup: location.sessionGroup ?? 'origin', capturedAt: now };
+    if (!launchConfig || Array.isArray(launchConfig) || typeof launchConfig.runtime !== 'string') {
+      sample.zylos.credential = null;
+    } else if (Object.hasOwn(launchConfig, 'credential')) {
+      sample.zylos.credential = launchConfig.credential;
+    }
   }
   fs.mkdirSync(location.dir, { recursive: true });
   const file = path.join(location.dir, RUN_FILES.STATUSLINE);

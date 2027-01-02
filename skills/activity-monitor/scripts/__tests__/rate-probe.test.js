@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ function fixture(t) {
   const reopen = async () => {
     await observer?.shutdown();
     coordinator = new RuntimeHealthCoordinator({ zylosDir: root, now: () => now,
-      resolveTargetRuntime: () => 'codex', listScenes: () => scenes });
+      resolveHealthTarget: () => healthTarget('codex'), listScenes: () => scenes });
     observer = new SupervisorHealthObserver({ coordinator, now: () => now,
       listScenes: () => scenes, readIdentity: group => scenes.find(scene => scene.sessionGroup === group),
       readState: () => ({ state: 'idle', tools: [] }), readScreen: () => 'injected runtime response', matchScreen: () => matches,
@@ -26,12 +27,12 @@ function fixture(t) {
       insertControl: (content, opts) => { controls.push({ id: controls.length + 1, content, ...opts, status: 'pending' }); return controls.at(-1); },
       getControlById: id => controls[id - 1] });
     coordinator.probeInFlight = runtime => observer.probeInFlight(runtime);
-    await coordinator.restore('codex');
+    await coordinator.restore(healthTarget('codex'));
   };
   t.after(async () => { await observer?.shutdown(); fs.rmSync(root, { recursive: true, force: true }); });
   const probe = async ({ terminal = 'failed', force = false, evidence = {} } = {}) => {
     matches = evidence;
-    const result = observer.requestProbe('codex', { force });
+    const result = observer.requestProbe(healthTarget('codex'), { force });
     await Promise.all([...observer.preparations]);
     const pending = observer.probes.get('codex');
     assert.ok(pending?.controlId, 'probe inserted a real observer control');
@@ -39,7 +40,7 @@ function fixture(t) {
     await observer.pollProbe(pending);
     return result;
   };
-  return { reopen, probe, controls, health: () => coordinator.store('codex').read(),
+  return { reopen, probe, controls, health: () => coordinator.store(healthTarget('codex')).read(),
     get coordinator() { return coordinator; }, get observer() { return observer; },
     now: () => now, advance: ms => { now += ms; }, setScenes: value => { scenes = value; },
     newScene: () => { scenes = [{ sessionGroup: 'telegram:b', runtime: 'codex', runId: randomUUID(), sessionId: 'session-b', present: true, ready: true }]; } };
@@ -57,7 +58,7 @@ async function verifyRateRecovery(t, { expired }) {
     f.advance(60000);
   } else {
     const before = f.controls.length;
-    assert.equal((await f.observer.requestProbe('codex')).recovered, false);
+    assert.equal((await f.observer.requestProbe(healthTarget('codex'))).recovered, false);
     assert.equal(f.controls.length, before, 'normal demand respects future cooldown');
   }
   const expectedCooldown = expired ? 0 : cooldown;
@@ -70,15 +71,15 @@ async function verifyRateRecovery(t, { expired }) {
   assert.equal(f.health().rateLimitActive, true);
   assert.equal(f.health().scheduling.cooldownUntil, expectedCooldown);
   f.setScenes([]); // auth release is allowed only after the old runtime is gone.
-  assert.equal(await f.coordinator.beginAuthRecovery('codex', { status: 'success' }, []), true);
-  assert.equal(await f.coordinator.completeAuthRecovery('codex', { isGone: () => true }), true);
+  assert.equal(await f.coordinator.beginAuthRecovery(healthTarget('codex'), { status: 'success' }, []), true);
+  assert.equal(await f.coordinator.completeAuthRecovery(healthTarget('codex'), { isGone: () => true }), true);
   assert.equal(f.health().health, 'rate_limited', 'auth success cannot clear independent rate limit');
   assert.equal(f.health().rateLimitActive, true);
   assert.equal(f.health().scheduling.cooldownUntil, expectedCooldown);
   f.newScene();
   if (!expired) {
     const before = f.controls.length;
-    assert.equal((await f.observer.requestProbe('codex')).recovered, false);
+    assert.equal((await f.observer.requestProbe(healthTarget('codex'))).recovered, false);
     assert.equal(f.controls.length, before);
     f.advance(60000);
   }

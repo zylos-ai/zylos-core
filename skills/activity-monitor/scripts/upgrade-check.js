@@ -177,7 +177,7 @@ async function notifyUpgrades(upgrades, {
 
   if (reminders.length) {
     const versions = reminders.map(([name, { current, latest }]) => `${sanitizeVersion(name)} ${current} → ${latest}`);
-    const content = `Component upgrades available: ${versions.join(', ')}. When the user next sends a message, mention these available upgrades and ask if they would like to upgrade.`;
+    const content = `Component upgrades available: ${versions.join(', ')}. When the verified owner next sends a message, mention these available upgrades and ask if they would like to upgrade.`;
     try {
       const queued = await enqueue(['enqueue', '--content', content, '--priority', '3', '--no-ack-suffix'], { run: control });
       if (queued.ok) {

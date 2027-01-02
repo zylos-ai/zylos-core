@@ -198,3 +198,43 @@ test('dream launcher classifies runtime failures and exposes only a redacted dia
     });
   }
 });
+
+test('dreaming prepares with the loaded credential and refuses unavailable credentials', async () => {
+  const credential = { id: 'fixture' };
+  const env = { FIXTURE: 'selected' };
+  let available = true;
+  let calls = 0;
+  const modules = {
+    'runtime/index.js': { getRuntime: async () => ({
+      launch: {}, identity: { findExecutable: () => 'fixture' },
+      dream: { prepare(options) {
+        assert.equal(options.credential, credential);
+        assert.equal(options.env, env);
+        return { env };
+      } },
+    }) },
+    'runtime/session-command.js': {
+      backgroundCredential() {
+        if (!available) throw new Error('Credential unavailable');
+        return credential;
+      },
+      launchEnvironment(_root, _env, options) {
+        assert.equal(options.credential, credential);
+        return env;
+      },
+    },
+    'dream-settings.js': { dreamSettings: () => ({ model: 'test' }) },
+    'model-call-usage.js': { recordCallUsage() {} },
+    'runtime/run-model.js': { async runModel(_command, invocation) {
+      calls++;
+      assert.equal(invocation.env, env);
+      return 'answer';
+    } },
+  };
+  const create = () => createDreamModel(process.env.ZYLOS_DIR, { runtime: 'fixture' }, { loadCore: async name => modules[name] });
+  const model = await create();
+  assert.equal(await model({ stage: 'stage1', instructions: '', input: '' }), 'answer');
+  available = false;
+  await assert.rejects(create(), /Credential unavailable/);
+  assert.equal(calls, 1);
+});

@@ -103,9 +103,15 @@ export function waitText(wait, level = 'plain', t, now = Date.now()) {
   if (level === 'technical') return [reason, wait.reasonCode ?? wait.reason, until].filter(Boolean).join(' · ');
   if (t) {
     const key = ['rate_wait', 'auth_wait', 'queued', 'starting', 'fenced', 'start_failed'].includes(reason) ? reason : 'unknown';
-    const label = 'wb.wait.' + key + (key === 'rate_wait' && !until ? '_unknown' : '');
+    // A start refused because the engine credential could not be used points to that credential; the technical
+    // view above still shows the code itself. The code covers several causes, so the text names none of them.
+    const credential = key === 'start_failed' && wait.reasonCode === 'CREDENTIAL_UNAVAILABLE';
+    const label = 'wb.wait.' + key + (key === 'rate_wait' && !until ? '_unknown' : '') + (credential ? '_credential' : '');
     const values = { time: until, count: wait.pendingCount ?? '—' };
-    return key === 'rate_wait' ? countLabel(t, label, values.count, values) : t(label, values);
+    const text = key === 'rate_wait' ? countLabel(t, label, values.count, values) : t(label, values);
+    // A wait on a saved credential (not the engine's own login) names it, since other sessions may be fine.
+    const named = ['rate_wait', 'auth_wait'].includes(key) && typeof wait.credentialName === 'string' && wait.credentialName;
+    return named ? text + t('wb.wait.credentialSuffix', { name: wait.credentialName }) : text;
   }
   return reason === 'rate_wait'
     ? `额度已用完，${until ? until + ' 恢复' : '恢复时间未知'}。消息会自动处理，不需要操作。`

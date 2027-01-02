@@ -5,7 +5,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { runtimeHelp, runtimeHelpAsync, validateLaunchConfig } from '../session-command.js';
+import { getRuntime } from '../index.js';
+import { credentialDirectory } from '../../credentials/store.js';
+import { backgroundCredential, launchEnvironment, runtimeHelp, runtimeHelpAsync, validateLaunchConfig } from '../session-command.js';
 
 function fakeCli(t, script) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-command-'));
@@ -57,4 +59,50 @@ test('help probes classify timeouts as launch failures', async t => {
     syncBuiltinESMExports();
   }
   await assert.rejects(runtimeHelpAsync(command, process.env, { timeoutMs: 30 }), failure);
+});
+
+test('selected credentials replace inherited credentials and endpoint in compatibility mode', async t => {
+  const root = path.dirname(fakeCli(t, 'exit 0'));
+  const runtime = await getRuntime('claude');
+  fs.writeFileSync(path.join(root, '.env'), 'ZYLOS_CLEAN_ENV=false\nANTHROPIC_BASE_URL=https://old.invalid\n');
+  const credential = { kind: 'api-key', baseUrl: 'https://new.invalid', secret: 'new fixture value' };
+  const env = launchEnvironment(root, {
+    HOME: root, PATH: '/bin', ANTHROPIC_AUTH_TOKEN: 'old fixture token',
+    CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_CODE_USE_BEDROCK: '1',
+    CLAUDE_CODE_OAUTH_TOKEN: 'old fixture oauth', ANTHROPIC_API_KEY: 'old fixture key',
+  }, { runtimeEnv: runtime.launch.env, credential, adapter: runtime });
+  assert.equal(env.ANTHROPIC_API_KEY, credential.secret);
+  assert.equal(env.ANTHROPIC_BASE_URL, credential.baseUrl);
+  assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);
+  assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+  assert.equal(env.CLAUDE_CODE_USE_BEDROCK, undefined);
+  assert.equal(env.CLAUDE_CODE_USE_VERTEX, undefined);
+  const codex = await getRuntime('codex');
+  const selected = launchEnvironment(root, {
+    HOME: root, PATH: '/bin', CODEX_API_KEY: 'old fixture key', OPENAI_API_KEY: 'old fixture key',
+  }, { credential: { dir: root, baseUrl: 'https://selected.invalid/v1' }, adapter: codex });
+  assert.equal(selected.CODEX_HOME, root);
+  assert.equal(selected.CODEX_API_KEY, undefined);
+  assert.equal(selected.OPENAI_API_KEY, undefined);
+});
+
+test('background credential loads the saved default and rejects a missing default without fallback', async t => {
+  const root = path.dirname(fakeCli(t, 'exit 0'));
+  const runtime = await getRuntime('claude');
+  const id = 'fixture00001';
+  const dir = credentialDirectory(root, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
+    v: 1, id, runtime: runtime.id, kind: 'api-key', baseUrl: null, rev: '1111111111111111',
+  }));
+  fs.writeFileSync(path.join(dir, 'secret'), 'fixture material');
+  const config = path.join(root, '.zylos', 'config.json');
+  fs.writeFileSync(config, JSON.stringify({ default_credentials: { claude: id } }));
+  const loaded = backgroundCredential(root, runtime);
+  assert.equal(loaded.id, id);
+  assert.equal(loaded.secret, 'fixture material');
+  fs.renameSync(dir, dir + '.removed');
+  assert.throws(() => backgroundCredential(root, runtime), { code: 'CREDENTIAL_UNAVAILABLE', reason: 'missing' });
+  fs.writeFileSync(config, '{}');
+  assert.deepEqual(backgroundCredential(root, runtime), { id: 'builtin', runtime: 'claude', builtin: true });
 });

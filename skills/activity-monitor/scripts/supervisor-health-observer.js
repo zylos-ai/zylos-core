@@ -1,5 +1,7 @@
+import { loadCoreModule } from './core-modules.js';
 import { createHash } from 'node:crypto';
 import { recoveryEligibility } from './runtime-health.js';
+const { healthKey, sameTarget, sceneTarget } = await loadCoreModule('runtime-credential.js');
 
 const USER_MESSAGE_CHECK_DELAY_MS = 5000;
 export const NO_RESPONSE_SILENCE_MS = 15 * 60 * 1000;
@@ -30,7 +32,7 @@ export class SupervisorHealthObserver {
     this.deliveryFailureRestarts = new Map();
     this.stopped = false;
   }
-  probeInFlight(runtime) { return this.probes.has(runtime); }
+  probeInFlight(target) { return this.probes.has(healthKey(target)); }
   /** An active no-response episode owns restarts of its run until AI work or its stop ends it. */
   noResponseActive(scene) {
     const state = this.scenes.get(scene?.sessionGroup);
@@ -100,26 +102,26 @@ export class SupervisorHealthObserver {
     await this.diagnostic({event, sessionGroup:scene.sessionGroup, runId:scene.runId, run_id:scene.runId, runtime:scene.runtime,...details});
     return true;
   }
-  async due(runtime, target = null) {
-    const state = await this.coordinator.restore(runtime);
-    if (state.health === 'ok' || state.health === 'auth_failed') this.recoveryWaits.delete(runtime);
-    const cache = await this.coordinator.readNegativeCache(runtime, state);
-    const attempt = this.coordinator.registeredAttempt(runtime);
+  async due(target, candidate = null) {
+    const state = await this.coordinator.restore(target);
+    if (state.health === 'ok' || state.health === 'auth_failed') this.recoveryWaits.delete(healthKey(target));
+    const cache = await this.coordinator.readNegativeCache(target, state);
+    const attempt = this.coordinator.registeredAttempt(target);
     // Registration already charged this run's attempt. Its confirming probe
     // completes that attempt; only a later attempt waits for the next backoff.
-    const continuingAttempt = state.health === 'rate_limited' && attempt && (target ? [target] : await this.listScenes()).some(scene =>
-      scene.sessionGroup === attempt.sessionGroup && scene.runId === attempt.runId && scene.runtime === runtime &&
+    const continuingAttempt = state.health === 'rate_limited' && attempt && (candidate ? [candidate] : await this.listScenes()).some(scene =>
+      scene.sessionGroup === attempt.sessionGroup && scene.runId === attempt.runId && sameTarget(sceneTarget(scene), target) &&
       scene.ready === true && scene.present !== false && scene.processRunning !== false);
-    return recoveryEligibility(state, { runtime, cache, nowMs: this.now(), continuingAttempt }).eligible;
+    return recoveryEligibility(state, { runtime: target.runtime, cache, nowMs: this.now(), continuingAttempt }).eligible;
   }
-  requestProbe(runtime, {force=false,phase='recovery'} = {}) {
+  requestProbe(target, {force=false,phase='recovery'} = {}) {
     if(this.stopped)return Promise.resolve({recovered:false,stopped:true});
-    const existing = this.probes.get(runtime);
+    const existing = this.probes.get(healthKey(target));
     if (existing) return existing.promise;
     let resolve, reject;
     const promise = new Promise((yes,no) => {resolve=yes;reject=no;});
-    const pending = {runtime, promise, resolve, reject, preparing:true,force,phase};
-    this.probes.set(runtime,pending);
+    const pending = {target, promise, resolve, reject, preparing:true,force,phase};
+    this.probes.set(healthKey(target),pending);
     const preparation=this.prepareProbe(pending).catch(error => {
       // Once C4 accepted the control, a later health-file failure must not permit a duplicate probe.
       if (!pending.controlId) this.finish(pending,{recovered:false,error:error.message});
@@ -128,54 +130,54 @@ export class SupervisorHealthObserver {
     this.preparations.add(preparation);
     return promise;
   }
-  requestVerification(runtime) {
+  requestVerification(target) {
     if(this.stopped)return Promise.resolve({recovered:false,stopped:true});
-    const last=this.verifications.get(runtime);
+    const last=this.verifications.get(healthKey(target));
     if(last !== undefined && this.now()-last < 60000)return Promise.resolve({recovered:false});
-    this.verifications.set(runtime,this.now());
-    return this.requestProbe(runtime,{force:true,phase:'hook_evidence_unordered'});
+    this.verifications.set(healthKey(target),this.now());
+    return this.requestProbe(target,{force:true,phase:'hook_evidence_unordered'});
   }
-  driveDemand(runtime) {
+  driveDemand(target) {
     // A caller never awaits the eventual control outcome while holding a lifecycle queue.
-    void this.requestProbe(runtime);
+    void this.requestProbe(target);
   }
   finish(probe, result) {
-    if (this.probes.get(probe.runtime) === probe) this.probes.delete(probe.runtime);
+    if (this.probes.get(healthKey(probe.target)) === probe) this.probes.delete(healthKey(probe.target));
     probe.resolve(result);
   }
-  async recoveryScenes(runtime, scenes, { requireRunning = false } = {}) {
+  async recoveryScenes(target, scenes, { requireRunning = false } = {}) {
     const eligible = [];
     for (const scene of scenes) {
-      if (scene.runtime !== runtime || !scene.runId || scene.ready !== true || scene.present === false ||
+      if (!sameTarget(sceneTarget(scene), target) || !scene.runId || scene.ready !== true || scene.present === false ||
           (requireRunning && scene.processRunning === false)) continue;
       if (await this.canAct(scene, {requireReady:true,requireOpen:true})) eligible.push(scene);
     }
     return eligible;
   }
   async reconcileRecoveryWaits(demand, scenes) {
-    for (const runtime of this.recoveryWaits.keys()) {
-      const health = this.coordinator.store(runtime).read().health;
-      if (!demand.has(runtime) || health === 'ok' || health === 'auth_failed' ||
-          !(await this.recoveryScenes(runtime, scenes, {requireRunning:true})).length) this.recoveryWaits.delete(runtime);
+    for (const [key, { target }] of this.recoveryWaits) {
+      const health = this.coordinator.store(target).read().health;
+      if (!demand.has(key) || health === 'ok' || health === 'auth_failed' ||
+          !(await this.recoveryScenes(target, scenes, {requireRunning:true})).length) this.recoveryWaits.delete(healthKey(target));
     }
   }
   async prepareProbe(probe) {
     if(this.stopped)return this.finish(probe,{recovered:false,stopped:true});
-    if (!probe.force && !await this.due(probe.runtime)) return this.finish(probe,{recovered:false});
+    if (!probe.force && !await this.due(probe.target)) return this.finish(probe,{recovered:false});
     const idleOnly = probe.phase === 'recovery';
-    const scenes = await this.recoveryScenes(probe.runtime, await this.listScenes(), {requireRunning:idleOnly});
+    const scenes = await this.recoveryScenes(probe.target, await this.listScenes(), {requireRunning:idleOnly});
     const candidates = [];
     for (const scene of scenes) candidates.push({scene, idle:idleOnly ? (await this.readState(scene))?.state === 'idle' : true});
     candidates.sort((a,b) => Number(b.idle)-Number(a.idle) ||
       (a.scene.sessionGroup === 'origin' ? -1 : b.scene.sessionGroup === 'origin' ? 1 : a.scene.sessionGroup.localeCompare(b.scene.sessionGroup)));
-    const waitAt = this.recoveryWaits.get(probe.runtime);
+    const waitAt = this.recoveryWaits.get(healthKey(probe.target))?.since;
     const forcedBusy = idleOnly && waitAt !== undefined && this.now()-waitAt >= RECOVERY_IDLE_WAIT_MS;
     let busy = false;
     for (const {scene} of candidates) {
       const binding = await this.buildTargetBinding(scene);
       // Binding construction may perform I/O; repeat identity and gates immediately before insertion.
       if (!await this.canAct(scene,{requireReady:true,requireOpen:true}) || this.stopped) continue;
-      if (!probe.force && !await this.due(probe.runtime, scene)) continue;
+      if (!probe.force && !await this.due(probe.target, scene)) continue;
       if (idleOnly && !forcedBusy && (await this.readState(scene))?.state !== 'idle') {busy = true;continue;}
       const sentAt = this.now();
       const deadline = sentAt + (probe.phase === 'recovery' ? this.recoveryDeadlineMs : 300000);
@@ -186,12 +188,12 @@ export class SupervisorHealthObserver {
       const controlId = control?.id;
       if (!Number.isInteger(controlId) || controlId <= 0) throw new Error('Recovery control was not inserted');
       Object.assign(probe,{scene:{...scene},controlId,deadline,sentAt,idleOnly,forcedBusy,toolsSeen:false,preparing:false});
-      if(probe.phase === 'recovery') await this.coordinator.markProbeQueued(probe.runtime);
+      if(probe.phase === 'recovery') await this.coordinator.markProbeQueued(probe.target);
       return;
     }
     if (idleOnly && busy) {
-      if (!this.recoveryWaits.has(probe.runtime)) this.recoveryWaits.set(probe.runtime,this.now());
-    } else if (idleOnly) this.recoveryWaits.delete(probe.runtime);
+      if (!this.recoveryWaits.has(healthKey(probe.target))) this.recoveryWaits.set(healthKey(probe.target),{ target: probe.target, since: this.now() });
+    } else if (idleOnly) this.recoveryWaits.delete(healthKey(probe.target));
     this.finish(probe,{recovered:false,noTarget:true});
   }
   async pollProbe(probe) {
@@ -207,29 +209,29 @@ export class SupervisorHealthObserver {
     let screen,screenFingerprint;
     if(row.status === 'done') {try{screen=await this.readScreen(probe.scene);screenFingerprint=fingerprint(screen);}catch{}}
     else {screen=await this.readScreen(probe.scene);screenFingerprint=fingerprint(screen);}
-    const matches = row.status === 'done' ? {} : await this.matchScreen(probe.runtime,screen);
+    const matches = row.status === 'done' ? {} : await this.matchScreen(probe.target.runtime,screen);
     const checked = await this.readIdentity(probe.scene.sessionGroup);
-    const result = await this.coordinator.applyProbeResult({runtime:probe.runtime,runId:probe.scene.runId,
+    const result = await this.coordinator.applyProbeResult({target:probe.target,runId:probe.scene.runId,
       current:checked,terminal:row.last_error === 'STALE_TARGET' ? 'STALE_TARGET' : row.status,matches,
       identity:(await this.readState(probe.scene))?.healthIdentity ?? {session_id:probe.scene.sessionId},screenFingerprint,
       waitForIdle:probe.idleOnly && !probe.forcedBusy && probe.toolsSeen && row.status === 'timeout' && this.now() >= probe.deadline});
     if (result.classification === 'waiting') {
-      if (!this.recoveryWaits.has(probe.runtime)) this.recoveryWaits.set(probe.runtime,probe.sentAt);
+      if (!this.recoveryWaits.has(healthKey(probe.target))) this.recoveryWaits.set(healthKey(probe.target),{ target: probe.target, since: probe.sentAt });
       return this.finish(probe,{recovered:false,waiting:true});
     }
-    if (result.classification !== 'stale') this.recoveryWaits.delete(probe.runtime);
+    if (result.classification !== 'stale') this.recoveryWaits.delete(healthKey(probe.target));
     this.finish(probe,{recovered:result.classification === 'ok',classification:result.classification});
     if (result.classification === 'other') this.sceneState(probe.scene).pendingStop='recovery_failed';
   }
   async checkDeliveredScreen(scene, tracked, delivery, state, now, awaitingAuth) {
     // Consume this notification before I/O; idle ticks must not resample old text.
     delivery.screenChecked = true;
-    const health=this.coordinator.store(scene.runtime).read();
+    const health=this.coordinator.store(sceneTarget(scene)).read();
     const screen=health.health==='ok'?await this.readScreen(scene):null;
     const recoveredScreen=screen!==null && health.recovered?.session_id===scene.sessionId && health.recovered?.screen_fingerprint === fingerprint(screen);
     const matches = health.health === 'ok' && !recoveredScreen ? await this.matchScreen(scene.runtime,screen) : {};
     if (tracked.delivery !== delivery) return false;
-    const retry=this.coordinator.store(scene.runtime).read(scene.sessionGroup ?? 'origin').failure_retry;
+    const retry=this.coordinator.store(sceneTarget(scene)).read(scene.sessionGroup ?? 'origin').failure_retry;
     const continuationOwnsScreen=retry?.runId===scene.runId && retry.sessionId===scene.sessionId;
     const authoritativeFailure=continuationOwnsScreen || state.healthFailureCurrent || (state.healthIdentity && health.source==='hook' && !health.hook_ok &&
       health.session_id===state.healthIdentity.session_id && health.hook_pid===state.healthIdentity.claude_pid);
@@ -241,11 +243,11 @@ export class SupervisorHealthObserver {
       else {
         tracked.rateHits = 0;
         // The current StopFailure already owns this delivery's authentication check.
-        if (awaitingAuth || (await this.checkAuth(scene.runtime))?.status !== 'failure') return false;
+        if (awaitingAuth || (await this.checkAuth(sceneTarget(scene)))?.status !== 'failure') return false;
       }
       const current = await this.readIdentity(scene.sessionGroup);
       if (tracked.delivery !== delivery) return false;
-      const change = await this.coordinator.applyScreenEvidence({runtime:scene.runtime,runId:scene.runId,
+      const change = await this.coordinator.applyScreenEvidence({target:sceneTarget(scene),runId:scene.runId,
         current,matches,identity:state.healthIdentity});
       tracked.sticky = null;
       if (change?.health === 'rate_limited') {
@@ -274,6 +276,23 @@ export class SupervisorHealthObserver {
     if(tracked.watchdog?.pending)return;
     const tools = state.tools ?? [];
     const delivery = tracked.delivery;
+    const mainResponseAt = s => (Number.isFinite(s?.lastMainResponseAt) ? s.lastMainResponseAt : -Infinity);
+    if (!delivery?.recovery?.pending && state.stickyContextError &&
+        Number.isFinite(state.stickyContextError.at) && state.stickyContextError.at > mainResponseAt(state)) {
+      const errorAt = state.stickyContextError.at;
+      const reason = state.stickyContextError.reason || 'sticky_context_error';
+      const valid = async current => {
+        if (current.sessionId !== scene.sessionId || !sameRun(scene, current) || !await this.canRecover(current)) return false;
+        const fresh = await this.readState({ ...scene, ...current });
+        return fresh?.sessionId === scene.sessionId && !fresh.transcriptPending &&
+          fresh.stickyContextError?.at >= errorAt && mainResponseAt(fresh) < fresh.stickyContextError.at;
+      };
+      if (await this.stopScene(scene, 'sticky_context_restart', valid, { reason })) {
+        tracked.delivery = null;
+        tracked.sticky = null;
+        return;
+      }
+    }
     if (delivery) {
       // A pending pair/grace owns recovery for this scene. Do not run a second
       // screen-triggered recovery or tool watchdog in parallel with it.
@@ -281,7 +300,7 @@ export class SupervisorHealthObserver {
       if (!delivery.screenChecked && now - delivery.pastedAt >= USER_MESSAGE_CHECK_DELAY_MS && await this.checkDeliveredScreen(scene, tracked, delivery, state, now, awaitingAuth)) return;
     }
     if (!tools.length) {tracked.watchdog=null;return;}
-    if (this.coordinator.store(scene.runtime).read().health !== 'ok') {tracked.watchdog=null;return;}
+    if (this.coordinator.store(sceneTarget(scene)).read().health !== 'ok') {tracked.watchdog=null;return;}
     const candidates = [];
     for (const tool of tools) {
       const rule = await this.resolveToolRule(scene.runtime,tool);
@@ -346,7 +365,7 @@ export class SupervisorHealthObserver {
     if(delivery.recovery?.sessionId!==undefined && delivery.recovery.sessionId!==scene.sessionId)delivery.recovery=null;
     let recovery=delivery.recovery;
     const deliveryResponseAt = activity => {
-      const failureAt = this.coordinator.store(scene.runtime).read(scene.sessionGroup ?? 'origin').service_error?.last;
+      const failureAt = this.coordinator.store(sceneTarget(scene)).read(scene.sessionGroup ?? 'origin').service_error?.last;
       const workAt = activity.sessionId === scene.sessionId ? this.responseAt(activity) : 0;
       return Math.max(workAt, failureAt <= this.now() ? failureAt : 0);
     };

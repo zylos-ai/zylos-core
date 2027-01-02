@@ -1,3 +1,4 @@
+import { healthTarget } from '../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -105,17 +106,17 @@ test('StopFailure confirmation leaves the supervisor free to publish other sessi
         const errors = [];
         service = await startSupervisor({
           env, db: { ...c4, getDb: () => db, resolveSessionLaunchConfig: () => ({ runtime, mode: 'default' }) }, scenes,
-          now: () => now, checkAuth: id => { assert.equal(id, runtime); calls++; return probe; }, log: value => {
+          now: () => now, checkAuth: ({runtime: id}) => { assert.equal(id, runtime); calls++; return probe; }, log: value => {
             if (value?.error && errors.length === 0) errors.push(value);
           },
           readMode: () => ({ mode: 'multi' }), readConfig: () => ({ session_mode: 'multi', runtime }),
-          resolveTargetRuntime: () => runtime, legacyPresent: () => false,
+          resolveHealthTarget: () => healthTarget(runtime), legacyPresent: () => false,
           readMemoryInputs: () => ({ source: 'host', limitBytes: 8 * 1024 ** 3, usedBytes: 2 * 1024 ** 3 }),
           legacyStatus: { tick() {}, close() {} }, machineTasks: { tick() {}, stop() {} },
           loopOptions: { schedule: () => 1, cancel() {} }, afterRound: () => { rounds++; },
         });
         const { supervisor } = service;
-        const store = supervisor.health.store(runtime);
+        const store = supervisor.health.store(healthTarget(runtime));
         const [first, second, healthy] = groups;
         current.push(...groups);
         const noTarget = scenario === 'no initial target';
@@ -189,13 +190,13 @@ test('StopFailure confirmation leaves the supervisor free to publish other sessi
           noReply: false, receivedAt: now, channel: 'telegram', endpoint: healthy.endpoint,
           componentName: 'telegram', sessionGroup: healthy.sessionGroup });
         assert.equal(route.decision, 'pending');
-        assert.equal(supervisor.health.authTargets(runtime).length, 0);
+        assert.equal(supervisor.health.authTargets(healthTarget(runtime)).length, 0);
         assert.equal(c4.listDrainFences().length, 0);
         assert.equal(db.prepare('SELECT count(*) FROM control_queue').pluck().get(), 0);
         if (failed) {
           probe = Promise.resolve({ status: 'success' });
           await supervisor.router.notifyAuthCompleted({ version: 1, type: 'auth_completed', requestId: 'login', runtime });
-          assert.equal(supervisor.health.authTargets(runtime).length, groups.length);
+          assert.equal(supervisor.health.authTargets(healthTarget(runtime)).length, groups.length);
         }
         assert.equal(errors.length, 0, JSON.stringify(errors[0]));
       } finally {

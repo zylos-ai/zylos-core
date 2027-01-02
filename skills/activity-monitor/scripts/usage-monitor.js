@@ -3,6 +3,7 @@ import { loadCoreModule } from './core-modules.js';
 import { enqueueMachineControl } from './machine-control.js';
 import { durableJson } from './runtime-generation.js';
 
+const { normalizeAccountUsage } = await loadCoreModule('recorded-account-usage.js');
 const { runtimesWith } = await loadCoreModule('runtime/descriptors.js');
 // Optional usage must not load the native DB/reader graph until a sample is requested.
 const readAccountUsage = async (...args) => (await loadCoreModule('session-state-reader.js')).readAccountUsage(...args);
@@ -49,8 +50,10 @@ export class UsageMonitor {
     return this.options.activeHoursStart <= hour && hour < this.options.activeHoursEnd;
   }
 
-  async runMonitor({ currentTime }) {
-    const limits = await (this.options.readAccountUsage ?? readAccountUsage)(this.runtimeId);
+  async runMonitor({ currentTime, limits }) {
+    if (limits === undefined) {
+      limits = await (this.options.readAccountUsage ?? readAccountUsage)(this.runtimeId, { credential: this.adapter.credential });
+    }
     const pools = limits?.pools?.map(pool => ({ id: pool.id, label: pool.label, usage: normalizeAccountUsage(pool) }));
     const snapshot = normalizeAccountUsage(limits);
     this.latestSample = snapshot;
@@ -99,8 +102,9 @@ export class UsageMonitor {
     return true;
   }
 
-  async runAlert({ currentTime }) {
-    await this.runMonitor({ currentTime });
+  async runAlert({ currentTime, limits, credentialLabel }) {
+    await this.runMonitor({ currentTime, limits });
+    const labelLine = credentialLabel === undefined ? [] : ['Credential: ' + credentialLabel];
     const checkedAt = new Date(currentTime * 1000).toISOString();
     const alertState = this.loadUsageAlertState();
     const writeCheckedState = (patch = {}) => {
@@ -134,7 +138,7 @@ export class UsageMonitor {
             ['5-hour', usage.fiveHourPercent, usage.fiveHourResets],
             ['Weekly', usage.weeklyAllPercent, usage.weeklyAllResets],
           ].filter(([, percent]) => percent != null);
-          const message = [`Usage ${tier} (${label})`, ...windows.map(([name, percent, reset]) =>
+          const message = [`Usage ${tier} (${label})`, ...labelLine, ...windows.map(([name, percent, reset]) =>
             `${name}: ${Math.round(percent)}% used${reset ? ` (resets ${new Date(reset * 1000).toISOString()})` : ''}`)].join('\n');
           if (await this.sendNotification(message)) {
             poolStates[id] = { ...previous, lastNotifiedTier: tier, lastNotifiedAt: checkedAt, lastObservedTier: tier };
@@ -181,7 +185,7 @@ export class UsageMonitor {
       weeklyAllResets: state.weeklyAll?.resets
     };
     this.options.log(`Usage alert (${this.runtimeId}): notifying owner for tier=${tier}`);
-    if (!await this.sendNotification(formatUsageNotification(usage, tier))) return false;
+    if (!await this.sendNotification(formatUsageNotification(usage, tier, labelLine))) return false;
     writeCheckedState({
       lastObservedTier: tier,
       lastNotifiedTier: tier,
@@ -253,7 +257,7 @@ export class UsageMonitor {
   }
 }
 
-function formatUsageNotification(usage, tier) {
+function formatUsageNotification(usage, tier, labelLine) {
   const weekly = usage.weeklyAll ?? 0;
   const session = usage.session ?? 0;
   const resets = usage.weeklyAllResets || 'unknown';
@@ -266,6 +270,7 @@ function formatUsageNotification(usage, tier) {
 
   const lines = [
     tierLabels[tier] || 'Usage Alert',
+    ...labelLine,
     '',
     `Weekly (all models): ${weekly}% used`,
     `Session: ${session}% used`
@@ -289,17 +294,4 @@ function formatUsageNotification(usage, tier) {
 function tierRank(tier) {
   const ranks = { ok: 0, warning: 1, high: 2, critical: 3 };
   return ranks[tier] ?? 0;
-}
-
-/** The account reader has already selected one matching live source. */
-export function normalizeAccountUsage(limits) {
-  if (!limits || typeof limits !== 'object') return null;
-  const five = limits.fiveHour ?? limits.five_hour ?? limits.primary;
-  const weekly = limits.sevenDay ?? limits.seven_day ?? limits.secondary;
-  const sonnet = limits.seven_day_sonnet ?? limits.sonnet;
-  const percent = value => { const n=value?.usedPercentage ?? value?.used_percentage ?? value?.used_percent; return Number.isFinite(n) ? n : null; };
-  const reset = value => value?.resetsAt ?? value?.resets_at ?? null;
-  if ([five,weekly,sonnet].every(value => percent(value) === null)) return null;
-  return {sessionPercent:null,sessionResets:null,fiveHourPercent:percent(five),fiveHourResets:reset(five),
-    weeklyAllPercent:percent(weekly),weeklyAllResets:reset(weekly),weeklySonnetPercent:percent(sonnet),weeklySonnetResets:reset(sonnet)};
 }

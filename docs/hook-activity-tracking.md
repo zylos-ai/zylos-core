@@ -355,12 +355,14 @@ opaque and do not establish execution order or a unique delivery binding.
 
 Events use new event types in `activity-monitor/tool-events.jsonl`; there is no
 separate inbox directory. AM commits health and pending notice atomically to
-`activity-monitor/runtime-health/<runtime>.json` before checkpointing the stream
-cursor. A single last-processed Stop/StopFailure `received_at` rejects events
-that are not strictly newer; event IDs are diagnostic only. Nonterminal hooks do
-not advance the marker. Replay, restart and rotation are covered by this marker,
-the five-minute freshness check and process identity verification. A clock step
-backward can suppress a new event; screen detection remains the fallback.
+`activity-monitor/runtime-health/<runtime>.json`, or to
+`<runtime>.<credential ID>.json` for a saved credential, before checkpointing the
+stream cursor. A single last-processed Stop/StopFailure `received_at` rejects
+events that are not strictly newer; event IDs are diagnostic only. Nonterminal
+hooks do not advance the marker. Replay, restart and rotation are covered by
+this marker, the five-minute freshness check and process identity verification.
+A clock step backward can suppress a new event; screen detection remains the
+fallback.
 
 Linux and macOS both use managed-pane PID ancestry and the current session ID.
 Parent lookup uses `/proc` where available and the platform `ps` fallback.

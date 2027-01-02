@@ -3,12 +3,25 @@ import { loadCoreModule } from './router/core-modules.js';
 
 const { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
 
+const { resolveCredentialId } = await loadCoreModule('credentials/resolve.js');
+
 const PAGE = 100;
+export const CREDENTIAL_REJECTIONS = Object.freeze([
+  'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_RUNTIME_MISMATCH', 'CREDENTIAL_OVERRIDDEN', 'CREDENTIAL_UNAVAILABLE',
+]);
+
+function validRunRecord({ runtime, runtimeSource, mode, model, effort }) {
+  return SUPPORTED_RUNTIMES.includes(runtime) && ['override', 'default'].includes(runtimeSource) &&
+    (mode === 'default' || (mode === 'override' && model && effort));
+}
+
+export function credentialAffected(record, { runtime, before, after }) {
+  return !validRunRecord(record) || (record.runtime === runtime && before !== after);
+}
 
 export function runAffected(record, next) {
-  const { runtime, runtimeSource, mode, model, effort } = record;
-  if (!SUPPORTED_RUNTIMES.includes(runtime) || !['override', 'default'].includes(runtimeSource) ||
-      !(mode === 'default' || (mode === 'override' && model && effort))) return true;
+  const { runtime, mode, model, effort } = record;
+  if (!validRunRecord(record)) return true;
   return runtime !== next.runtime || mode !== next.mode || (mode === 'override' && (model !== next.model || effort !== next.effort));
 }
 
@@ -29,12 +42,22 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
     const selected = config.runtime ?? DEFAULT_RUNTIME;
     try { runtime(selected); } catch (cause) { throw dataError('CONFIG_UNREADABLE', 'Invalid baseline runtime', { cause }); }
     if (config.session_mode !== undefined && !['single', 'multi'].includes(config.session_mode)) throw dataError('CONFIG_UNREADABLE', 'Invalid baseline session mode');
-    return { runtime: selected, sessionMode: config.session_mode ?? 'single', keyPresent: Object.hasOwn(config, 'session_mode') };
+    return { runtime: selected, sessionMode: config.session_mode ?? 'single', keyPresent: Object.hasOwn(config, 'session_mode'), defaultCredentials: config.default_credentials ?? {} };
   }
   const modelValue = (c, group, rt) => {
     const row = get(c, 'SELECT model,effort FROM group_model_overrides WHERE session_group=? AND runtime=?', group, rt);
     return row ? { runtime: rt, mode: 'override', ...row } : { runtime: rt, mode: 'default' };
   };
+  function credentialRows(c, groups) {
+    const placeholders = groups.map(() => '?').join(',');
+    return all(c, `SELECT session_group AS sessionGroup, runtime, credential_id AS credentialId
+      FROM group_credential_overrides WHERE session_group IN (${placeholders})
+      ORDER BY session_group COLLATE BINARY, runtime`, ...groups);
+  }
+  function withLaunchCredential(launch, defaults, group, overrides) {
+    const { id } = resolveCredentialId({ overrides, defaults, runtime: launch.runtime, group });
+    return id === 'builtin' ? launch : { ...launch, credential: id };
+  }
   const runtimeValue = (c, group) => {
     const row = get(c, 'SELECT runtime FROM group_runtime_overrides WHERE session_group=?', group);
     return row ? { mode: 'override', runtime: row.runtime } : { mode: 'inherit' };
@@ -66,8 +89,37 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
     run(c, 'INSERT INTO group_model_overrides(session_group,runtime,model,effort) VALUES(?,?,?,?) ON CONFLICT(session_group,runtime) DO UPDATE SET model=excluded.model,effort=excluded.effort', group, rt, model, effort);
   const writeRuntime = (c, group, rt) =>
     run(c, 'INSERT INTO group_runtime_overrides(session_group,runtime) VALUES(?,?) ON CONFLICT(session_group) DO UPDATE SET runtime=excluded.runtime', group, rt);
-  function prepareStart(c, group, { runtime: requestedRuntime, model, effort }) {
-    if (requestedRuntime === undefined && model === undefined && effort === undefined) return null;
+  function checkCredentialRuntime(rt, credential) {
+    if (credential === 'builtin') return;
+    if (typeof credential !== 'string' || !/^[a-z0-9]{12}$/.test(credential)) {
+      throw dataError('CREDENTIAL_NOT_FOUND', 'Credential not found');
+    }
+    let meta;
+    try { meta = dependencies.readCredentialMeta(credential); }
+    catch (error) {
+      if (error.code === 'CREDENTIAL_NOT_FOUND') throw dataError(error.code, 'Credential not found');
+      if (error.code === 'CREDENTIAL_UNAVAILABLE') throw dataError(error.code, error.message);
+      throw error;
+    }
+    if (meta.runtime !== rt) {
+      throw dataError('CREDENTIAL_RUNTIME_MISMATCH', 'Credential belongs to a different runtime');
+    }
+  }
+  function validateCredential(rt, credential) {
+    checkCredentialRuntime(rt, credential);
+    if (credential === 'builtin') return;
+    try { dependencies.checkCredentialOverride(rt, credential); }
+    catch (error) {
+      if (CREDENTIAL_REJECTIONS.includes(error.code)) throw dataError(error.code, error.message);
+      throw error;
+    }
+  }
+  const savedCredential = (c, group, rt) =>
+    get(c, 'SELECT credential_id FROM group_credential_overrides WHERE session_group=? AND runtime=?', group, rt)?.credential_id;
+  const writeCredential = (c, group, rt, credential) =>
+    run(c, 'INSERT INTO group_credential_overrides(session_group,runtime,credential_id) VALUES(?,?,?) ON CONFLICT(session_group,runtime) DO UPDATE SET credential_id=excluded.credential_id', group, rt, credential);
+  function prepareStart(c, group, { runtime: requestedRuntime, model, effort, credential }) {
+    if ([requestedRuntime, model, effort, credential].every(value => value === undefined)) return null;
     const selectedRuntime = requestedRuntime === undefined ? effectiveRuntime(c, group) : runtime(requestedRuntime);
     const currentModel = modelValue(c, group, selectedRuntime).model;
     if (model !== undefined || effort !== undefined) {
@@ -77,12 +129,13 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
         throw error;
       }
     }
-    return { requestedRuntime, selectedRuntime, model, effort, currentModel };
+    if (credential !== undefined) validateCredential(selectedRuntime, credential);
+    return { requestedRuntime, selectedRuntime, model, effort, currentModel, ...(credential !== undefined && { credential }) };
   }
 
   function applyStart(c, group, config) {
     if (!config) return;
-    const { requestedRuntime, selectedRuntime, model, effort, currentModel } = config;
+    const { requestedRuntime, selectedRuntime, model, effort, currentModel, credential } = config;
     if (get(c, "SELECT 1 FROM slot_occupancy WHERE session_group=? AND state='running'", group)) {
       throw dataError('start_config_conflict', 'The group is already starting');
     }
@@ -95,16 +148,52 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
       throw dataError('start_config_conflict', 'The saved model changed during admission');
     }
     const changesLaunch = currentRuntime !== selectedRuntime ||
-      (model !== undefined && (current.model !== model || current.effort !== effort));
+      (model !== undefined && (current.model !== model || current.effort !== effort)) ||
+      (credential !== undefined && credential !== savedCredential(c, group, selectedRuntime));
     if (changesLaunch && get(c, 'SELECT 1 FROM run_endings WHERE session_group=? AND continuation_pending=1', group)) {
       throw dataError('start_config_conflict', 'A different launch configuration is already queued');
     }
+    if (credential !== undefined) checkCredentialRuntime(selectedRuntime, credential);
     if (requestedRuntime !== undefined) writeRuntime(c, group, requestedRuntime);
-    else if (model !== undefined && runtimeValue(c, group).mode !== 'override') writeRuntime(c, group, selectedRuntime);
+    else if ((model !== undefined || credential !== undefined) && runtimeValue(c, group).mode !== 'override') writeRuntime(c, group, selectedRuntime);
     if (model !== undefined) writeModel(c, group, selectedRuntime, model, effort);
+    if (credential !== undefined) writeCredential(c, group, selectedRuntime, credential);
+  }
+
+  function credentialConfig(c, group, rt, configured = savedCredential(c, group, rt)) {
+    const overrides = configured == null ? [] : [{ sessionGroup: group, runtime: rt, credentialId: configured }];
+    const resolved = resolveCredentialId({ overrides, defaults: baseline().defaultCredentials, runtime: rt, group });
+    return { configured: configured ?? null, resolved };
+  }
+
+  function changeCredential(c, { sessionGroup, runtime: rt, credential, beforeRestartingChange }) {
+    knownGroup(c, sessionGroup);
+    if (credential !== null) checkCredentialRuntime(rt, credential);
+    const old = credentialConfig(c, sessionGroup, rt);
+    const changed = old.configured !== credential;
+    if (!changed) return { ...old, changed };
+    const next = credentialConfig(c, sessionGroup, rt, credential);
+    const before = old.resolved.id, after = next.resolved.id;
+    const affectsRunning = effectiveRuntime(c, sessionGroup) === rt && before !== after;
+    guardRestart(c, sessionGroup, { credential: { runtime: rt, before, after } }, affectsRunning, beforeRestartingChange);
+    if (credential === null) run(c, 'DELETE FROM group_credential_overrides WHERE session_group=? AND runtime=?', sessionGroup, rt);
+    else writeCredential(c, sessionGroup, rt, credential);
+    return { ...next, changed };
   }
 
   const api = {
+    getSessionCredentialConfig: ({ sessionGroup, runtime: rt }) => snapshot(c => {
+      knownGroup(c, sessionGroup);
+      return credentialConfig(c, sessionGroup, runtime(rt));
+    }),
+    setSessionCredentialConfig: args => {
+      validateCredential(runtime(args.runtime), args.credential);
+      return configWrite(c => changeCredential(c, args));
+    },
+    resetSessionCredentialConfig: args => {
+      runtime(args.runtime);
+      return configWrite(c => changeCredential(c, { ...args, credential: null }));
+    },
     getSessionModelConfig: ({ sessionGroup, runtime: rt }) => read(c => { knownGroup(c, sessionGroup); runtime(rt); return modelValue(c, sessionGroup, rt); }),
     setSessionModelConfig: ({ sessionGroup, runtime: rt, model, effort, beforeRestartingChange }) => {
       runtime(rt);
@@ -179,12 +268,17 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
     readSessionLaunchConfig: ({ sessionGroup, sessionMode }) => snapshot(c => {
       const base = baseline();
       if (sessionMode === 'single' && (!base.keyPresent || sessionGroup === null)) {
-        return { launchConfig: { runtime: base.runtime, mode: 'default' }, runtimeSource: 'default' };
+        const launch = { runtime: base.runtime, mode: 'default' };
+        return { launchConfig: withLaunchCredential(launch, base.defaultCredentials, sessionGroup, []), runtimeSource: 'default' };
       }
       if (!['single', 'multi'].includes(sessionMode)) throw dataError('SESSION_GROUP_INVALID', 'Invalid session mode');
       requireGroup(sessionGroup);
       const override = runtimeValue(c, sessionGroup).runtime;
-      return { launchConfig: modelValue(c, sessionGroup, override ?? base.runtime), runtimeSource: override ? 'override' : 'default' };
+      const launch = modelValue(c, sessionGroup, override ?? base.runtime);
+      return {
+        launchConfig: withLaunchCredential(launch, base.defaultCredentials, sessionGroup, credentialRows(c, [sessionGroup])),
+        runtimeSource: override ? 'override' : 'default',
+      };
     }),
     listGroupRuntimeOverrides: () => snapshot(c => all(c, 'SELECT session_group AS sessionGroup,runtime FROM group_runtime_overrides ORDER BY session_group COLLATE BINARY')),
     listOverridesForGroups: groups => {
@@ -194,6 +288,8 @@ export function configFunctions({ read, write, snapshot, get, all, run, knownGro
         return {
           runtime: all(c, `SELECT session_group AS sessionGroup,runtime FROM group_runtime_overrides WHERE session_group IN (${placeholders}) ORDER BY session_group COLLATE BINARY`, ...groups),
           model: all(c, `SELECT session_group AS sessionGroup,runtime,model,effort FROM group_model_overrides WHERE session_group IN (${placeholders}) ORDER BY session_group COLLATE BINARY,runtime`, ...groups),
+          credential: credentialRows(c, groups),
+          defaultCredentials: baseline().defaultCredentials,
         };
       });
     },

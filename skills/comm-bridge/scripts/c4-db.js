@@ -29,6 +29,9 @@ import { pathToFileURL } from 'node:url';
 import { observeCoreTarget } from './c4-runtime-observer.js';
 import { assertTestDatabasePath } from './c4-database-path.js';
 const coreConfig = await loadCoreConfig();
+const credentialModuleDir = path.join(path.dirname(resolveCoreConfigModule()), 'credentials');
+const credentialStore = await import(pathToFileURL(path.join(credentialModuleDir, 'store.js')).href);
+const { assertCredentialNotOverridden } = await import(pathToFileURL(path.join(credentialModuleDir, 'override.js')).href);
 let modelValidation;
 let modelValidationPromise;
 let modelValidationError;
@@ -58,6 +61,13 @@ const store = createStore(getDb, {
   readConfig: coreConfig.readZylosConfigStrict,
   readSessionMode: coreConfig.readSessionMode,
   resolveTarget: observeCoreTarget,
+  readCredentialMeta: id => credentialStore.readCredentialMeta(coreConfig.ZYLOS_DIR, id),
+  checkCredentialOverride: (runtime, id) => {
+    if (id === 'builtin') return;
+    const adapter = modelValidation?.runtimes.get(runtime)?.credentials;
+    const credential = credentialStore.loadCredential(runtime, id, { adapter });
+    assertCredentialNotOverridden(adapter, credential);
+  },
   validateModel: (runtime, pair, { currentModel }) => {
     if (!modelValidation) {
       const error = new Error('Runtime adapter validation is not loaded', { cause: modelValidationError });
@@ -500,8 +510,12 @@ export const listOldPendingInboundGroups = (...args) => store.listOldPendingInbo
 export const countRunningConversations = (...args) => store.countRunningConversations(...args);
 export const countGlobalRunningConversations = (...args) => store.countGlobalRunningConversations(...args);
 export const hasOutboundAfter = (...args) => store.hasOutboundAfter(...args);
+export const hasDeliveredOutboundTo = (...args) => store.hasDeliveredOutboundTo(...args);
 export const getLastActivity = (...args) => store.getLastActivity(...args);
 export const markStatusNoticeSuppressed = (...args) => store.markStatusNoticeSuppressed(...args);
+export const getSessionCredentialConfig = (...args) => store.getSessionCredentialConfig(...args);
+export const setSessionCredentialConfig = (...args) => store.setSessionCredentialConfig(...args);
+export const resetSessionCredentialConfig = (...args) => store.resetSessionCredentialConfig(...args);
 export const getSessionModelConfig = (...args) => store.getSessionModelConfig(...args);
 export const setSessionModelConfig = (...args) => store.setSessionModelConfig(...args);
 export const resetSessionModelConfig = (...args) => store.resetSessionModelConfig(...args);

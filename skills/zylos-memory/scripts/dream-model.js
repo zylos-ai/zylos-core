@@ -37,15 +37,16 @@ function describeFailure(runtime, error, stdout, stderr, code, env) {
   });
 }
 
-export async function createDreamModel(root, config) {
-  const { DEFAULT_RUNTIME, getRuntime } = await loadCoreModule('runtime/index.js');
-  const { launchEnvironment } = await loadCoreModule('runtime/session-command.js');
-  const { dreamSettings } = await loadCoreModule('dream-settings.js');
-  const { runModel } = await loadCoreModule('runtime/run-model.js');
-  const { recordCallUsage } = await loadCoreModule('model-call-usage.js');
+export async function createDreamModel(root, config, { loadCore = loadCoreModule } = {}) {
+  const { DEFAULT_RUNTIME, getRuntime } = await loadCore('runtime/index.js');
+  const { launchEnvironment, backgroundCredential } = await loadCore('runtime/session-command.js');
+  const { dreamSettings } = await loadCore('dream-settings.js');
+  const { runModel } = await loadCore('runtime/run-model.js');
+  const { recordCallUsage } = await loadCore('model-call-usage.js');
   const runtime = await getRuntime(config.runtime ?? DEFAULT_RUNTIME);
   const { model, effort } = dreamSettings(config, runtime);
-  const env = launchEnvironment(root, process.env, { runtimeEnv: runtime.launch.env });
+  const credential = backgroundCredential(root, runtime);
+  const env = launchEnvironment(root, process.env, { runtimeEnv: runtime.launch.env, credential, adapter: runtime });
   const command = runtime.identity.findExecutable(env);
   if (!command) throw new Error('Configured runtime executable is unavailable');
 
@@ -56,7 +57,7 @@ export async function createDreamModel(root, config) {
     const toolStats = tools && path.join(cwd, 'tool-result-bytes');
     try {
       const prepared = await runtime.dream.prepare({
-        instructions, input, tools, cwd, schema, root, env, model, effort, signal,
+        instructions, input, tools, cwd, schema, root, env, model, effort, signal, credential,
         server: fileURLToPath(new URL('./memory-mcp-server.js', import.meta.url)),
         serverEnv: {
           ZYLOS_MEMORY_DREAM_ROOT: root,
@@ -65,6 +66,15 @@ export async function createDreamModel(root, config) {
           ...(toolStats ? { ZYLOS_MEMORY_DREAM_TOOL_STATS: toolStats } : {}),
         },
       });
+      if (typeof runtime.credentials?.accountIdentity === 'function') {
+        const { checkAccount } = await loadCore('credentials/account.js');
+        try {
+          await checkAccount(runtime, credential, { cwd, accountContext: prepared.accountContext, signal });
+        } catch (error) {
+          console.warn(error.code, error.reason, credential?.id);
+          throw error;
+        }
+      }
       const diagnosticEnv = { ...prepared.env, ZYLOS_MEMORY_DREAM_TOKEN: token };
       let stdout;
       try {

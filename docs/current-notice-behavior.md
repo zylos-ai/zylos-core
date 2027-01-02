@@ -19,9 +19,9 @@ Subsequent inbound notices use the new message's own channel and endpoint, prese
 
 ## First Failure: Triggers and State
 
-All cases below require a valid StopFailure event that passes source, session, process, and freshness checks, plus a target that can receive a reply. Old or duplicate events, and events no later than confirmed recovery, do not trigger new notices; after recovery, a valid failure in the next turn of the same process and session can re-enter failure state. Actual sending is also constrained by cooldown and send state.
+All cases below require valid terminal failure evidence that passes source, session, process, and freshness checks, plus a target that can receive a reply. Old or duplicate events, and hook events no later than confirmed recovery, do not trigger new notices; after recovery, a valid failure in the next turn of the same process and session can re-enter failure state. Actual sending is also constrained by cooldown and send state.
 
-| Hook error/evidence | Message selection | Effect on persistent state |
+| Failure evidence | Message selection | Effect on persistent state |
 | --- | --- | --- |
 | rate_limit, valid window at 100% and every full window has a reliable future time | quota_exhausted_reset | rate_limited |
 | rate_limit, valid window at 100% but incomplete times | quota_exhausted | rate_limited |
@@ -30,11 +30,13 @@ All cases below require a valid StopFailure event that passes source, session, p
 | billing_error, reliable full window or explicit quota error | Corresponding quota ID | This Hook does not directly set persistent rate limiting; retain the existing health policy |
 | billing_error, no quota evidence | billing_error; do not guess balances or reasons for unpaid charges | Retain the existing health policy |
 | authentication_failed | auth_failed | Switch directly to auth_failed without waiting for screen detection |
-| model_not_found | model_unavailable | Retain the existing health policy |
+| model_not_found from a hook or from a Codex turn completion with a structured model_not_found error or a 404 matching the model-retirement wording | model_unavailable | Retain the existing health policy |
 | overloaded / server_error | service_error | Retain the existing health policy |
 | Other valid but unrecognized error types | Generic unavailable failure | Retain the existing health policy |
 
 "Retain the existing health policy" does not force a healthy state: this event does not clear an existing valid block, and subsequent screen detection and controlled recovery may still determine persistent unavailability.
+
+Codex applies the same per-session-group replay cutoff to rollout failures. It accepts at most one terminal failure with the same millisecond timestamp and skips failures recorded before the current run began. The confirmed-recovery cutoff applies only to hook events.
 
 ## Quota Matching Rules
 
@@ -103,8 +105,8 @@ If a single non-quota failure did not change persistent state, the next message 
 
 ## When Notices Are Not Sent
 
-- Without valid StopFailure, error text seen only in user content or on screen does not enter the new first-failure notice path.
-- Events from old runtimes/sessions, expired, corrupt, duplicate, unattributed, missing a prompt, or no later than confirmed recovery.
+- Without a valid StopFailure hook or recorded Codex turn failure, error text seen only in user content or on screen does not enter the new first-failure notice path.
+- Events from old runtimes/sessions, expired, corrupt, duplicate, or unattributed. Hook failures missing a required prompt or occurring no later than confirmed recovery.
 - No eligible actual delivery target; the latest candidate is confirmed failed, timed out, or has an unknown result. Do not reply to control messages or messages without reply addresses.
 - First-failure notices: the same channel, normalized conversation/topic, health, and reason are within the 10-minute cooldown, or a send reservation already exists.
 - If the send outcome is unknown, retain the cooldown reservation and do not automatically retry the same first receipt; a new inbound message may prompt another notice after cooldown expires.
@@ -117,7 +119,7 @@ After a successful first-failure notification, retain a 600-second cooldown, cou
 
 ## Persistence and Replay
 
-Health state and pending first receipts are stored in the same atomic file for each runtime, with no new C4 table or change to schema1. Health events reuse tool-events.jsonl. Stop/StopFailure process only events whose received_at is strictly later than the last processed time, saving the timestamp and state atomically together; event_id is diagnostic only, with no saved ID set. SessionStart/UserPromptSubmit do not advance this timestamp. Events beyond the 5-minute validity period are still rejected; clock rollback may cause missed notices, an accepted tradeoff in this revision.
+Health state and pending first receipts are stored together in `activity-monitor/runtime-health/<runtime>.json` for the built-in login and in a separate `<runtime>.<credential ID>.json` file in that directory for each saved credential, with no new C4 table or change to schema1. Health events reuse tool-events.jsonl. Stop and StopFailure hooks and recorded Codex turn failures are processed only when received_at is strictly later than the last processed time, saving the timestamp and state atomically together; event_id is diagnostic only, with no saved ID set. SessionStart/UserPromptSubmit do not advance this timestamp. Events beyond the 5-minute validity period are still rejected; clock rollback may cause missed notices, an accepted tradeoff in this revision.
 
 Identity uses the Claude PID and session_id from the managed tmux pane, without reading process start time or using a generation file or environment variable. Linux and Mac share the mechanism, with separate underlying parent-process query adapters; health events are not accepted when managed identity cannot be confirmed. If a PID is reused and the same session resumes, old and new processes cannot be distinguished. This is an accepted simplification; event freshness and last-processed time still apply. Hook synchronization runs only during installation/initialization/upgrade sync steps; changing the Claude version separately requires resynchronizing Hooks. Stable versions >=2.1.78 (including 3.x) support the new Hooks.
 

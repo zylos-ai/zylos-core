@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getDashboardRuntime } from './lib/runtime/index.js';
 import { UNSUPPORTED } from './lib/runtime/contract.js';
-import { createReadinessCheck } from './lib/readiness.js';
+import { checkRuntimeAuth, createReadinessCheck } from './lib/readiness.js';
 import { bootId, publishHealthProcess } from './lib/health-process.js';
 import { createCoalescedBroadcast } from './lib/coalesced-broadcast.js';
 import http from 'node:http';
@@ -53,6 +53,7 @@ import { Store } from './lib/store.js';
 import { Sanitizer } from './lib/sanitizer.js';
 import { CoreLogImporter } from './lib/core-log-importer.js';
 import { PM2Collector } from './lib/collectors/pm2-collector.js';
+import { notifyOwner } from '../../comm-bridge/scripts/c4-owner-alert.js';
 import { createHealthAlerts } from './lib/collectors/health-alerts.js';
 import { SystemCollector } from './lib/collectors/system-collector.js';
 import { UsageTranscripts } from './lib/collectors/usage-transcripts.js';
@@ -76,7 +77,7 @@ import { ObserverManager } from './lib/observer-manager.js';
 import { ObserverService } from './lib/observer-service.js';
 import { HistoryService } from './lib/history/history-service.js';
 import { rejectObserverUpgrade } from './lib/observer-websocket.js';
-import { shutdownDashboardTransports } from './lib/dashboard-shutdown.js';
+import { settleByDeadline, shutdownDashboardTransports } from './lib/dashboard-shutdown.js';
 import { ThreadpoolWake } from './lib/threadpool-wake.js';
 import { ThreadpoolWatchdog } from './lib/threadpool-watchdog.js';
 import { MemoryBrowser, memoryErrorPayload } from './lib/memory-browser.js';
@@ -111,7 +112,7 @@ import { createGatewayClient } from './lib/sandbox/gateway.js';
 import { createCoreSandbox, createPm2Control } from './lib/sandbox/core-bridge.js';
 import { sandboxPaths } from './lib/sandbox/files.js';
 import { createHostComponentHandler, createSandboxInternalHandler, listenHostComponent, listenSandboxInternal, refuse,
-  sandboxInstanceView, sandboxOriginMetricsView, streamEvents, stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
+  sandboxGroupView, sandboxInstanceView, sandboxOriginMetricsView, streamEvents, stripSandboxHeaders } from './lib/sandbox/internal-channel.js';
 import { createHostComponentAccess } from './lib/sandbox/host-access.js';
 import { readSandboxControlBody } from './lib/workbench/stop-all.js';
 import { createGroupSnapshot } from './lib/workbench/group-snapshot.js';
@@ -129,6 +130,7 @@ import { apiKeyRequestDecision, insufficientScopeBody, projectApiKeyStreamEvent 
 import { createScheduleWrite } from './lib/workbench/schedule-write.js';
 import { createScheduleTz } from './lib/workbench/schedule-tz.js';
 import { createInstanceTimezone, handleInstanceTimezone, handleInstanceTimezoneRestart } from './lib/instance-timezone.js';
+import { createDashboardLoginTracker, handleCredentialRoutes } from './lib/credential-routes.js';
 import { createSettingsRequests, settingsRequestHandlers } from './lib/settings-requests.js';
 import { notifySettingsRequest } from './lib/settings-request-notice.js';
 import { dreamEnabledSetting, handleAction } from './lib/actions.js';
@@ -277,6 +279,9 @@ const healthAlerts = createHealthAlerts({
     const value = loadZylosConfig(config.zylosDir).health_check_enabled;
     return value === undefined || value === true || value === 'true';
   },
+  sendAlert: (message, options) => notifyOwner(message, {
+    ...options, readConfig: () => loadZylosConfig(config.zylosDir),
+  }),
   sendToOrigin,
 });
 const usageTranscripts = new UsageTranscripts(store, config, {
@@ -531,6 +536,7 @@ function buildInstancePayload() {
   return { agent: { ...identity, ...agentColor(identity.name), avatar_version: avatarFileInfo(avatar)?.version ?? null },
     tz: instanceTz(), public_address: publicAddress(zylosConfig),
     dream_enabled: dreamEnabledSetting(zylosConfig),
+    sandbox_new_components_default: zylosConfig.sandbox_new_components_default === true,
     session_mode: observed.sessionModeStatus ?? { sessionMode: readFleetSessionMode(), transition: null, globalGate: null, blocked: null, supervisor: 'unknown', lastCompleted: null, lastEvents: [] }, default_runtime: defaultRuntime(zylosConfig), defaults,
     operation_in_progress: runtimeOperation,
     versions: Object.fromEntries(['zylos', ...DASHBOARD_RUNTIMES].map(runtime => [runtime, runtimeVersionRecord(runtime)])),
@@ -1006,7 +1012,10 @@ function sandboxInternalHandlers() {
     instance: read(async ({ res, context }) => sendJson(res, 200, sandboxInstanceView(await readInstancePayload(), context.actions.has('instance.accounts')))),
     ...settingsRequestHandlers(settingsRequests),
     resources: reuse,
-    groupList: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.list(url.searchParams, { channel: context.channel }))),
+    groupList: read(async ({ res, url, context }) => {
+      const list = await groupsApi.list(url.searchParams, { channel: context.channel });
+      sendJson(res, 200, { ...list, items: list.items.map(sandboxGroupView) });
+    }),
     groupCounts: read(async ({ res }) => sendJson(res, 200, await groupsApi.counts())),
     groupActivity: read(async ({ res, url, context }) => sendJson(res, 200, await groupsApi.activity(url.searchParams, { channel: context.channel }))),
     group: read(async request => {
@@ -1016,7 +1025,10 @@ function sandboxInternalHandlers() {
         refuse(request.res, 'API_NOT_ALLOWED', 'The sandbox grant does not cover message content');
         return;
       }
-      await reuse(request);
+      // The ordinary group detail, without the engine credential fields.
+      const locale = request.req.headers['x-zylos-locale'] === 'en' ? 'en' : 'zh';
+      sendJson(request.res, 200, sandboxGroupView(await groupsApi.detail(workbenchGroupDetailKey(request.params[0]),
+        request.url.searchParams, { locale })));
     }),
     // Single-session mode only (the route is absent otherwise): Origin then takes every channel's messages, so a
     // component reads its metrics view and nothing that carries message content.
@@ -1501,7 +1513,9 @@ async function handleMemoryApi(req, res, pathname, url) {
   }
 }
 
-export function createServer() {
+const loadCredentials = () => loadCoreModule('credentials/api.js');
+
+export function createServer({ logins = createDashboardLoginTracker(loadCredentials) } = {}) {
   const speechTickets = createSpeechTickets(auth);
   const speechStream = createSttStream({ auth, root: config.zylosDir, tickets: speechTickets });
   const conversations = new ChatConversations({ store, isUsed: localId => isChatLocalIdUsed(c4Reader, localId) });
@@ -1676,6 +1690,9 @@ export function createServer() {
       return;
     }
 
+    if (await handleCredentialRoutes(req, res, url, { auth, runtimes: SUPPORTED_RUNTIMES,
+      credentials: loadCredentials, logins,
+      displayNames: () => { const names = displayNames.listAll(); return key => names.get(key)?.displayName ?? null; } })) return;
     if (await handleInstanceTimezone(req, res, url, { auth, timezone: instanceTimezone })) return;
     if (await handleInstanceTimezoneRestart(req, res, url, { auth, timezone: instanceTimezone,
       runAction: body => handleAction('restart-timezone-services', body, { zylosDir: config.zylosDir }, { timezone: instanceTimezone }) })) return;
@@ -1696,12 +1713,7 @@ export function createServer() {
         sendJson(res, 400, { error: { code: 'runtime_unsupported', message: 'Choose a supported runtime' } });
         return;
       }
-      let status = 'uncertain';
-      try {
-        const runtime = await getRuntime(body.runtime);
-        const result = await runtime.auth.checkAuth({ root: config.zylosDir });
-        if (result?.status === 'success' || result?.status === 'failure') status = result.status;
-      } catch { /* A failed probe leaves the sign-in state unknown. */ }
+      const status = await checkRuntimeAuth(body.runtime, config.zylosDir, getRuntime);
       sendJson(res, 200, { status });
       return;
     }
@@ -1712,9 +1724,9 @@ export function createServer() {
         const body = await readJsonBody(req, 4096, { allowEmpty: Boolean(instanceAction) });
         const action = instanceAction ? (instanceAction[1] === 'upgrade-runtime' ? 'upgrade-cc' : instanceAction[1])
           : ({ model: 'switch-model', effort: 'switch-effort', threshold: 'set-threshold', 'session-hot-ttl': 'set-session-hot-ttl',
-            'dream-model': 'set-dream-model', 'dream-effort': 'set-dream-effort', 'dream-enabled': 'set-dream-enabled',
+            'dream-model': 'set-dream-model', 'dream-effort': 'set-dream-effort', 'dream-enabled': 'set-dream-enabled', 'sandbox-new-components-default': 'set-sandbox-new-components-default',
             'notice-language': 'set-notice-language' }[body?.kind]);
-        if (!action) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_DEFAULT', message: 'Choose model, effort, threshold, session-hot-ttl, dream-model, dream-effort, dream-enabled or notice-language' } }); return; }
+        if (!action) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_DEFAULT', message: 'Choose model, effort, threshold, session-hot-ttl, dream-model, dream-effort, dream-enabled, sandbox-new-components-default or notice-language' } }); return; }
         const operation = ['switch-runtime', 'upgrade-runtime'].includes(instanceAction?.[1]) ? instanceAction[1] : null;
         if (operation && runtimeOperation) {
           sendCommandJson(res, 409, { ok: false, error: 'operation_in_progress', messageKey: 'result.operation_in_progress', operation: runtimeOperation });
@@ -2010,7 +2022,8 @@ if (isMain && process.argv.includes('--smoke')) {
       process.stderr.write(`[observer] control startup failed: ${error.code || 'control_failed'}\n`);
     }
   }
-  const server = createServer();
+  const logins = createDashboardLoginTracker(loadCredentials);
+  const server = createServer({ logins });
   server.on('error', (err) => {
     console.error(`[dashboard] Failed to start: ${err.message}`);
     process.exit(1);
@@ -2096,6 +2109,8 @@ if (isMain && process.argv.includes('--smoke')) {
     hostServer?.closeAllConnections();
     hostServer?.close();
     workbenchReads.close();
+    const loginShutdown = await settleByDeadline(logins.close(shutdownDeadline), shutdownDeadline);
+    if (loginShutdown.error || loginShutdown.timedOut) console.error('[credentials] cancelLogin code=CREDENTIAL_ERROR');
     const shutdown = await shutdownDashboardTransports({
       server, observerService, observerControl,
       deadline: shutdownDeadline,

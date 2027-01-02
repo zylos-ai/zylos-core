@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../../cli/lib/runtime-credential.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -12,7 +13,7 @@ async function barrier(name){if(pause===name){process.send({barrier:name});await
 const scenes=new SupervisorScenes({env:process.env,connectionOptions:{socketPath,binary},readMode:()=>({mode:'multi'}),readActivity:()=>({state:'idle',idleSince:1}),readUsage:()=>null});
 const stop=scenes.stop.bind(scenes);scenes.stop=async scene=>{await barrier('before-stop');await stop(scene);await barrier('after-stop');};
 const service=await startSupervisor({env:process.env,db:{...db,getDb:()=>database},scenes,
- readMode:()=>({mode:'multi'}),readConfiguration:()=>({mode:'multi',runtime:'claude',capacity:2}),resolveTargetRuntime:()=> 'claude',
+ readMode:()=>({mode:'multi'}),readConfiguration:()=>({mode:'multi',runtime:'claude',capacity:2}),resolveHealthTarget:()=>healthTarget('claude'),
  restoreTransition:async()=>{await barrier('after-fence');if(pause==='clear-fence')db.clearDrainFence('origin',{expectedReason:'upgrade',expectedRunId:'run-1'});},
  machineTasks:{tick(){},stop(){}},legacyStatus:{tick(){},close(){}},sendAlert:()=>{throw new Error('No external send');},log:()=>{},loopOptions:{schedule:()=>1,cancel:()=>{}}});
 await service.supervisor.loop.tick();

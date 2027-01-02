@@ -57,7 +57,7 @@ const originAddressMessages = `c.direction IN ('in','out') AND ${originAddress}`
 const listScope = tab => tab === 'mine' ? dashboardListAddress(false) : "c.channel<>'dashboard'";
 
 const grouped = "c.session_group NOT IN ('', 'origin', '*')";
-const conversationVisibility = (tab, group) => tab === 'external' && group
+const conversationVisibility = (tab, group) => group
   ? `(${visible} OR (${grouped} AND ${tabGroupScope(tab)} AND ${messageVisible}))` : visible;
 const compareRows = (a, b) => b.stamp - a.stamp || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id));
 const matchesSearch = (row, search) => [row.display_name, row.session_group]
@@ -274,7 +274,7 @@ export class ChatHistory {
         const member = db.prepare(`SELECT c.channel, c.endpoint_id, c.id, c.timestamp FROM ${groupIndex}
           WHERE ${memberOfTab} ORDER BY c.id DESC LIMIT 1`);
         const internalMember = `c.session_group=? AND ${messageVisible} AND c.channel='internal'`;
-        const internalHead = tab === 'external' ? db.prepare(`SELECT c.channel, c.endpoint_id, c.id, c.timestamp FROM ${groupIndex}
+        const internalHead = tab === 'external' || multiMine ? db.prepare(`SELECT c.channel, c.endpoint_id, c.id, c.timestamp FROM ${groupIndex}
           WHERE ${internalMember} ORDER BY c.id DESC LIMIT 1`) : null;
         const first = db.prepare(`SELECT c.timestamp FROM ${groupIndex} WHERE ${memberOfTab} ORDER BY c.id LIMIT 1`);
         const belongsToTab = db.prepare(`SELECT ${tabGroupScope(tab, '@group')}`).pluck();
@@ -331,7 +331,8 @@ export class ChatHistory {
         // Jump from one index prefix to the next, including groups without a head.
         for (let group = nextGroup.get(''); group !== undefined; group = nextGroup.get(group)) {
           if (group === ORIGIN || group === '*' || !belongsToTab.get({ group })) continue;
-          const route = member.get(group) ?? internalHead?.get(group);
+          const ordinaryHead = member.get(group);
+          const route = ordinaryHead ?? internalHead?.get(group);
           if (!route) continue;
           const registered = tab === 'mine' ? this.conversations?.findByGroup(group) : null;
           const name = this.conversations?.store.getGroupDisplayName(group)?.display_name;
@@ -344,7 +345,7 @@ export class ChatHistory {
             endpoint_id: endpointId,
             stamp: !summaryOnly && stamp.get(sortHead?.timestamp ?? first.get(group)?.timestamp ?? null),
             display_name: registered ? name ?? registered.displayName : name ?? (tab === 'mine' ? localId : group),
-            ...(registered ? { localId: registered.localId } : {}), draft: false }, route);
+            ...(registered ? { localId: registered.localId } : {}), draft: false }, ordinaryHead);
         }
         if (newest) {
           summary.latest = { at: newest.at, title: newest.row.display_name ?? unnamed, preview: preview(newest.row, readMessage(newest.row)) };
@@ -453,17 +454,33 @@ export class ChatHistory {
   }
 
   _internalPeer(group) {
-    const own = this._scope('mine', 'c.session_group=@group', { group });
-    const external = this._scope('external', 'c.session_group=@group', { group });
-    const row = this._query(`SELECT c.channel FROM conversations c
-      WHERE ${visible} AND ((${own.where}) OR (${external.where}))
-      ORDER BY c.id DESC LIMIT 1`, { group })[0];
+    let peerExists = false, peerChannel = null;
+    if (group && group !== ORIGIN) {
+      const id = groupId(group);
+      const multiSession = this.readSessionMode() === 'multi';
+      const belongsToMine = this._query(`SELECT ${tabGroupScope('mine', '@group')} AS belongs`, { group })[0].belongs;
+      if (belongsToMine) {
+        const mine = this._range('mine', id, multiSession);
+        peerExists = this._query(`SELECT 1 FROM ${groupIndex}
+          WHERE ${mine.where} AND ${conversationVisibility('mine', group)} LIMIT 1`, mine.parameters).length > 0;
+      }
+      if (peerExists) {
+        peerChannel = 'dashboard';
+      } else {
+        const external = this._range('external', id, multiSession);
+        const row = this._query(`SELECT c.channel FROM ${groupIndex}
+          WHERE ${external.where} AND ${visible} ORDER BY c.id DESC LIMIT 1`, external.parameters)[0];
+        peerChannel = row?.channel ?? null;
+        peerExists = !!row || this._query(`SELECT 1 FROM ${groupIndex}
+          WHERE ${external.where} AND ${conversationVisibility('external', group)} LIMIT 1`, external.parameters).length > 0;
+      }
+    }
     const registered = this.conversations?.findByGroup(group);
     return {
       peerSessionGroup: group,
       peerDisplayName: this.conversations?.store.getGroupDisplayName(group)?.display_name ?? registered?.displayName ?? group,
-      peerExists: !!row,
-      peerChannel: row?.channel ?? null,
+      peerExists,
+      peerChannel,
     };
   }
 

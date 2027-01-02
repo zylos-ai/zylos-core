@@ -4,7 +4,9 @@ import { loadCoreModule } from './core-modules.js';
 import { SessionActivity } from './session-activity.js';
 import { durableJson } from './runtime-generation.js';
 import { publicHealthFields } from './status-writer.js';
+const { healthTarget } = await loadCoreModule('runtime-credential.js');
 
+const { readZylosConfigStrict } = await loadCoreModule('config.js');
 const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
 const { legacyRunDir, zylosRoot } = await loadCoreModule('session-group-paths.js');
 const { openTmuxConnection } = await loadCoreModule('runtime/tmux-connection.js');
@@ -14,9 +16,9 @@ const sameForeground=(a,b)=>a && b && ['session_id','claude_pid','runtime','obse
 /** Migration-only legacy state projection. This observer never enters pool
  * inventory, emits crash decisions, changes fences, or terminates a process. */
 export class SupervisorLegacyStatus {
-  constructor({env=process.env,connectionOptions={},now=Date.now,readHealth,log=()=>{},
+  constructor({env=process.env,connectionOptions={},now=Date.now,readHealth,readConfig=readZylosConfigStrict,log=()=>{},
     open=openTmuxConnection,observeTarget=observeSessionTarget,readTree=readProcessTree}={}) {
-    Object.assign(this,{env,connectionOptions,now,readHealth,log,open,observeTarget,readTree});
+    Object.assign(this,{env,connectionOptions,now,readHealth,readConfig,log,open,observeTarget,readTree});
     this.directory=legacyRunDir(env);this.activity=null;this.key=null;
   }
   foreground() {
@@ -50,7 +52,7 @@ export class SupervisorLegacyStatus {
         if(foreground.runtime==='claude')this.activity.transcriptPath=path.join(this.env.HOME,'.claude','projects',
           zylosRoot(this.env).replace(/\//g,'-'),`${foreground.session_id}.jsonl`);
       }
-      const now=this.now(),activity=this.activity.read(now),health=await this.readHealth(foreground.runtime);
+      const now=this.now(),activity=this.activity.read(now),health=await this.readHealth(healthTarget(foreground.runtime, this.readConfig().config?.default_credentials?.[foreground.runtime]));
       await revalidateSessionTarget({connection,target});
       if(!sameForeground(foreground,this.foreground()))return;
       const payload={runId:null,sessionId:foreground.session_id,runtime:foreground.runtime,

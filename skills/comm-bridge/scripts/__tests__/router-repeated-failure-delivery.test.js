@@ -12,7 +12,7 @@ import { routerFixture, deferred, flush } from './helpers/router-fixture.js';
 after(() => database.close());
 
 const originTarget = { channel: 'dashboard', endpoint: 'origin' };
-const defaultMessage = count => `[Zylos] 对话「a」连续 ${count} 次没能重启。最后一次的原因：启动报错（START_FAILED）。系统会继续重试。\n[Zylos] Conversation "a" could not restart: ${count} attempts failed in a row. Last failure: launch error (START_FAILED). It keeps retrying.`;
+const defaultMessage = count => `[Zylos] 有一个对话连续 ${count} 次没能重新开始。系统会继续重试，请等待恢复。\n[Zylos] A conversation could not restart after ${count} attempts. The system will keep trying. Please wait for it to recover.`;
 
 async function setup(t, { readConfig = () => ({ state: 'ok', config: {} }), send = async () => true, inbound = false } = {}) {
   const f = routerFixture(t);

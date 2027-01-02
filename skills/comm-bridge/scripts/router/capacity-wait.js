@@ -1,3 +1,5 @@
+import { loadCoreModule } from './core-modules.js';
+const { credentialOf } = await loadCoreModule('runtime-credential.js');
 const NOTICE_AFTER_MS = 10000;
 const privateChannels = new Set(['internal', 'system', 'void']);
 
@@ -10,7 +12,7 @@ export function createCapacityWaits({ deps, state, options, diagnostic, now, tra
   function wait(group, record = null, launchConfig) {
     if (stopped || group === 'origin') return;
     const config = launchConfig ?? deps.db.resolveSessionLaunchConfig({ sessionGroup: group, sessionMode: state.mode });
-    const health = deps.readRuntimeHealth(config.runtime);
+    const health = deps.readRuntimeHealth(config.runtime, credentialOf(config));
     // Health holds have their own notices; only healthy/fail-open admission is
     // waiting for capacity. Do not carry health time into a later capacity wait.
     if (!health.missing && (health.unreadable || health.health !== 'ok')) { clear(group); return; }
@@ -33,7 +35,7 @@ export function createCapacityWaits({ deps, state, options, diagnostic, now, tra
     episode.notified = true;
     const sending = Promise.resolve().then(() => {
       if (stopped || waits.get(group) !== episode) return { outcome: 'skipped' };
-      const latest = deps.readRuntimeHealth(config.runtime);
+      const latest = deps.readRuntimeHealth(config.runtime, credentialOf(config));
       if (!latest.missing && (latest.unreadable || latest.health !== 'ok')) {
         clear(group); return { outcome: 'skipped' };
       }

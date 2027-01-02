@@ -9,7 +9,7 @@ import { approveSandboxUpgrade, reloadSandboxGateway, requestSandboxUpgrade, res
 import { sandboxProxyWarning } from '../lib/sandbox/upstream-proxy.js';
 import { loadPolicy } from '../lib/sandbox/policy.js';
 import { readDenied, readNetworkErrors, sandboxStatus, updateSandboxProfile } from '../lib/sandbox/profile-control.js';
-import { readComponentProfile } from '../lib/sandbox/profile.js';
+import { readComponentProfile, formatSystemPackages } from '../lib/sandbox/profile.js';
 import { resolveControlTarget } from '../lib/sandbox/c4-group-scope.js';
 import { lookupDeniedGrant, withGrant } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import path from 'node:path';
@@ -127,13 +127,15 @@ export async function sandboxCommand(args, { root = ZYLOS_DIR, restart = restart
       } else {
         const info = previewSwitch(root, name, { declines: decline });
         if (!info) throw Object.assign(new Error('Component is already assigned to the sandbox'), { code: 'already_sandboxed' });
-        const { eligible, reason, items, currentProfileHash, targetProfileHash, approvalDigest } = info;
+        const { eligible, reason, items, currentProfileHash, targetProfileHash, approvalDigest, notice, systemPackages } = info;
         if (!eligible) throw Object.assign(new Error('Component is ineligible for sandbox switching (' + reason + ')'), { code: reason });
         result = {
-          action: 'sandbox_switch_preview', component: name, approvalRequired: true, items,
+          action: 'sandbox_switch_preview', component: name, approvalRequired: true, items, notice, ...(systemPackages !== undefined ? { systemPackages } : {}),
           install: { sandboxAllowed: eligible, reason }, currentProfileHash, targetProfileHash, approvalDigest,
           reply: [
             'Installation mode: Sandbox',
+            ...(notice === 'NO_SANDBOX_SECTION' ? ['Notice: this component did not declare sandbox permissions. The sandbox defaults to denying environment variables, network domains, and public web routes.'] : []),
+            ...(systemPackages !== undefined ? ['Notice: declared system packages' + (formatSystemPackages(systemPackages) ? ' (' + formatSystemPackages(systemPackages) + ')' : '') + ' may need to be installed on the Host for sandbox use.'] : []),
             items.length ? 'Requested permissions:\n' + formatPermissionItems(items, decline) : 'No additional permissions requested.',
             'The component will use its own HOME in the sandbox. You may need to sign in again.',
             'Pass --approve with the preview digest and the same --decline options to confirm.',

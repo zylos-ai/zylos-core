@@ -1,12 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createGroupActions } from '../src/lib/workbench/group-actions.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { jsonResponse } from '../src/lib/http.js';
+import { submitGroupStart } from '../../../cli/lib/group-start.js';
+import { createGroupActions, CREDENTIAL_START_ERRORS } from '../src/lib/workbench/group-actions.js';
 import * as sessionNudge from '../../../cli/lib/session-nudge.js';
 import * as groupStop from '../../../cli/lib/group-stop.js';
 
-function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', reply = { kind: 'accepted', reply: { result: 'accepted' } }, completion = 'accepted', coreRoot } = {}) {
+function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', reply = { kind: 'accepted', reply: { result: 'accepted' } }, completion = 'accepted', coreRoot, start } = {}) {
   let clock = 1000;
-  const calls = [], sleeps = [], submissions = [], lookups = [], origin = [], interrupts = [];
+  const calls = [], sleeps = [], submissions = [], lookups = [], origin = [], interrupts = [], starts = [];
   const config = { zylosDir: '/isolated/instance', extra: 'retained' };
   const action = createGroupActions({ zylosDir: config.zylosDir, config,
     env: { HOME: '/isolated/home', ZYLOS_SESSION_GROUP: 'wrong-group', RETAIN: 'yes' },
@@ -23,6 +28,7 @@ function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', re
       if (name === 'config.js') return { readSessionMode: () => ({ mode }), ZYLOS_DIR: coreRoot };
       if (name === 'session-nudge.js') return sessionNudge;
       if (name === 'group-stop.js') return groupStop;
+      if (name === 'group-start.js' && start) return { submitGroupStart: async (body, options) => { starts.push(body); return start(body, options); } };
       assert.equal(name, 'am-sock-client.js');
       return { submit: async (...args) => { submissions.push(args); return reply; },
         lookupRestartRequest: async (...args) => { lookups.push(args); return completion; } };
@@ -33,7 +39,7 @@ function fixture({ results = [{ ok: true, data: { id: 1 } }], mode = 'multi', re
       if (result instanceof Error) throw result;
       return { stdout: typeof result === 'string' ? result : JSON.stringify(result) };
     } });
-  return { action, calls, sleeps, submissions, lookups, origin, config, interrupts };
+  return { action, calls, sleeps, submissions, lookups, origin, config, interrupts, starts };
 }
 const target = { runId: 'snapshot-run', sessionId: 'snapshot-session' };
 
@@ -118,4 +124,87 @@ test('stop preserves supervisor outcomes and uncertain submissions', async () =>
     assert.deepEqual(await f.action('telegram:A', 'stop'), { ...expected, requestId: 'stop-request-fixture' });
     assert.equal(f.submissions.length, 1);
   }
+});
+
+// A standalone start may name a credential; Core decides whether it exists and fits the engine.
+const SENTINEL = 'CORE-TEXT-SENTINEL-4e2a';
+const WORDING = CREDENTIAL_START_ERRORS;
+const accepted = { kind: 'accepted', requestId: 'start-1', sent: true,
+  reply: { ok: true, result: 'accepted', runId: 'run-9', detail: SENTINEL, credentialPath: `/home/${SENTINEL}` } };
+
+test('a start naming a credential hands it to Core and returns only the known result fields', async () => {
+  const f = fixture({ start: async () => accepted });
+  const result = await f.action('telegram:A', 'start', { runtime: 'codex', credential: 'abcdefghijkl' });
+  assert.deepEqual(f.starts, [{ runtime: 'codex', credential: 'abcdefghijkl', sessionGroup: 'telegram:A' }]);
+  assert.deepEqual(result, { ok: true, submission: 'accepted', requestId: 'start-1', result: 'accepted', runId: 'run-9' });
+});
+
+test('a start without a credential hands Core no credential key and keeps its existing result', async () => {
+  const f = fixture({ start: async () => accepted });
+  const result = await f.action('telegram:A', 'start', { runtime: 'codex' });
+  assert.deepEqual(f.starts, [{ runtime: 'codex', sessionGroup: 'telegram:A' }]);
+  assert.deepEqual(result, { ...accepted.reply, ok: true, requestId: 'start-1', submission: 'accepted' });
+});
+
+test('a credential start reports the outcome a start without one reports: the refusal code and status, or an unknown lost request', async () => {
+  for (const reason of ['start_config_conflict', 'fence_conflict', 'requests_unreadable', 'CREDENTIAL_NOT_FOUND', 'CREDENTIAL_OVERRIDDEN']) {
+    const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-5', sent: true,
+      reply: { ok: false, result: 'rejected', reason } }) });
+    const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
+    assert.deepEqual([result.reason, result.error.code], [reason, reason], reason);
+  }
+  // The supervisor's entry refuses with a code only, before it reads the request.
+  for (const code of ['entry_not_open', 'invalid_request']) {
+    const closed = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-7', sent: true,
+      reply: { ok: false, code } }) });
+    assert.equal((await closed.action('telegram:A', 'start', { credential: 'abcdefghijkl' })).error.code, code);
+  }
+  const f = fixture({ start: async () => ({ kind: 'rejected', requestId: 'start-6', sent: true,
+    reply: { ok: false, result: 'rejected', reason: SENTINEL } }) });
+  const result = await f.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
+  assert.deepEqual([Object.hasOwn(result, 'reason'), result.error.code], [false, 'GROUP_START_FAILED']);
+  assert.equal(JSON.stringify(result).includes(SENTINEL), false);
+  // A lost request keeps the transport result, as a start without a credential does.
+  for (const [kind, sent] of [['no_reply', true], ['timeout', true], ['deadline_exceeded', true], ['invalid_reply', true],
+    ['connect_failed', false], ['deadline_exceeded', false]]) {
+    const lost = fixture({ start: async () => ({ kind, requestId: 'start-3', sent }) });
+    const plain = await lost.action('telegram:A', 'start', {});
+    const named = await lost.action('telegram:A', 'start', { credential: 'abcdefghijkl' });
+    assert.deepEqual(named, { ok: false, submission: plain.submission, unknown: plain.unknown, requestId: 'start-3',
+      error: { code: plain.error, message: WORDING[kind] } }, `${kind} sent=${sent}`);
+  }
+});
+
+// Run when the credential start projection or Core's upgrade refusal changes. Core's own start entry point refuses
+// a start during an upgrade; naming a credential must not change the status, the code or the details.
+test('an upgrade refuses a start with or without a credential alike', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'upgrade-start-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const requests = path.join(dir, 'activity-monitor', 'restart-requests.json');
+  const states = {
+    install: () => fs.mkdirSync(path.join(dir, '.zylos', 'upgrade', 'active.json'), { recursive: true }),
+    restart: () => {
+      fs.rmSync(path.join(dir, '.zylos'), { recursive: true });
+      fs.mkdirSync(path.dirname(requests), { recursive: true });
+      fs.writeFileSync(requests, JSON.stringify([{ requestId: 'upgrade-1', reason: 'upgrade', acceptedAt: 1, runIds: ['run-a', 'run-b'] }]));
+    },
+    unreadable: () => fs.writeFileSync(requests, '{'),
+  };
+  const seen = [];
+  for (const [state, arrange] of Object.entries(states)) {
+    arrange();
+    const f = fixture({ start: (body, options) => submitGroupStart(body, { ...options, zylosDir: dir }) });
+    const answer = async body => {
+      const { status, body: { error: { message, ...error } } } = jsonResponse(200, await f.action('telegram:A', 'start', body), { write: true, command: true });
+      return { status, error };
+    };
+    const plain = await answer({ runtime: 'codex' });
+    assert.deepEqual(await answer({ runtime: 'codex', credential: 'abcdefghijkl' }), plain, state);
+    seen.push([plain.status, plain.error]);
+  }
+  assert.deepEqual(seen, [
+    [409, { code: 'UPGRADE_IN_PROGRESS', persisted: [], phase: 'install' }],
+    [409, { code: 'UPGRADE_IN_PROGRESS', persisted: [], phase: 'restart', waiting: 2 }],
+    [503, { code: 'UPGRADE_STATE_UNREADABLE', persisted: [] }],
+  ]);
 });

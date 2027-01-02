@@ -35,7 +35,7 @@ function run(t, script, preload) {
 }
 
 test('reading the C4 database never resolves runtime adapters or the runtime factory', registerHooksRequired, t => {
-  const stdout = run(t, 'assert.deepEqual(overrides(), { runtime: [], model: [] }); db.close();', `
+  const stdout = run(t, 'assert.deepEqual(overrides(), { runtime: [], model: [], credential: [], defaultCredentials: {} }); db.close();', `
     import { registerHooks } from 'node:module';
     const urls = new Set();
     registerHooks({ resolve(specifier, context, nextResolve) {
@@ -53,7 +53,7 @@ test('reading the C4 database never resolves runtime adapters or the runtime fac
 test('writing a model pair before loading validation leaves both overrides empty', t => {
   run(t, `
     assert.throws(() => db.setSessionModelConfig(pair), unloaded);
-    assert.deepEqual(overrides(), { runtime: [], model: [] });
+    assert.deepEqual(overrides(), { runtime: [], model: [], credential: [], defaultCredentials: {} });
     db.close();
   `);
 });
@@ -79,7 +79,7 @@ test('concurrent loads share a failure and a later load retries', registerHooksR
     await Promise.all([db.loadModelValidation(), db.loadModelValidation()]);
     assert.equal(globalThis.commandLoadAttempts, 1);
     assert.throws(() => db.setSessionModelConfig(pair), { ...unloaded, cause: globalThis.loadFailure });
-    assert.deepEqual(overrides(), { runtime: [], model: [] });
+    assert.deepEqual(overrides(), { runtime: [], model: [], credential: [], defaultCredentials: {} });
     await db.loadModelValidation();
     assert.ok(globalThis.commandLoadAttempts > 1);
     const attempts = globalThis.commandLoadAttempts;

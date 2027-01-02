@@ -24,13 +24,14 @@ function fixture(t) {
 function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
   host = false, json = true, npm = !host, blockedDomain,
   mode = host ? '--host' : '--sandbox', service = '  service:\n    entry: service.js\n', setupHooks = false,
-  interactive = false, stagedSkillTarget, beforeAdmission,
+  interactive = false, stagedSkillTarget, beforeAdmission, config,
 } = {}) {
   const root = fixture(t);
   const source = path.join(root, 'preview-test');
   const home = path.join(root, 'home');
   const zylos = path.join(root, 'instance');
   for (const dir of [source, home, zylos, path.join(zylos, '.zylos')]) fs.mkdirSync(dir);
+  if (config) fs.writeFileSync(path.join(zylos, '.zylos/config.json'), JSON.stringify(config));
   const hooks = setupHooks ? '  hooks:\n    configure: configure.mjs\n    post-install: post.mjs\n' : '';
   const lifecycle = service || npm || hooks ? 'lifecycle:\n' + service + (npm ? '  npm: true\n' : '') + hooks : '';
   if (sandbox !== null) fs.writeFileSync(path.join(source, 'SKILL.md'),
@@ -235,11 +236,9 @@ test('staged Sandbox JSON installation runs and reports both hooks without requi
 
 const packageDeclaration = '  system_packages:\n    apt: [example]\n    pip: [example-python]\n';
 for (const [label, manifest, probe, reason, service] of [
-  ['missing sandbox section', '', undefined, 'NO_SANDBOX_SECTION'],
   ['missing service', sandboxDeclaration, undefined, 'NOT_A_SERVICE', ''],
   ['service without entry', sandboxDeclaration, undefined, 'NOT_A_SERVICE', '  service:\n    type: pm2\n'],
   ['unsupported service type', sandboxDeclaration, undefined, 'NOT_A_SERVICE', '  service:\n    entry: service.js\n    type: other\n'],
-  ['system packages', sandboxDeclaration + packageDeclaration, undefined, 'SYSTEM_PACKAGES_DECLARED'],
   ['unavailable sandbox', sandboxDeclaration, { ok: false, code: 'BWRAP_NOT_FOUND' }, 'BWRAP_NOT_FOUND'],
 ]) {
   test('sandbox add rejects ' + label + ' before installing', t => {
@@ -249,9 +248,6 @@ for (const [label, manifest, probe, reason, service] of [
     const output = JSON.parse(result.stdout);
     assert.equal(output.success, false);
     assert.equal(output.reason, reason);
-    if (reason === 'SYSTEM_PACKAGES_DECLARED') {
-      assert.deepEqual(output.systemPackages, { apt: ['example'], pip: ['example-python'] });
-    }
     assert.equal(installedDependencies(), false);
     assert.equal(fs.existsSync(path.join(zylos, 'sandbox/profiles/components/preview-test.json')), false);
     assert.equal(fs.existsSync(path.join(zylos, '.claude')), false);
@@ -286,25 +282,75 @@ function assertNoInstallation(root) {
   assert.deepEqual(fs.readdirSync(path.join(root, '.zylos/staging')), []);
 }
 
-test('default sandbox preview and digest use the same source and sandbox layout', t => {
-  const { run, zylos, acquisitions, stagedSourceHash } = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null });
+test('default Host preview and digest use the same source and host layout', t => {
+  const { run, zylos, acquisitions, installedDependencies } = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false });
   const preview = output(run('--check'));
-  assert.equal(preview.defaultMode, 'sandbox');
-  assert.equal(preview.mode, 'sandbox');
+  assert.equal(preview.defaultMode, 'host');
+  assert.equal(preview.mode, 'host');
   assert.deepEqual(preview.install, { sandboxAllowed: true, reason: null });
   assertNoInstallation(zylos);
   assert.equal(acquisitions(), 1);
 
   assert.equal(output(run('--approve', preview.approvalDigest)).success, true);
   assert.equal(acquisitions(), 2);
-  assert.equal(stagedSourceHash(), preview.sourceTreeSha256);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(zylos, profilePath))).enabled, true);
+  assert.equal(installedDependencies(), false);
+  assert.equal(fs.existsSync(path.join(zylos, profilePath)), false);
   assert.ok(fs.existsSync(path.join(zylos, installedSkill, 'SKILL.md')));
   assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
 });
 
+test('service without sandbox section allows Sandbox with notice and honors default or --host override', t => {
+  const explicit = runComponentAdd(t, '', undefined, { mode: '--sandbox', npm: false });
+  const explicitPreview = output(explicit.run('--check'));
+  assert.equal(explicitPreview.defaultMode, 'host');
+  assert.equal(explicitPreview.mode, 'sandbox');
+  assert.deepEqual(explicitPreview.install, { sandboxAllowed: true, reason: null });
+  assert.equal(explicitPreview.sandboxNotice, 'NO_SANDBOX_SECTION');
+  assert.equal(output(explicit.run('--yes')).success, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(explicit.zylos, profilePath))).enabled, true);
+
+  const byDefault = runComponentAdd(t, '', undefined, { mode: null, npm: false, config: { sandbox_new_components_default: true } });
+  const defaultPreview = output(byDefault.run('--check'));
+  assert.equal(defaultPreview.defaultMode, 'sandbox');
+  assert.equal(defaultPreview.mode, 'sandbox');
+  assert.deepEqual(defaultPreview.install, { sandboxAllowed: true, reason: null });
+  assert.equal(defaultPreview.sandboxNotice, 'NO_SANDBOX_SECTION');
+
+  const hostOverride = runComponentAdd(t, '', undefined, { host: true, npm: false, config: { sandbox_new_components_default: true } });
+  const hostPreview = output(hostOverride.run('--check'));
+  assert.equal(hostPreview.defaultMode, 'sandbox');
+  assert.equal(hostPreview.mode, 'host');
+  assert.equal(output(hostOverride.run('--yes')).success, true);
+  assert.equal(fs.existsSync(path.join(hostOverride.zylos, profilePath)), false);
+});
+
+test('default add fails closed when config.json is unreadable or sandbox_new_components_default is not boolean', t => {
+  const corrupt = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false });
+  fs.writeFileSync(path.join(corrupt.zylos, '.zylos/config.json'), '{not-json');
+  assert.equal(output(corrupt.run('--check'), 1).success, false);
+  assertNoInstallation(corrupt.zylos);
+
+  const nonBool = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false, config: { sandbox_new_components_default: 'true' } });
+  assert.equal(output(nonBool.run('--check'), 1).success, false);
+  assertNoInstallation(nonBool.zylos);
+});
+
+for (const [label, manifest, expectedPackages] of [
+  ['non-empty system_packages', sandboxDeclaration + packageDeclaration, { apt: ['example'], pip: ['example-python'] }],
+  ['empty system_packages', sandboxDeclaration + '  system_packages:\n    apt: []\n    pip: []\n', { apt: [], pip: [] }],
+]) {
+  test('service with ' + label + ' allows Sandbox installation with notice', t => {
+    const { run, zylos } = runComponentAdd(t, manifest, undefined, { mode: '--sandbox', npm: false });
+    const preview = output(run('--check'));
+    assert.deepEqual(preview.install, { sandboxAllowed: true, reason: null });
+    assert.equal(preview.sandboxNotice, 'SYSTEM_PACKAGES_DECLARED');
+    assert.deepEqual(preview.manifest.systemPackages, expectedPackages);
+    assert.equal(output(run('--yes')).success, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(zylos, profilePath))).enabled, true);
+  });
+}
+
 for (const [label, manifest, probe, service, reason] of [
-  ['no sandbox section', '', undefined, undefined, 'NO_SANDBOX_SECTION'],
   ['no service', sandboxDeclaration, undefined, '', 'NOT_A_SERVICE'],
   ['no sandbox support', sandboxDeclaration, { ok: false, code: 'BWRAP_NOT_FOUND' }, undefined, 'BWRAP_NOT_FOUND'],
 ]) {
@@ -319,7 +365,7 @@ for (const [label, manifest, probe, service, reason] of [
 }
 
 test('explicit Host overrides the sandbox default and rejects conflicting flags', t => {
-  const { run, zylos, installedDependencies } = runComponentAdd(t, sandboxDeclaration, undefined, { host: true });
+  const { run, zylos, installedDependencies } = runComponentAdd(t, sandboxDeclaration, undefined, { host: true, config: { sandbox_new_components_default: true } });
   assert.equal(output(run('--sandbox'), 1).error, 'invalid_args');
   const preview = output(run('--check'));
   assert.equal(preview.defaultMode, 'sandbox');
@@ -352,7 +398,7 @@ test('default add keeps a declared provider in Host mode', t => {
 
 for (const mode of [null, '--sandbox']) {
   test('sandbox add ' + (mode ? 'with an explicit flag' : 'by default') + ' installs the selected preview permissions with --yes', t => {
-    const { run, zylos, acquisitions, stagedSourceHash } = runComponentAdd(t, permissionDeclaration, undefined, { mode });
+    const { run, zylos, acquisitions, stagedSourceHash } = runComponentAdd(t, permissionDeclaration, undefined, { mode, config: mode === null ? { sandbox_new_components_default: true } : undefined });
     const decline = mode ? ['--decline', 'domain:b.com'] : [];
     assert.equal(output(run()).mode, 'sandbox');
     const preview = output(run('--check', '--yes', ...decline));
@@ -978,7 +1024,7 @@ test('Host add rejects a bin declaration that is not a mapping', t => {
 });
 
 test('default add rejects a sandbox declaration with invalid sources until Host is selected', t => {
-  const { run, source, zylos } = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false });
+  const { run, source, zylos } = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false, config: { sandbox_new_components_default: true } });
   linkExtraFiles(source);
   const rejected = output(run('--yes'), 1);
   assert.equal(rejected.error, 'SANDBOX_SOURCE_INVALID');

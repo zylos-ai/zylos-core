@@ -36,5 +36,6 @@ test('every upgrade check writes the result file; only the daily run notifies', 
   assert.ifError(loud.error);
   assert.equal(loud.status, 0, loud.stderr);
   assert.equal(daily.notified(), true);
+  assert.match(daily.notice().at(daily.notice().indexOf('--content') + 1), /When the verified owner next sends a message/);
   assert.deepEqual(daily.result().components, written.components);
 });

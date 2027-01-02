@@ -1643,6 +1643,49 @@ html[lang^="zh"] .wb-sent-gap { display: none; }
 .wb-once p { margin: 0; }
 .wb-once code { display: block; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--wb-line-strong); border-radius: 6px; background: var(--wb-panel); color: var(--text); font-family: "JetBrains Mono", ui-monospace, monospace; font-size: var(--fs-body-sm); word-break: break-all; }
 .wb-self-name { color: var(--text); font-size: var(--fs-body); }
+/* Engine credentials in the AI settings: same table as the keys, a first-load placeholder of its height, one dialog for add and replace. */
+.wb-cred-placeholder { height: 36px; margin-bottom: 8px; border-radius: 8px; background: var(--c-fill); }
+.wb-cred-failure { margin: 0 0 8px; }
+.wb-cred-table { min-width: 520px; }
+/* Name, then type · address · key under it; the name cell takes only the width the other cells leave (max-width: 0 keeps a long
+   name from widening the table), a long name ends in an ellipsis, the facts line wraps, the other cells stay on one line. */
+.wb-ktable.wb-cred-table td:first-child { width: 100%; min-width: 10em; max-width: 0; white-space: normal; }
+.wb-ktable.wb-cred-table td:first-child b { max-width: 100%; white-space: nowrap; }
+.wb-cred-table td:first-child .wb-default-badge { min-height: 20px; margin-left: 6px; vertical-align: middle; }
+.wb-cred-facts { margin-top: 2px; color: var(--text-muted); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.wb-cred-key { font-family: "JetBrains Mono", ui-monospace, monospace; }
+.wb-ktable.wb-cred-table td.wb-cred-quota { white-space: pre; }
+.wb-ktable.wb-cred-table td.wb-cred-acts { white-space: nowrap; }
+.wb-ktable.wb-cred-table td.wb-cred-state { min-width: 9em; white-space: normal; }
+.wb-ktable.wb-cred-table td.wb-cred-users { min-width: 9em; white-space: normal; }
+.wb-modal.wb-cred-dialog { width: min(480px, 100%); max-height: min(86dvh, 720px); overflow-y: auto; }
+/* Dialog paragraphs (.wb-modal p) would otherwise win over the single-class rules below. */
+.wb-cred-dialog .wb-txt-warn { color: var(--warn-text); }
+.wb-cred-form { display: flex; flex-direction: column; gap: 12px; }
+.wb-cred-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wb-cred-field[hidden] { display: none; }
+.wb-cred-field .wb-input { width: 100%; height: var(--wb-control-large); }
+.wb-cred-field .wb-select-wrap { width: 100%; }
+.wb-cred-field .wb-note { color: var(--text-muted); font-size: var(--fs-caption); }
+.wb-cred-fixed { color: var(--text); font-size: var(--fs-body-sm); overflow-wrap: anywhere; }
+.wb-cred-form > .wb-note { margin: 0; }
+.wb-cred-form > .wb-modal-acts { margin-top: 4px; }
+.wb-cred-form[hidden] { display: none; }
+.wb-cred-login { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wb-cred-dialog .wb-cred-login-msg { margin: 0; color: var(--text); font-size: var(--fs-body-sm); }
+.wb-cred-login > .wb-note, .wb-cred-dialog .wb-cred-login-hint { margin: 0; }
+.wb-cred-login-msg[hidden], .wb-cred-login > .wb-note[hidden] { display: none; }
+.wb-cred-login-steps { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.wb-cred-login-steps:empty { display: none; }
+.wb-cred-login-step { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.wb-cred-login-step .wb-input { width: 100%; height: var(--wb-control-large); }
+.wb-cred-login-step .wb-note { margin: 0; color: var(--text-muted); font-size: var(--fs-caption); }
+.wb-cred-login-link { color: var(--accent); font-size: var(--fs-body-sm); overflow-wrap: anywhere; word-break: break-all; }
+.wb-cred-login-coderow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.wb-cred-login-code { min-width: 0; color: var(--text); font-family: "JetBrains Mono", ui-monospace, monospace; font-size: var(--fs-title); line-height: var(--lh-title); letter-spacing: 0.08em; overflow-wrap: anywhere; }
+.wb-cred-login-coderow .wb-btn { display: inline-flex; align-items: center; gap: 4px; }
+.wb-cred-dialog .wb-cred-login-countdown { margin: 0; font-variant-numeric: tabular-nums; }
+.wb-cred-login > .wb-modal-acts { margin-top: 4px; }
 .wb-self-machine { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .wb-self-machine[hidden] { display: none; }
 /* A card another machine opened here cannot change: the lock line sits between its header and its content. */
@@ -1913,6 +1956,27 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   .wb-ktable th, .wb-ktable td { padding-left: 5px; padding-right: 5px; }
   .wb-ktable td:nth-child(1) b { max-width: 7.5em; }
   .wb-k-acts { flex-wrap: wrap; row-gap: 4px; }
+  /* Engine credentials stack per row instead: name and facts, then state and use, then quota, then the actions. */
+  .wb-cred-table { min-width: 0; }
+  .wb-cred-table thead { display: none; }
+  .wb-cred-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name name" "state users" "quota quota" "acts acts";
+    gap: 6px 12px; padding: 10px 0; border-bottom: 1px solid var(--wb-line); }
+  .wb-cred-table tr:last-child { border-bottom: 0; }
+  .wb-ktable.wb-cred-table td { display: block; padding: 0; border: 0; }
+  /* As specific as the desktop name rule, so the stacked name gets the row's full width back. */
+  .wb-ktable.wb-cred-table td:first-child, .wb-ktable.wb-cred-table td.wb-cred-state, .wb-ktable.wb-cred-table td.wb-cred-users { width: auto; min-width: 0; max-width: none; }
+  .wb-ktable.wb-cred-table td:first-child { grid-area: name; }
+  .wb-cred-table td.wb-cred-state { grid-area: state; }
+  .wb-cred-table td.wb-cred-users { grid-area: users; }
+  .wb-ktable.wb-cred-table td.wb-cred-quota { grid-area: quota; color: var(--text-muted); white-space: pre-line; overflow-wrap: anywhere; }
+  /* The header is hidden here, so the quota line names itself. */
+  .wb-cred-table td.wb-cred-quota::before { content: attr(data-label) " "; }
+  .wb-cred-table td.wb-cred-acts { grid-area: acts; }
+  .wb-ktable.wb-cred-table td:first-child b { max-width: calc(100% - 5em); }
+  .wb-cred-table td.wb-cred-users { color: var(--text-muted); text-align: right; }
+  /* State and use share a line; a long state wraps in its own column instead of running into the use count. */
+  .wb-ktable.wb-cred-table td.wb-cred-state { white-space: normal; overflow-wrap: anywhere; }
+  .wb-cred-table td.wb-cred-acts:not(:has(button)) { display: none; }
   .wb-page-h.agent-fleet-head { align-items: flex-start; }
 }
 
@@ -1957,6 +2021,12 @@ html[data-detail=technical] .wb-f-list { --fleet-host-column: minmax(100px, .9fr
   #wb-auto-name { height: var(--wb-control-touch); }
   .app-header .header-icon-btn { width: 44px; min-width: 44px; min-height: 44px; }
   .wb-group-head .wb-d-acts > * { height: var(--wb-control-touch); }
+  /* Sign-in panel: 44px targets. The link is plain text, so its box grows without changing how it looks; the buttons
+     keep their 36px frame inside a transparent 44px target; the code field is 44px like other phone inputs. */
+  .wb-cred-login-link { display: flex; align-items: center; min-height: 44px; }
+  .wb-cred-login .wb-btn { position: relative; }
+  .wb-cred-login .wb-btn::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+  .wb-cred-login .wb-input[class] { height: 44px; }
   /* Switch-style buttons keep their 36×20 look inside a transparent 40px frame. */
   .fleet-sound-toggle.wb-switch-btn { box-sizing: content-box; border: 10px solid transparent; background-clip: padding-box; }
   .fleet-sound-toggle.wb-switch-btn:hover { border: 10px solid transparent; }

@@ -1,4 +1,5 @@
 import { loadCoreModule } from './core-modules.js';
+const { ZYLOS_DIR } = await loadCoreModule('config.js');
 const { tmuxNameForGroup, groupFromTmuxName } = await loadCoreModule('session-group-paths.js');
 import { createLane } from './lane.js';
 import { createActivationManager } from './activation.js';
@@ -60,7 +61,7 @@ export function createRouter(dependencies, configuration = {}) {
   const inFlightControls = new Set();
   const context = { deps, options, state, diagnostic, now, inFlightControls, tmuxName: group => tmuxNameForGroup(group ?? 'origin') };
   context.capacityWaits = createCapacityWaits({ ...context, track });
-  context.deliveryBackoff = createDeliveryBackoff(context);
+  context.deliveryBackoff = createDeliveryBackoff({ ...context, credentialRoot: ZYLOS_DIR });
   context.continuationRestarts = createContinuationRestarts({ now, deps, diagnostic });
   context.refreshSlots = () => { state.slots = new Map(deps.db.listSlotOccupancy().map(row => [row.sessionGroup, row])); };
   context.availableCapacity = () => {

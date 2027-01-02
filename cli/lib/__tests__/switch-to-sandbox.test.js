@@ -20,6 +20,16 @@ const service = 'zylos-demo';
 const domain = 'domain:api.example.com';
 const provider = 'provides:\n  protocol: 1\n  target: 127.0.0.1:4600\n  capabilities: [stt]\n';
 
+test('service switches remain eligible without a sandbox declaration or with system packages', t => {
+  for (const input of [{ sandbox: '' }, { sandbox: 'sandbox:\n  system_packages: []\n' }]) {
+    const f = fixture(t, input);
+    const plan = previewSandboxSwitch(f.root, name, { probeSupport: false, bindSource: false });
+    assert.equal(plan.eligible, true);
+    if (!input.sandbox) assert.equal(plan.notice, 'NO_SANDBOX_SECTION');
+    else assert.deepEqual(plan.systemPackages, { apt: [], pip: [] });
+  }
+});
+
 function fixture(t, { sandbox = 'sandbox:\n  domains: [api.example.com]\n  dashboard_api: [groups.counts, memory.read]\n', lifecycle = 'lifecycle:\n  service:\n    entry: main.js\n', provides = '', apps = [service], running = true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'zy-switch-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -96,8 +106,6 @@ function fixture(t, { sandbox = 'sandbox:\n  domains: [api.example.com]\n  dashb
 test('ineligible Host installations cannot be previewed or approved through the CLI', async t => {
   for (const [input, reason] of [
     [{ lifecycle: '' }, 'NOT_A_SERVICE'],
-    [{ sandbox: '' }, 'NO_SANDBOX_SECTION'],
-    [{ sandbox: 'sandbox:\n  system_packages: [git]\n' }, 'SYSTEM_PACKAGES_DECLARED'],
     [{ apps: [service, 'zylos-worker'] }, 'HOST_SERVICES_MISMATCH'],
     [{ provides: provider }, 'PROVIDER_HOST_REQUIRED'],
   ]) {
@@ -393,7 +401,7 @@ test('uncertain owner delivery acknowledges the switch receipt without resending
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(attempts, 1);
   assert.equal(prompts.length, 1);
-  assert.match(prompts[0], /Do not repeat this notice/);
+  assert.match(prompts[0], /Operational alert delivery is unconfirmed\. Do not resend it\./);
 });
 
 test('failed owner delivery queues the switch notice for the agent and clears the receipt', async t => {
@@ -410,7 +418,7 @@ test('failed owner delivery queues the switch notice for the agent and clears th
   await recoverComponentUpgrades(f.root, f.deps);
   assert.equal(prompts.length, 1);
   assert.match(prompts[0], /Switch to Sandbox.*Host mode/);
-  assert.match(prompts[0], /Tell the owner/);
+  assert.match(prompts[0], /The operational alert could not be delivered\. Do not resend it\./);
   assert.match(prompts[0], /zylos sandbox status/);
   assert.equal(fs.existsSync(f.receipt), false);
 });

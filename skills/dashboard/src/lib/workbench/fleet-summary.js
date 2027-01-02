@@ -1,4 +1,4 @@
-import { groupAttention } from '../../../public/js/wb/group-data.js';
+import { groupAttention, groupHealth } from '../../../public/js/wb/group-data.js';
 
 /** A projection of the Workbench snapshot, never a second status or health reader. */
 export function fleetGroupSummary(snapshot) {
@@ -9,10 +9,9 @@ export function fleetGroupSummary(snapshot) {
   for (const row of rows) {
     // Compact flags carry the existing error observations. Queue waits, stale
     // samples and read failures are not themselves runtime errors.
-    const runtime = row.runtime ?? row.target?.runtime ?? row.live?.runtime;
+    const health = groupHealth(row, snapshot.instance);
     // Unknown activity does not erase an independently observed authentication failure.
-    const authFailed = row.flags?.blocked?.reason === 'auth_failed' ||
-      ['running', 'starting', 'unknown'].includes(row.presence) && snapshot.instance?.runtimeHealth?.[runtime]?.health === 'auth_failed';
+    const authFailed = row.flags?.blocked?.reason === 'auth_failed' || health === 'auth_failed';
     const error = authFailed ? 'auth_failed'
       : row.flags?.startFailed || row.state?.kind === 'error' ? 'start_failed' : null;
     // A group the supervisor reminded and that has not responded since; an error outranks it.

@@ -118,6 +118,7 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   const versionBody = slot('settings-version'); version.card.append(versionBody);
   const timezone = slot('settings-machine-timezone');
   const noticeLanguage = slot('settings-machine-notice-language');
+  const sandboxDefault = slot('settings-machine-sandbox-default');
   const observer = settings.querySelector('#observer-settings-group');
   const session = card('settings-session-mode', { icon: 'restart', title: 'wb.settings.session.title', sub: 'wb.settings.session.sub' });
   const actionBody = element(document, 'div', undefined, 'modal-body wb-set-fields'); session.card.append(actionBody);
@@ -133,7 +134,7 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   for (const selector of ['#action-mode-status', '#action-instance-status', '#action-restart-status']) move(actions, selector, actionBody);
   const idleReclaim = slot('settings-idle-reclaim'); actionBody.append(idleReclaim);
   const hosts = slot('settings-machine-hosts');
-  sections.machine.append(version.card, timezone, noticeLanguage, ...(observer ? [observer] : []), session.card, hosts);
+  sections.machine.append(version.card, timezone, noticeLanguage, sandboxDefault, ...(observer ? [observer] : []), session.card, hosts);
 
   // This machine's name and avatar.
   for (const selector of ['#settings-machine-name', '#settings-machine-avatar']) move(fleet, selector, sections.identity);
@@ -180,7 +181,7 @@ export function composeSettings(root, { settings, fleet, actions, controls = [],
   const setIdentityTitle = remote => {
     identityTitle.textContent = t(remote ? 'wb.settings.section.identityRemote' : 'wb.settings.section.identity');
   };
-  return { sections, prefs, identity, setIdentityTitle, slots: { chat, version: versionBody, timezone, noticeLanguage, idleReclaim, hosts }, select, relabel, badge, navigation, actionsScope: root };
+  return { sections, prefs, identity, setIdentityTitle, slots: { chat, version: versionBody, timezone, noticeLanguage, sandboxDefault, idleReclaim, hosts }, select, relabel, badge, navigation, actionsScope: root };
 }
 
 /** The list's identity entry: the viewed machine's avatar, its name, and its address and zylos version under them. */

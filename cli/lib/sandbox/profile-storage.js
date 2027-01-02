@@ -57,7 +57,7 @@ export function validateMountPath(file, { root, writable = false } = {}) {
   if (protectedPaths.some(overlapsProtectedPath)) mountError(file, 'overlaps a control-plane path');
 
   const credentialPaths = [
-    ...(root ? [path.resolve(root, '.env')] : []),
+    ...(root ? [path.resolve(root, '.env'), path.resolve(root, '.zylos/credentials')] : []),
     ...runtimeProtectedPaths(root),
   ];
   if (credentialPaths.some(overlapsProtectedPath)) {

@@ -41,7 +41,7 @@ test('subscription samples retain four reset-bounded windows and require the pro
   ]);
   assert.deepEqual(healthQuota({ runDir: dir, ...identity }).rateLimits, value);
   assert.equal(read({ identity: { ...identity, runId: 'different' } }), null);
-  assert.equal(accountQuota.readRecordedSample({ env, sessionGroup: 'origin', now }), null);
+  assert.deepEqual(accountQuota.readRecordedSamples({ env, sessionGroup: 'origin', now }), []);
   assert.equal(read({ now: now + 3 * 3_600_000 }).value.five_hour, undefined);
   await publishContextSample({ conversation_id: 'session' }, { env, now });
   assert.equal(read().value, null);

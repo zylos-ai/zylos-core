@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agyConfigurationPaths, agyCredentialPaths, providerSettings } from './hooks.js';
-import { copyPrivateFile } from '../../private-file.js';
+import { fileTokenEnv, readLoginTokens } from './login.js';
+import { copyPrivateFile, writePrivateFile } from '../../private-file.js';
 import { modelEntry } from '../../model-catalog.js';
 import { modelId, splitModel } from './models.js';
 
@@ -76,7 +77,7 @@ export const dream = Object.freeze({
       ...(memoryDenied && !memoryAllowed && toolCalls === 0 ? { allMemoryToolsDenied: true } : {}),
     };
   },
-  prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort }) {
+  prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort, credential }) {
     const home = path.join(fs.realpathSync(cwd), 'home');
     const config = agyConfigurationPaths(home);
     function write(file, value) {
@@ -85,7 +86,25 @@ export const dream = Object.freeze({
     }
     write(path.join(cwd, 'AGENTS.md'), instructions);
     const settings = providerSettings({ trustedWorkspaces: [cwd] }, env.GEMINI_API_KEY);
-    if (!env.GEMINI_API_KEY) {
+    const subscription = credential?.kind === 'login';
+    if (subscription) {
+      const tokens = readLoginTokens(credential.dir, { read: true });
+      if (!tokens.some(token => token.bytes.length > 0)) throw new Error('Subscription login files missing');
+      const target = path.dirname(config.settings);
+      fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+      const written = [];
+      try {
+        for (const { name, bytes } of tokens) {
+          const file = path.join(target, name);
+          writePrivateFile(file, bytes);
+          written.push(file);
+        }
+      } catch (error) {
+        for (const file of written) fs.unlinkSync(file);
+        throw error;
+      }
+      settings.modelProvider = '';
+    } else if (!env.GEMINI_API_KEY) {
       const source = agyCredentialPaths(env.HOME);
       const target = agyCredentialPaths(home);
       for (const [index, file] of target.entries()) {
@@ -113,9 +132,11 @@ export const dream = Object.freeze({
       write(file, schema);
       args.push('--json-schema', file);
     }
+    const childEnv = { ...env, HOME: home, AGY_CLI_DISABLE_AUTO_UPDATE: 'true', ...(subscription && fileTokenEnv) };
     return {
+      ...(subscription && { accountContext: { dir: path.join(home, '.gemini'), env: childEnv } }),
       args: [...args, '--input-format', 'stream-json', '-p', ''],
-      env: { ...env, HOME: home, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
+      env: childEnv,
       stdin: JSON.stringify({ event: 'user', message: { role: 'user', content: input } }) + '\n',
     };
   },
