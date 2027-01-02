@@ -128,10 +128,7 @@ export class SessionActivity {
     return this.reader.recoverTail(row=>{
       if(!this.matches(row))return {};
       if(!this.transcriptPath)this.associateTranscript(row);
-      if(Number.isFinite(row.ts) && row.ts>=this.startedAt && row.event==='pre_tool') {
-        this.lastResponseAt=Math.max(this.lastResponseAt ?? -Infinity,row.ts);
-        this.lastMainResponseAt=Math.max(this.lastMainResponseAt ?? -Infinity,row.ts);
-      }
+      if(Number.isFinite(row.ts) && row.ts>=this.startedAt && row.event==='pre_tool')this.lastResponseAt=Math.max(this.lastResponseAt ?? -Infinity,row.ts);
       // Recover response history across newer prompt/stop boundaries without
       // replaying older turns into the current tool and busy/idle state.
       if(row.event==='session_start' || Number.isFinite(row.ts) && row.ts<=this.startedAt)responseBoundary=true;
@@ -179,10 +176,7 @@ export class SessionActivity {
          ['prompt','pre_tool','post_tool','post_tool_failure','permission_request'].includes(row.event))this.mainAction(row.ts);
       this.lastActivityAt=Math.max(this.lastActivityAt,row.ts);
       this.lastNativeActivityAt=Math.max(this.lastNativeActivityAt,row.ts);
-      if(row.event==='pre_tool') {
-        this.lastResponseAt=Math.max(this.lastResponseAt ?? -Infinity,row.ts);
-        this.lastMainResponseAt=Math.max(this.lastMainResponseAt ?? -Infinity,row.ts);
-      }
+      if(row.event==='pre_tool')this.lastResponseAt=Math.max(this.lastResponseAt ?? -Infinity,row.ts);
       if(['prompt','pre_tool'].includes(row.event) && this.busySince===null) {
         // A recovered tool can be midway through a turn whose prompt is gone.
         this.busySince=row.event==='prompt' || this.lastIdleAt!==null ? row.ts : this.startedAt;
