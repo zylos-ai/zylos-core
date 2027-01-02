@@ -189,7 +189,7 @@ export function mountCredentials(root, { document = root.ownerDocument, t = key 
     name.append(label);
     if (item.isDefault) name.append(' ', element(document, 'span', t('wb.cred.default'), 'wb-default-badge'));
     // Type, address (host only) and the key's last four characters as details under the name; they wrap in a narrow cell.
-    const facts = [builtin ? '' : kindText(item.kind), addressText(item.baseHost)].filter(Boolean)
+    const facts = [kindText(item.kind), addressText(item.baseHost)].filter(Boolean)
       .map(value => element(document, 'span', value));
     if (typeof item.last4 === 'string') facts.push(element(document, 'span', '••••' + item.last4, 'wb-cred-key'));
     if (facts.length) {

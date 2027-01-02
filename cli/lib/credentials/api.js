@@ -174,12 +174,17 @@ export async function listCredentials({ runtime } = {}, {
     const saved = savedMetadata(root);
     const listed = [];
     for (const engine of runtime ? [runtime] : SUPPORTED_RUNTIMES) {
+      let builtinKind = null;
+      try {
+        const adapter = await getRuntime(engine);
+        builtinKind = await adapter.credentials?.builtinKind?.({ root, env: process.env }) ?? null;
+      } catch { /* an unreadable built-in credential must not hide the list */ }
       let quotas;
       try {
         quotas = await readQuotas(engine);
       } catch { /* Listing credentials does not require usage samples. */ }
       const runtimeGroups = new Set(groups.filter(group => (runtimeByGroup.get(group) ?? config.runtime ?? DEFAULT_RUNTIME) === engine));
-      const items = [{ id: 'builtin', name: 'Built-in', kind: 'builtin', baseUrl: null, last4: null }, ...saved.filter(meta => meta.runtime === engine)];
+      const items = [{ id: 'builtin', name: 'Built-in', kind: builtinKind, baseUrl: null, last4: null }, ...saved.filter(meta => meta.runtime === engine)];
       for (const { id, name, kind, baseUrl, last4 } of items) {
         let count = 0;
         for (const group of runtimeGroups) {
