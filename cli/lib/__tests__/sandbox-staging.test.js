@@ -24,13 +24,14 @@ function fixture(t) {
 function runComponentAdd(t, sandbox, probeResult = { ok: true }, {
   host = false, json = true, npm = !host, blockedDomain,
   mode = host ? '--host' : '--sandbox', service = '  service:\n    entry: service.js\n', setupHooks = false,
-  interactive = false, stagedSkillTarget, beforeAdmission,
+  interactive = false, stagedSkillTarget, beforeAdmission, config,
 } = {}) {
   const root = fixture(t);
   const source = path.join(root, 'preview-test');
   const home = path.join(root, 'home');
   const zylos = path.join(root, 'instance');
   for (const dir of [source, home, zylos, path.join(zylos, '.zylos')]) fs.mkdirSync(dir);
+  if (config) fs.writeFileSync(path.join(zylos, '.zylos/config.json'), JSON.stringify(config));
   const hooks = setupHooks ? '  hooks:\n    configure: configure.mjs\n    post-install: post.mjs\n' : '';
   const lifecycle = service || npm || hooks ? 'lifecycle:\n' + service + (npm ? '  npm: true\n' : '') + hooks : '';
   if (sandbox !== null) fs.writeFileSync(path.join(source, 'SKILL.md'),
@@ -282,7 +283,7 @@ function assertNoInstallation(root) {
 }
 
 test('default Host preview and digest use the same source and host layout', t => {
-  const { run, zylos, acquisitions, stagedSourceHash } = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null });
+  const { run, zylos, acquisitions, stagedSourceHash } = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false });
   const preview = output(run('--check'));
   assert.equal(preview.defaultMode, 'host');
   assert.equal(preview.mode, 'host');
@@ -313,7 +314,7 @@ for (const [label, manifest, probe, service, reason] of [
 }
 
 test('explicit Host overrides the sandbox default and rejects conflicting flags', t => {
-  const { run, zylos, installedDependencies } = runComponentAdd(t, sandboxDeclaration, undefined, { host: true });
+  const { run, zylos, installedDependencies } = runComponentAdd(t, sandboxDeclaration, undefined, { host: true, config: { sandbox_new_components_default: true } });
   assert.equal(output(run('--sandbox'), 1).error, 'invalid_args');
   const preview = output(run('--check'));
   assert.equal(preview.defaultMode, 'sandbox');
@@ -346,7 +347,7 @@ test('default add keeps a declared provider in Host mode', t => {
 
 for (const mode of [null, '--sandbox']) {
   test('sandbox add ' + (mode ? 'with an explicit flag' : 'by default') + ' installs the selected preview permissions with --yes', t => {
-    const { run, zylos, acquisitions, stagedSourceHash } = runComponentAdd(t, permissionDeclaration, undefined, { mode });
+    const { run, zylos, acquisitions, stagedSourceHash } = runComponentAdd(t, permissionDeclaration, undefined, { mode, config: mode === null ? { sandbox_new_components_default: true } : undefined });
     const decline = mode ? ['--decline', 'domain:b.com'] : [];
     assert.equal(output(run()).mode, 'sandbox');
     const preview = output(run('--check', '--yes', ...decline));
@@ -972,7 +973,7 @@ test('Host add rejects a bin declaration that is not a mapping', t => {
 });
 
 test('default add rejects a sandbox declaration with invalid sources until Host is selected', t => {
-  const { run, source, zylos } = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false });
+  const { run, source, zylos } = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null, npm: false, config: { sandbox_new_components_default: true } });
   linkExtraFiles(source);
   const rejected = output(run('--yes'), 1);
   assert.equal(rejected.error, 'SANDBOX_SOURCE_INVALID');

@@ -26,7 +26,7 @@ test('service switches remain eligible without a sandbox declaration or with sys
     const plan = previewSandboxSwitch(f.root, name, { probeSupport: false, bindSource: false });
     assert.equal(plan.eligible, true);
     if (!input.sandbox) assert.equal(plan.notice, 'NO_SANDBOX_SECTION');
-    else assert.deepEqual(plan.systemPackages, []);
+    else assert.deepEqual(plan.systemPackages, { apt: [], pip: [] });
   }
 });
 
