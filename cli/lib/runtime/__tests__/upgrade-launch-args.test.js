@@ -63,8 +63,16 @@ test('throwing trusted discovery builds an isolated recovery launch', async t =>
     },
   };
   const launchConfig = { runtime: 'codex', mode: 'default' };
-  const ordinary = (await getRuntime('codex')).launch.buildArgs(launchConfig, { root, help: ' --no-daemon ' });
-  await assert.rejects(launchSession({ runtime: 'codex', sessionGroup: null, runId: 'isolated-run', sessionMode: 'single', launchConfig }, adapterOptions),
+  const runId = 'isolated-run';
+  const ordinary = (await getRuntime('codex')).launch.buildArgs(launchConfig, {
+    root, help: ' --no-daemon ',
+    sessionIdentity: {
+      ZYLOS_RUN_ID: runId,
+      ZYLOS_DIR: await fs.realpath(root),
+      ZYLOS_MODEL_CONFIG: JSON.stringify(launchConfig),
+    },
+  });
+  await assert.rejects(launchSession({ runtime: 'codex', sessionGroup: null, runId, sessionMode: 'single', launchConfig }, adapterOptions),
     { code: 'LAUNCH_FAILED' });
   assert.equal(closed, true);
   assert.deepEqual(captured.args.slice(0, -1), ordinary.slice(0, -1));

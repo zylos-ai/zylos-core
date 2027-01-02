@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { requestRelease } from '../supervisor-request.js';
+import { deferReclaim, requestRelease } from '../supervisor-request.js';
 import { assertIsolatedTestHome } from '../../../../cli/lib/test-home-guard.js';
 
 test('release request binds only inherited group and run, with no target override', async () => {
@@ -68,3 +68,23 @@ test('release CLI sends inherited identity to the real socket and reports accept
   assert.deepEqual(JSON.parse(stdout), { ok: true,
     data: { result: 'accepted', sessionGroup: 'telegram:a', expectedRunId: 'run' } });
 });
+
+for (const request of [requestRelease, deferReclaim]) {
+  test(request.name + ' reports only missing identity variables in Codex and never submits', async () => {
+    const message = 'A valid session group and run identity are required';
+    const cases = [
+      [{}, ''],
+      [{ CODEX_THREAD_ID: 'fixture-thread' }, 'ZYLOS_SESSION_GROUP, ZYLOS_RUN_ID'],
+      [{ CODEX_THREAD_ID: 'fixture-thread', ZYLOS_SESSION_GROUP: 'origin' }, 'ZYLOS_RUN_ID'],
+      [{ CODEX_THREAD_ID: 'fixture-thread', ZYLOS_RUN_ID: 'run' }, 'ZYLOS_SESSION_GROUP'],
+      [{ CODEX_THREAD_ID: 'fixture-thread', ZYLOS_SESSION_GROUP: '../bad', ZYLOS_RUN_ID: 'run' }, ''],
+    ];
+    for (const [env, missing] of cases) {
+      const result = await request({ env, reason: 'fixture', send: () => assert.fail('must not submit') });
+      const hint = missing
+        ? '. If this is a Zylos-managed Codex session, check that your shell_environment_policy allow-list (include_only / filters) includes the missing variables: ' + missing + '.'
+        : '';
+      assert.deepEqual(result, { ok: false, error: { code: 'NO_SESSION_ENV', message: message + hint, persisted: [] } });
+    }
+  });
+}

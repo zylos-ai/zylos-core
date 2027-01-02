@@ -2,17 +2,29 @@
 import { loadCoreModule } from './core-modules.js';
 import { randomUUID } from 'node:crypto';
 import { isMainModule } from './is-main-module.js';
+import { codexSessionIdentityHint } from '../../comm-bridge/scripts/codex-session-identity-hint.js';
 const { submit } = await loadCoreModule('am-sock-client.js');
 const { assertSessionGroup } = await loadCoreModule('session-group-paths.js');
+
+function missingSessionIdentity(env, missingGroup, missingRunId) {
+  const missing = [];
+  if (missingGroup) missing.push('ZYLOS_SESSION_GROUP');
+  if (missingRunId) missing.push('ZYLOS_RUN_ID');
+  return { ok: false, error: { code: 'NO_SESSION_ENV',
+    message: 'A valid session group and run identity are required' + codexSessionIdentityHint(env, missing),
+    persisted: [] } };
+}
 
 /** Request release of this session's own run; the supervisor owns stop admission. */
 export async function requestRelease({ env = process.env, send = submit } = {}) {
   const sessionGroup = env.ZYLOS_SESSION_GROUP, expectedRunId = env.ZYLOS_RUN_ID;
+  const missingGroup = typeof sessionGroup !== 'string' || !sessionGroup;
+  const missingRunId = typeof expectedRunId !== 'string' || !expectedRunId.trim();
+  if (missingGroup || missingRunId) return missingSessionIdentity(env, missingGroup, missingRunId);
   try {
-    if (typeof sessionGroup !== 'string' || !sessionGroup || typeof expectedRunId !== 'string' || !expectedRunId.trim()) throw new Error('Missing session identity');
     assertSessionGroup(sessionGroup);
   } catch {
-    return { ok: false, error: { code: 'NO_SESSION_ENV', message: 'A valid session group and run identity are required', persisted: [] } };
+    return missingSessionIdentity(env, false, false);
   }
   const response = await send({ version: 1, type: 'request_release', requestId: `release-${randomUUID()}`,
     sessionGroup, expectedRunId });
@@ -30,11 +42,11 @@ export async function requestRelease({ env = process.env, send = submit } = {}) 
 
 export async function deferReclaim({ reason, env = process.env, send = submit } = {}) {
   const sessionGroup = env.ZYLOS_SESSION_GROUP, expectedRunId = env.ZYLOS_RUN_ID;
+  if (!sessionGroup || !expectedRunId) return missingSessionIdentity(env, !sessionGroup, !expectedRunId);
   try {
-    if (!sessionGroup || !expectedRunId) throw new Error('Missing session identity');
     assertSessionGroup(sessionGroup);
   } catch {
-    return { ok: false, error: { code: 'NO_SESSION_ENV', message: 'A valid session group and run identity are required', persisted: [] } };
+    return missingSessionIdentity(env, false, false);
   }
   if (typeof reason !== 'string' || !reason.trim()) {
     return { ok: false, error: { code: 'INVALID_ARGS', message: 'Expected a nonempty reason', persisted: [] } };

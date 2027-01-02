@@ -45,3 +45,29 @@ test('real stdin CLI writes one atomic pair, preserves bytes and records matchin
   const result=await run(f,undefined,content+' \t\n');assert.equal(result.code,0,result.stderr);
   const id=assertPair(f,content);assert.equal(result.stdout,`[C4] internal message queued for chat:b (id ${id})\n`);
 });
+
+test('missing sender group rejects before enqueue and gives allow-list guidance in Codex', async t => {
+  const f = setup(t);
+  const error = 'Error: NO_SENDER_GROUP: Sender session group is required';
+  for (const [threadId, expected] of [
+    ['', error],
+    ['fixture-thread', error + '. If this is a Zylos-managed Codex session, check that your shell_environment_policy allow-list (include_only / filters) includes the missing variables: ZYLOS_SESSION_GROUP.'],
+  ]) {
+    const result = await run(f, undefined, undefined, { ZYLOS_SESSION_GROUP: '', CODEX_THREAD_ID: threadId });
+    assert.equal(result.code, 1);
+    assert.equal(result.stdout, '');
+    assert.deepEqual(internalRows(f), []);
+    assert.equal(result.stderr.trim(), expected);
+  }
+});
+
+test('native single Origin rejects internal sends before enqueue even in Codex', async t => {
+  const f = setup(t);
+  fs.writeFileSync(path.join(f.root, '.zylos/config.json'), JSON.stringify({ session_mode: 'single', runtime: 'codex' }));
+  const result = await run(f, undefined, undefined, { ZYLOS_SESSION_GROUP: 'origin', CODEX_THREAD_ID: 'fixture-thread' });
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /^Error: INTERNAL_SINGLE_MODE: Internal messages are unavailable in single-session mode/);
+  assert.doesNotMatch(result.stderr, /shell_environment_policy/);
+  assert.deepEqual(internalRows(f), []);
+});
