@@ -53,3 +53,8 @@ export function sandboxInstallNotice(manifest) {
   if (manifest.systemPackages !== null) return 'SYSTEM_PACKAGES_DECLARED';
   return null;
 }
+
+export function formatSystemPackages(packages) {
+  if (!packages || typeof packages !== 'object') return '';
+  return ['apt', 'pip'].flatMap(kind => Array.isArray(packages[kind]) && packages[kind].length ? [`${kind}: ${packages[kind].join(', ')}`] : []).join('; ');
+}

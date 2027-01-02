@@ -675,7 +675,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       ok.textContent = t('wb.cs.sbx.switch.confirm'); ok.disabled = false;
       const nodes = [node('p', t('wb.cs.sbx.switch.lead', { name }), 'cs-dlg-lead'), node('h4', t('wb.cs.sbx.assign.default'))];
       if (detail.switch.notice === 'NO_SANDBOX_SECTION') nodes.push(node('p', t('wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION'), 'cs-warn'));
-      if (detail.switch.systemPackages !== undefined) nodes.push(node('p', t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED', { value: JSON.stringify(detail.switch.systemPackages) }), 'cs-warn'));
+      if (detail.switch.systemPackages !== undefined) {
+        const packages = detail.switch.systemPackages;
+        const value = ['apt', 'pip'].flatMap(kind => Array.isArray(packages?.[kind]) && packages[kind].length ? [`${kind}: ${packages[kind].join(', ')}`] : []).join('; ');
+        nodes.push(node('p', t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED', { value }), 'cs-warn'));
+      }
       const defaults = node('ul', undefined, 'cs-will');
       const allowed = text => { const li = node('li'); li.append(icon(document, 'check', 'xs'), node('span', text)); defaults.append(li); };
       allowed(apiLabel({ action: 'instance.read' }));

@@ -1949,3 +1949,7 @@ Core sends the selected model ID as `profile` with the validated request
 and an absolute Unix millisecond `deadline_ms` to `POST /v1/infer`. The provider response uses the success
 shape above without Core's `latency_ms`. An unknown provider error is
 reported as `provider_error`.
+
+### New component sandbox default
+
+`GET /api/instance` includes `sandbox_new_components_default`, which is `false` when unset. `PUT /api/instance/defaults` accepts `{ "kind": "sandbox-new-components-default", "enabled": true|false }` and returns the saved value.

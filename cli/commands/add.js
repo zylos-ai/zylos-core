@@ -31,7 +31,7 @@ import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
 import { grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { addedPermissions, applyPermissions, describePermissionItems, formatPermissionItems, selectPermissionItems } from '../lib/sandbox/permission-items.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
-import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, readComponentProfileBytes, sandboxInstallEligibility, sandboxInstallNotice } from '../lib/sandbox/profile.js';
+import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, readComponentProfileBytes, sandboxInstallEligibility, sandboxInstallNotice, formatSystemPackages } from '../lib/sandbox/profile.js';
 import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
 import { assertHostSkillTarget, assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, promoteStagedComponentToSandbox, removeComponentStaging } from '../lib/sandbox/staging.js';
 import { probeSandboxSupport } from '../lib/sandbox/probe.js';
@@ -631,7 +631,8 @@ async function addStagedComponent(resolved, {
         if (sandbox && metadata.sandboxNotice === 'NO_SANDBOX_SECTION') {
           console.log('Notice: this component did not declare sandbox permissions. The sandbox defaults to denying environment variables, network domains, and public web routes.');
         } else if (sandbox && metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED') {
-          console.log('Notice: declared system packages ' + JSON.stringify(preview.manifest.systemPackages) + ' may need to be installed on the Host for sandbox use.');
+          const packages = formatSystemPackages(preview.manifest.systemPackages);
+          console.log('Notice: declared system packages' + (packages ? ' (' + packages + ')' : '') + ' may need to be installed on the Host for sandbox use.');
         }
         if (previewOnly) {
           console.log('Approval digest: ' + approvalDigest);
