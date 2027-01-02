@@ -194,19 +194,26 @@ test('Claude reasoning_extraction refusal in transcript triggers immediate stick
   const append = row => fs.appendFileSync(file, JSON.stringify(row) + '\n');
   f.observer.readState = () => activity.read(f.now());
 
-  // Non-reasoning_extraction refusal and non-synthetic assistant text must not trigger immediate restart.
+  // Non-reasoning_extraction refusal must not set stickyContextError or trigger restart.
   append({
     type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:05.000Z',
     isApiErrorMessage: true, error: 'invalid_request',
     message: { role: 'assistant', model: '<synthetic>', stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber' }, content: [{ type: 'text', text: 'API Error' }] },
   });
+  f.advance(5000);
+  await f.observer.tick();
+  assert.equal(f.stops.length, 0);
+  assert.equal(activity.read(f.now()).stickyContextError, null);
+
+  // Non-synthetic assistant entry with reasoning_extraction must not set stickyContextError.
   append({
     type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:06.000Z',
     message: { role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'reasoning_extraction' }, content: [{ type: 'text', text: 'Not synthetic' }] },
   });
-  f.advance(6000);
+  f.advance(1000);
   await f.observer.tick();
   assert.equal(f.stops.length, 0);
+  assert.equal(activity.read(f.now()).stickyContextError, null);
 
   // A refusal superseded during stop revalidation by a main-agent reply cancels restart.
   append({
