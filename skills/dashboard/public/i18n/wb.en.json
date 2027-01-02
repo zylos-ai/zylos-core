@@ -2146,8 +2146,6 @@
   "wb.cs.sbx.switch.proxyWarning": "The proxy setting has a problem, so the component may not reach the internet from the sandbox. Fix it before switching: {detail}",
   "wb.cs.sbx.switch.confirm": "Run in sandbox",
   "wb.cs.sbx.switch.reason.NOT_A_SERVICE": "The component does not run as a service, so it cannot run in a sandbox.",
-  "wb.cs.sbx.switch.reason.NO_SANDBOX_SECTION": "The component's SKILL.md has no sandbox section.",
-  "wb.cs.sbx.switch.reason.SYSTEM_PACKAGES_DECLARED": "The component needs system packages, which the sandbox does not support.",
   "wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION": "This component did not declare sandbox permissions. The sandbox starts with no environment variables, network domains, or public web routes allowed.",
   "wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED": "The component declares system packages ({value}). Install them on the host if needed. The sandbox can use host system files read-only.",
   "wb.cs.sbx.switch.reason.HOST_SERVICES_MISMATCH": "The services registered for it on the host do not match what it declares.",

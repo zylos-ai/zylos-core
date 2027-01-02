@@ -2106,8 +2106,6 @@
   "wb.cs.sbx.switch.proxyWarning": "代理设置有问题，组件在沙箱里可能连不上外网，建议先改好再切换：{detail}",
   "wb.cs.sbx.switch.confirm": "在沙箱中运行",
   "wb.cs.sbx.switch.reason.NOT_A_SERVICE": "组件不是常驻服务，不能放进沙箱。",
-  "wb.cs.sbx.switch.reason.NO_SANDBOX_SECTION": "组件的 SKILL.md 没有 sandbox 段。",
-  "wb.cs.sbx.switch.reason.SYSTEM_PACKAGES_DECLARED": "组件需要安装系统软件包，沙箱不支持。",
   "wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION": "该组件没有声明沙箱权限。沙箱将默认拒绝环境变量、网络域名和公开网页路由。",
   "wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED": "组件声明了系统软件包（{value}）。如有需要请在宿主机安装，沙箱可只读使用宿主机系统文件。",
   "wb.cs.sbx.switch.reason.HOST_SERVICES_MISMATCH": "组件在宿主机上登记的服务和它声明的不一致。",

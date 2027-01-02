@@ -235,7 +235,6 @@ test('staged Sandbox JSON installation runs and reports both hooks without requi
 
 const packageDeclaration = '  system_packages:\n    apt: [example]\n    pip: [example-python]\n';
 for (const [label, manifest, probe, reason, service] of [
-  ['missing sandbox section', '', undefined, 'NOT_A_SERVICE'],
   ['missing service', sandboxDeclaration, undefined, 'NOT_A_SERVICE', ''],
   ['service without entry', sandboxDeclaration, undefined, 'NOT_A_SERVICE', '  service:\n    type: pm2\n'],
   ['unsupported service type', sandboxDeclaration, undefined, 'NOT_A_SERVICE', '  service:\n    entry: service.js\n    type: other\n'],
@@ -300,7 +299,6 @@ test('default Host preview and digest use the same source and host layout', t =>
 });
 
 for (const [label, manifest, probe, service, reason] of [
-  ['no sandbox section', '', undefined, undefined, 'NOT_A_SERVICE'],
   ['no service', sandboxDeclaration, undefined, '', 'NOT_A_SERVICE'],
   ['no sandbox support', sandboxDeclaration, { ok: false, code: 'BWRAP_NOT_FOUND' }, undefined, 'BWRAP_NOT_FOUND'],
 ]) {

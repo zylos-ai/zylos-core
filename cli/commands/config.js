@@ -86,7 +86,7 @@ const DREAM_KIND = Object.fromEntries(Object.entries(DREAM_SETTING_KEYS).map(([k
 const configuredRuntime = config => getRuntime(config.runtime ?? DEFAULT_RUNTIME);
 
 async function displayValues(config, keys = Object.keys(config)) {
-  const effective = { [DREAM_ENABLED_KEY]: dreamEnabled(config) };
+  const effective = { [DREAM_ENABLED_KEY]: dreamEnabled(config), sandbox_new_components_default: config.sandbox_new_components_default === true };
   if (keys.some(key => Object.hasOwn(DREAM_KIND, key))) {
     const settings = dreamSettings(config, await configuredRuntime(config));
     for (const key of keys.filter(key => Object.hasOwn(DREAM_KIND, key))) {

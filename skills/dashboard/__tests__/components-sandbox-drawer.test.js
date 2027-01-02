@@ -796,7 +796,6 @@ test('a failed switch says whether the component is back on the host, why in pla
     await f.ui.openComponent('openmax');
     return opLine(f).textContent;
   };
-  assert.ok((await reasonOf('SYSTEM_PACKAGES_DECLARED')).includes('wb.cs.sbx.switch.reason.SYSTEM_PACKAGES_DECLARED'));
   const generic = await reasonOf('sandbox_switch_failed');
   assert.ok(!generic.includes('sandbox_switch_failed') && !generic.includes('wb.cs.sbx.op.why'));
   assert.ok((await reasonOf('ENOSPC')).includes(`wb.cs.sbx.op.code${JSON.stringify({ code: 'ENOSPC' })}`));
@@ -898,7 +897,7 @@ test('an ineligible component cannot be switched and the drawer says why in both
   for (const lang of ['en', 'zh']) {
     const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
     const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
-    for (const reason of ['NOT_A_SERVICE', 'NO_SANDBOX_SECTION', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
+    for (const reason of ['NOT_A_SERVICE', 'HOST_SERVICES_MISMATCH',
       'PROVIDER_HOST_REQUIRED']) {
       const f = drawer(switchDetail({ switch: { eligible: false, reason, items: [] } }), { t });
       await f.ui.openComponent('openmax');

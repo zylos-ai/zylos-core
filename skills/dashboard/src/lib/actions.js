@@ -71,6 +71,9 @@ export async function handleAction(action, body, config, { timezone, guard = ass
   if (action === 'set-dream-enabled' && typeof body?.enabled !== 'boolean') {
     return { ok: false, error: 'invalid_dream_enabled', status: 400, messageKey: 'result.invalid_dream_enabled' };
   }
+  if (action === 'set-sandbox-new-components-default' && typeof body?.enabled !== 'boolean') {
+    return { ok: false, error: 'invalid_sandbox_new_components_default', status: 400 };
+  }
 
   // Timezone restarts act only on the explicitly confirmed remaining services;
   // immediate partial-failure retries must reach fresh discovery.
@@ -97,6 +100,7 @@ export async function handleAction(action, body, config, { timezone, guard = ass
       case 'set-dream-model': result = await setDreamSetting(reqId, 'model', body, zylosDir); break;
       case 'set-dream-effort': result = await setDreamSetting(reqId, 'effort', body, zylosDir); break;
       case 'set-dream-enabled': result = setDreamEnabled(reqId, body.enabled, zylosDir); break;
+      case 'set-sandbox-new-components-default': result = setSandboxNewComponentsDefault(reqId, body.enabled, zylosDir); break;
       default: result = { ok: false, error: 'unknown_action', messageKey: 'result.unknown_action' };
     }
   } catch (err) {
@@ -350,6 +354,16 @@ function setDreamEnabled(reqId, enabled, zylosDir) {
 /** The workspace's automatic-dreaming switch as the supervisor reads it. */
 export function dreamEnabledSetting(config) {
   return dreamEnabled(config ?? {});
+}
+
+function setSandboxNewComponentsDefault(reqId, enabled, zylosDir) {
+  const configFile = path.join(zylosDir, '.zylos/config.json');
+  try { updateConfigWithLock({ configFile, lockFile: `${configFile}.lock`, update: { set: { sandbox_new_components_default: enabled } } }); }
+  catch (err) { return { ok: false, error: 'set_failed', message: err.message }; }
+  const current = readConfigStrict(configFile);
+  const saved = current.state === 'ok' && current.config.sandbox_new_components_default === true;
+  log(reqId, `new component sandbox default ${saved ? 'on' : 'off'}`);
+  return { ok: true, sandbox_new_components_default: saved, messageKey: 'result.sandbox_default_saved' };
 }
 
 function dreamApiSettings(config, runtime) {

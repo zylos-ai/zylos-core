@@ -621,14 +621,16 @@ async function addStagedComponent(resolved, {
       if (jsonOutput) console.log(JSON.stringify({
         action: sandbox ? 'add_sandbox_preview' : 'add_check', component: name,
         success: true, approvalRequired: true, ...metadata,
-        reply: [componentPreviewReply(resolved, metadata), installPermissionSummary(items, declines, sandbox), message].join('\n\n'),
+        reply: [componentPreviewReply(resolved, metadata), installPermissionSummary(items, declines, sandbox),
+          ...(sandbox && metadata.sandboxNotice === 'NO_SANDBOX_SECTION' ? ['Notice: this component did not declare sandbox permissions. The sandbox defaults to denying environment variables, network domains, and public web routes.'] : []),
+          ...(sandbox && metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED' ? ['Notice: declared system packages may need to be installed on the Host for sandbox use.'] : []), message].join('\n\n'),
       }, null, 2));
       else {
         printComponentInfo(resolved, metadata);
         console.log(installPermissionSummary(items, declines, sandbox));
-        if (metadata.sandboxNotice === 'NO_SANDBOX_SECTION') {
+        if (sandbox && metadata.sandboxNotice === 'NO_SANDBOX_SECTION') {
           console.log('Notice: this component did not declare sandbox permissions. The sandbox defaults to denying environment variables, network domains, and public web routes.');
-        } else if (metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED') {
+        } else if (sandbox && metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED') {
           console.log('Notice: declared system packages ' + JSON.stringify(preview.manifest.systemPackages) + ' may need to be installed on the Host for sandbox use.');
         }
         if (previewOnly) {
