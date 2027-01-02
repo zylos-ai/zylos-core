@@ -72,7 +72,7 @@ export async function handleAction(action, body, config, { timezone, guard = ass
     return { ok: false, error: 'invalid_dream_enabled', status: 400, messageKey: 'result.invalid_dream_enabled' };
   }
   if (action === 'set-sandbox-new-components-default' && typeof body?.enabled !== 'boolean') {
-    return { ok: false, error: 'invalid_sandbox_new_components_default', status: 400 };
+    return { ok: false, error: 'invalid_sandbox_new_components_default', status: 400, messageKey: 'result.invalid_sandbox_new_components_default' };
   }
 
   // Timezone restarts act only on the explicitly confirmed remaining services;

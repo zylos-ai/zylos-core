@@ -1896,7 +1896,7 @@ function initTabs() {
     if (name === 'usage') name = 'trends';
     // A phone section opened from the list lends its entry to the next page.
     const reuseEntry = name !== 'settings' && Boolean(settingsPage?.navigation.leave());
-    if (name !== 'settings') { settingsLoader?.invalidate(); settingsHosts?.invalidate(); settingsTimezone?.invalidate(); settingsNoticeLanguage?.invalidate(); }
+    if (name !== 'settings') { settingsLoader?.invalidate(); settingsHosts?.invalidate(); settingsTimezone?.invalidate(); settingsNoticeLanguage?.invalidate(); settingsSandboxDefault?.invalidate(); }
     if (push) state.navigationGeneration += 1;
     if (name !== 'observer') state.observer.selectionGeneration += 1;
     if (name === 'memory' && remoteIsReadOnly()) name = 'overview';
@@ -3263,6 +3263,7 @@ function closeSettingsModal() {
   settingsHosts?.invalidate();
   settingsTimezone?.invalidate();
   settingsNoticeLanguage?.invalidate();
+  settingsSandboxDefault?.invalidate();
   settingsDefaults?.destroy(); settingsDefaults = null;
   settingsPricing?.destroy(); settingsPricing = null;
   if (settingsModal) resetSettingsDrafts(settingsModal);

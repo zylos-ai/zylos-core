@@ -674,11 +674,11 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const dialog = modal({ titleText: t('wb.cs.sbx.assign.title', { name }), build: ({ content, ok, result }) => {
       ok.textContent = t('wb.cs.sbx.switch.confirm'); ok.disabled = false;
       const nodes = [node('p', t('wb.cs.sbx.switch.lead', { name }), 'cs-dlg-lead'), node('h4', t('wb.cs.sbx.assign.default'))];
-      if (detail.switch.notice === 'NO_SANDBOX_SECTION') nodes.push(node('p', t('wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION'), 'cs-warn'));
+      if (detail.switch.notice === 'NO_SANDBOX_SECTION') nodes.push(node('div', t('wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION'), 'cs-warn cs-sbx-proxy'));
       if (detail.switch.systemPackages !== undefined) {
         const packages = detail.switch.systemPackages;
         const value = ['apt', 'pip'].flatMap(kind => Array.isArray(packages?.[kind]) && packages[kind].length ? [`${kind}: ${packages[kind].join(', ')}`] : []).join('; ');
-        nodes.push(node('p', value ? t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED', { value }) : t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY'), 'cs-warn'));
+        nodes.push(node('div', value ? t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED', { value }) : t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY'), 'cs-warn cs-sbx-proxy'));
       }
       const defaults = node('ul', undefined, 'cs-will');
       const allowed = text => { const li = node('li'); li.append(icon(document, 'check', 'xs'), node('span', text)); defaults.append(li); };
