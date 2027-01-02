@@ -1,4 +1,4 @@
-const model = '(?:claude )?(?:fable|opus|sonnet|haiku)(?: [0-9]+(?:\\.[0-9]+)*)?';
+const model = '(?:claude )?(?:fable|opus|sonnet|haiku)(?: [0-9]+(?:\\.[0-9]+)*)?(?: \\([^)]{1,40}\\))?';
 const rule = (sourceId, kind, pattern) => Object.freeze({ sourceId, kind, pattern });
 // Ordered negatives precede quota refinements. These are source diagnostics,
 // not permission to send a notice: the caller must apply the structured gate.
