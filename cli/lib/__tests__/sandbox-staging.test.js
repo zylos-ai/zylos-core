@@ -235,11 +235,10 @@ test('staged Sandbox JSON installation runs and reports both hooks without requi
 
 const packageDeclaration = '  system_packages:\n    apt: [example]\n    pip: [example-python]\n';
 for (const [label, manifest, probe, reason, service] of [
-  ['missing sandbox section', '', undefined, 'NO_SANDBOX_SECTION'],
+  ['missing sandbox section', '', undefined, 'NOT_A_SERVICE'],
   ['missing service', sandboxDeclaration, undefined, 'NOT_A_SERVICE', ''],
   ['service without entry', sandboxDeclaration, undefined, 'NOT_A_SERVICE', '  service:\n    type: pm2\n'],
   ['unsupported service type', sandboxDeclaration, undefined, 'NOT_A_SERVICE', '  service:\n    entry: service.js\n    type: other\n'],
-  ['system packages', sandboxDeclaration + packageDeclaration, undefined, 'SYSTEM_PACKAGES_DECLARED'],
   ['unavailable sandbox', sandboxDeclaration, { ok: false, code: 'BWRAP_NOT_FOUND' }, 'BWRAP_NOT_FOUND'],
 ]) {
   test('sandbox add rejects ' + label + ' before installing', t => {
@@ -249,9 +248,6 @@ for (const [label, manifest, probe, reason, service] of [
     const output = JSON.parse(result.stdout);
     assert.equal(output.success, false);
     assert.equal(output.reason, reason);
-    if (reason === 'SYSTEM_PACKAGES_DECLARED') {
-      assert.deepEqual(output.systemPackages, { apt: ['example'], pip: ['example-python'] });
-    }
     assert.equal(installedDependencies(), false);
     assert.equal(fs.existsSync(path.join(zylos, 'sandbox/profiles/components/preview-test.json')), false);
     assert.equal(fs.existsSync(path.join(zylos, '.claude')), false);
@@ -286,11 +282,11 @@ function assertNoInstallation(root) {
   assert.deepEqual(fs.readdirSync(path.join(root, '.zylos/staging')), []);
 }
 
-test('default sandbox preview and digest use the same source and sandbox layout', t => {
+test('default Host preview and digest use the same source and host layout', t => {
   const { run, zylos, acquisitions, stagedSourceHash } = runComponentAdd(t, sandboxDeclaration, undefined, { mode: null });
   const preview = output(run('--check'));
-  assert.equal(preview.defaultMode, 'sandbox');
-  assert.equal(preview.mode, 'sandbox');
+  assert.equal(preview.defaultMode, 'host');
+  assert.equal(preview.mode, 'host');
   assert.deepEqual(preview.install, { sandboxAllowed: true, reason: null });
   assertNoInstallation(zylos);
   assert.equal(acquisitions(), 1);
@@ -298,13 +294,13 @@ test('default sandbox preview and digest use the same source and sandbox layout'
   assert.equal(output(run('--approve', preview.approvalDigest)).success, true);
   assert.equal(acquisitions(), 2);
   assert.equal(stagedSourceHash(), preview.sourceTreeSha256);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(zylos, profilePath))).enabled, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(zylos, profilePath))).enabled, false);
   assert.ok(fs.existsSync(path.join(zylos, installedSkill, 'SKILL.md')));
   assert.deepEqual(fs.readdirSync(path.join(zylos, '.zylos/staging')), []);
 });
 
 for (const [label, manifest, probe, service, reason] of [
-  ['no sandbox section', '', undefined, undefined, 'NO_SANDBOX_SECTION'],
+  ['no sandbox section', '', undefined, undefined, 'NOT_A_SERVICE'],
   ['no service', sandboxDeclaration, undefined, '', 'NOT_A_SERVICE'],
   ['no sandbox support', sandboxDeclaration, { ok: false, code: 'BWRAP_NOT_FOUND' }, undefined, 'BWRAP_NOT_FOUND'],
 ]) {

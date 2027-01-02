@@ -31,12 +31,12 @@ import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
 import { grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { addedPermissions, applyPermissions, describePermissionItems, formatPermissionItems, selectPermissionItems } from '../lib/sandbox/permission-items.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
-import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, readComponentProfileBytes, sandboxInstallEligibility } from '../lib/sandbox/profile.js';
+import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, readComponentProfileBytes, sandboxInstallEligibility, sandboxInstallNotice } from '../lib/sandbox/profile.js';
 import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
 import { assertHostSkillTarget, assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, promoteStagedComponentToSandbox, removeComponentStaging } from '../lib/sandbox/staging.js';
 import { probeSandboxSupport } from '../lib/sandbox/probe.js';
 import { execFileSync } from 'node:child_process';
-import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, BIN_DIR } from '../lib/config.js';
+import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, BIN_DIR, getZylosConfig } from '../lib/config.js';
 import { loadComponents, updateComponentRegistry, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask, formatComponentSourceError } from '../lib/components.js';
 import { acquireSource, resolveLocalPath } from '../lib/download.js';
 import { isGitSourceSpecifier } from '../lib/git-source.js';
@@ -570,7 +570,8 @@ async function addStagedComponent(resolved, {
         install = { sandboxAllowed: false, reason: cause.code };
       }
     }
-    const defaultMode = install.sandboxAllowed ? 'sandbox' : 'host';
+    const configured = getZylosConfig();
+    const defaultMode = configured.sandbox_new_components_default === true && install.sandboxAllowed ? 'sandbox' : 'host';
     const mode = requestedMode ?? defaultMode;
     sandbox = mode === 'sandbox';
     if (sandbox && staged.sandboxProblem) {
@@ -614,7 +615,7 @@ async function addStagedComponent(resolved, {
         description: staged.skill?.frontmatter?.description || regInfo.description || null,
         type: staged.skillContent === null ? 'ai' : 'declarative', repo: resolved.repo, source: resolved.source,
         deliveredVia: resolved.deliveredVia || null, isThirdParty: Boolean(resolved.isThirdParty),
-        ...preview, items, install, artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest,
+        ...preview, items, install, sandboxNotice: sandboxInstallNotice(preview.manifest), artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest,
       };
       const previewOnly = checkOnly || jsonOutput || !process.stdin.isTTY;
       if (jsonOutput) console.log(JSON.stringify({
@@ -625,6 +626,11 @@ async function addStagedComponent(resolved, {
       else {
         printComponentInfo(resolved, metadata);
         console.log(installPermissionSummary(items, declines, sandbox));
+        if (metadata.sandboxNotice === 'NO_SANDBOX_SECTION') {
+          console.log('Notice: this component did not declare sandbox permissions. The sandbox defaults to denying environment variables, network domains, and public web routes.');
+        } else if (metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED') {
+          console.log('Notice: declared system packages ' + JSON.stringify(preview.manifest.systemPackages) + ' may need to be installed on the Host for sandbox use.');
+        }
         if (previewOnly) {
           console.log('Approval digest: ' + approvalDigest);
           const replacement = checkOnly ? ' in place of --check' : '';

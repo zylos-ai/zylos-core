@@ -536,6 +536,7 @@ function buildInstancePayload() {
   return { agent: { ...identity, ...agentColor(identity.name), avatar_version: avatarFileInfo(avatar)?.version ?? null },
     tz: instanceTz(), public_address: publicAddress(zylosConfig),
     dream_enabled: dreamEnabledSetting(zylosConfig),
+    sandbox_new_components_default: zylosConfig.sandbox_new_components_default === true,
     session_mode: observed.sessionModeStatus ?? { sessionMode: readFleetSessionMode(), transition: null, globalGate: null, blocked: null, supervisor: 'unknown', lastCompleted: null, lastEvents: [] }, default_runtime: defaultRuntime(zylosConfig), defaults,
     operation_in_progress: runtimeOperation,
     versions: Object.fromEntries(['zylos', ...DASHBOARD_RUNTIMES].map(runtime => [runtime, runtimeVersionRecord(runtime)])),

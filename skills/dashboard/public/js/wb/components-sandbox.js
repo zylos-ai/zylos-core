@@ -26,7 +26,7 @@ export function reloadFailure(body) {
 }
 
 // Why a Host component cannot be switched to Sandbox, as Core reports it in the detail's `switch.reason`.
-const SWITCH_REASONS = ['NOT_A_SERVICE', 'NO_SANDBOX_SECTION', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
+const SWITCH_REASONS = ['NOT_A_SERVICE', 'HOST_SERVICES_MISMATCH',
   'PROVIDER_HOST_REQUIRED'];
 export const SWITCH_POLL_MS = 5000;
 const SWITCH_PHASES = { pending: 'preparing', preparing: 'preparing', installing: 'installing', switching: 'switching' };
@@ -674,6 +674,8 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
     const dialog = modal({ titleText: t('wb.cs.sbx.assign.title', { name }), build: ({ content, ok, result }) => {
       ok.textContent = t('wb.cs.sbx.switch.confirm'); ok.disabled = false;
       const nodes = [node('p', t('wb.cs.sbx.switch.lead', { name }), 'cs-dlg-lead'), node('h4', t('wb.cs.sbx.assign.default'))];
+      if (detail.switch.notice === 'NO_SANDBOX_SECTION') nodes.push(node('p', t('wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION'), 'cs-warn'));
+      if (detail.switch.systemPackages !== undefined) nodes.push(node('p', t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED', { value: JSON.stringify(detail.switch.systemPackages) }), 'cs-warn'));
       const defaults = node('ul', undefined, 'cs-will');
       const allowed = text => { const li = node('li'); li.append(icon(document, 'check', 'xs'), node('span', text)); defaults.append(li); };
       allowed(apiLabel({ action: 'instance.read' }));

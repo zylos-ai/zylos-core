@@ -96,8 +96,6 @@ function fixture(t, { sandbox = 'sandbox:\n  domains: [api.example.com]\n  dashb
 test('ineligible Host installations cannot be previewed or approved through the CLI', async t => {
   for (const [input, reason] of [
     [{ lifecycle: '' }, 'NOT_A_SERVICE'],
-    [{ sandbox: '' }, 'NO_SANDBOX_SECTION'],
-    [{ sandbox: 'sandbox:\n  system_packages: [git]\n' }, 'SYSTEM_PACKAGES_DECLARED'],
     [{ apps: [service, 'zylos-worker'] }, 'HOST_SERVICES_MISMATCH'],
     [{ provides: provider }, 'PROVIDER_HOST_REQUIRED'],
   ]) {
