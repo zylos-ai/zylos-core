@@ -10,6 +10,7 @@ import { DEFAULT_RUNTIME, SUPPORTED_RUNTIMES, getRuntime } from '../runtime/inde
 import { healthFileName, healthTarget, quotaStateFiles } from '../runtime-credential.js';
 import { createSessionReader } from '../session-state-reader-async.js';
 import { UNSUPPORTED } from '../runtime/contract.js';
+import { launchEnvironment } from '../runtime/session-command.js';
 import { readRuntimeHealth } from '../session-state-reader.js';
 import { assertCredentialNotOverridden } from './override.js';
 import { resolveCredentialId } from './resolve.js';
@@ -177,14 +178,15 @@ export async function listCredentials({ runtime } = {}, {
       let builtinKind = null;
       try {
         const adapter = await getRuntime(engine);
-        builtinKind = await adapter.credentials?.builtinKind?.({ root, env: process.env }) ?? null;
+        const sessionEnv = launchEnvironment(root, process.env, { runtimeEnv: adapter.launch?.env });
+        builtinKind = await adapter.credentials?.builtinKind?.({ root, env: sessionEnv }) ?? null;
       } catch { /* an unreadable built-in credential must not hide the list */ }
       let quotas;
       try {
         quotas = await readQuotas(engine);
       } catch { /* Listing credentials does not require usage samples. */ }
       const runtimeGroups = new Set(groups.filter(group => (runtimeByGroup.get(group) ?? config.runtime ?? DEFAULT_RUNTIME) === engine));
-      const items = [{ id: 'builtin', name: 'Built-in', kind: builtinKind, baseUrl: null, last4: null }, ...saved.filter(meta => meta.runtime === engine)];
+      const items = [{ id: 'builtin', name: 'Built-in', kind: builtinKind ?? 'builtin', baseUrl: null, last4: null }, ...saved.filter(meta => meta.runtime === engine)];
       for (const { id, name, kind, baseUrl, last4 } of items) {
         let count = 0;
         for (const group of runtimeGroups) {

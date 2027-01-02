@@ -1,6 +1,5 @@
 import { UNSUPPORTED } from '../contract.js';
 import { accountIdentity, fileTokenEnv, login } from './login.js';
-import { agyCredentialEnvironment } from './credential-environment.js';
 import { agyModelsUrl, requestAgyModels } from './auth.js';
 import { agyCredentialPaths } from './hooks.js';
 import fs from 'node:fs';
@@ -12,10 +11,8 @@ function launch(credential) {
   return { env, args: [] };
 }
 
-async function builtinKind({ env = process.env, root } = {}) {
-  let key = env.GEMINI_API_KEY;
-  try { key ||= agyCredentialEnvironment({ env, root }).GEMINI_API_KEY; } catch { /* unreadable */ }
-  if (key) return 'api-key';
+async function builtinKind({ env = process.env } = {}) {
+  if (env.GEMINI_API_KEY) return 'api-key';
   try { if (agyCredentialPaths(env.HOME).some(file => fs.existsSync(file))) return 'login'; } catch { /* unreadable */ }
   return null;
 }

@@ -1,9 +1,7 @@
 import { UNSUPPORTED } from '../contract.js';
 import { CLAUDE_BUILTIN_ENV_KEYS } from '../../config.js';
-import { checkAuth, claudeSettingsOverrideNotice, computeRelayTraffic } from './auth.js';
-import { claudeCredentialIn } from './auth.js';
-import { readLaunchDotenv } from '../session-command.js';
-import { ZYLOS_DIR } from '../../config.js';
+import { checkAuth, claudeCredentialIn, claudeSettingsOverrideNotice, computeRelayTraffic } from './auth.js';
+import { runtimeExecutable } from '../session-command.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -16,15 +14,15 @@ const keys = {
 };
 const run = promisify(execFile);
 
-async function builtinKind({ root = ZYLOS_DIR, env = process.env } = {}) {
-  const values = readLaunchDotenv(root);
+async function builtinKind({ env = process.env } = {}) {
+  const values = env;
   if (claudeSettingsOverrideNotice(values, credentialEnvKeys)) return null;
   const selected = claudeCredentialIn(values);
   if (selected === 'authToken') return 'auth-token';
   if (selected === 'apiKey') return 'api-key';
   if (selected === 'setupToken') return 'setup-token';
   try {
-    const result = await run('claude', ['auth', 'status', '--json'], { env, timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 });
+    const result = await run(runtimeExecutable('claude', env), ['auth', 'status', '--json'], { env, timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 });
     const status = JSON.parse(result.stdout);
     return status?.loggedIn === true && status.authMethod === 'claude.ai' ? 'login' : null;
   } catch { return null; }
