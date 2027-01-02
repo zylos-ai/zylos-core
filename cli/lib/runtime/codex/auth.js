@@ -314,7 +314,7 @@ async function initAuthenticate(opts, {
       if (validation) return configurationFailure(validation);
       codexAuthenticated = true;
       pendingApiKey = opts.codexApiKey;
-      if (codexAuthenticated && opts.codexBaseUrl) activateBase();
+      // The address belongs to the credential directory entry, not the built-in login.
       if (!codexAuthenticated && skipConfirm) exitCode = 1;
     } else {
       codexAuthenticated = codexStatus();
@@ -338,7 +338,7 @@ async function initAuthenticate(opts, {
               if (validation) return configurationFailure(validation);
               codexAuthenticated = true;
               pendingApiKey = apiKey;
-              if (codexAuthenticated && opts.codexBaseUrl) activateBase();
+              // The address belongs to the credential directory entry, not the built-in login.
             }
           } else if (codexAuthChoice === 2) {
             // Option 2: device-auth (headless)

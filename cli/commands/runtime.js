@@ -104,7 +104,7 @@ export async function applyCredentials(rt, creds, warnings = [], options = {}) {
   const kind = creds.setupToken ? 'setup-token' : creds.authToken ? 'auth-token' : creds.apiKey ? 'api-key' : null;
   const secret = creds.setupToken || creds.authToken || creds.apiKey;
   if (!kind || !rt.credentials) return false;
-  const result = await saveDefaultSecret({ runtime: rt.id, kind, secret, confirmed: options.confirmed, skipVerification: options.skipVerification }, { ...options, deferRestart: true });
+  const result = await saveDefaultSecret({ runtime: rt.id, kind, secret, baseUrl: options.baseUrl ?? null, confirmed: options.confirmed, skipVerification: options.skipVerification }, { ...options, deferRestart: true });
   if (!result.ok) return result;
   if (result.data?.unverified) warnings.push({ code: 'CREDENTIAL_UNVERIFIED', message: 'Credential saved but could not be verified.' });
   if (result.data?.notice) warnings.push({ code: 'CREDENTIAL_RELAY_NOTICE', message: result.data.notice });
@@ -220,6 +220,7 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
   restart = requestConfigRestart, restartOptions = {}, stdin = process.stdin, guard = assertNoUpgrade,
 } = {}) {
   const credentialsSaved = [], warnings = [];
+  let credentialObserved = null;
   // A failure after a save keeps the warnings collected so far (for example a
   // settings.json key that overrides the saved credential and fails the probe).
   const fail = (code, message, extra = {}) => ({ ok: false, error: { code, message, persisted: [...credentialsSaved],
@@ -277,12 +278,13 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
       const pending = await observeFor(target, config.session_mode ?? null);
       const affected = pending.groups.filter(row => row.inherits !== false && ['restart_needed', 'unknown', 'starting'].includes(row.status));
       if (affected.length || !pending.groupsComplete) return confirmRestart(affected);
+      credentialObserved = pending;
     }
     try {
       for (const [key, value, save] of [
         ['apiKey', parsed.apiKey, () => credentials(selected, { apiKey: parsed.apiKey }, warnings, { confirmed: parsed.yes, skipVerification: parsed.noValidate, baseUrl: parsed.baseUrl, root: ZYLOS_DIR, observe, restart })],
         ['setupToken', parsed.setupToken, () => credentials(selected, { setupToken: parsed.setupToken }, warnings, { confirmed: parsed.yes, skipVerification: parsed.noValidate, baseUrl: parsed.baseUrl, root: ZYLOS_DIR, observe, restart })],
-        ['baseUrl', parsed.baseUrl, () => baseUrl(selected, parsed.baseUrl, warnings)],
+        ['baseUrl', parsed.baseUrl && !credentialsSaved.length, () => baseUrl(selected, parsed.baseUrl, warnings)],
       ]) {
         if (value) {
           const result = await save();
@@ -292,6 +294,10 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
           }
           credentialsSaved.push(key);
         }
+      }
+      if (parsed.hasBaseUrl && !credentialsSaved.length
+        && resolveCredentialId({ defaults: config.default_credentials, runtime: target }).id !== BUILTIN_CREDENTIAL) {
+        warnings.push({ code: 'BASE_URL_BUILTIN_ONLY', message: 'Base URL changed for the built-in login; the selected saved credential keeps its own address.' });
       }
     } catch (error) {
       const message = parsed.apiKeyStdin || parsed.setupTokenStdin ? 'Could not save runtime credentials' : error.message;
@@ -378,6 +384,12 @@ export async function executeRuntimeSwitch(target, flags, { read = readZylosConf
   const observedAt = (restartOptions.now ?? Date.now)();
   const switched = changed && previousBaseline !== baseline;
   const observed = await observeFor(baseline, sessionMode, switched);
+  if (credentialsSaved.length && !switched && credentialObserved) {
+    await restartObservedGroups(credentialObserved, { restart });
+    if (restartRejectedByUpgrade(credentialObserved)) {
+      return fail('UPGRADE_IN_PROGRESS', SAVED_DURING_UPGRADE, { persisted: [...credentialsSaved] });
+    }
+  }
   if (switched && before) {
     await restartAfterConfigSave(observed, sessionMode, {
       ...restartOptions, restart, observedAt, noWait: parsed.noWait, mode, modeChanged: sessionMode !== observedMode,

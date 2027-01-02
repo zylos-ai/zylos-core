@@ -51,6 +51,7 @@ export const credentials = Object.freeze({
     return opts.baseUrl;
   },
   defaultBaseUrl: 'https://api.anthropic.com',
+  readSecret: UNSUPPORTED,
   savedNotice: ({ kind, baseUrl }) => kind === 'setup-token' ? relayLoginNotice(baseUrl) : null,
   kinds: Object.freeze({
     'setup-token': { kind: 'setup-token', baseUrl: 'optional', input: 'secret' },

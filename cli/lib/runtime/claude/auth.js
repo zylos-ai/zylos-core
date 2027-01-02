@@ -613,7 +613,7 @@ async function initAuthenticate(opts, {
   };
 
   if (findCli() !== null) {
-    const explicit = !opts.authFromEnv && !!(opts.apiKey || opts.authToken);
+    const explicit = !opts.authFromEnv && !!(opts.apiKey || opts.authToken || opts.setupToken);
     claudeAuthenticated = !explicit && claudeStatus();
     if (claudeAuthenticated) {
       if (!quiet) log(`  ${success('Claude Code authenticated')}`);
@@ -625,7 +625,7 @@ async function initAuthenticate(opts, {
       if (validation) return configurationFailure(validation);
       claudeAuthenticated = true;
       if (claudeAuthenticated) {
-        if (opts.baseUrl) activateBase();
+        // The address belongs to the credential directory entry, not the built-in login.
         if (opts.authToken) pendingAuthToken = opts.authToken;
         else pendingApiKey = opts.apiKey;
       } else if (skipConfirm) exitCode = 1;
@@ -672,7 +672,7 @@ async function initAuthenticate(opts, {
           if (credential) {
             claudeAuthenticated = true;
             if (claudeAuthenticated) {
-              if (opts.baseUrl) activateBase();
+              // The address belongs to the credential directory entry, not the built-in login.
               if (credential.authToken) pendingAuthToken = credential.authToken;
               else pendingApiKey = credential.apiKey;
             }

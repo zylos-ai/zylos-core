@@ -156,6 +156,8 @@ export const credentials = Object.freeze({
     return opts.codexBaseUrl;
   },
   readSecret,
+  defaultBaseUrl: DEFAULT_URL,
+  savedNotice: UNSUPPORTED,
   kinds: Object.freeze({ login: { kind: 'login', baseUrl: 'none', input: 'login' }, 'api-key': { kind: 'api-key', baseUrl: 'optional', input: 'secret' } }),
   envKeys: Object.freeze(['CODEX_HOME', 'CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL']),
   launch,
