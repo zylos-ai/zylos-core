@@ -91,7 +91,7 @@ Skill-type components' scripts are run directly by the agent, so they fall into 
 
 *Figure 3. Corresponds to principles ② and ③. An author changing the manifest only produces a new request; all three enforcement points are on the host and only read the profile.*
 
-**Shared assumptions**: Host mode does no extra handling apart from the working directory (exec switches to the shared directory, see 7.10); service-type components that include a `sandbox` permission section are installed into the sandbox by default in environments that support it, and already-installed components are not migrated automatically; the agent and components run under the same system account, without root; the design must not depend on any particular agent.
+**Shared assumptions**: Host mode does no extra handling apart from the working directory (exec switches to the shared directory, see 7.10); new components install on the Host by default (`sandbox_new_components_default` defaults to `false`; when `true`, eligible service-type components install into the sandbox by default in environments that support it), and already-installed components are not migrated automatically; the agent and components run under the same system account, without root; the design must not depend on any particular agent.
 
 ## 3 Architecture and Modules
 
@@ -128,7 +128,7 @@ Each sandbox is a bwrap process tree: separate user, PID, network, IPC, and UTS 
 # lark's SKILL.md (excerpt)
 bin:
   lark-cli: node_modules/@larksuite/cli/scripts/run.js   # installed with the component, not via npm -g
-sandbox:                         # service-type components with this section (even empty) install into the sandbox by default
+sandbox:                         # declares requested permissions when running in the sandbox
   persistent_home: true          # lark-cli keeps its user login in HOME
   env: [LARK_APP_ID, LARK_APP_SECRET]
   domains:
@@ -365,9 +365,9 @@ What each module does for service-type components: the author writes a `sandbox`
 
 *Figure 13. Blue boxes are the three places where the user makes a decision: install, blocked, upgrade. In day-to-day use the user does not notice the sandbox.*
 
-The install card defaults to sandbox with every item checked by default; unchecked items are not written to the profile:
+When installing in Sandbox mode (via `--sandbox` or with `sandbox_new_components_default` enabled), the install card checks every requested item by default; unchecked items are not written to the profile:
 
-> Install lark 2.4.0　Install mode: ◉ Sandbox (recommended) ○ Host
+> Install lark 2.4.0　Install mode: ◉ Sandbox ○ Host
 >
 > ☑ Access open.larksuite.com, \*.larksuite.com<br>
 > ☑ Read environment variables LARK_APP_ID, LARK_APP_SECRET<br>
@@ -424,7 +424,7 @@ No code, so the sandbox does not apply.
 7. Inbound attachment path translation (4.4)
 8. `zylos list` shows each component's install mode, for people to check and for the agent to tell which components need the in-sandbox path for scripts run by path (7.2)
 
-**Release gate**: under the new rules, every service-type component that has a `sandbox` section will be installed into the sandbox by default in sandbox-capable environments once released, so every one of them must run in the sandbox before release, with no exceptions. Currently these are telegram, lark, feishu, and openmax.
+**Release gate (v1)**: every service-type component that has a `sandbox` section must run cleanly in the sandbox before release, with no exceptions. Currently these are telegram, lark, feishu, and openmax.
 
 **Components**: lark, feishu, and wecom change their CLI to a dependency, write a manifest, and make install non-interactive (lark and feishu keep separate login state and need separate logins); pages adds its download domains; recall (needs to write Claude settings files), browser, and pptx (declare system software) stay on the host in v1, where domains are not restricted, so recall does not need to add domains; Skill-type components such as imagegen and notion do not change; everything else does not change.
 

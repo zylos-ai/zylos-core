@@ -571,7 +571,7 @@ async function addStagedComponent(resolved, {
       }
     }
     const configured = getZylosConfig();
-    const defaultMode = configured.sandbox_new_components_default === true && install.sandboxAllowed ? 'sandbox' : 'host';
+    const defaultMode = configured?.sandbox_new_components_default === true && install.sandboxAllowed ? 'sandbox' : 'host';
     const mode = requestedMode ?? defaultMode;
     sandbox = mode === 'sandbox';
     if (sandbox && staged.sandboxProblem) {
@@ -618,12 +618,14 @@ async function addStagedComponent(resolved, {
         ...preview, items, install, sandboxNotice: sandboxInstallNotice(preview.manifest), artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest,
       };
       const previewOnly = checkOnly || jsonOutput || !process.stdin.isTTY;
+      const packages = sandbox && metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED' ? formatSystemPackages(preview.manifest.systemPackages) : '';
+      const systemPackagesNotice = 'Notice: declared system packages' + (packages ? ' (' + packages + ')' : '') + ' may need to be installed on the Host for sandbox use.';
       if (jsonOutput) console.log(JSON.stringify({
         action: sandbox ? 'add_sandbox_preview' : 'add_check', component: name,
         success: true, approvalRequired: true, ...metadata,
         reply: [componentPreviewReply(resolved, metadata), installPermissionSummary(items, declines, sandbox),
           ...(sandbox && metadata.sandboxNotice === 'NO_SANDBOX_SECTION' ? ['Notice: this component did not declare sandbox permissions. The sandbox defaults to denying environment variables, network domains, and public web routes.'] : []),
-          ...(sandbox && metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED' ? ['Notice: declared system packages may need to be installed on the Host for sandbox use.'] : []), message].join('\n\n'),
+          ...(sandbox && metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED' ? [systemPackagesNotice] : []), message].join('\n\n'),
       }, null, 2));
       else {
         printComponentInfo(resolved, metadata);
@@ -631,8 +633,7 @@ async function addStagedComponent(resolved, {
         if (sandbox && metadata.sandboxNotice === 'NO_SANDBOX_SECTION') {
           console.log('Notice: this component did not declare sandbox permissions. The sandbox defaults to denying environment variables, network domains, and public web routes.');
         } else if (sandbox && metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED') {
-          const packages = formatSystemPackages(preview.manifest.systemPackages);
-          console.log('Notice: declared system packages' + (packages ? ' (' + packages + ')' : '') + ' may need to be installed on the Host for sandbox use.');
+          console.log(systemPackagesNotice);
         }
         if (previewOnly) {
           console.log('Approval digest: ' + approvalDigest);

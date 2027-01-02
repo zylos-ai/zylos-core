@@ -359,9 +359,13 @@ export function dreamEnabledSetting(config) {
 function setSandboxNewComponentsDefault(reqId, enabled, zylosDir) {
   const configFile = path.join(zylosDir, '.zylos/config.json');
   try { updateConfigWithLock({ configFile, lockFile: `${configFile}.lock`, update: { set: { sandbox_new_components_default: enabled } } }); }
-  catch (err) { return { ok: false, error: 'set_failed', message: err.message }; }
+  catch (err) { return { ok: false, error: 'set_failed', message: err.message, messageKey: 'result.set_failed', messageParams: { error: err.message } }; }
   const current = readConfigStrict(configFile);
-  const saved = current.state === 'ok' && current.config.sandbox_new_components_default === true;
+  if (current.state !== 'ok') {
+    const msg = current.error?.message || 'Failed to read saved configuration';
+    return { ok: false, error: 'set_failed', message: msg, messageKey: 'result.set_failed', messageParams: { error: msg } };
+  }
+  const saved = current.config.sandbox_new_components_default === true;
   log(reqId, `new component sandbox default ${saved ? 'on' : 'off'}`);
   return { ok: true, sandbox_new_components_default: saved, messageKey: 'result.sandbox_default_saved' };
 }

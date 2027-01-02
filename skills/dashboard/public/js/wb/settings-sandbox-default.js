@@ -50,7 +50,11 @@ export function mountSandboxDefaultSettings(host, { t, write, writable, identity
     try {
       const saved = await write(next);
       if (!current()) return;
-      value = saved?.sandbox_new_components_default === true;
+      if (typeof saved?.sandbox_new_components_default !== 'boolean') {
+        resultKey = 'wb.settings.saveFailed';
+        return;
+      }
+      value = saved.sandbox_new_components_default;
       resultKey = 'wb.settings.sandboxDefault.saved';
     } catch {
       if (current()) resultKey = 'wb.settings.saveFailed';

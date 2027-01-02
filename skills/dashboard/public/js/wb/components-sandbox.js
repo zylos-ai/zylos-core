@@ -675,7 +675,7 @@ export function createSandboxUi({ document, t, call, post, put, modal, closeDial
       ok.textContent = t('wb.cs.sbx.switch.confirm'); ok.disabled = false;
       const nodes = [node('p', t('wb.cs.sbx.switch.lead', { name }), 'cs-dlg-lead'), node('h4', t('wb.cs.sbx.assign.default'))];
       if (detail.switch.notice === 'NO_SANDBOX_SECTION') nodes.push(node('div', t('wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION'), 'cs-warn cs-sbx-proxy'));
-      if (detail.switch.systemPackages !== undefined) {
+      if (detail.switch.systemPackages != null) {
         const packages = detail.switch.systemPackages;
         const value = ['apt', 'pip'].flatMap(kind => Array.isArray(packages?.[kind]) && packages[kind].length ? [`${kind}: ${packages[kind].join(', ')}`] : []).join('; ');
         nodes.push(node('div', value ? t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED', { value }) : t('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY'), 'cs-warn cs-sbx-proxy'));

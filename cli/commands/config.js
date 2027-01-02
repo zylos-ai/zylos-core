@@ -120,7 +120,7 @@ async function showConfig() {
     console.log(dim('No configuration found. Run "zylos init" first.'));
     return;
   }
-  const keys = [...new Set([...Object.keys(config), DREAM_ENABLED_KEY, ...Object.values(DREAM_SETTING_KEYS)])];
+  const keys = [...new Set([...Object.keys(config), DREAM_ENABLED_KEY, ...Object.values(DREAM_SETTING_KEYS), 'sandbox_new_components_default'])];
   for (const [key, value] of Object.entries(await displayValues(config, keys))) {
     console.log(`${bold(key)} = ${cyan(value)}`);
   }
