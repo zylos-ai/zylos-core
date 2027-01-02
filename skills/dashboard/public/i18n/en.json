@@ -234,6 +234,8 @@
   "result.hot_ttl_set": "Idle reclaim time set to {minutes} minutes. It applies at the next reclaim check.",
   "result.threshold_set": "Rotation threshold set to {value}% of the model window",
   "result.dream_saved": "Memory dreaming setting saved",
+  "result.sandbox_default_saved": "Sandbox default saved",
+  "result.invalid_sandbox_new_components_default": "The sandbox default must be true or false",
   "result.invalid_dream_enabled": "Automatic dreaming must be turned on or off",
   "result.unknown_action": "Unknown action",
   "result.upgrade_state_unreadable": "Core upgrade state is unreadable. Retry when the state is readable.",

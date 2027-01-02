@@ -20,11 +20,11 @@ Start with a Host preview. It also reports the default installation mode.
 
     zylos add <component> --host --check --json
 
-If `defaultMode` is `sandbox`, also preview the sandbox install:
+If `install.sandboxAllowed` is `true`, also preview the sandbox install:
 
     zylos add <component> --sandbox --check --json
 
-Offer the sandbox as the default choice and Host as the alternative. If `defaultMode` is `host`, offer Host only. The `install.reason` field gives the reason the sandbox is unavailable.
+Offer both modes with `defaultMode` as the default choice (Host by default, or Sandbox when `sandbox_new_components_default` is enabled). If `install.sandboxAllowed` is `false`, offer Host only; the `install.reason` field gives the reason the sandbox is unavailable.
 
 If the Sandbox preview returns `SANDBOX_SOURCE_INVALID`, offer only the Host installation option.
 

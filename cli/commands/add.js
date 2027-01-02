@@ -31,12 +31,12 @@ import { reloadSandboxGateway } from '../lib/sandbox/gateway-client.js';
 import { grantKey } from '../../skills/dashboard/public/js/wb/sandbox-profile.js';
 import { addedPermissions, applyPermissions, describePermissionItems, formatPermissionItems, selectPermissionItems } from '../lib/sandbox/permission-items.js';
 import { componentProfilePath } from '../lib/sandbox/policy.js';
-import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, readComponentProfileBytes, sandboxInstallEligibility } from '../lib/sandbox/profile.js';
+import { hashUpgradeProfile, previewComponentProfile, readCaddySandboxProfile, readComponentProfile, readComponentProfileBytes, sandboxInstallEligibility, sandboxInstallNotice, formatSystemPackages } from '../lib/sandbox/profile.js';
 import { ensurePrivateDirectory } from '../lib/sandbox/run-record.js';
 import { assertHostSkillTarget, assertStagedSourceHash, installStagedDependencies, prepareComponentStaging, promoteStagedComponentToSandbox, removeComponentStaging } from '../lib/sandbox/staging.js';
 import { probeSandboxSupport } from '../lib/sandbox/probe.js';
 import { execFileSync } from 'node:child_process';
-import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, BIN_DIR } from '../lib/config.js';
+import { ZYLOS_DIR, SKILLS_DIR, COMPONENTS_DIR, BIN_DIR, getZylosConfig, readZylosConfigOrThrow } from '../lib/config.js';
 import { loadComponents, updateComponentRegistry, recordedSource, resolveTarget, loadTargetRegistryInfo, outputTask, formatComponentSourceError } from '../lib/components.js';
 import { acquireSource, resolveLocalPath } from '../lib/download.js';
 import { isGitSourceSpecifier } from '../lib/git-source.js';
@@ -570,7 +570,16 @@ async function addStagedComponent(resolved, {
         install = { sandboxAllowed: false, reason: cause.code };
       }
     }
-    const defaultMode = install.sandboxAllowed ? 'sandbox' : 'host';
+    let configured;
+    try { configured = readZylosConfigOrThrow(); }
+    catch (err) {
+      if (requestedMode === undefined) throw err;
+      configured = {};
+    }
+    if (requestedMode === undefined && Object.hasOwn(configured, 'sandbox_new_components_default') && typeof configured.sandbox_new_components_default !== 'boolean') {
+      throw new Error('Invalid sandbox_new_components_default in .zylos/config.json: expected boolean.');
+    }
+    const defaultMode = configured.sandbox_new_components_default === true && install.sandboxAllowed ? 'sandbox' : 'host';
     const mode = requestedMode ?? defaultMode;
     sandbox = mode === 'sandbox';
     if (sandbox && staged.sandboxProblem) {
@@ -580,10 +589,8 @@ async function addStagedComponent(resolved, {
     if (sandbox && providerError) throw providerError;
     if (sandbox && !install.sandboxAllowed) {
       const { reason } = install;
-      const { systemPackages } = preview.manifest;
-      const detail = systemPackages === null ? '' : ' Declared system packages: ' + JSON.stringify(systemPackages);
-      throw Object.assign(new Error(`Cannot install ${name} in a sandbox (${reason}).${detail}`), {
-        code: reason, details: { reason, ...(systemPackages === null ? {} : { systemPackages }) },
+      throw Object.assign(new Error(`Cannot install ${name} in a sandbox (${reason}).`), {
+        code: reason, details: { reason },
       });
     }
     if (sandbox) staged = promoteStagedComponentToSandbox(ZYLOS_DIR, name, staged);
@@ -614,17 +621,26 @@ async function addStagedComponent(resolved, {
         description: staged.skill?.frontmatter?.description || regInfo.description || null,
         type: staged.skillContent === null ? 'ai' : 'declarative', repo: resolved.repo, source: resolved.source,
         deliveredVia: resolved.deliveredVia || null, isThirdParty: Boolean(resolved.isThirdParty),
-        ...preview, items, install, artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest,
+        ...preview, items, install, sandboxNotice: sandboxInstallNotice(preview.manifest), artifactSha256, sourceTreeSha256, targetProfileHash, approvalDigest,
       };
       const previewOnly = checkOnly || jsonOutput || !process.stdin.isTTY;
+      const packages = sandbox && metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED' ? formatSystemPackages(preview.manifest.systemPackages) : '';
+      const systemPackagesNotice = 'Notice: declared system packages' + (packages ? ' (' + packages + ')' : '') + ' may need to be installed on the Host for sandbox use.';
       if (jsonOutput) console.log(JSON.stringify({
         action: sandbox ? 'add_sandbox_preview' : 'add_check', component: name,
         success: true, approvalRequired: true, ...metadata,
-        reply: [componentPreviewReply(resolved, metadata), installPermissionSummary(items, declines, sandbox), message].join('\n\n'),
+        reply: [componentPreviewReply(resolved, metadata), installPermissionSummary(items, declines, sandbox),
+          ...(sandbox && metadata.sandboxNotice === 'NO_SANDBOX_SECTION' ? ['Notice: this component did not declare sandbox permissions. The sandbox defaults to denying environment variables, network domains, and public web routes.'] : []),
+          ...(sandbox && metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED' ? [systemPackagesNotice] : []), message].join('\n\n'),
       }, null, 2));
       else {
         printComponentInfo(resolved, metadata);
         console.log(installPermissionSummary(items, declines, sandbox));
+        if (sandbox && metadata.sandboxNotice === 'NO_SANDBOX_SECTION') {
+          console.log('Notice: this component did not declare sandbox permissions. The sandbox defaults to denying environment variables, network domains, and public web routes.');
+        } else if (sandbox && metadata.sandboxNotice === 'SYSTEM_PACKAGES_DECLARED') {
+          console.log(systemPackagesNotice);
+        }
         if (previewOnly) {
           console.log('Approval digest: ' + approvalDigest);
           const replacement = checkOnly ? ' in place of --check' : '';
@@ -1159,8 +1175,9 @@ Options:
   --yes, -y        Skip confirmation prompts
   --json           Output in JSON format (for programmatic use)
 
-Without --sandbox or --host, service components with a sandbox section use
-sandbox mode when supported and eligible. Other components use Host mode.
+Without --sandbox or --host, new components install in Host mode by default.
+When sandbox_new_components_default is true, eligible service components use
+Sandbox mode by default.
 
 Examples:
   zylos add telegram                            Latest release tag

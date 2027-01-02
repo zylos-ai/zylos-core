@@ -536,6 +536,7 @@ function buildInstancePayload() {
   return { agent: { ...identity, ...agentColor(identity.name), avatar_version: avatarFileInfo(avatar)?.version ?? null },
     tz: instanceTz(), public_address: publicAddress(zylosConfig),
     dream_enabled: dreamEnabledSetting(zylosConfig),
+    sandbox_new_components_default: zylosConfig.sandbox_new_components_default === true,
     session_mode: observed.sessionModeStatus ?? { sessionMode: readFleetSessionMode(), transition: null, globalGate: null, blocked: null, supervisor: 'unknown', lastCompleted: null, lastEvents: [] }, default_runtime: defaultRuntime(zylosConfig), defaults,
     operation_in_progress: runtimeOperation,
     versions: Object.fromEntries(['zylos', ...DASHBOARD_RUNTIMES].map(runtime => [runtime, runtimeVersionRecord(runtime)])),
@@ -1723,9 +1724,9 @@ export function createServer({ logins = createDashboardLoginTracker(loadCredenti
         const body = await readJsonBody(req, 4096, { allowEmpty: Boolean(instanceAction) });
         const action = instanceAction ? (instanceAction[1] === 'upgrade-runtime' ? 'upgrade-cc' : instanceAction[1])
           : ({ model: 'switch-model', effort: 'switch-effort', threshold: 'set-threshold', 'session-hot-ttl': 'set-session-hot-ttl',
-            'dream-model': 'set-dream-model', 'dream-effort': 'set-dream-effort', 'dream-enabled': 'set-dream-enabled',
+            'dream-model': 'set-dream-model', 'dream-effort': 'set-dream-effort', 'dream-enabled': 'set-dream-enabled', 'sandbox-new-components-default': 'set-sandbox-new-components-default',
             'notice-language': 'set-notice-language' }[body?.kind]);
-        if (!action) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_DEFAULT', message: 'Choose model, effort, threshold, session-hot-ttl, dream-model, dream-effort, dream-enabled or notice-language' } }); return; }
+        if (!action) { sendJson(res, 400, { ok: false, error: { code: 'INVALID_DEFAULT', message: 'Choose model, effort, threshold, session-hot-ttl, dream-model, dream-effort, dream-enabled, sandbox-new-components-default or notice-language' } }); return; }
         const operation = ['switch-runtime', 'upgrade-runtime'].includes(instanceAction?.[1]) ? instanceAction[1] : null;
         if (operation && runtimeOperation) {
           sendCommandJson(res, 409, { ok: false, error: 'operation_in_progress', messageKey: 'result.operation_in_progress', operation: runtimeOperation });

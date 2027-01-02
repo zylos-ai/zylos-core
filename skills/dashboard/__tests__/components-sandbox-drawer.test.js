@@ -796,7 +796,6 @@ test('a failed switch says whether the component is back on the host, why in pla
     await f.ui.openComponent('openmax');
     return opLine(f).textContent;
   };
-  assert.ok((await reasonOf('SYSTEM_PACKAGES_DECLARED')).includes('wb.cs.sbx.switch.reason.SYSTEM_PACKAGES_DECLARED'));
   const generic = await reasonOf('sandbox_switch_failed');
   assert.ok(!generic.includes('sandbox_switch_failed') && !generic.includes('wb.cs.sbx.op.why'));
   assert.ok((await reasonOf('ENOSPC')).includes(`wb.cs.sbx.op.code${JSON.stringify({ code: 'ENOSPC' })}`));
@@ -898,7 +897,7 @@ test('an ineligible component cannot be switched and the drawer says why in both
   for (const lang of ['en', 'zh']) {
     const messages = JSON.parse(readFileSync(new URL(`../public/i18n/wb.${lang}.json`, import.meta.url), 'utf8'));
     const t = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => params[name] ?? '');
-    for (const reason of ['NOT_A_SERVICE', 'NO_SANDBOX_SECTION', 'SYSTEM_PACKAGES_DECLARED', 'HOST_SERVICES_MISMATCH',
+    for (const reason of ['NOT_A_SERVICE', 'HOST_SERVICES_MISMATCH',
       'PROVIDER_HOST_REQUIRED']) {
       const f = drawer(switchDetail({ switch: { eligible: false, reason, items: [] } }), { t });
       await f.ui.openComponent('openmax');
@@ -1129,4 +1128,37 @@ test('an approved inference quota survives other grant changes and goes away wit
   await tick();
   grants = await f.saveGrants();
   assert.deepEqual(grants.filter(grant => grant.action === 'infer.use'), [{ action: 'infer.use' }]);
+});
+
+test('the switch dialog renders NO_SANDBOX_SECTION and systemPackages notices accurately', async () => {
+  const messages = JSON.parse(readFileSync(new URL('../public/i18n/wb.en.json', import.meta.url), 'utf8'));
+  const format = (key, params = {}) => (messages[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => params[k] ?? '');
+  const cases = [
+    {
+      name: 'NO_SANDBOX_SECTION',
+      switchData: { eligible: true, reason: null, items: [], notice: 'NO_SANDBOX_SECTION' },
+      expectIncluded: [messages['wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION']],
+      expectAbsent: [messages['wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY']],
+    },
+    {
+      name: 'non-empty systemPackages',
+      switchData: { eligible: true, reason: null, items: [], notice: null, systemPackages: { apt: ['ffmpeg'], pip: ['yt-dlp'] } },
+      expectIncluded: [format('wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_DECLARED', { value: 'apt: ffmpeg; pip: yt-dlp' })],
+      expectAbsent: [messages['wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION'], messages['wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY']],
+    },
+    {
+      name: 'empty systemPackages',
+      switchData: { eligible: true, reason: null, items: [], notice: null, systemPackages: { apt: [], pip: [] } },
+      expectIncluded: [messages['wb.cs.sbx.switch.notice.SYSTEM_PACKAGES_EMPTY']],
+      expectAbsent: [messages['wb.cs.sbx.switch.notice.NO_SANDBOX_SECTION'], '()'],
+    },
+  ];
+  for (const c of cases) {
+    const f = drawer(hostDetail({ switch: c.switchData, operation: null }), { allowDialogs: true, t: format });
+    await f.ui.openComponent('openmax');
+    buttonNamed(f.nodes(), messages['wb.cs.sbx.action.assign']).dispatch('click');
+    const text = f.dialogs.at(-1).content.textContent;
+    for (const expected of c.expectIncluded) assert.ok(text.includes(expected), `${c.name}: missing ${expected}`);
+    for (const absent of c.expectAbsent) assert.ok(!text.includes(absent), `${c.name}: unexpected ${absent}`);
+  }
 });

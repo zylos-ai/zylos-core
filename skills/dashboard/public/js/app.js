@@ -18,6 +18,7 @@ import { mountConversationPage } from './wb/conversation-page.js';
 import { mountMobileNavigation } from './wb/mobile-navigation.js';
 import { mountChatSettings } from './wb/chat-settings.js';
 import { mountNoticeLanguageSettings } from './wb/settings-notice-language.js';
+import { mountSandboxDefaultSettings } from './wb/settings-sandbox-default.js';
 import { mountTimezoneSettings } from './wb/settings-timezone.js';
 import { mountWorkbench } from './wb/shell.js';
 import { watchHeader } from './wb/header-fit.js';
@@ -417,6 +418,7 @@ function renderAll() {
   if (settingsPage) {
     settingsPage.relabel();
     settingsNoticeLanguage?.refreshLocks();
+    settingsSandboxDefault?.refreshLocks();
     for (const relabel of settingsLists) relabel();
     refreshSettingsVersion();
   }
@@ -1894,7 +1896,7 @@ function initTabs() {
     if (name === 'usage') name = 'trends';
     // A phone section opened from the list lends its entry to the next page.
     const reuseEntry = name !== 'settings' && Boolean(settingsPage?.navigation.leave());
-    if (name !== 'settings') { settingsLoader?.invalidate(); settingsHosts?.invalidate(); settingsTimezone?.invalidate(); settingsNoticeLanguage?.invalidate(); }
+    if (name !== 'settings') { settingsLoader?.invalidate(); settingsHosts?.invalidate(); settingsTimezone?.invalidate(); settingsNoticeLanguage?.invalidate(); settingsSandboxDefault?.invalidate(); }
     if (push) state.navigationGeneration += 1;
     if (name !== 'observer') state.observer.selectionGeneration += 1;
     if (name === 'memory' && remoteIsReadOnly()) name = 'overview';
@@ -3114,6 +3116,7 @@ let settingsChat = null;
 let settingsHosts = null;
 let settingsTimezone = null;
 let settingsNoticeLanguage = null;
+let settingsSandboxDefault = null;
 
 function initSettingsPage() {
   const root = $('#tab-settings');
@@ -3174,9 +3177,14 @@ function initSettingsPage() {
       body: JSON.stringify({ kind: 'notice-language', language }) }),
     writable: () => !remoteIsReadOnly(), identity: () => agentPath(defaultsPath),
   });
+  settingsSandboxDefault = mountSandboxDefaultSettings(settingsPage.slots.sandboxDefault, { t,
+    write: enabled => requestAgentJson(defaultsPath, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'sandbox-new-components-default', enabled }) }),
+    writable: () => !remoteIsReadOnly(), identity: () => agentPath(defaultsPath),
+  });
   const read = async path => { const target = observerTargetKey(); const value = await requestAgentJson(path); if (target !== observerTargetKey()) throw Error('view_changed'); return value; };
   settingsLoader = createSettingsLoader({ read, onLoad(value) {
     settingsNoticeLanguage.load(Object.values(value.metadata).find(meta => meta?.notice_language)?.notice_language);
+    settingsSandboxDefault.load(value.instance);
     if (value.instance && state.dashboardState) state.dashboardState = { ...state.dashboardState, operation_in_progress: value.instance.operation_in_progress ?? null };
     settingsDefaults?.destroy();
     settingsDefaults = settingsWiring().renderDefaults(defaults, value, read, settingsPage.slots.idleReclaim);
@@ -3228,6 +3236,7 @@ function refreshSettingsLocks() {
   settingsDefaults?.refreshLocks();
   settingsTimezone?.refreshLocks();
   settingsNoticeLanguage?.refreshLocks();
+  settingsSandboxDefault?.refreshLocks();
   refreshSettingsVersion();
 }
 function refreshSettingsPage() {
@@ -3254,6 +3263,7 @@ function closeSettingsModal() {
   settingsHosts?.invalidate();
   settingsTimezone?.invalidate();
   settingsNoticeLanguage?.invalidate();
+  settingsSandboxDefault?.invalidate();
   settingsDefaults?.destroy(); settingsDefaults = null;
   settingsPricing?.destroy(); settingsPricing = null;
   if (settingsModal) resetSettingsDrafts(settingsModal);

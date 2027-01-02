@@ -41,11 +41,20 @@ export function previewComponentProfile(root, name, componentDir, skill = parseS
 export function sandboxInstallEligibility(manifest, { probeSupport = true } = {}) {
   let reason = null;
   if (!manifest.service) reason = 'NOT_A_SERVICE';
-  else if (!manifest.sandboxSection) reason = 'NO_SANDBOX_SECTION';
-  else if (manifest.systemPackages !== null) reason = 'SYSTEM_PACKAGES_DECLARED';
   else if (probeSupport) {
     const support = probeSandboxSupport();
     if (!support.ok) reason = support.code;
   }
   return { sandboxAllowed: reason === null, reason };
+}
+
+export function sandboxInstallNotice(manifest) {
+  if (!manifest?.sandboxSection) return 'NO_SANDBOX_SECTION';
+  if (manifest.systemPackages !== null) return 'SYSTEM_PACKAGES_DECLARED';
+  return null;
+}
+
+export function formatSystemPackages(packages) {
+  if (!packages || typeof packages !== 'object') return '';
+  return ['apt', 'pip'].flatMap(kind => Array.isArray(packages[kind]) && packages[kind].length ? [`${kind}: ${packages[kind].join(', ')}`] : []).join('; ');
 }

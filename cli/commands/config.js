@@ -86,7 +86,7 @@ const DREAM_KIND = Object.fromEntries(Object.entries(DREAM_SETTING_KEYS).map(([k
 const configuredRuntime = config => getRuntime(config.runtime ?? DEFAULT_RUNTIME);
 
 async function displayValues(config, keys = Object.keys(config)) {
-  const effective = { [DREAM_ENABLED_KEY]: dreamEnabled(config) };
+  const effective = { [DREAM_ENABLED_KEY]: dreamEnabled(config), sandbox_new_components_default: config.sandbox_new_components_default === true };
   if (keys.some(key => Object.hasOwn(DREAM_KIND, key))) {
     const settings = dreamSettings(config, await configuredRuntime(config));
     for (const key of keys.filter(key => Object.hasOwn(DREAM_KIND, key))) {
@@ -120,7 +120,7 @@ async function showConfig() {
     console.log(dim('No configuration found. Run "zylos init" first.'));
     return;
   }
-  const keys = [...new Set([...Object.keys(config), DREAM_ENABLED_KEY, ...Object.values(DREAM_SETTING_KEYS)])];
+  const keys = [...new Set([...Object.keys(config), DREAM_ENABLED_KEY, ...Object.values(DREAM_SETTING_KEYS), 'sandbox_new_components_default'])];
   for (const [key, value] of Object.entries(await displayValues(config, keys))) {
     console.log(`${bold(key)} = ${cyan(value)}`);
   }
@@ -177,7 +177,7 @@ async function setConfig(key, value) {
   if (Object.hasOwn(calendarLimit, key) && (!/^\d+$/.test(value) || Number(value) > calendarLimit[key])) {
     throw Object.assign(new Error(`${key} must be an integer from 0 to ${calendarLimit[key]}`), { code: 'CONFIG_VALUE_INVALID' });
   }
-  const booleanKey = key === DREAM_ENABLED_KEY || key === 'memory_dream_skip_owner_approval' || key === OPS_ALERTS;
+  const booleanKey = key === DREAM_ENABLED_KEY || key === 'memory_dream_skip_owner_approval' || key === OPS_ALERTS || key === 'sandbox_new_components_default';
   if (booleanKey && !['true', 'false'].includes(value)) {
     throw Object.assign(new Error(`${key} must be true or false`), { code: 'CONFIG_VALUE_INVALID' });
   }
@@ -228,7 +228,7 @@ async function writeDreamSetting(key, value) {
 }
 
 /** Keys `zylos config unset` may remove; removing others would change how the instance runs. */
-const UNSETTABLE = new Set(['alert_target', OPS_ALERTS, 'language', 'memory_dream_skip_owner_approval', 'infer_runtime_concurrency', ...Object.values(DREAM_SETTING_KEYS), ...toolKeys]);
+const UNSETTABLE = new Set(['alert_target', OPS_ALERTS, 'language', 'memory_dream_skip_owner_approval', 'sandbox_new_components_default', 'infer_runtime_concurrency', ...Object.values(DREAM_SETTING_KEYS), ...toolKeys]);
 
 async function unsetConfig(key) {
   if (Object.hasOwn(DREAM_KIND, key)) return writeDreamSetting(key, null);
