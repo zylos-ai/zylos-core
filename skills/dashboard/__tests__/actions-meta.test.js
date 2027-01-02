@@ -371,3 +371,27 @@ test('default model save hands the sessions observed after persistence to the ba
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(background, [[group, 'multi', { modelRuntime: 'codex' }]]);
 });
+
+test('the sandbox default switch saves only strict booleans to the workspace config', async () => {
+  const zylosDir = makeZylosDir();
+  try {
+    const configFile = path.join(zylosDir, '.zylos', 'config.json');
+    fs.mkdirSync(path.dirname(configFile), { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify({ runtime: 'claude', memory_dream_model: 'keep' }));
+    for (const enabled of ['true', 1, null, undefined]) {
+      const refused = await handleAction('set-sandbox-new-components-default', enabled === undefined ? {} : { enabled }, { zylosDir });
+      assert.equal(refused.ok, false);
+      assert.equal(refused.error, 'invalid_sandbox_new_components_default');
+      assert.equal(refused.status, 400);
+    }
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).sandbox_new_components_default, undefined, 'a refused value writes nothing');
+    const on = await handleAction('set-sandbox-new-components-default', { enabled: true }, { zylosDir });
+    assert.deepEqual([on.ok, on.sandbox_new_components_default], [true, true]);
+    const saved = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    assert.equal(saved.sandbox_new_components_default, true);
+    assert.equal(saved.memory_dream_model, 'keep', 'other settings are kept');
+    const off = await handleAction('set-sandbox-new-components-default', { enabled: false }, { zylosDir });
+    assert.deepEqual([off.ok, off.sandbox_new_components_default], [true, false]);
+    assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).sandbox_new_components_default, false);
+  } finally { fs.rmSync(zylosDir, { recursive: true, force: true }); }
+});

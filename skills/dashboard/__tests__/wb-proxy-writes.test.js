@@ -6,6 +6,7 @@ import test from 'node:test';
 import { AuthGate } from '../src/lib/auth.js';
 import { FleetProxy } from '../src/lib/fleet-proxy.js';
 import { workbenchWriteRoutes } from './fixtures/workbench-write-routes.js';
+import { CREDENTIAL_PATH_CASES } from './fixtures/credential-path-cases.js';
 
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 function fixture(t, remoteScope) {
@@ -121,6 +122,65 @@ test('object proxy writes reject missing or cross-site browser origins before re
       assert.deepEqual(JSON.parse(response.body),{ ok: false, error: { code: 'same_origin_required', message: 'same_origin_required' } });
       assert.equal(f.forwarded.length,0);
       assert.equal(f.tokenReads(),0);
+    }
+  }
+});
+
+// Credential sign-ins show a link and device code: a local read key is refused before any remote request, while the
+// same read through a local administrator reaches the remote machine.
+test('credential sign-in reads through the fleet need a local administrator', { timeout: 5000 }, async t => {
+  for (const path of ['/api/instance/credential-logins/login-fixture', '/api/instance/credential-logins']) {
+    const f = fixture(t, 'admin');
+    let response = await f.request({ method: 'GET', path, body: null }, 'read');
+    assert.equal(response.status, 403, path);
+    assert.equal(f.forwarded.length, 0, path);
+    assert.equal(f.tokenReads(), 0, path);
+    response = await f.request({ method: 'GET', path, body: null });
+    assert.equal(response.status, 200, path);
+    assert.equal(f.forwarded.length, 1, path);
+    assert.equal(f.forwarded[0].url, `https://remote.invalid/dashboard${path}?exact=1`);
+  }
+  // The credential list stays readable to a read key, as other instance reads are.
+  const f = fixture(t, 'admin');
+  const response = await f.request({ method: 'GET', path: '/api/instance/credentials', body: null }, 'read');
+  assert.equal(response.status, 200);
+  assert.equal(f.forwarded.length, 1);
+});
+
+// The fleet forwards only the credential writes the local handler accepts: pairs outside the allowed method and path
+// pairs are refused, and on path edges (repeated slashes merged) the cases the local handler test sends are forwarded,
+// or refused, alike.
+test('the fleet forwards exactly the credential writes the local handler accepts', { timeout: 5000 }, async t => {
+  const outside = fixture(t, 'admin');
+  for (const route of [
+    { method: 'PATCH', path: '/api/instance/credentials/abcdefghijkl', body: '{}' },
+    { method: 'POST', path: '/api/instance/credentials/abcdefghijkl', body: '{}' },
+    { method: 'PUT', path: '/api/instance/credentials', body: '{}' },
+    { method: 'DELETE', path: '/api/instance/credentials', body: null },
+    { method: 'DELETE', path: '/api/instance/credentials/default', body: null },
+    { method: 'POST', path: '/api/instance/credentials/default', body: '{}' },
+    { method: 'PUT', path: '/api/instance/credential-logins/login-fixture', body: '{}' },
+    { method: 'POST', path: '/api/instance/credential-logins/login-fixture', body: '{}' },
+    { method: 'PUT', path: '/api/instance/credential-logins/login-fixture/code', body: '{}' },
+    { method: 'POST', path: '/api/instance/credentials/abcdefghijkl/extra', body: '{}' },
+  ]) {
+    const response = await outside.request(route);
+    assert.equal(response.status, 403, `${route.method} ${route.path}`);
+    assert.equal(JSON.parse(response.body).error.code, 'not_allowed_via_fleet', `${route.method} ${route.path}`);
+  }
+  assert.equal(outside.forwarded.length, 0);
+  for (const route of CREDENTIAL_PATH_CASES) {
+    const f = fixture(t, 'admin');
+    const label = `${route.method} ${route.path}`;
+    const response = await f.request({ ...route, body: route.body === undefined ? null : JSON.stringify(route.body) });
+    if (route.op) {
+      assert.equal(response.status, 200, label);
+      assert.equal(f.forwarded.length, 1, label);
+      assert.equal(f.forwarded[0].method, route.method, label);
+      assert.equal(f.forwarded[0].url, `https://remote.invalid/dashboard${route.path}?exact=1`, label);
+    } else {
+      assert.equal(response.status, 403, label);
+      assert.equal(f.forwarded.length, 0, label);
     }
   }
 });

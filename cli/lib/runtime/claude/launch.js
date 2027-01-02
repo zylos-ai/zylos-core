@@ -1,3 +1,4 @@
+import { credentials } from './credentials.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -113,7 +114,11 @@ export async function prepare(options = {}) {
   const settingsPath = path.join(root, '.claude/settings.json');
   if (readProjectSettings(settingsPath) === null) await repairProjectSettings(root, settingsPath);
   let sessionEnv = {};
-  try { sessionEnv = claudeProbeEnvironment(root, env); } catch { /* launch reports an unreadable .env */ }
+  if (options.credential && !options.credential.builtin) {
+    sessionEnv = credentials.launch(options.credential).env;
+  } else {
+    try { sessionEnv = claudeProbeEnvironment(root, env); } catch { /* launch reports an unreadable .env */ }
+  }
   await ensureOnboardingComplete(root, env, PRE_APPROVED_KEYS.map(key => sessionEnv[key]).filter(Boolean));
 }
 

@@ -46,7 +46,8 @@ resets the cooldown.
 
 For an eligible StopFailure hook or recorded Codex turn failure from the current
 runtime, AM stores health and a pending first-failure reply in one atomic
-per-runtime file. At failure receipt it freezes the latest inbound conversation
+file for the active credential. The built-in login uses `activity-monitor/runtime-health/<runtime>.json`,
+and each saved credential uses `activity-monitor/runtime-health/<runtime>.<credential ID>.json`. At failure receipt it freezes the latest inbound conversation
 in `running` or `delivered` with a reply endpoint.
 This is the reviewer-selected latest-row policy, not proof that one prompt belongs
 to one message or that a `running` input has already been submitted.
@@ -148,9 +149,11 @@ template independently of the historical quota text rules.
 See [matching rules](health-notice-matching.md) for all diagnostic cases.
 
 Health and pending reply state live in
-`activity-monitor/runtime-health/<runtime>.json`, atomically published using
-temp-file, fsync and rename. Processing a Stop or StopFailure hook or a recorded
-Codex turn failure saves a single `received_at` high-water mark in the same write.
+`activity-monitor/runtime-health/<runtime>.json` for the built-in login, and in
+`<runtime>.<credential ID>.json` in the same directory for a saved credential.
+Each file is atomically published using temp-file, fsync and rename.
+Processing a Stop or StopFailure hook or a recorded Codex turn failure saves a
+single `received_at` high-water mark in the same write.
 Only strictly newer terminal events can be processed; event IDs are diagnostic
 only. SessionStart and UserPromptSubmit do not advance this marker. No event-ID
 set is retained.
@@ -162,8 +165,9 @@ cursor reset or rotation replay is handled by the durable time marker.
 
 ### Health file contract
 
-The persisted format is `v: 1` with a `runtime` matching the file name. Its
-top-level engine fields use camelCase: `health`, `reason`, `cooldownUntil`,
+The persisted format is `v: 1` with a `runtime` that holds only the engine name,
+without the credential ID in a saved credential's file name. Its top-level
+engine fields use camelCase: `health`, `reason`, `cooldownUntil`,
 `rateLimitResetTime`, `unavailableSince`, `recoveringStartedAt`,
 `restartFailureCount`, `lastRecoveryAt`, `lastDownCheckAt`,
 `lastUserMessageRecoveryAt`, and `updatedAt`. Engine timestamps are Unix seconds;
@@ -183,7 +187,7 @@ that pending object atomically with the state update. `agent-status.json` remain
 the existing public projection, not this persistence format.
 
 A missing file starts at `ok`. Unparseable JSON, unknown `v` or a mismatched
-`runtime` is renamed to `<runtime>.json.corrupt-<ms>`, with a warning, before
+`runtime` is renamed by appending `.corrupt-<ms>` to the affected health file name, with a warning, before
 starting at `ok`. The invalid source is retained for diagnosis.
 
 ### Evidence retention
@@ -220,6 +224,15 @@ Retries in unavailable/recovering use exponential backoff (1m, 5m, 25m, then
 60m). Rate-limit cooldown expiry only clears the wait; a later recovery trigger
 verifies responsiveness. Failed or expired pending probes still run their
 existing failure handling, including API-error fast scanning while waiting.
+
+During conversation delivery backoff, switching the session group to another runtime,
+changing the configured credential,
+replacing a saved credential, or signing in again with a saved credential
+allows one immediate retry when the target's
+health permits it. Signing in again with the built-in login follows the
+scheduled backoff. Starting the group from Dashboard or with `zylos group start`
+without a credential change leaves the retry on its backoff schedule. The CLI
+command may time out while waiting.
 
 Recovery and post-restart probes require end-to-end acknowledgement. The
 dispatcher retains confirmed-active busy auto-ack for other heartbeat phases;
@@ -358,7 +371,8 @@ wording is operator configuration, not content accepted from an incoming user.
 
 | ID | Variables | Purpose |
 | --- | --- | --- |
-| `could_not_restart` | `{group}`, `{count}`, `{reason}` | Consecutive continuation starts that never became ready |
+| `could_not_restart` | `{group}`, `{count}`, `{reason}` | Consecutive continuation or Origin starts that never became ready |
+| `credential_unavailable` | `{count}` | Repeated launch failures with `CREDENTIAL_UNAVAILABLE`. The usual `could_not_restart_others` suffix still applies. |
 | `could_not_restart_others` | `{others}` | Appended within each language when at least one other group has five failures |
 | `could_not_restart_launch_error` | `{code}` | Localized reason; only launch error code, or `unknown`, never error message text |
 | `could_not_restart_timeout` | `{seconds}` | Localized reason; elapsed wait in whole seconds |
@@ -368,8 +382,8 @@ wording is operator configuration, not content accepted from an incoming user.
 These notices use the common brand prefix once per language, Chinese then English,
 without inbound/failure suffixes. Invalid overrides use defaults under the same
 nonempty/2000-character/control-character validation as other notices.
-The Router alerts after five failed continuation starts, at most once per machine
-every thirty minutes. Any activation becoming ready resets that group's failures,
+The Router alerts after five failed continuation or Origin starts, at most once
+per machine every thirty minutes. Any activation becoming ready resets that group's failures,
 including inbound activation. Alert destination and templates are read at sending;
 unreadable configuration uses defaults and the Origin conversation in Dashboard,
 as does an `alert_target` that is not set, is `default`, cannot be parsed, or

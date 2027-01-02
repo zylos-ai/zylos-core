@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -37,7 +38,7 @@ function fixture(t, create = createSupervisor) {
   };
   const supervisor = create({ db, scenes, zylosDir: root, env: { ZYLOS_DIR: root }, now: () => clock,
     readConfiguration: async () => ({ mode: 'multi', runtime: 'claude', capacity: 3 }),
-    readMode: () => ({ mode: 'multi' }), resolveTargetRuntime: async group => runtimeFor(group),
+    readMode: () => ({ mode: 'multi' }), resolveHealthTarget: async group => healthTarget(runtimeFor(group)),
     requestStore: new RestartRequestStore({ file: path.join(root, 'requests.json') }),
     checkAuth: async () => ({ status: 'uncertain' }), matchScreen: async () => ({}),
     loopOptions: { schedule: () => 1, cancel: () => {} },
@@ -54,7 +55,7 @@ function fixture(t, create = createSupervisor) {
     current.push(scene); return scene;
   };
   const setHealth = (runtime, health) => {
-    const store = supervisor.health.store(runtime), state = store.read();
+    const store = supervisor.health.store(healthTarget(runtime)), state = store.read();
     state.health = health; state.reason = ''; store.write(state);
   };
   const prepared = async () => {

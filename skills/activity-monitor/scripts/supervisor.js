@@ -6,7 +6,7 @@ import { SupervisorAdmission } from './supervisor-admission.js';
 import { GlobalMemoryHandoverCoordinator } from './global-memory-handover.js';
 import { ModeSwitchCoordinator } from './mode-switch.js';
 import { SupervisorLifecycle } from './supervisor-lifecycle.js';
-import { RuntimeHealthCoordinator, aggregateRuntimeDemand, normalizeHealth } from './runtime-health.js';
+import { RuntimeHealthCoordinator, aggregateHealthDemand, normalizeHealth } from './runtime-health.js';
 import { SupervisorHealthObserver } from './supervisor-health-observer.js';
 import { MessageRouter } from './message-router.js';
 import { SupervisorExits } from './supervisor-exits.js';
@@ -19,7 +19,7 @@ import { PENDING_MAX_AGE_SECONDS } from '../../comm-bridge/scripts/c4-config.js'
 import { isTmuxDirectoryError } from '../../comm-bridge/scripts/tmux-client-args.js';
 import { cleanupOutboundMedia } from '../../comm-bridge/scripts/c4-outbound-media.js';
 
-const { SUPPORTED_RUNTIMES } = await loadCoreModule('runtime/descriptors.js');
+const { healthKey, sceneTarget } = await loadCoreModule('runtime-credential.js');
 const { nudgeSession } = await loadCoreModule('session-nudge.js');
 const { appendEvent, rotateEventLog } = await loadCoreModule('event-log.js');
 const { writeSessionModeAtCutover } = await loadCoreModule('config.js');
@@ -73,11 +73,11 @@ export function createSupervisor(deps) {
   const runtimeBacklogAlerted = new Set();
   async function alertOnRuntimeBacklog() {
     const blocked = new Map();
-    for (const runtime of SUPPORTED_RUNTIMES) {
-      const status = normalizeHealth(health.store(runtime).read().health);
-      if (status === 'ok') runtimeBacklogAlerted.delete(runtime);
-      if (['auth_failed', 'unavailable'].includes(status) && !runtimeBacklogAlerted.has(runtime)) {
-        blocked.set(runtime, { status, oldestAt: Infinity });
+    for (const target of deps.listHealthTargets()) {
+      const status = normalizeHealth(health.store(target).read().health);
+      if (status === 'ok') runtimeBacklogAlerted.delete(healthKey(target));
+      if (['auth_failed', 'unavailable'].includes(status) && !runtimeBacklogAlerted.has(healthKey(target))) {
+        blocked.set(healthKey(target), { target, status, oldestAt: Infinity });
       }
     }
     if (blocked.size === 0) return;
@@ -87,20 +87,20 @@ export function createSupervisor(deps) {
     const cutoff = [...blocked.values()].some(entry => entry.status === 'auth_failed') ? seconds : unavailableCutoff;
     const groups = await db.listOldPendingInboundGroups(cutoff);
     if (groups.length === 0) return;
-    const originRuntime = configuration.mode === 'single' ? await deps.resolveTargetRuntime('origin') : null;
+    const originTarget = configuration.mode === 'single' ? await deps.resolveHealthTarget('origin') : null;
     for (const { sessionGroup, oldestAt } of groups) {
       const group = sessionGroup || 'origin';
-      const runtime = originRuntime ?? await deps.resolveTargetRuntime(await db.getSessionHost?.(group) ?? group);
-      const entry = blocked.get(runtime);
+      const target = originTarget ?? await deps.resolveHealthTarget(await db.getSessionHost?.(group) ?? group);
+      const entry = blocked.get(healthKey(target));
       if (entry && (entry.status === 'auth_failed' || oldestAt <= unavailableCutoff)) {
         entry.oldestAt = Math.min(entry.oldestAt, oldestAt);
       }
     }
-    for (const [runtime, { status, oldestAt }] of blocked) {
+    for (const [key, { target, status, oldestAt }] of blocked) {
       if (!Number.isFinite(oldestAt)) continue;
-      if (normalizeHealth(health.store(runtime).read().health) !== status) continue;
-      await deps.alert({ event: 'runtime_backlog', runtime, health: status, oldestAt: oldestAt * 1000 });
-      runtimeBacklogAlerted.add(runtime);
+      if (normalizeHealth(health.store(target).read().health) !== status) continue;
+      await deps.alert({ event: 'runtime_backlog', ...target, health: status, oldestAt: oldestAt * 1000 });
+      runtimeBacklogAlerted.add(key);
     }
   }
   const alertedGroupFences = new Map();
@@ -183,8 +183,8 @@ export function createSupervisor(deps) {
     if(sampled)Object.assign(sampled,{present:false,ready:false,processRunning:false});
   };
   const health=new RuntimeHealthCoordinator({zylosDir:deps.zylosDir,now,
-    resolveTargetRuntime:deps.resolveTargetRuntime,listScenes,probeInFlight:runtime=>observer.probeInFlight(runtime),
-    readNegativeCache:(runtime,state)=>router.readNegativeCache(runtime,state.health,state.reason),clearNegativeCache:runtime=>router.clearCache(runtime),freezeNotice:deps.freezeNotice,checkAuth:runtime=>probeAuth(runtime),log});
+    resolveHealthTarget:deps.resolveHealthTarget,listScenes,probeInFlight:target=>observer.probeInFlight(target),
+    readNegativeCache:target=>router.readNegativeCache(target),clearNegativeCache:target=>router.clearCache(target),freezeNotice:deps.freezeNotice,checkAuth:target=>probeAuth(target),log});
   const manualPending=(group='origin')=>admission.readRequests().some(row=>row.reason==='manual_restart' &&
     (row.mode==='single' ? group===null || group==='origin' : (row.sessionGroup ?? 'origin')===group));
   const manualAllows=group=>{
@@ -239,24 +239,25 @@ export function createSupervisor(deps) {
     },{requireOpen:true});
     return interrupted;
   };
-  const probeAuth=(runtime,{background=false}={})=>{
+  const probeAuth=(target,{background=false}={})=>{
     if(stopping)return Promise.resolve({status:'uncertain',reason:'supervisor_stopping'});
     // Hook confirmation, router, pane checks and pending demand share one adapter call.
-    if(authFlights.has(runtime))return authFlights.get(runtime);
+    const key = healthKey(target);
+    if(authFlights.has(key))return authFlights.get(key);
     // Pending demand and inbound messages share the retry interval. Explicit
     // authentication completion can still check immediately after sign-in.
-    if(background && now()<(authRetryAt.get(runtime) ?? 0))return Promise.resolve({status:'uncertain',reason:'auth_retry_backoff'});
-    const task=Promise.resolve().then(()=>deps.checkAuth(runtime));
-    authFlights.set(runtime,task);authChecks.add(task);
+    if(background && now()<(authRetryAt.get(key) ?? 0))return Promise.resolve({status:'uncertain',reason:'auth_retry_backoff'});
+    const task=Promise.resolve().then(()=>deps.checkAuth(target));
+    authFlights.set(key,task);authChecks.add(task);
     task.finally(()=>{
-      authRetryAt.set(runtime,now()+AUTH_DEMAND_RETRY_MS);
-      authFlights.delete(runtime);authChecks.delete(task);
+      authRetryAt.set(key,now()+AUTH_DEMAND_RETRY_MS);
+      authFlights.delete(key);authChecks.delete(task);
     }).catch(()=>{});return task;
   };
-  const checkAuth=async(runtime,options)=>{
-    const result=await probeAuth(runtime,options);
-    if(!stopping && (result.status==='success' || result.result==='success') && health.store(runtime).read().health==='auth_failed') {
-      await health.beginAuthRecovery(runtime,result,await listScenes());
+  const checkAuth=async(target,options)=>{
+    const result=await probeAuth(target,options);
+    if(!stopping && (result.status==='success' || result.result==='success') && health.store(target).read().health==='auth_failed') {
+      await health.beginAuthRecovery(target,result,await listScenes());
     }
     return result;
   };
@@ -282,9 +283,9 @@ export function createSupervisor(deps) {
       },{requireOpen:true,validate:check});
       return result;
     }}),checkAuth,notifyRateLimited:deps.notifyRateLimited,diagnostic,now,log});
-  router=new MessageRouter({healthCoordinator:health,resolveTargetRuntime:deps.resolveTargetRuntime,getModeTransition:db.getModeTransition,
+  router=new MessageRouter({healthCoordinator:health,resolveHealthTarget:deps.resolveHealthTarget,getModeTransition:db.getModeTransition,
     cacheDirectory:path.join(deps.zylosDir,'activity-monitor','message-router-probe-cache'),
-    checkAuth,requestProbe:runtime=>observer.requestProbe(runtime),log,now});
+    checkAuth,requestProbe:target=>observer.requestProbe(target),log,now});
   const deletionInterrupts = new Map();
   admission=new SupervisorAdmission({db,deletionInterrupts,store:deps.requestStore,readMode,listRuns:()=>scenes.listRuns(),readRun:group=>scenes.readRun(group),
     requestRelease: async (scene, options) => lifecycle.requestRelease(scene, {
@@ -327,8 +328,8 @@ export function createSupervisor(deps) {
     startupAlert:deps.alert,
     restore:async()=>{
       try{admission.restore();restartRequestsReadable();}catch(error){if(error.code!=='requests_unreadable')throw error;await reportError(error,{phase:'restart-requests'});}
-      for(const runtime of SUPPORTED_RUNTIMES) {
-        if((await health.restore(runtime)).health==='auth_failed')startupAuthChecks.add(runtime);
+      for(const target of deps.listHealthTargets()) {
+        if((await health.restore(target)).health==='auth_failed')startupAuthChecks.add(healthKey(target));
       }
       router.clearLegacyCache(path.join(deps.zylosDir,'activity-monitor','message-router-probe-cache.json'));await deps.restoreTransition?.();
     },openAdmission:()=>admission.openEntry(),reportError,getModeTransition:db.getModeTransition,listDrainFences:db.listDrainFences,readRestartRequests:()=>admission.readRequests(),restartRequestsReadable,
@@ -384,7 +385,7 @@ export function createSupervisor(deps) {
         if(scene.present===false)return;
         if(await interruptQuietTurn(scene))activity=readActivity(scene);
       }
-      publishSessionStatus({statusFile:path.join(scene.runDir,'agent-status.json'),scene,activity,health:health.store(scene.runtime).read(),proc:scene.proc,now:now()});
+      publishSessionStatus({statusFile:path.join(scene.runDir,'agent-status.json'),scene,activity,health:health.store(sceneTarget(scene)).read(),proc:scene.proc,now:now()});
       if(!observeBeforePublication)await observer.observeScene(scene,{awaitingAuth});
     },
     writeMetricsAndMaintain:async context=>{
@@ -392,25 +393,26 @@ export function createSupervisor(deps) {
       const current=context.scenes.filter(scene=>scene.present!==false);
       for(const probe of [...observer.probes.values()]) {
         try { await observer.pollProbe(probe); }
-        catch(error) { reportError(error,{phase:'recovery-probe',runtime:probe.runtime}); }
+        catch(error) { reportError(error,{phase:'recovery-probe',runtime:probe.target.runtime}); }
       }
       const pendingGroups=await db.listPendingSessionGroups();
       const continuationGroups=configuration.mode==='multi'?await db.listPendingContinuations():[];
       const pending=[...pendingGroups,...continuationGroups];
-      const baselineRuntime=configuration.mode==='single' && pending.length
-        ? await deps.resolveTargetRuntime('origin') : configuration.runtime;
-      const demand=await aggregateRuntimeDemand({mode:configuration.mode,pendingGroups:pending,fences:context.fences,resolveTargetRuntime:deps.resolveTargetRuntime,baselineRuntime});
+      const baselineTarget=configuration.mode==='single' && pending.length
+        ? await deps.resolveHealthTarget('origin') : null;
+      const demand=await aggregateHealthDemand({mode:configuration.mode,pendingGroups:pending,fences:context.fences,resolveHealthTarget:deps.resolveHealthTarget,baselineTarget});
       if(!context.fences.some(fence=>['origin','*'].includes(fence.sessionGroup))) {
         const need=await db.getOriginNeed(Math.floor(now()/1000),{sessionMode:configuration.mode});
         if(need.controls.count>0 || need.continuation?.pending) {
-          const runtime=await deps.resolveTargetRuntime('origin');
-          if(!demand.has(runtime))demand.set(runtime,new Set());
-          demand.get(runtime).add('origin');
+          const target=await deps.resolveHealthTarget('origin');
+          const key=healthKey(target);
+          if(!demand.has(key))demand.set(key,{target,groups:new Set()});
+          demand.get(key).groups.add('origin');
         }
       }
       try { await observer.reconcileRecoveryWaits(demand,current); }
       catch(error) { reportError(error,{phase:'recovery-wait'}); }
-      for(const runtime of demand.keys())observer.driveDemand(runtime);
+      for(const {target} of demand.values())observer.driveDemand(target);
       const metrics={ready:current.filter(s=>s.sessionGroup!=='origin' && s.ready).length,starting:current.filter(s=>s.sessionGroup!=='origin' && !s.ready).length,
         reclaiming:context.fences.filter(f=>f.sessionGroup!=='*').length,waiting:pendingGroups.filter(g=>!current.some(s=>s.sessionGroup===g.sessionGroup)).length,
         k:configuration.capacity ?? null,kSource:configuration.capacitySource ?? null};
@@ -421,13 +423,13 @@ export function createSupervisor(deps) {
       if(now()-lastMaintenance>=60000) {
         const activeGroups=new Set([...current.map(scene=>scene.sessionGroup ?? 'origin'),
           ...pendingGroups.map(group=>group.sessionGroup),...continuationGroups.map(group=>group.sessionGroup)]);
-        for (const runtime of SUPPORTED_RUNTIMES) {
+        for (const target of deps.listHealthTargets()) {
           try {
-            await health.serial(runtime,()=>health.store(runtime).pruneGroups({activeGroups,isDeleted:async group=>{
+            await health.serial(target,()=>health.store(target).pruneGroups({activeGroups,isDeleted:async group=>{
               try { await fs.stat(groupRunDir(group,deps.env));return false; }
               catch(error) { if(error.code==='ENOENT')return true;throw error; }
             }}));
-          } catch(error) { reportError(error,{phase:'health-maintenance',runtime}); }
+          } catch(error) { reportError(error,{phase:'health-maintenance',runtime:target.runtime}); }
         }
         const files=new Set([supervisorDiagnosticPath(deps.env),poolMetricsPath(deps.env),hookErrorLogPath(deps.env),path.join(path.dirname(supervisorDiagnosticPath(deps.env)),'child-sessions.jsonl'),path.join(path.dirname(supervisorDiagnosticPath(deps.env)),RUN_FILES.MODEL_CALLS),...current.map(s=>path.join(s.runDir,'events.jsonl'))]);
         try {
@@ -452,16 +454,17 @@ export function createSupervisor(deps) {
       }
       try { await alertOnRuntimeBacklog(); }
       catch (error) { reportError(error, { phase: 'runtime-backlog-alert' }); }
-      for(const runtime of SUPPORTED_RUNTIMES) {
+      for(const target of deps.listHealthTargets()) {
         // Consume before checking: failure, exceptions or changed health must not retry while idle.
-        const startupCheck=startupAuthChecks.delete(runtime);
-        if(health.store(runtime).read().health!=='auth_failed')continue;
-        if(!health.authRecoveries.has(runtime)) {
-          if(!startupCheck && !demand.has(runtime))continue;
-          const result=await checkAuth(runtime,{background:true});
+        const key=healthKey(target);
+        const startupCheck=startupAuthChecks.delete(key);
+        if(health.store(target).read().health!=='auth_failed')continue;
+        if(!health.authRecoveries.has(key)) {
+          if(!startupCheck && !demand.has(key))continue;
+          const result=await checkAuth(target,{background:true});
           if(result.status!=='success')continue;
         }
-        const targets=health.authTargets(runtime);
+        const targets=health.authTargets(target);
         await admission.serialize(async()=>{
           const fresh={configuration:await readConfiguration(),transition:await db.getModeTransition(),
             fences:await db.listDrainFences(),restartRequests:admission.readRequests()};
@@ -475,7 +478,7 @@ export function createSupervisor(deps) {
             await lifecycle.beginReclaim(observed,'auth',fresh);
           }
         });
-        await health.completeAuthRecovery(runtime,{isGone:async target=>{
+        await health.completeAuthRecovery(target,{isGone:async target=>{
           const observed=await scenes.readIdentity(target.sessionGroup);
           return observed.present===false || (typeof observed.runId==='string' && observed.runId!==target.runId);
         },hasAuthFence:async target=> (await db.getDrainFence(target.sessionGroup))?.reason==='auth'});
@@ -490,8 +493,9 @@ export function createSupervisor(deps) {
       if(notification.controlId===undefined){
         observer.notifyDelivered(delivered,{currentSessionTs:current?.currentSessionTs});
         lifecycle.messageDelivered(delivered);
-        await health.serial(notification.runtime,()=>{
-          const store=health.store(notification.runtime),state=store.read(delivered.sessionGroup),retry=state.failure_retry;
+        const target=sceneTarget(current);
+        await health.serial(target,()=>{
+          const store=health.store(target),state=store.read(delivered.sessionGroup),retry=state.failure_retry;
           if(!retry || retry.runId!==delivered.runId || delivered.pastedAt<=retry.failedAt)return;
           if(retry.controlId)try{db.expireControlById(retry.controlId);}catch(error){if(error.code!=='CONTROL_NOT_ACTIVE')throw error;}
           delete state.failure_retry;

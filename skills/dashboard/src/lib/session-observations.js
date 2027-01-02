@@ -2,6 +2,7 @@ import { loadCoreModule as defaultLoadCoreModule } from './core-modules.js';
 
 const { runtimesWith } = await defaultLoadCoreModule('runtime/descriptors.js');
 const { createSessionFileCache } = await defaultLoadCoreModule('session-usage-reader.js');
+const { liveCredential } = await defaultLoadCoreModule('runtime-credential.js');
 
 export function createInstancePayloadReader({ refreshDashboardState, scheduleTz, buildInstancePayload }) {
   return async () => {
@@ -17,24 +18,34 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
   let cache = null, pending = null;
   const fileCache = createSessionFileCache();
   const env = { ...process.env, ZYLOS_DIR: zylosDir };
+  /** Current credential versions for cache validation; it reads only public metadata. */
+  async function readCredentialVersions(runtime) {
+    const { readCredentialVersions: read } = await loadCoreModule('credentials/store.js');
+    return read(runtime, { root: zylosDir });
+  }
   async function accountSnapshot(runtime) {
     if (!runtimesWith('accountQuota').includes(runtime)) throw new TypeError('Unknown runtime');
-    const { readRecordedAccountUsage } = await loadCoreModule('recorded-account-usage.js');
+    const { readLiveAccountUsageByCredential, readRecordedAccountUsageByCredential } =
+      await loadCoreModule('recorded-account-usage.js');
+    // Versions are read before samples, so a replacement during this read invalidates the result.
+    const versions = await readCredentialVersions(runtime);
     const samples = [...(cache?.observations.values() ?? [])]
       .filter(item => item.identity.present && item.identity.ready && item.identity.runtime === runtime &&
         !item.observationError && item.status.reason !== 'identity_changed' && item.sampled)
       .map(item => item.sampled).sort((a, b) => b.mtime - a.mtime);
-    return { live: samples[0]?.value ?? null, recorded: await readRecordedAccountUsage(runtime, env, now(), samples) };
+    return { live: readLiveAccountUsageByCredential(samples, versions),
+      recorded: await readRecordedAccountUsageByCredential(runtime, env, now(), samples, { versions }), versions };
   }
   // Stable function identities let the shared account cache retain its cadence.
   const reader = {
     readAccountUsageSnapshot: accountSnapshot,
-    async readAccountUsage(runtime, options) {
+    readCredentialVersions,
+    async readAccountUsage(runtime, { allowRecorded = false, credential = 'builtin' } = {}) {
       const value = await accountSnapshot(runtime);
-      return options?.allowRecorded ? value.recorded : value.live;
+      return (allowRecorded ? value.recorded : value.live).get(credential) ?? null;
     },
-    async readRuntimeHealth(runtime) {
-      return (await loadCoreModule('session-state-reader.js')).readRuntimeHealth(runtime);
+    async readRuntimeHealth(runtime, credential) {
+      return (await loadCoreModule('session-state-reader.js')).readRuntimeHealth(runtime, credential);
     },
   };
   async function build() {
@@ -56,7 +67,11 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
       freshnessMs: 5000, usageFreshnessMs: Infinity, includeAllLive: mode === 'multi', fileCache,
       sampleTarget(sessionGroup, identity) {
         if (!identity.present || !identity.ready) return null;
-        return quotas.get(identity.runtime)?.readLiveSample({ sessionGroup, identity, env, fileCache }) ?? null;
+        // A live sample belongs to the credential its run was launched with; an unknown one is dropped.
+        const credential = liveCredential(identity);
+        if (credential === null) return null;
+        const sample = quotas.get(identity.runtime)?.readLiveSample({ sessionGroup, identity, env, fileCache });
+        return sample ? { ...sample, credential } : null;
       },
     });
     const observations = read === group ? observed : new Map([[group, observed.get(read)]]);
@@ -87,11 +102,16 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
     catch (error) { cache = null; throw error; }
     finally { pending = null; }
   }
-  async function resolveOfflineRuntime(sessionGroup) {
+  async function resolveOfflineLaunch(sessionGroup) {
     const { openReadStore } = await loadCoreModule('c4-read-store.js');
     const { store, close } = await openReadStore(zylosDir);
-    try { return store.resolveSessionLaunchConfig({ sessionGroup, sessionMode: sessionGroup === null ? 'single' : 'multi' }).runtime; }
+    try { return store.resolveSessionLaunchConfig({ sessionGroup, sessionMode: sessionGroup === null ? 'single' : 'multi' }); }
     finally { close(); }
+  }
+  async function resolveOfflineHealthTarget(sessionGroup) {
+    const { credentialOf } = await loadCoreModule('runtime-credential.js');
+    const config = await resolveOfflineLaunch(sessionGroup);
+    return { runtime: config.runtime, credential: credentialOf(config) };
   }
   /** Whether Origin is running, from the shared batch's Origin entry (the null
    * group in single, `origin` in multi); null when that cannot be established. */
@@ -100,5 +120,5 @@ export function createSessionObservations({ loadCoreModule = defaultLoadCoreModu
     const present = observations.get(group)?.identity?.present;
     return typeof present === 'boolean' ? present : null;
   }
-  return { get, peek: () => cache, reader, resolveOfflineRuntime, originPresence, invalidate: () => { cache = null; } };
+  return { get, peek: () => cache, reader, resolveOfflineHealthTarget, originPresence, invalidate: () => { cache = null; } };
 }

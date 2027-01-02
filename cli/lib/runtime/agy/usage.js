@@ -83,7 +83,7 @@ export const usage = Object.freeze({
     },
     // A stopped run cannot prove which subscription is currently signed in.
     // The recorded projection can still use the latest identity-validated live sample.
-    readRecordedSample: () => null,
+    readRecordedSamples: () => [],
     stateFile: 'usage-agy.json',
     alertStateFile: 'usage-agy-alert-state.json',
     sampleOnStart: false,

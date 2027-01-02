@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,7 +14,7 @@ function fixture(t) {
   let clock=1792000000000,transition=null,manual=false,matches={},state={state:'idle',tools:[],sessionId:'session-a'},auth={status:'failure'};
   let scenes=[{sessionGroup:'telegram:a',runtime:'claude',runId:randomUUID(),ready:true,present:true,sessionId:'session-a'}];
   const controls=[],stops=[],events=[],interrupts=[],fences=new Map(),errors=[];
-  const coordinator=new RuntimeHealthCoordinator({zylosDir:root,now:()=>clock,resolveTargetRuntime:()=> 'claude',listScenes:()=>scenes});
+  const coordinator=new RuntimeHealthCoordinator({zylosDir:root,now:()=>clock,resolveHealthTarget:()=> healthTarget('claude'),listScenes:()=>scenes});
   const observer=new SupervisorHealthObserver({coordinator,now:()=>clock,listScenes:()=>scenes,
     readIdentity:g=>scenes.find(s=>s.sessionGroup===g),readState:()=>state,readScreen:()=>'',matchScreen:()=>matches,
     insertControl:(content,opts)=>{controls.push({id:controls.length+1,content,...opts,status:'pending'});return controls.at(-1);},
@@ -25,7 +26,7 @@ function fixture(t) {
   return {coordinator,observer,controls,stops,events,interrupts,fences,errors,now:()=>clock,advance:ms=>clock+=ms,
     scene:()=>scenes[0],scenes:()=>scenes,setScenes:v=>scenes=v,setTransition:v=>transition=v,setManual:v=>manual=v,
     setState:v=>state={tools:[],sessionId:scenes[0]?.sessionId,state:v.tools?.length?'busy':'idle',...v},setMatches:v=>matches=v,setAuth:v=>auth=v,
-    health:()=>coordinator.store('claude').read(),setHealth:health=>{const s=coordinator.store('claude').read();s.health=health;s.reason='';coordinator.store('claude').write(s);},
+    health:()=>coordinator.store(healthTarget('claude')).read(),setHealth:health=>{const s=coordinator.store(healthTarget('claude')).read();s.health=health;s.reason='';coordinator.store(healthTarget('claude')).write(s);},
     delivered:(extra={})=>observer.notifyDelivered({...scenes[0],pastedAt:clock,...extra}),
     prepared:async()=>{for(let i=0;i<30 && [...observer.probes.values()].some(p=>p.preparing);i++)await new Promise(resolve=>setImmediate(resolve));}};
 }
@@ -72,7 +73,7 @@ test('screen evidence notifies only the delivery that moves health into rate lim
 
 test('committed control remains single-flight when subsequent health budget write fails',async t=>{
   const f=fixture(t);f.setHealth('unavailable');f.coordinator.markProbeQueued=()=>{throw new Error('disk failure');};
-  const p=f.observer.requestProbe('claude');await f.prepared();assert.equal(f.observer.requestProbe('claude'),p);assert.equal(f.controls.length,1);
+  const p=f.observer.requestProbe(healthTarget('claude'));await f.prepared();assert.equal(f.observer.requestProbe(healthTarget('claude')),p);assert.equal(f.controls.length,1);
   f.controls[0].status='done';await f.observer.tick();assert.equal((await p).recovered,true);assert.equal(f.errors.length,1);
 });
 
@@ -96,7 +97,7 @@ test('a replacement run is not owned by the previous run\'s episode',{ timeout: 
   const f=fixture(t);f.delivered();f.advance(900000);await f.observer.tick();assert.equal(f.interrupts.length,1);
   const replacement={...f.scene(),runId:randomUUID()};f.setScenes([replacement]);
   assert.equal(f.observer.noResponseActive(replacement),false);
-  f.setHealth('unavailable');const probe=f.observer.requestProbe('claude');await f.prepared();
+  f.setHealth('unavailable');const probe=f.observer.requestProbe(healthTarget('claude'));await f.prepared();
   assert.equal(f.controls.length,1);assert.equal(f.controls[0].targetBinding.runId,replacement.runId);
   f.controls[0].status='done';await f.observer.tick();assert.equal((await probe).recovered,true);
 });
@@ -161,3 +162,91 @@ test('terminal unverified delivery stops its silent run once, including concurre
   assert.equal(f.events.at(-1).conversation_id, 42);
 });
 
+
+test('recovery demand probes only scenes using the affected credential', async t => {
+  const f = fixture(t);
+  const affected = f.scene();
+  // Origin sorts first among idle scenes. It would take the probe if only the engine matched.
+  const unaffected = { ...affected, sessionGroup: 'origin', runId: randomUUID(), credential: 'x' };
+  f.setScenes([affected, unaffected]);
+  f.setHealth('unavailable');
+  f.observer.driveDemand(healthTarget('claude'));
+  await f.prepared();
+  assert.deepEqual(f.controls.map(control => control.sessionGroup), [affected.sessionGroup]);
+  assert.equal(f.coordinator.store(healthTarget('claude', 'x')).read().health, 'ok');
+  await f.observer.shutdown();
+});
+
+test('Claude reasoning_extraction refusal in transcript triggers immediate sticky_context_restart unless superseded by a normal response', async t => {
+  const f = fixture(t);
+  const { runId, sessionId } = f.scene();
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-refusal-'));
+  const startMs = Date.parse('2027-01-02T05:00:00.000Z');
+  f.advance(startMs - f.now());
+  const activity = new SessionActivity({ runDir, runId, sessionId, runtime: 'claude', startedAt: startMs });
+  t.after(() => { activity.close(); fs.rmSync(runDir, { recursive: true, force: true }); });
+  const file = path.join(runDir, 'transcript.jsonl');
+  const eventsFile = path.join(runDir, 'events.jsonl');
+  fs.writeFileSync(eventsFile, JSON.stringify({
+    v: 1, run_id: runId, session_id: sessionId, runtime: 'claude', ts: startMs,
+    event: 'session_start', transcript_path: file,
+  }) + '\n');
+  const append = row => fs.appendFileSync(file, JSON.stringify(row) + '\n');
+  f.observer.readState = () => activity.read(f.now());
+
+  // Non-reasoning_extraction refusal must not set stickyContextError or trigger restart.
+  append({
+    type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:05.000Z',
+    isApiErrorMessage: true, error: 'invalid_request',
+    message: { role: 'assistant', model: '<synthetic>', stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber' }, content: [{ type: 'text', text: 'API Error' }] },
+  });
+  f.advance(5000);
+  await f.observer.tick();
+  assert.equal(f.stops.length, 0);
+  assert.equal(activity.read(f.now()).stickyContextError, null);
+
+  // Non-synthetic assistant entry with reasoning_extraction must not set stickyContextError.
+  append({
+    type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:06.000Z',
+    message: { role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'reasoning_extraction' }, content: [{ type: 'text', text: 'Not synthetic' }] },
+  });
+  f.advance(1000);
+  await f.observer.tick();
+  assert.equal(f.stops.length, 0);
+  assert.equal(activity.read(f.now()).stickyContextError, null);
+
+  // A refusal superseded during stop revalidation by a main-agent reply cancels restart.
+  append({
+    type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:10.000Z',
+    isApiErrorMessage: true, error: 'invalid_request',
+    message: { role: 'assistant', model: '<synthetic>', stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'reasoning_extraction' }, content: [{ type: 'text', text: 'API Error' }] },
+  });
+  const origStop = f.observer.stop;
+  f.observer.stop = async (scene, validate) => {
+    append({
+      type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:11.000Z',
+      message: { role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Recovered reply' }] },
+    });
+    return origStop(scene, validate);
+  };
+  f.advance(6000);
+  await f.observer.tick();
+  assert.equal(f.stops.length, 0);
+  f.observer.stop = origStop;
+
+  // An unsuperseded reasoning_extraction refusal triggers sticky_context_restart immediately, even if a background subagent runs a tool.
+  append({
+    type: 'assistant', sessionId, timestamp: '2027-01-02T05:00:15.000Z',
+    isApiErrorMessage: true, error: 'invalid_request',
+    message: { role: 'assistant', model: '<synthetic>', stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'reasoning_extraction' }, content: [{ type: 'text', text: 'API Error' }] },
+  });
+  fs.appendFileSync(eventsFile, JSON.stringify({
+    v: 1, run_id: runId, session_id: sessionId, runtime: 'claude', agent_id: 'sub-1',
+    ts: Date.parse('2027-01-02T05:00:16.000Z'), event: 'pre_tool', tool: 'Bash',
+  }) + '\n');
+  f.advance(5000);
+  await f.observer.tick();
+  assert.equal(f.stops.length, 1);
+  assert.equal(f.events.at(-1).event, 'sticky_context_restart');
+  assert.equal(f.events.at(-1).reason, 'refusal_reasoning_extraction');
+});

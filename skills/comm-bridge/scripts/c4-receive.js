@@ -96,7 +96,7 @@ export async function receive(args, dependencies = {}, { launchConfig } = {}) {
     if (rawChannel !== 'dashboard' || !endpoint || !groupName || noReply || coreSource ||
         endpoint !== groupName || !launchConfig || typeof launchConfig !== 'object' ||
         Array.isArray(launchConfig) || typeof launchConfig.runtime !== 'string' || !launchConfig.runtime.trim() ||
-        Object.keys(launchConfig).some(key => !['runtime', 'model', 'effort'].includes(key))) {
+        Object.keys(launchConfig).some(key => !['runtime', 'model', 'effort', 'credential'].includes(key))) {
       throw dataError('INVALID_ARGS', 'Launch configuration requires a Dashboard draft first message');
     }
     const { assertNoUpgrade } = await loadCoreModule('upgrade-block.js');
@@ -115,7 +115,7 @@ export async function receive(args, dependencies = {}, { launchConfig } = {}) {
       if (cause.code !== 'RUNTIME_NOT_INSTALLED') throw cause;
       throw dataError('launch_config_invalid', cause.message, { reason: cause.code, cause });
     }
-    if (launchConfig.model !== undefined || launchConfig.effort !== undefined) await db.loadModelValidation();
+    if (launchConfig.model !== undefined || launchConfig.effort !== undefined || launchConfig.credential !== undefined) await db.loadModelValidation();
   }
   const channel = rawChannel || 'system';
   const binding = rawChannel ? db.getChannelNamespace(rawChannel) : null;

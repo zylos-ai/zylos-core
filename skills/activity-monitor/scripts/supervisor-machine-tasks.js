@@ -8,11 +8,12 @@ import { enqueueMachineControl } from './machine-control.js';
 import { UsageMonitor } from './usage-monitor.js';
 import { systemSendEnvironment } from '../../comm-bridge/scripts/c4-system-send-env.js';
 import { calendarInTimeZone } from '../../zylos-memory/scripts/shared.js';
+const { BUILTIN_CREDENTIAL, healthKey, healthTarget, quotaStateFiles } = await loadCoreModule('runtime-credential.js');
 
 const { findRuntime, getRuntime, runtimesWith } = await loadCoreModule('runtime/index.js');
 const { UNSUPPORTED } = await loadCoreModule('runtime/contract.js');
 const { readSessionMode, readZylosConfigOrThrow } = await loadCoreModule('config.js');
-const { readRuntimeHealth, readAccountUsage } = await loadCoreModule('session-state-reader.js');
+const { readRuntimeHealth, readLiveAccountUsage } = await loadCoreModule('session-state-reader.js');
 const { zylosRoot } = await loadCoreModule('session-group-paths.js');
 const { refreshCatalog } = await loadCoreModule('model-catalog.js');
 const { dreamEnabled } = await loadCoreModule('dream-settings.js');
@@ -33,9 +34,10 @@ function runScript(script, timeoutMs, { args = [], signal, env } = {}) {
 /** Machine maintenance never owns lifecycle state and never blocks the loop on a child. */
 export class SupervisorMachineTasks {
   constructor({zylosDir=zylosRoot(),readMode=readSessionMode,readConfig=readZylosConfigOrThrow,
-    resolveTargetRuntime,readHealth=readRuntimeHealth,readUsage=readAccountUsage,now=Date.now,
+    resolveHealthTarget,listHealthTargets=()=>runtimesWith('accountQuota').map(runtime=>healthTarget(runtime)),
+    readHealth=({runtime,credential})=>readRuntimeHealth(runtime,credential),readUsage=readLiveAccountUsage,now=Date.now,
     enqueue=enqueueMachineControl,execute=runScript,refresh=refreshCatalog,log=()=>{}}={}) {
-    Object.assign(this,{zylosDir,readMode,readConfig,resolveTargetRuntime,readHealth,readUsage,now,enqueue,execute,refresh,log});
+    Object.assign(this,{zylosDir,readMode,readConfig,resolveHealthTarget,listHealthTargets,readHealth,readUsage,now,enqueue,execute,refresh,log});
     this.pending=new Map();this.monitors=new Map();this.stopped=false;
     this.dreamAbort = new AbortController();
   }
@@ -69,17 +71,19 @@ export class SupervisorMachineTasks {
       [id, (await getRuntime(id)).usage.accountQuota])));
     return this.quotas;
   }
-  monitor(runtime,config,hour,quota) {
-    let monitor=this.monitors.get(runtime);
-    const opts={zylosDir:this.zylosDir,usageStateFile:path.join(this.zylosDir,'activity-monitor',quota.stateFile),
-      usageAlertStateFile:path.join(this.zylosDir,'activity-monitor',quota.alertStateFile),
+  monitor(target,config,hour,quota) {
+    const key = healthKey(target);
+    const { stateFile, alertStateFile } = quotaStateFiles(quota, target.credential);
+    let monitor=this.monitors.get(key);
+    const opts={zylosDir:this.zylosDir,usageStateFile:path.join(this.zylosDir,'activity-monitor',stateFile),
+      usageAlertStateFile:path.join(this.zylosDir,'activity-monitor',alertStateFile),
       monitorEnabled:enabled(config.usage_monitor_enabled,true),alertEnabled:enabled(config.usage_alert_enabled,false),
       checkIntervalSec:number(config.usage_check_interval,3600),
       warnThreshold:number(config.usage_warn_threshold,80),highThreshold:number(config.usage_high_threshold,90),criticalThreshold:number(config.usage_critical_threshold,95),
       notifyCooldownSec:number(config.usage_notify_cooldown,14400),activeHoursStart:number(config.usage_active_hours_start,8),activeHoursEnd:number(config.usage_active_hours_end,23),
-      getLocalHour:()=>hour,readMode:this.readMode,readAccountUsage:this.readUsage,log:this.log,
+      getLocalHour:()=>hour,readMode:this.readMode,log:this.log,
       enqueueMachineControl:this.enqueue};
-    if(!monitor){monitor=new UsageMonitor({runtimeId:runtime,accountQuota:quota},opts);monitor.lastUsageCheckAt=monitor.initializeLastCheckAt(Math.floor(this.now()/1000));this.monitors.set(runtime,monitor);}
+    if(!monitor){monitor=new UsageMonitor({runtimeId:target.runtime,credential:target.credential,accountQuota:quota},opts);monitor.lastUsageCheckAt=monitor.initializeLastCheckAt(Math.floor(this.now()/1000));this.monitors.set(key,monitor);}
     else monitor.options=opts;
     return monitor;
   }
@@ -112,33 +116,50 @@ export class SupervisorMachineTasks {
     const upgradeDue=enabled(config.upgrade_check_enabled,true) && dailyDue('upgrade-check-state',6);
     const dailyUpgradeDue=enabled(config.daily_upgrade_enabled,false) && dailyDue('daily-upgrade-state',5);
     const quotas=await this.#accountQuotas();
-    const usageDue=runtimesWith('accountQuota').flatMap(runtime=>{
-      const monitor=this.monitor(runtime,config,parts.hour,quotas.get(runtime));
-      if(this.pending.has(`usage:${runtime}`))return [];
+    const targets = (await this.listHealthTargets()).filter(({ runtime }) => quotas.has(runtime));
+    const keys = new Set(targets.map(healthKey));
+    const multiple = new Set(targets.filter(({ credential }) => credential !== BUILTIN_CREDENTIAL).map(({ runtime }) => runtime));
+    for (const key of this.monitors.keys()) {
+      if (!keys.has(key) && !this.pending.has('usage:' + key)) this.monitors.delete(key);
+    }
+    const usageDue=targets.flatMap(target=>{
+      const key = 'usage:' + healthKey(target);
+      if(this.pending.has(key))return [];
+      const monitor=this.monitor(target,config,parts.hour,quotas.get(target.runtime));
       const sample=monitor.isMonitorEnabled() && seconds-monitor.getLastMonitorRunAt()>=monitor.options.checkIntervalSec;
       const alert=monitor.isAlertEnabled() && seconds-monitor.getLastAlertRunAt()>=number(config.usage_alert_interval,3600);
-      return sample||alert?[{runtime,monitor,sample,alert}]:[];
+      return sample||alert?[{target,key,monitor,sample,alert}]:[];
     });
     if(!upgradeDue && !dailyUpgradeDue && !usageDue.length)return;
-    const targetRuntime=await this.resolveTargetRuntime('origin');
-    const health=await this.readHealth(targetRuntime);
-    const healthy=health && !health.unreadable && (health.missing||health.health==='ok');
-    if(healthy) {
-      if(upgradeDue)this.daily('upgrade-check-state',6,parts,()=>this.execute(fileURLToPath(new URL('./upgrade-check.js',import.meta.url)),300000),{catchUp:true});
-      if (dailyUpgradeDue) {
-        const rt = await findRuntime(targetRuntime);
-        const prompt = rt?.install.dailyUpgradePrompt;
-        if (prompt && prompt !== UNSUPPORTED) {
-          this.daily('daily-upgrade-state', 5, parts, () => this.control(prompt), { catchUp: true });
+    if (upgradeDue || dailyUpgradeDue) {
+      const target = await this.resolveHealthTarget('origin');
+      const health = await this.readHealth(target);
+      if (health && !health.unreadable && (health.missing || health.health === 'ok')) {
+        if (upgradeDue) this.daily('upgrade-check-state', 6, parts, () => this.execute(fileURLToPath(new URL('./upgrade-check.js', import.meta.url)), 300000), { catchUp: true });
+        if (dailyUpgradeDue) {
+          const rt = await findRuntime(target.runtime);
+          const prompt = rt?.install.dailyUpgradePrompt;
+          if (prompt && prompt !== UNSUPPORTED) {
+            this.daily('daily-upgrade-state', 5, parts, () => this.control(prompt), { catchUp: true });
+          }
         }
       }
     }
-    for(const {runtime,monitor,sample,alert} of usageDue) {
-      const account=await this.readHealth(runtime);if(account.unreadable||(!account.missing&&account.health!=='ok'))continue;
-      if(!monitor.canRunTask())continue;
-      if(sample) {
-        this.schedule(`usage:${runtime}`,()=>monitor.runMonitor({currentTime:seconds}));
-      }else if(alert &&monitor.canRunTask({activeHoursOnly:true}))this.schedule(`usage:${runtime}`,()=>monitor.runAlert({currentTime:seconds}));
+    const scans = new Map();
+    for (const { target, key, monitor, sample, alert } of usageDue) {
+      const { runtime, credential } = target;
+      const account = await this.readHealth(target);
+      if (account.unreadable || (!account.missing && account.health !== 'ok')) continue;
+      if (!monitor.canRunTask() || (!sample && (!alert || !monitor.canRunTask({ activeHoursOnly: true })))) continue;
+      const credentialLabel = multiple.has(runtime)
+        ? (target.name ?? (credential === BUILTIN_CREDENTIAL ? 'Built-in' : credential)) + ' (' + runtime + ')'
+        : undefined;
+      this.schedule(key, async () => {
+        if (!scans.has(runtime)) scans.set(runtime, Promise.resolve().then(() => this.readUsage(runtime)));
+        const limits = (await scans.get(runtime)).get(credential) ?? null;
+        const options = { currentTime: seconds, limits, credentialLabel };
+        return sample ? monitor.runMonitor(options) : monitor.runAlert(options);
+      });
     }
   }
   async stop(){this.stopped=true;this.dreamAbort.abort();await Promise.allSettled([...this.pending.values()]);}

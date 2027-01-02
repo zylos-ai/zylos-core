@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -34,12 +35,12 @@ async function fixture(t, { health = 'auth_failed', useSocket = true } = {}) {
   }
   const now = 1792000000000;
   const coordinator = new RuntimeHealthCoordinator({ zylosDir: root, now: () => now });
-  const store = coordinator.store('claude'), state = store.read();
+  const store = coordinator.store(healthTarget('claude')), state = store.read();
   state.health = health;
   state.reason = health === 'auth_failed' ? 'authentication_failed' : 'heartbeat_timeout';
   store.write(state);
   const requests = []; let checks = 0;
-  const router = new MessageRouter({ healthCoordinator: coordinator, resolveTargetRuntime: () => 'claude',
+  const router = new MessageRouter({ healthCoordinator: coordinator, resolveHealthTarget: () => healthTarget('claude'),
     cacheDirectory: path.join(root, 'cache'), now: () => now,
     checkAuth: () => { checks++; return { status: 'failure', reason: 'not_logged_in' }; } });
   const sockets = new Set(); const errors = [];

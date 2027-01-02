@@ -19,6 +19,12 @@ function createParser({ sessionId, startedAt }) {
         facts.responseAt = ts;
         facts.mainActionAt = ts;
       }
+      if (value.type === 'assistant' && value.isApiErrorMessage === true &&
+          message?.model === '<synthetic>' && message?.stop_reason === 'refusal' &&
+          message?.stop_details?.category === 'reasoning_extraction') {
+        facts.stickyContextErrorAt = ts;
+        facts.stickyContextErrorReason = 'refusal_reasoning_extraction';
+      }
     }
     const content = value.message?.content ?? value.content;
     if (Array.isArray(content)) {

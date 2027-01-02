@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getRuntime } from '../cli/lib/runtime/index.js';
+import { healthTarget, sceneTarget } from '../cli/lib/runtime-credential.js';
 import { appendEvent } from '../cli/lib/event-log.js';
 import { SessionActivity } from '../skills/activity-monitor/scripts/session-activity.js';
 import { HealthEventReader } from '../skills/activity-monitor/scripts/health-event-reader.js';
@@ -32,7 +33,7 @@ const completion = (error, time = now, turn_id = 'turn-1') => ({
 // notices. Skip for unrelated runtime UI or CLI changes.
 // Run only as a separate test user with isolated HOME, ZYLOS_DIR, PM2_HOME, TMPDIR
 // and test database, never against live resources. Use TZ=Asia/Singapore.
-function setup(t, { runStart = now - 500 } = {}) {
+function setup(t, { runStart = now - 500, credential } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'model-failure-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const { db, store } = fixture(t);
@@ -41,7 +42,7 @@ function setup(t, { runStart = now - 500 } = {}) {
   store.markDelivered(inbound.id, { sessionId: 's1' });
   const { session_group: sessionGroup } = db.prepare('SELECT session_group FROM conversations WHERE id=?').get(inbound.id);
   const scene = { sessionGroup, runDir: path.join(root, 'run'), runId: 'r1', sessionId: 's1',
-    runtime: 'codex', runtimePid: 123, processRunning: true, present: true, ready: true, createdAt: runStart };
+    runtime: 'codex', credential, runtimePid: 123, processRunning: true, present: true, ready: true, createdAt: runStart };
   const identity = { runtime: 'codex', session_id: scene.sessionId, claude_pid: scene.runtimePid };
   const transcript = path.join(root, 'rollout.jsonl');
   appendEvent(path.join(scene.runDir, 'events.jsonl'), { v: 1, runtime: 'codex', ts: runStart,
@@ -55,7 +56,7 @@ function setup(t, { runStart = now - 500 } = {}) {
     const activity = new SessionActivity({ ...scene, startedAt: runStart });
     t.after(() => { activity.close(); reader.close(); });
     activity.read(at);
-    return { coordinator, reader, activity, store: coordinator.store('codex') };
+    return { coordinator, reader, activity, store: coordinator.store(sceneTarget(scene)) };
   }
   return { root, db, c4: store, inbound, scene, identity, setTranscript, open };
 }
@@ -88,12 +89,12 @@ for (const [label, error, sourceId] of [['retirement 404', http(404), 1], ['stru
       env: { ...process.env, ZYLOS_DIR: f.root }, now: () => now, db, scenes,
       readMode: () => ({ mode: 'multi', keyPresent: true }),
       readConfiguration: () => ({ mode: 'multi', runtime: 'codex', capacity: 3 }),
-      resolveTargetRuntime: () => 'codex', matchScreen: () => ({}),
+      resolveHealthTarget: () => healthTarget('codex'), matchScreen: () => ({}),
       legacyStatus: { tick() {}, close() {} }, machineTasks: { tick() {}, stop() {} },
       log: entry => { if (entry?.error) firstError ??= entry; }, loopOptions: { schedule: () => 1, cancel() {} },
     });
     try {
-      const store = service.supervisor.health.store('codex');
+      const store = service.supervisor.health.store(sceneTarget(f.scene));
       const write = store.write.bind(store);
       store.write = (state, ...args) => {
         if (state.pending_notice?.status === 'pending') pending = state.pending_notice;
@@ -129,7 +130,7 @@ test('only matching, in-run main-session failures with approved model evidence a
 });
 
 test('failed publication stays queued and a restarted reader cannot restage a settled notice', async t => {
-  const f = setup(t);
+  const f = setup(t, { credential: 'fixture00001' });
   f.setTranscript(metadata(), completion(http(404)));
   const original = f.open();
   const write = original.store.write.bind(original.store);
@@ -141,6 +142,7 @@ test('failed publication stays queued and a restarted reader cannot restage a se
   await original.reader.consumeTurnFailures(original.activity, f.scene, f.identity, { turnFailure });
   const first = original.store.read(f.scene.sessionGroup).pending_notice;
   assert.equal(first?.notice.noticeCode, 'model_unavailable');
+  assert.equal(original.coordinator.store(healthTarget('codex')).read(f.scene.sessionGroup).pending_notice, undefined);
   assert.equal(original.activity.turnFailures.length, 0);
   assert.ok(original.store.updatePending(first.event_id, { status: 'sent', updated_at: now }, f.scene.sessionGroup));
   assert.equal(original.store.read(f.scene.sessionGroup).pending_notice, undefined);
@@ -174,11 +176,11 @@ test('transcript events require a declared source and error category', async t =
   const { coordinator } = f.open();
   for (const [runtime, error] of [['claude', 'model_not_found'], ['agy', 'model_not_found'], ['codex', 'rate_limit']]) {
     const identity = { ...f.identity, runtime };
-    const result = await coordinator.consumeHook(runtime, {
+    const result = await coordinator.consumeHook(healthTarget(runtime), {
       ...identity, schema_version: 1, source: 'transcript', event: 'stop_failure',
       event_id: '11111111-1111-4111-8111-111111111111', received_at: now, prompt_id: 'turn-1', error,
     }, { identity, turnFailure: (await getRuntime(runtime)).health.turnFailure, sessionGroup: f.scene.sessionGroup });
     assert.equal(result.status, 'ignored');
-    assert.equal(coordinator.store(runtime).read(f.scene.sessionGroup).pending_notice, undefined);
+    assert.equal(coordinator.store(healthTarget(runtime)).read(f.scene.sessionGroup).pending_notice, undefined);
   }
 });

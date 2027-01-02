@@ -28,6 +28,8 @@ function createFixture({
   extraMeta = {},
   key = 'dashboard:test',
   renderOptions = {},
+  credential,
+  credentials,
 } = {}) {
   const document = createDocument();
   const root = document.createElement('div');
@@ -55,7 +57,9 @@ function createFixture({
       modelOverrides: savedModel
         ? [{ runtime: savedRuntimeMode === 'override' ? savedRuntime : defaultRuntime, model: savedModel, effort: savedEffort }]
         : [],
+      ...(credential !== undefined ? { credential } : {}),
     },
+    ...(credentials !== undefined ? { credentials } : {}),
     meta: {
       [runtime]: {
         combined_model_effort: true,
@@ -630,4 +634,83 @@ test('a new conversation keeps an engine chosen alone, so its model and effort f
     model.dispatch('change');
     f.render();
   }), { runtime: 'codex', model: 'gpt-5-mini', effort: 'medium' });
+});
+
+const CRED = 'abcdefghijkl';
+const LISTED_CREDENTIALS = [{ id: CRED, runtime: 'claude', name: 'Team', kind: 'api-key', isDefault: false }];
+
+function choose(fixture, label, value) {
+  const select = fixture.findSelect(label);
+  select.value = value;
+  select.dispatch('change');
+  fixture.render();
+}
+
+test('saved group edits keep the selected credential ID and clear it only when following the default', async () => {
+  const controller = createGroupConfig({
+    key: 'dashboard:test',
+    request: async endpoint => {
+      assert.equal(endpoint, '/api/instance/credentials');
+      return { items: LISTED_CREDENTIALS, nextCursor: null, engines: {} };
+    },
+  });
+  await controller.loadCredentials();
+  const group = configured => createFixture({
+    runtime: 'claude',
+    credentials: controller.state.credentials,
+    credential: {
+      configured,
+      resolved: configured ? { id: configured, source: 'group' } : { id: 'builtin', source: 'builtin' },
+      running: null,
+      options: [],
+    },
+  });
+  const save = fixture => fixture.findButton('wb.config.save').dispatch('click');
+
+  const inherited = group(null);
+  choose(inherited, 'wb.cred.setting', CRED);
+  save(inherited);
+  assert.deepEqual(inherited.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: CRED }]]);
+
+  const pinned = group(CRED);
+  choose(pinned, 'wb.cred.setting', '');
+  save(pinned);
+  assert.deepEqual(pinned.saved, [[{ kind: 'credential', runtime: 'claude', credentialId: null }]]);
+
+  const missingId = 'mnopqrstuvwx';
+  const missing = group(missingId);
+  assert.equal(missing.findSelect('wb.cred.setting').value, missingId);
+  assert.ok(missing.findSelect('wb.cred.setting').children.some(option => option.value === missingId));
+  choose(missing, 'wb.config.model', 'carbon');
+  save(missing);
+  assert.equal(missing.saved.length, 1);
+  assert.ok(missing.saved[0].some(edit => edit.kind === 'model' && edit.model === 'carbon'));
+  assert.equal(missing.saved[0].some(edit => edit.kind === 'credential'), false);
+});
+
+test('new conversations send the model and credential in one launch configuration and clear both on reset', () => {
+  const draft = current => {
+    const fixture = createFixture({ runtime: 'claude', key: null, credentials: LISTED_CREDENTIALS,
+      renderOptions: { saveLabel: 'chat.launch.apply', pinModel: false } });
+    fixture.state.value = draftConfigValue(current, { defaultRuntime: 'claude', credentials: LISTED_CREDENTIALS });
+    fixture.render();
+    return fixture;
+  };
+  const apply = (fixture, current) => {
+    fixture.findButton('chat.launch.apply').dispatch('click');
+    assert.equal(fixture.saved.length, 1);
+    return launchConfigFromChanges(current, fixture.saved[0]);
+  };
+
+  const fresh = draft(null);
+  choose(fresh, 'wb.cred.setting', CRED);
+  choose(fresh, 'wb.config.model', 'carbon');
+  const current = apply(fresh, null);
+  assert.deepEqual(current, { runtime: 'claude', model: 'carbon', effort: 'xhigh', credential: CRED });
+
+  const reset = draft(current);
+  reset.findCheckbox().checked = true;
+  reset.findCheckbox().dispatch('change');
+  reset.render();
+  assert.equal(apply(reset, current), null);
 });

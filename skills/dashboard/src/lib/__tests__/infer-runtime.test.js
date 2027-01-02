@@ -277,7 +277,7 @@ function discoveryFixture() {
         },
       },
     }) },
-    'runtime/session-command.js': { launchEnvironment: () => runtime.env },
+    'runtime/session-command.js': { launchEnvironment: () => runtime.env, backgroundCredential: () => ({ builtin: true }) },
     'model-catalog.js': {
       currentCatalog: () => ({}),
       modelsFor: id => runtime.models[id],
@@ -336,4 +336,58 @@ test('discovery distinguishes unavailable runtimes from a filtered catalog', asy
   const filtered = await service.discover();
   assert.equal(filtered.reason, 'no_models');
   assert.deepEqual(filtered.models, []);
+});
+
+test('inference prepares with the loaded credential and rechecks sign-in after replacement', async () => {
+  let credential = { id: 'fixture', meta: { rev: 'before' } };
+  const env = { FIXTURE: 'selected' };
+  let checks = 0;
+  let launches = 0;
+  const adapter = {
+    id: 'fixture', credentials: {}, launch: {}, identity: { findExecutable: () => 'stand-in' },
+    infer: {
+      vision: true,
+      async localSignIn() { checks++; return 'signed_in'; },
+      async prepare(options) {
+        assert.equal(options.credential, credential);
+        assert.equal(options.env, env);
+        return { env, decode: text => ({ text, usage: null }) };
+      },
+    },
+  };
+  const modules = {
+    'runtime/index.js': { SUPPORTED_RUNTIMES: ['fixture'], getRuntime: async () => adapter },
+    'runtime/session-command.js': {
+      backgroundCredential() {
+        if (!credential) throw new Error('Credential unavailable');
+        return credential;
+      },
+      launchEnvironment(_root, _processEnv, options) {
+        assert.equal(options.credential, credential);
+        assert.equal(options.adapter, adapter);
+        return env;
+      },
+    },
+    'model-catalog.js': { currentCatalog: () => ({}), modelsFor: () => [{ id: 'model' }], modelSelectionError: () => null },
+    'runtime/run-model.js': { async runModel(_command, invocation) {
+      launches++;
+      assert.equal(invocation.env, env);
+      return 'answer';
+    } },
+  };
+  const service = makeRuntime({ installedVersions: () => ({}), loadCore: async file => modules[file] });
+  const resolve = () => service.resolve('fixture', 'model');
+  const { plan } = await resolve();
+  const result = await service.run(plan, { model: 'model' }, [], {
+    signal: new AbortController().signal, deadline: Date.now() + 5000,
+  });
+  assert.equal(result.text, 'answer');
+  await resolve();
+  assert.equal(checks, 1);
+  credential = { ...credential, meta: { rev: 'after' } };
+  await resolve();
+  assert.equal(checks, 2);
+  credential = null;
+  await assert.rejects(resolve(), /Credential unavailable/);
+  assert.equal(launches, 1);
 });

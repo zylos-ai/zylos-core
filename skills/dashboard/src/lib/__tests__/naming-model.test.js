@@ -13,7 +13,7 @@ function modelFixture(output) {
       naming: { defaultModel: 'fixture' },
       dream: { prepare: request => { preparations.push(request); return {}; } },
     }) },
-    'runtime/session-command.js': { launchEnvironment: () => ({}) },
+    'runtime/session-command.js': { launchEnvironment: () => ({}), backgroundCredential: () => ({ builtin: true }) },
     'model-call-usage.js': { recordCallUsage },
     'runtime/run-model.js': { runModel: async () => output() },
   };
@@ -44,10 +44,12 @@ test('first-reply naming accepts longer English titles and rejects titles over t
 test('Antigravity naming passes the same complete model ID as default dreaming', async () => {
   const { getRuntime } = await import('../../../../../cli/lib/runtime/index.js');
   const runtime = await getRuntime('agy');
+  const account = await import('../../../../../cli/lib/credentials/account.js');
   let args;
   const modules = {
     'runtime/index.js': { getRuntime: async () => ({ ...runtime, identity: { findExecutable: () => 'test-runtime' } }) },
-    'runtime/session-command.js': { launchEnvironment: () => ({ GEMINI_API_KEY: 'fixture-key' }) },
+    'runtime/session-command.js': { launchEnvironment: () => ({ GEMINI_API_KEY: 'fixture-key' }), backgroundCredential: () => ({ builtin: true }) },
+    'credentials/account.js': account,
     'model-call-usage.js': { recordCallUsage },
     'runtime/run-model.js': { runModel: async (_command, prepared) => {
       args = prepared.args;
@@ -83,7 +85,7 @@ test('Codex naming records usage before reading the answer, with best-effort rec
         },
       },
     }) },
-    'runtime/session-command.js': { launchEnvironment: () => env },
+    'runtime/session-command.js': { launchEnvironment: () => env, backgroundCredential: () => ({ builtin: true }) },
     'model-call-usage.js': { recordCallUsage },
     'runtime/run-model.js': { runModel: async (_command, prepared) => {
       if (!missingAnswer) fs.writeFileSync(prepared.answer, 'Title from file');
@@ -107,4 +109,45 @@ test('Codex naming records usage before reading the answer, with best-effort rec
   fs.renameSync(log, log + '.old');
   fs.mkdirSync(log);
   assert.equal(await name(), 'Title from file');
+});
+
+test('naming prepares with the loaded credential and refuses unavailable credentials', async () => {
+  const root = process.env.ZYLOS_DIR;
+  const credential = { id: 'fixture' };
+  const env = { FIXTURE: 'selected' };
+  let available = true;
+  let calls = 0;
+  const modules = {
+    'runtime/index.js': { getRuntime: async () => ({
+      credentials: {}, launch: {}, naming: { defaultModel: 'test' },
+      identity: { findExecutable: () => 'fixture' },
+      dream: { prepare(options) {
+        assert.equal(options.credential, credential);
+        assert.equal(options.env, env);
+        return { env };
+      } },
+    }) },
+    'runtime/session-command.js': {
+      backgroundCredential() {
+        if (!available) throw new Error('Credential unavailable');
+        return credential;
+      },
+      launchEnvironment(_root, _env, options) {
+        assert.equal(options.credential, credential);
+        return env;
+      },
+    },
+    'model-call-usage.js': { recordCallUsage() {} },
+    'runtime/run-model.js': { async runModel(_command, invocation) {
+      calls++;
+      assert.equal(invocation.env, env);
+      return 'Valid title';
+    } },
+  };
+  const model = createNamingModel({ root, sanitizer: new Sanitizer(root), loadCore: async name => modules[name] });
+  const invoke = () => model.nameConversation('fixture', ['message'], { deadline: Date.now() + 5000 });
+  assert.equal(await invoke(), 'Valid title');
+  available = false;
+  await assert.rejects(invoke(), /Credential unavailable/);
+  assert.equal(calls, 1);
 });

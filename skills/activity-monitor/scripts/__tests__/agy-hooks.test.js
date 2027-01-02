@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import { getRuntime } from '../../../../cli/lib/runtime/index.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -98,7 +99,7 @@ test('ERROR stops retain identity and schedule a retry without pausing health',a
   const native={conversationId:'session',terminationReason:'ERROR',error:'sensitive native text'};
   const event=await collectHealthHook(hooks.normalize(native,'Stop'),{zylosDir:root,env,nowMs:now,pid:123});
   assert.equal(event.runtime,'agy');assert.equal(event.error,'server_error');
-  const store=new HealthStore({runtime:'agy',zylosDir:root,now:()=>now});
+  const store=new HealthStore({target: healthTarget('agy'),zylosDir:root,now:()=>now});
   const result=store.consume(event,{hookHealth:agyHookHealth,runId:'run',identity:{runtime:'agy',session_id:'session',claude_pid:123}});
   assert.equal(result.status,'processed');assert.equal(store.read().health,'ok');
   assert.equal(store.read().failure_retry.dueAt,now+30000);

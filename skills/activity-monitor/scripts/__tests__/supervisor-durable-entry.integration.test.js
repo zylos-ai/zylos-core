@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,11 +19,11 @@ for(const corruption of ['malformed','unwritable'])test(`entry advances existing
  }
  const scenes=new SupervisorScenes({env:f.env,connectionOptions:{socketPath:f.socketPath,binary:f.binary},readMode:()=>({mode:'multi'}),readActivity:()=>({state:'idle',idleSince:1}),readUsage:()=>null});
  const logs=[];const service=await startSupervisor({env:f.env,db:{...db,getDb:()=>f.db},scenes,
-  readMode:()=>({mode:'multi'}),readConfiguration:()=>({mode:'multi',runtime:'claude',capacity:2}),resolveTargetRuntime:()=> 'claude',
+  readMode:()=>({mode:'multi'}),readConfiguration:()=>({mode:'multi',runtime:'claude',capacity:2}),resolveHealthTarget:()=> healthTarget('claude'),
   machineTasks:{tick(){},stop(){}},legacyStatus:{tick(){},close(){}},sendAlert:async()=>{throw new Error('external sends forbidden');},log:value=>logs.push(value),loopOptions:{schedule:()=>1,cancel:()=>{}}});
  t.after(()=>service.stop());
  assert.equal(db.getDrainFence('origin'),null);assert.equal((await scenes.observeGroup('origin')).present,false);assert.doesNotThrow(()=>f.tmux('has-session','-t','=fixture-keeper'));
- assert.equal(fs.readFileSync(requests,'utf8'),'invalid retained bytes');assert.equal(service.supervisor.health.store('claude').read().health,'ok');
+ assert.equal(fs.readFileSync(requests,'utf8'),'invalid retained bytes');assert.equal(service.supervisor.health.store(healthTarget('claude')).read().health,'ok');
  assert.ok(logs.some(row=>row?.error==='requests_unreadable'));assert.equal(service.supervisor.admission.open,true);
  const response=await service.supervisor.admission.handle({version:1,type:'restart_all',requestId:'new',reason:'upgrade'});assert.equal(response.code,'requests_unreadable');
  await service.stop();

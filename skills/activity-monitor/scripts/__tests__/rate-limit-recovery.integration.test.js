@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import { getRuntime } from '../../../../cli/lib/runtime/index.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,7 +33,7 @@ for (const recovered of [true, false]) {
     const f = routerFixture(t);
     const listScenes = () => [...f.scene].map(([sessionGroup, scene]) => ({ ...scene, sessionGroup, processRunning: true }));
     const health = new RuntimeHealthCoordinator({ zylosDir: root, now: f.now,
-      resolveTargetRuntime: () => 'claude', listScenes });
+      resolveHealthTarget: () => healthTarget('claude'), listScenes });
     const observer = new SupervisorHealthObserver({ coordinator: health, now: f.now, listScenes,
       readIdentity: group => f.scene.get(group), readState: () => ({ state: 'idle', tools: [] }),
       readScreen: () => recovered ? '' : 'rate limit', matchScreen: () => ({ rateLimit: { detected: !recovered } }),
@@ -42,24 +43,24 @@ for (const recovered of [true, false]) {
       getControlById: f.db.getControlById, stop: () => assert.fail('rate limiting must not stop the scene') });
     t.after(() => observer.shutdown());
     health.probeInFlight = runtime => observer.probeInFlight(runtime);
-    const router = new MessageRouter({ healthCoordinator: health, now: f.now, resolveTargetRuntime: () => 'claude',
-      cacheDirectory: path.join(root, 'cache'), requestProbe: runtime => observer.requestProbe(runtime) });
+    const router = new MessageRouter({ healthCoordinator: health, now: f.now, resolveHealthTarget: () => healthTarget('claude'),
+      cacheDirectory: path.join(root, 'cache'), requestProbe: target => observer.requestProbe(target) });
     health.readNegativeCache = runtime => router.readNegativeCache(runtime);
     health.clearNegativeCache = runtime => router.clearCache(runtime);
     const oldIdentity = { runtime: 'claude', session_id: 'old-session', claude_pid: 44 };
-    const hook = await health.consumeHook('claude', { schema_version: 1, source: 'hook', ...oldIdentity,
+    const hook = await health.consumeHook(healthTarget('claude'), { schema_version: 1, source: 'hook', ...oldIdentity,
       event_id: randomUUID(), prompt_id: 'old-prompt', event: 'stop_failure', error: 'rate_limit', received_at: f.now() },
     { hookHealth, identity: oldIdentity, sessionGroup: 'chat' });
     assert.equal(hook.status, 'processed');
     assert.equal(hook.state.health, 'rate_limited');
-    const state = health.store('claude').read();
+    const state = health.store(healthTarget('claude')).read();
     Object.assign(state.scheduling, { cooldownUntil: 0, restartFailureCount: 1, lastRecoveryAt: f.now() / 1000 - 100 });
-    health.store('claude').write(state);
-    const initial = health.store('claude').read();
+    health.store(healthTarget('claude')).write(state);
+    const initial = health.store(healthTarget('claude')).read();
     assert.equal(initial.scheduling.cooldownUntil, 0);
     assert.equal(initial.scheduling.rateLimitResetTime, '');
     f.deps.randomUUID = randomUUID;
-    f.deps.readRuntimeHealth = runtime => health.store(runtime).read();
+    f.deps.readRuntimeHealth = runtime => health.store(healthTarget(runtime)).read();
     f.deps.submit = async request => {
       const reply = await health.registerStartAttempt(request);
       return { kind: reply.ok ? 'accepted' : 'rejected', sent: true, reply };
@@ -73,7 +74,7 @@ for (const recovered of [true, false]) {
       openTmuxConnection: async () => ({ close: async () => {}, command: async () => '0' }),
       resolveSessionTarget: async ({ sessionGroup }) => f.scene.get(sessionGroup), revalidateSessionTarget: async () => {},
       readSessionState: async group => ({ identity: f.scene.get(group), status: { valid: true,
-        value: { state: 'idle', health: health.store('claude').read().health, idle_seconds: 10 } } }),
+        value: { state: 'idle', health: health.store(healthTarget('claude')).read().health, idle_seconds: 10 } } }),
       formatConversation: row => row.content, notifyDelivered: () => {} }, { periodicEnabled: false, captureEnabled: false });
     t.after(() => delivery.stop());
     Object.assign(f.deps, { deliverConversation: delivery.deliverConversation, canAttemptDelivery: delivery.canAttempt,
@@ -91,11 +92,11 @@ for (const recovered of [true, false]) {
     await f.rounds(3);
     assert.equal(f.calls.filter(call => call[0] === 'launch').length, 1,
       JSON.stringify({ events: f.events.slice(-8), calls: f.calls.slice(-8) }));
-    assert.equal(health.store('claude').read().scheduling.restartFailureCount, 2);
+    assert.equal(health.store(healthTarget('claude')).read().scheduling.restartFailureCount, 2);
     assert.equal(pastes, 0, 'a ready process alone must not release business messages');
-    const probe = observer.requestProbe('claude');
+    const probe = observer.requestProbe(healthTarget('claude'));
     for (let i = 0; i < 30 && [...observer.probes.values()].some(item => item.preparing); i++) await flush();
-    if (!observer.probes.size) assert.fail(JSON.stringify({ probe: await probe, association: health.registeredAttempt('claude'), scenes: listScenes() }));
+    if (!observer.probes.size) assert.fail(JSON.stringify({ probe: await probe, association: health.registeredAttempt(healthTarget('claude')), scenes: listScenes() }));
     assert.equal(observer.probes.size, 1);
     assert.equal([...observer.probes.values()][0].preparing, false);
     await f.rounds(2); await observer.tick();
@@ -110,7 +111,7 @@ for (const recovered of [true, false]) {
     assert.equal(waits.length, 1, 'same message and reason must log only the first wait');
     assert.equal(waits[0].code, 'session_unhealthy');
     if (recovered) assert.ok(f.now() - sentAt < 35000);
-    else assert.equal(health.store('claude').read().health, 'rate_limited');
+    else assert.equal(health.store(healthTarget('claude')).read().health, 'rate_limited');
     t.diagnostic(JSON.stringify({ recovered, elapsedMs: f.now() - sentAt,
       waitLogLines: waits.length, deliveryLogLines: f.events.filter(event => event.event === 'deliver').length,
       isolation: { home: process.env.HOME, zylosDir: process.env.ZYLOS_DIR, pm2: process.env.PM2_HOME,

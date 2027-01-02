@@ -1,4 +1,5 @@
 import { runtimeLauncherWrapsNative } from '../descriptors.js';
+import { credentials } from './credentials.js';
 import { dream } from './dream.js';
 import { infer } from './infer.js';
 import { health } from './health.js';
@@ -47,6 +48,7 @@ export default Object.freeze({
     }),
   }),
   auth,
+  credentials,
   dream,
   infer,
   health,

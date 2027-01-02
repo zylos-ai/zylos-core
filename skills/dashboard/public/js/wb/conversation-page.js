@@ -2613,7 +2613,7 @@ export function mountConversationPage({
     const showReceipt = !!s.receipt && ['not_stored', 'pending_reconciliation'].includes(outcome);
     const duplicateSendError = showReceipt && ['chat.error.requestFailed', 'chat.error.sendUnknown'].includes(conversationErrorKey(s.error));
     errorNotice.hidden = !s.error || duplicateSendError || s.receipt?.stored === true && s.error === s.receipt.error;
-    text(errorNotice, s.error ? t(conversationErrorKey(s.error), { reason: s.errorReason ? t('chat.error.reason', { code: s.errorReason }) : '' }) : '');
+    text(errorNotice, s.error ? t(conversationErrorKey(s.error, s.errorReason), { reason: s.errorReason ? t('chat.error.reason', { code: s.errorReason }) : '' }) : '');
     updateNotice.hidden = !s.updateError;
     streamHint.dataset.streamState = s.streamState;
     text(streamHint, t('chat.page.push.' + s.streamState));

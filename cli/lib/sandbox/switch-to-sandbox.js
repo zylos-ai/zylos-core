@@ -62,7 +62,9 @@ export function previewSandboxSwitch(root, name, {
   }
   const current = stored ?? preview.profile;
   const items = describePermissionItems(addedPermissions(empty, preview, { ...current, enabled: true }), { sandbox: true });
-  const result = { eligible: !reason, reason, items };
+  const result = { eligible: !reason, reason, items,
+    notice: preview.manifest.sandboxSection ? null : 'NO_SANDBOX_SECTION',
+    ...(preview.manifest.systemPackages !== null ? { systemPackages: preview.manifest.systemPackages } : {}) };
   if (reason) return result;
   const { selected } = selectPermissionItems(items, declines, { sandbox: true });
   const inspectSchedules = () => switchScheduleMatches(root, name, directory,

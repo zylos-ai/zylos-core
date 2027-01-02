@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,7 +35,7 @@ async function routingFixture(t, wrongConfig = false) {
     readMode: () => ({ mode: 'multi' }), readConfiguration: () => ({ mode: 'multi', runtime: 'claude', capacity: 5 }),
     machineTasks: { tick() {}, stop() {} }, legacyStatus: { tick() {}, close() {} }, log: () => {},
     loopOptions: { schedule: () => 1, cancel() {} },
-    ...(wrongConfig ? { resolveTargetRuntime: group => db.resolveSessionLaunchConfig({ sessionGroup: group }).runtime } : {}),
+    ...(wrongConfig ? { resolveHealthTarget: group => healthTarget(db.resolveSessionLaunchConfig({ sessionGroup: group }).runtime) } : {}),
   });
   t.after(() => service.stop());
   const route = group => service.supervisor.router.route({ version: 2, type: 'route', requestId: `route-${group}`,

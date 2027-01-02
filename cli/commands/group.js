@@ -2,7 +2,7 @@ import { assertNoUpgrade, upgradeErrorDetails } from '../lib/upgrade-block.js';
 import { findRuntime } from '../lib/runtime/index.js';
 import { parseSessionGroup } from '../../skills/comm-bridge/scripts/c4-session-group.js';
 
-const usage = 'Usage: zylos group <runtime|model> <get|set|reset> [options] [--yes for set/reset] | zylos group overrides [--group <group>]... | zylos group overrides [--match <text>] [--after <group>] | zylos group delete <group> [--yes] [--interrupt (include on every retry)] [--operation-id <id>] | zylos group start --group <group> [--runtime <runtime>] [--model <model> --effort <effort>] [--evict-exempt] [--ttl-exempt] [--timeout <seconds>] | zylos group stop --group <group> [--interrupt] [--timeout <seconds>] | zylos group evict-exempt clear --group <group> | zylos group ttl-exempt clear --group <group>';
+const usage = 'Usage: zylos group <runtime|model|credential> <get|set|reset> [options] [--yes for set/reset] | zylos group overrides [--group <group>]... | zylos group overrides [--match <text>] [--after <group>] | zylos group delete <group> [--yes] [--interrupt (include on every retry)] [--operation-id <id>] | zylos group start --group <group> [--runtime <runtime>] [--model <model> --effort <effort>] [--credential <id>] [--evict-exempt] [--ttl-exempt] [--timeout <seconds>] | zylos group stop --group <group> [--interrupt] [--timeout <seconds>] | zylos group evict-exempt clear --group <group> | zylos group ttl-exempt clear --group <group>';
 
 export async function groupCommand(args, { run, io = process, runtimeFor = findRuntime, prepareCli } = {}) {
   const [kind, ...flags] = args;
@@ -72,7 +72,7 @@ export async function groupCommand(args, { run, io = process, runtimeFor = findR
       return 1;
     }
   }
-  if (!['runtime', 'model'].includes(kind)) {
+  if (!['runtime', 'model', 'credential'].includes(kind)) {
     const result = { ok: false, error: { code: 'INVALID_ARGUMENT', message: usage, persisted: [] } };
     if (args.includes('--json')) console.log(JSON.stringify(result));
     else console.error(`Error [${result.error.code}]: ${result.error.message}`);
@@ -121,9 +121,9 @@ export async function groupCommand(args, { run, io = process, runtimeFor = findR
     else {
       const data = result.data;
       io.stdout.write(`OK: ${JSON.stringify(data)}\n`);
-      if (data.restart?.status === 'not_restarted') io.stderr.write(`Saved, but the immediate switch did not run for ${data.sessionGroup} (${data.restart.reason}).\n`);
-      else if (data.restart?.status === 'unknown') io.stderr.write(`Saved, but the immediate switch could not be verified for ${data.sessionGroup} (${data.restart.reason}).\n`);
-      if (data.running === null) {
+      if (data.restart?.status === 'not_restarted') io.stderr.write(`Saved, but the immediate switch did not run for ${data.sessionGroup ?? 'the selected group'} (${data.restart.reason}).\n`);
+      else if (data.restart?.status === 'unknown') io.stderr.write(`Saved, but the immediate switch could not be verified for ${data.sessionGroup ?? 'the selected group'} (${data.restart.reason}).\n`);
+      if (kind !== 'credential' && data.running === null) {
         // In native single, Origin runs and is compared like a multi group.
         if (data.sessionMode !== 'multi' && !(data.sessionMode === 'single' && data.sessionGroup === 'origin')) io.stdout.write('Applies only in multi session mode.\n');
         else if (kind === 'model' && data.runtime !== data.resolved?.runtime) io.stdout.write(`Saved configuration for ${data.runtime}; current group runtime is ${data.resolved?.runtime ?? 'unknown'}.\n`);

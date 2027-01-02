@@ -1,3 +1,4 @@
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
@@ -12,10 +13,10 @@ function fixture(t, overrides = {}) {
   t.after(() => fs.rmSync(cacheDirectory, { recursive: true, force: true }));
   const states = { claude: { health: 'ok', reason: '', scheduling: {} }, codex: { health: 'unavailable', reason: 'heartbeat_timeout', scheduling: {} } };
   const calls = { probes: [], notify: [], targets: [] };
-  const coordinator = { store: runtime => ({ read: () => states[runtime] }), notifyUserMessage: runtime => { calls.notify.push(runtime); return false; } };
+  const coordinator = { store: ({runtime}) => ({ read: () => states[runtime] }), notifyUserMessage: ({runtime}) => { calls.notify.push(runtime); return false; } };
   const router = new MessageRouter({ healthCoordinator: coordinator, cacheDirectory,
-    resolveTargetRuntime: group => { calls.targets.push(group); return group === 'telegram:two' ? 'codex' : 'claude'; },
-    requestProbe: async runtime => calls.probes.push(runtime), ...overrides });
+    resolveHealthTarget: group => { calls.targets.push(group); return healthTarget(group === 'telegram:two' ? 'codex' : 'claude'); },
+    requestProbe: async ({runtime}) => calls.probes.push(runtime), ...overrides });
   return { router, states, calls, coordinator, cacheDirectory };
 }
 
@@ -33,10 +34,23 @@ test('transition holds before target resolution or probe', async t => {
   assert.equal(result.decision, 'pending'); assert.equal(result.transitionHold, true);
   assert.deepEqual(f.calls.targets, []); assert.deepEqual(f.calls.probes, []);
 });
+test('a saved credential login notification accelerates its rate-limit check without inbound traffic', async t => {
+  const f = fixture(t);
+  const target = healthTarget('codex', 'fixture00001');
+  f.states[target.runtime] = { health: 'rate_limited', reason: 'rate_limit_detected',
+    scheduling: { cooldownUntil: Date.now() + 60_000 } };
+  const notify = t.mock.method(f.coordinator, 'notifyUserMessage', () => true);
+  await f.router.notifyAuthCompleted({ version: 1, type: 'auth_completed', requestId: 'replacement',
+    runtime: target.runtime, credential: target.credential });
+  assert.equal(notify.mock.callCount(), 1);
+  assert.deepEqual(notify.mock.calls[0].arguments, [target, { force: true }]);
+  assert.deepEqual(f.calls.targets, []);
+});
+
 test('rate limit is pending; non-noReply acceleration runs before cache', async t => {
   const f = fixture(t); f.states.claude.health = 'rate_limited'; f.states.claude.reason = 'rate_limit_detected';
-  f.coordinator.notifyUserMessage = runtime => { assert.equal(runtime, 'claude'); f.calls.notify.push(runtime); return true; };
-  f.router.writeNegativeCache('claude', 'rate_limited', 'rate_limit_detected');
+  f.coordinator.notifyUserMessage = ({runtime}) => { assert.equal(runtime, 'claude'); f.calls.notify.push(runtime); return true; };
+  f.router.writeNegativeCache(healthTarget('claude'), 'rate_limited', 'rate_limit_detected');
   const result = await f.router.route(request());
   assert.deepEqual(f.calls.probes, ['claude']); assert.deepEqual(f.calls.notify, ['claude']);
   assert.equal(result.decision, 'pending'); assert.equal(result.recovered, true); assert.equal(result.userMessage, undefined);

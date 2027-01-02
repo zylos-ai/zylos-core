@@ -1,6 +1,6 @@
 import { readInstanceConfigurationIssue } from './instance-config-status.js';
-import { readOriginFacts } from './origin-presence.js';
-import { readSessionMode, ZYLOS_DIR } from './config.js';
+import { readOriginFacts, readOriginHealth } from './origin-presence.js';
+import { readSessionMode, readZylosConfigStrict, ZYLOS_DIR } from './config.js';
 import { listGroupTmuxSessions } from './session-group-paths.js';
 import { readSessionState, readRuntimeHealth } from './session-state-reader.js';
 import { SUPPORTED_RUNTIMES } from './runtime/index.js';
@@ -10,8 +10,9 @@ import { RestartRequestStore } from '../../skills/activity-monitor/scripts/resta
 const readError = error => ({ code: 'READ_FAILED', message: error.message });
 
 export async function collectStatus({ mode = readSessionMode, list = listGroupTmuxSessions,
-  session = readSessionState, health = readRuntimeHealth, runtimes = SUPPORTED_RUNTIMES,
-  now = Date.now, facts = readOriginFacts, configIssue = readInstanceConfigurationIssue, resolveRoot = () => fs.realpathSync(ZYLOS_DIR),
+  session = readSessionState,
+  health = readRuntimeHealth, config = readZylosConfigStrict, runtimes = SUPPORTED_RUNTIMES,
+  now = Date.now, facts = readOriginFacts, originHealth = readOriginHealth, configIssue = readInstanceConfigurationIssue, resolveRoot = () => fs.realpathSync(ZYLOS_DIR),
   requests = () => new RestartRequestStore().read() } = {}) {
   const configurationIssue = configIssue();
   resolveRoot();
@@ -23,11 +24,13 @@ export async function collectStatus({ mode = readSessionMode, list = listGroupTm
   catch { sessionMode = 'unreadable'; }
   const view = sessionMode === null || sessionMode === 'single' ? 'single' : 'multi';
   // readGroup is the session actually read; the row keeps sessionGroup as reported.
+  let originLaunchConfig;
   async function item(sessionGroup, readGroup = sessionGroup) {
     const empty = { sessionGroup, presence: 'unknown', runId: null, sessionId: null, runtime: null,
       status: { valid: false, reason: null, state: null, idleSeconds: null, lastState: null, lastIdleSeconds: null, sampledAt: null }, error: null };
     try {
       const { identity, status } = await session(readGroup, { freshnessMs: 5000 });
+      if (sessionGroup === 'origin' || sessionGroup === null) originLaunchConfig = identity.present ? identity.launchConfig : undefined;
       return { ...empty, presence: !identity.present ? 'not_running' : identity.ready ? 'running' : 'starting',
         runId: identity.present ? identity.runId : null, sessionId: identity.present ? identity.sessionId : null,
         runtime: identity.present ? identity.runtime : null,
@@ -48,9 +51,10 @@ export async function collectStatus({ mode = readSessionMode, list = listGroupTm
     } catch (error) { groupListError = readError(error); }
   }
   const runtimeHealth = {};
+  const defaults = config().config?.default_credentials;
   for (const runtime of runtimes) {
     let record;
-    try { record = await health(runtime); } catch { record = { unreadable: true }; }
+    try { record = await health(runtime, defaults?.[runtime]); } catch { record = { unreadable: true }; }
     const source = record.missing ? 'missing' : record.unreadable ? 'unreadable' : 'record';
     runtimeHealth[runtime] = { source, health: source === 'record' ? record.health : source === 'missing' ? 'ok' : null,
       publicHealth: source === 'record' ? record.publicHealth : source === 'missing' ? 'ok' : null,
@@ -58,6 +62,11 @@ export async function collectStatus({ mode = readSessionMode, list = listGroupTm
       updatedAt: source === 'record' ? record.updatedAt : null };
   }
   const originNeed = view === 'multi' || sessionMode === 'single' ? (await facts({ nowSec: Math.floor(readAt / 1000), sessionMode: sessionMode === 'single' ? 'single' : 'multi' })).originNeed : null;
-  return { sessionMode, view, origin, originNeed, groups, groupListError, runtimeHealth, supervisorPaused, readAt,
+  const target = view === 'multi' || sessionMode === 'single'
+    ? await originHealth({ origin, sessionMode, launchConfig: originLaunchConfig }) : null;
+  const result = { sessionMode, view, origin, originNeed, groups, groupListError, runtimeHealth, supervisorPaused, readAt,
     ...(configurationIssue ? { configurationIssue } : {}) };
+  // Origin may use a different credential from the engine overview.
+  Object.defineProperty(result, 'originHealthTarget', { value: target });
+  return result;
 }

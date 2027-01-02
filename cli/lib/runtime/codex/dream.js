@@ -3,6 +3,7 @@ import path from 'node:path';
 import { UNSUPPORTED } from '../contract.js';
 import { runtimeExecutable } from '../session-command.js';
 import { runModel } from '../run-model.js';
+import { codexCredentialArgs } from './credentials.js';
 
 const DREAM_DISABLED_FEATURE_ARGS = [
   '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'hooks',
@@ -69,10 +70,10 @@ export const dream = Object.freeze({
   defaultEffort: 'medium',
   fallbackEfforts: UNSUPPORTED,
   normalizeModel: UNSUPPORTED,
-  async prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort, signal }) {
+  async prepare({ instructions, input, tools, cwd, env, server, serverEnv, schema, model, effort, signal, credential }) {
     const serverNames = await listMcpServerNames(env, cwd, signal);
     const answer = path.join(cwd, 'answer.json');
-    const args = ['-a', 'never', 'exec', '-m', model,
+    const args = ['-a', 'never', ...codexCredentialArgs(credential), 'exec', '-m', model,
       ...(effort === undefined ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`]),
       '--sandbox', 'read-only', '--ignore-rules', '--skip-git-repo-check',
       '--ephemeral', ...DREAM_DISABLED_FEATURE_ARGS, '-c', 'web_search="disabled"',

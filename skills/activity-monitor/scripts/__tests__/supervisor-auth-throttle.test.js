@@ -1,3 +1,5 @@
+import { SUPPORTED_RUNTIMES } from '../../../../cli/lib/runtime/descriptors.js';
+import { healthTarget } from '../../../../cli/lib/runtime-credential.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,14 +16,14 @@ function fixture(t, checkAuth, create = createSupervisor, mode = 'multi') {
     getOriginNeed: () => ({ controls: { count: 0 }, inbound: { oldestAt: null } }),
     listSessionRuns: () => [], listSlotOccupancy:()=>[],pruneSlots:()=>({deletedHeld:0,deletedOrphans:[]}),listPendingContinuations:()=>[],listRunEndings:()=>[],getLastCompletedModeTransition:()=>null,listPendingSessionGroups: () => [{ sessionGroup: 'chat:pending' }], getControlById: () => null };
   const scenes = { observe: async () => [], readIdentity(group) { return this.observeGroup(group); }, observeGroup: async () => ({ present: false }), listRuns: async () => [] };
-  const supervisor = create({ db, scenes, now: () => state.now, env: { ZYLOS_DIR: root }, zylosDir: root,
+  const supervisor = create({ listHealthTargets: () => SUPPORTED_RUNTIMES.map(runtime => healthTarget(runtime)), db, scenes, now: () => state.now, env: { ZYLOS_DIR: root }, zylosDir: root,
     readMode: () => ({ mode }), readConfiguration: () => ({ mode, runtime: 'claude' }),
-    resolveTargetRuntime: () => state.runtime, checkAuth,
+    resolveHealthTarget: () => healthTarget(state.runtime), checkAuth: ({runtime}) => checkAuth(runtime),
     requestStore: new RestartRequestStore({ file: path.join(root, 'requests.json') }),
     loopOptions: { schedule: () => 1, cancel() {} } });
   t.after(() => supervisor.stop());
   for (const runtime of ['claude', 'codex']) {
-    const store = supervisor.health.store(runtime), health = store.read();
+    const store = supervisor.health.store(healthTarget(runtime)), health = store.read();
     health.health = 'auth_failed'; health.reason = 'authentication_failed'; store.write(health);
   }
   return { state, supervisor, db, start: () => supervisor.loop.deps.readConfiguration(),
@@ -43,7 +45,7 @@ test('pending auth demand retries no more than once per minute per runtime, incl
   await f.tick(); assert.deepEqual(calls, ['claude', 'codex', 'claude']);
   f.state.now += AUTH_DEMAND_RETRY_MS; throws = false; await f.tick();
   assert.deepEqual(calls, ['claude', 'codex', 'claude', 'claude']);
-  assert.equal(f.supervisor.health.store('claude').read().health, 'auth_failed');
+  assert.equal(f.supervisor.health.store(healthTarget('claude')).read().health, 'auth_failed');
 });
 
 test('inbound auth checks coalesce in flight and share the background interval, while completed sign-in bypasses it', async t => {

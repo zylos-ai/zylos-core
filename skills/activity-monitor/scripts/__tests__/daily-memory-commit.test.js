@@ -73,7 +73,7 @@ function machine(t, day, hour = 3) {
     readMode: () => ({ mode: 'single' }),
     readConfig: () => ({ upgrade_check_enabled: false, daily_upgrade_enabled: false,
       usage_monitor_enabled: false, usage_alert_enabled: false, memory_dream_hour: 23 }),
-    resolveTargetRuntime: () => { throw new Error('nothing else is due'); },
+    resolveHealthTarget: () => { throw new Error('nothing else is due'); },
     readHealth: () => { throw new Error('nothing else is due'); },
     now: () => new Date(2026, 10, clock.day, hour, 5).getTime(),
     refresh: async () => ({ status: 'unchanged', revision: 1 }),

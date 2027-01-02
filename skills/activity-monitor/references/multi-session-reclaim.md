@@ -59,7 +59,19 @@ and read-only state may otherwise differ from the effective reclaim setting.
 After changing the variable, use a shell with the new value and without PM2
 registration variables. The default Zylos agent shell is free of those
 variables. Check that `env | grep -c '^pm_id='` prints `0`. From that shell, run
-`pm2 restart zylos-dashboard activity-monitor --update-env`.
+the following command. It removes session variables and credentials so PM2
+won't copy them into the service environments.
+
+```bash
+env -u ZYLOS_RUN_ID -u ZYLOS_SESSION_GROUP -u ZYLOS_COMPONENT -u ZYLOS_SYSTEM_SEND \
+  -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN \
+  -u ANTHROPIC_BASE_URL -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC \
+  -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX \
+  -u CODEX_HOME -u CODEX_API_KEY -u OPENAI_API_KEY -u OPENAI_BASE_URL \
+  -u GEMINI_API_KEY -u GOOGLE_GEMINI_BASE_URL -u AGY_CLI_FORCE_FILE_TOKEN_STORAGE \
+  pm2 restart zylos-dashboard activity-monitor --update-env
+```
+
 `zylos restart` alone is not enough: it restarts activity-monitor with the
 caller's environment but does not restart Dashboard.
 

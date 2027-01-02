@@ -91,8 +91,8 @@ export function createLane(context, group) {
     const result = await deps.deliverConversation(row, live);
     if (result?.delivered) context.deliveryBackoff.delivered(group);
     else if (result?.retryBeforePaste) {
-      const { runtime, code } = result.retryBeforePaste;
-      context.deliveryBackoff.failed(group, runtime ?? live.runtime, 'could_not_receive', { code });
+      const { code } = result.retryBeforePaste;
+      context.deliveryBackoff.failed(group, 'could_not_receive', { code });
     }
     return result?.delivered === true;
   }

@@ -26,6 +26,10 @@ const CAPACITY_TEMPLATES = {
   },
 };
 const REPEATED_FAILURE_TEMPLATES = {
+  credential_unavailable: {
+    zh: '有一个对话连续 {count} 次没能重新开始，因为它使用的凭证现在用不了。请在 Dashboard 的 AI 设置里检查这个凭证。如果只是网络中断，恢复后会自动继续。',
+    en: 'A conversation could not restart after {count} attempts because its credential cannot be used right now. Check the credential in Dashboard AI settings. If this is only a network outage, it will continue automatically once the network is back.',
+  },
   could_not_restart: {
     zh: '有一个对话连续 {count} 次没能重新开始。系统会继续重试，请等待恢复。',
     en: 'A conversation could not restart after {count} attempts. The system will keep trying. Please wait for it to recover.',
@@ -161,13 +165,15 @@ export function messageForStatus({ health, reason, noticeCode, resetAt, quotaPoo
       }
       if (noticeCode === 'group_fence_backlog') values.reason = reason;
       if (noticeCode === 'could_not_receive') values.code = /^[A-Z][A-Z0-9_]{0,59}$/.test(reason?.code ?? '') ? reason.code : 'unknown';
-      if (noticeCode === 'could_not_restart') {
+      const credentialUnavailable = noticeCode === 'could_not_restart' &&
+        reason?.kind === 'launch_error' && reason.code === 'CREDENTIAL_UNAVAILABLE';
+      if (noticeCode === 'could_not_restart' && !credentialUnavailable) {
         values.reason = reason?.kind === 'timeout'
           ? render('could_not_restart_timeout', { seconds: reason.seconds })
           : render('could_not_restart_launch_error', { code: reason?.code ?? 'unknown' });
+        if (!values.reason) return undefined;
       }
-      if (noticeCode === 'could_not_restart' && !values.reason) return undefined;
-      let body = render(noticeCode, values);
+      let body = render(credentialUnavailable ? 'credential_unavailable' : noticeCode, values);
       if (!body) return undefined;
       if (noticeCode === 'could_not_restart' && others >= 1) {
         const other = render('could_not_restart_others', values);
